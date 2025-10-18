@@ -41,18 +41,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Content filtering
         exclude_patterns: list[str] | None = None,
         include_patterns: list[str] | None = None,
-        # Legacy parameters for backward compatibility
-        chunk_size: int = 1000,
-        chunk_overlap: int = 200,
         enable_llm_enrichment: bool = False,
-        extra_metadata: dict | None = None,
-        per_file_metadata: dict | None = None,
-        # ML processing parameters
-        enable_ml_processing: bool = False,
-        enable_layout_detection: bool = True,
-        enable_table_extraction: bool = False,
-        ml_confidence_threshold: float = 0.6,
-        # Request settings
+        enrichment_schema=None,
+        kb_metadata: dict | None = None,
         timeout: int = 30,
         user_agent: str = "Mozilla/5.0 (compatible; SynclyBot/1.0)",
     ):
@@ -61,25 +52,15 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.max_pages = max_pages
         self.delay_between_requests = delay_between_requests
         self.random_delay_range = random_delay_range
-
-        # Content filtering
         self.exclude_patterns = exclude_patterns or []
         self.include_patterns = include_patterns or []
-
-        # Request settings
         self.timeout = timeout
         self.user_agent = user_agent
-
-        # Metadata
         self.enable_llm_enrichment = enable_llm_enrichment
-        self.extra_metadata = extra_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
-
-        # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "html")
-
-        # Create appropriate chunker
-        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
         # Crawling state
         self.visited_urls: set[str] = set()
@@ -311,18 +292,58 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         logger.info(f"Crawled {len(crawled_content)} pages from {self.start_url}")
 
+        # Step 2: Batch enrich all pages if configured (following same pattern as other sources)
+        pages_to_process = []
         for url, (content, metadata) in crawled_content.items():
-            if not content.strip():
-                continue
+            if content.strip():
+                pages_to_process.append({
+                    "url": url,
+                    "content": content,
+                    "metadata": metadata
+                })
 
-            # Prepare metadata for chunking
+        if self.enrichment_schema and pages_to_process:
+            try:
+                from framework.knowledge.enrichment import EnrichmentProcessor
+                
+                processor = EnrichmentProcessor(self.enrichment_schema)
+                
+                # Prepare batch items: (content, context) tuples
+                batch_items = [
+                    (
+                        page_data["content"],
+                        {"url": page_data["url"], "source_type": "website", "crawl_depth": page_data["metadata"].get("depth", 0)}
+                    )
+                    for page_data in pages_to_process
+                ]
+                
+                # Batch enrich in parallel
+                enrichment_results = await processor.enrich_batch(batch_items)
+                
+                # Apply enrichment results to metadata
+                for page_data, result in zip(pages_to_process, enrichment_results):
+                    if result["success"]:
+                        page_data["metadata"].update(result["metadata"])
+                        logger.info(f"Enriched {page_data['url']} with: {list(result['metadata'].keys())}")
+                    else:
+                        logger.warning(f"Enrichment failed for {page_data['url']}: {result.get('warnings', [])}")
+                        
+            except Exception as e:
+                logger.warning(f"Batch enrichment failed, skipping: {e}")
+
+        # Step 3: Process and yield documents from enriched pages
+        for page_data in pages_to_process:
+            url = page_data["url"]
+            content = page_data["content"]
+            metadata = page_data["metadata"]
+            # Prepare metadata for chunking (now includes enriched metadata)
             chunking_metadata = {
                 "source_file": url,
                 "source_type": "website",
                 "url": url,
                 "website_start_url": self.start_url,
                 "crawl_depth": metadata.get("depth", 0),
-                **metadata,  # Include all extracted metadata
+                **metadata,  # Include all extracted metadata (now including enriched fields)
             }
 
             # Ensure URL is preserved in the final metadata
@@ -330,12 +351,8 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
             # Merge user-supplied metadata
             try:
-                base = url
-                per_file = self.per_file_metadata.get(base, {})
-                if self.extra_metadata:
-                    chunking_metadata.update(self.extra_metadata)
-                if per_file:
-                    chunking_metadata.update(per_file)
+                if self.kb_metadata:
+                    chunking_metadata.update(self.kb_metadata)
             except Exception:
                 pass
 

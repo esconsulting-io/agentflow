@@ -22,29 +22,17 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         paths: list[str],
-        chunking_config: ChunkingConfig | None = None,
-        # Legacy parameters for backward compatibility
-        chunk_size: int = 1000,
-        chunk_overlap: int = 200,
+        chunking_config: ChunkingConfig,
         enable_llm_enrichment: bool = False,
-        extra_metadata: dict | None = None,
-        per_file_metadata: dict | None = None,
-        # NEW: ML processing parameters
-        enable_ml_processing: bool = False,
-        enable_layout_detection: bool = True,
-        enable_table_extraction: bool = True,
-        ml_confidence_threshold: float = 0.6,
+        enrichment_schema=None,
+        kb_metadata: dict | None = None,
     ):
         self.paths = paths
         self.enable_llm_enrichment = enable_llm_enrichment
-        self.extra_metadata = extra_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
-
-        # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "docx")
-
-        # Create appropriate chunker
-        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
     async def _read_docx(self, file_path: str) -> tuple[str, dict]:
         """Reads a DOCX file and returns its text content with metadata."""
@@ -100,8 +88,11 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Reads DOCX files from the specified paths, extracts text, chunks using enhanced strategies, and yields Documents.
+        Reads DOCX files from the specified paths, extracts text, chunks using enhanced strategies, and yields Documents with batch enrichment.
         """
+        # Step 1: Load all files and prepare metadata
+        files_to_process = []
+        
         for file_path in self.paths:
             if not os.path.isfile(file_path) or not file_path.lower().endswith(".docx"):
                 logger.warning(f"Path {file_path} is not a valid DOCX file. Skipping.")
@@ -130,23 +121,58 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                 }
 
                 # Merge user-supplied metadata (global and per-file)
-                try:
-                    from pathlib import Path as _Path
+                from pathlib import Path as _Path
 
-                    base = _Path(file_path).name
-                    per_file = self.per_file_metadata.get(base, {})
-                    if self.extra_metadata:
-                        chunking_metadata.update(self.extra_metadata)
-                    if per_file:
-                        chunking_metadata.update(per_file)
-                except Exception:
-                    pass
+                if self.kb_metadata:
+                    chunking_metadata.update(self.kb_metadata)
 
+                files_to_process.append({
+                    "path": file_path,
+                    "content": content,
+                    "metadata": chunking_metadata,
+                })
+
+            except Exception as e:
+                logger.error(f"Error loading DOCX file {file_path}: {e}")
+                continue
+
+        # Step 2: Batch enrich all files if configured
+        if self.enrichment_schema and files_to_process:
+            try:
+                from framework.knowledge.enrichment import EnrichmentProcessor
+                
+                processor = EnrichmentProcessor(self.enrichment_schema)
+                
+                # Prepare batch items: (content, context) tuples
+                batch_items = [
+                    (
+                        file_data["content"],
+                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]}
+                    )
+                    for file_data in files_to_process
+                ]
+                
+                # Batch enrich in parallel
+                enrichment_results = await processor.enrich_batch(batch_items)
+                
+                # Apply enrichment results to metadata
+                for file_data, result in zip(files_to_process, enrichment_results):
+                    if result["success"]:
+                        file_data["metadata"].update(result["metadata"])
+                    else:
+                        logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
+                        
+            except Exception as e:
+                logger.warning(f"Batch enrichment failed, skipping: {e}")
+
+        # Step 3: Chunk and yield documents
+        for file_data in files_to_process:
+            try:
                 # Split content into enhanced chunks
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                    content,
-                    file_path,
-                    chunking_metadata,
+                    file_data["content"],
+                    file_data["path"],
+                    file_data["metadata"],
                     enable_llm_enrichment=self.enable_llm_enrichment,
                 )
 
@@ -170,10 +196,6 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                         },
                     )
 
-                logger.info(
-                    f"Successfully processed DOCX {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
-                )
-
             except Exception as e:
-                logger.error(f"Error processing DOCX file {file_path}: {e}")
+                logger.error(f"Error processing DOCX file {file_data['path']}: {e}")
                 continue

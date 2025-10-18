@@ -50,14 +50,14 @@ try:
         attachments_router,
         cancellation_router,
         capabilities_router,
+        emails_router,
+        enrichment_router,
         execution_router,
         llm_router,
         management_router,
         prompts_router,
-        rag_analytics_router,
-        rag_evaluation_dev_router,
         s3_management_router,
-        tracked_data_points_router,
+        tool_cache_router,
         universal_attachments_router,
     )
     from app.endpoints import kb_router as agent_kb_router
@@ -76,14 +76,14 @@ except ImportError:
             attachments_router,
             cancellation_router,
             capabilities_router,
+            emails_router,
+            enrichment_router,
             execution_router,
             llm_router,
             management_router,
             prompts_router,
-            rag_analytics_router,
-            rag_evaluation_dev_router,
             s3_management_router,
-            tracked_data_points_router,
+            tool_cache_router,
             universal_attachments_router,
         )
         from app.endpoints import kb_router as agent_kb_router
@@ -96,12 +96,13 @@ except ImportError:
         cancellation_router = None
         attachments_router = None
         universal_attachments_router = None
+        emails_router = None
+        enrichment_router = None
         prompts_router = None
-        tracked_data_points_router = None
         s3_management_router = None
-        rag_analytics_router = None
         approval_router = None
         llm_router = None
+        tool_cache_router = None
 
 # Import enhanced documentation
 try:
@@ -498,15 +499,6 @@ async def lifespan(app: FastAPI):
         except Exception as _auto_err:
             logger.warning(f"KB auto-discovery failed: {_auto_err}")
 
-    # Start single evaluation worker for RAG evaluation dev API
-    try:
-        from app.endpoints.rag_evaluation_dev import start_evaluation_worker
-
-        await start_evaluation_worker()
-        logger.info("Evaluation worker started (single in-process queue)")
-    except Exception as _w_err:
-        logger.warning(f"Failed to start evaluation worker: {_w_err}")
-
     logger.info("Application startup complete.")
 
     try:
@@ -532,14 +524,6 @@ async def lifespan(app: FastAPI):
                     logger.debug(f"Persisting {len(persistent_uuids)} UUID mappings before shutdown")
             except Exception as e:
                 logger.warning(f"Failed to persist UUIDs during shutdown: {e}")
-
-            # Stop evaluation worker
-            try:
-                from app.endpoints.rag_evaluation_dev import stop_evaluation_worker
-
-                await stop_evaluation_worker()
-            except Exception as _sw_err:
-                logger.warning(f"Failed to stop evaluation worker: {_sw_err}")
 
             # Clean up service registry
             _cleanup_services()
@@ -647,7 +631,7 @@ app = FastAPI(
 
     ## Rate Limits
 
-    No rate limits are currently enforced, but they may be added in production deployments.
+    LiteLLM handles rate limiting internally for API providers.
     """,
     version="1.0.0",
     contact={
@@ -689,6 +673,7 @@ app = FastAPI(
             "description": "Legacy knowledge document endpoints (deprecated)",
         },
         {"name": "tools", "description": "Tool management and execution"},
+        {"name": "cache", "description": "Tool cache management and warming for performance optimization"},
         {
             "name": "prompt-configuration",
             "description": "Agent prompt configuration and customization",
@@ -735,19 +720,20 @@ if attachments_router:
     app.include_router(attachments_router)
 if universal_attachments_router:
     app.include_router(universal_attachments_router)
+if emails_router:
+    app.include_router(emails_router)
+if enrichment_router:
+    app.include_router(enrichment_router)
 if prompts_router:
     app.include_router(prompts_router)
-    if tracked_data_points_router:
-        app.include_router(tracked_data_points_router)
     if s3_management_router:
         app.include_router(s3_management_router)
 if approval_router:
     app.include_router(approval_router)
 if "llm_router" in globals() and llm_router:
     app.include_router(llm_router)
-if rag_analytics_router:
-    app.include_router(rag_analytics_router)
-    app.include_router(rag_evaluation_dev_router)
+if tool_cache_router:
+    app.include_router(tool_cache_router)
 
 # Set the agent registry reference for endpoints
 try:
@@ -1061,8 +1047,8 @@ async def list_available_models():
                 "available": True,  # For now, assume all are available
             }
 
-            # Only add models that have proper LiteLLM format or are legacy
-            if "/" in model.value or model.value in ["gpt-4o", "gpt-4o-mini"]:
+            # Only add models that have proper LiteLLM format
+            if "/" in model.value:
                 available_models.append(model_info)
 
         logger.info(f"Returning {len(available_models)} available models")
@@ -1070,21 +1056,8 @@ async def list_available_models():
 
     except Exception as e:
         logger.error(f"Error fetching available models: {e}", exc_info=True)
-        # Return basic OpenAI models as fallback
-        return [
-            {
-                "id": "openai/gpt-4o",
-                "name": "GPT-4o",
-                "provider": "openai",
-                "available": True,
-            },
-            {
-                "id": "openai/gpt-4o-mini",
-                "name": "GPT-4o Mini",
-                "provider": "openai",
-                "available": True,
-            },
-        ]
+        # Return empty list when no models are available - cleaner than fake defaults
+        return []
 
 
 # =============================================================================

@@ -72,7 +72,6 @@ document_types:
 
 # Global defaults (applied if not specified in document type config)
 global_defaults:
-  encoding_name: "cl100k_base"
   min_chunk_size: 100
   max_chunk_size: 2000
   max_tokens_per_chunk: 1500

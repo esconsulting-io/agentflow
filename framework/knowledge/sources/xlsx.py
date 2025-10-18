@@ -31,142 +31,85 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         paths: list[str],
-        chunking_config: ChunkingConfig | None = None,
-        # Legacy parameters for backward compatibility
-        chunk_size: int = 1200,  # Larger for tabular data
-        chunk_overlap: int = 100,
+        chunking_config: ChunkingConfig,
         enable_llm_enrichment: bool = False,
-        extra_metadata: dict | None = None,
-        per_file_metadata: dict | None = None,
-        # ML processing parameters
-        enable_ml_processing: bool = True,  # Default enabled for Excel
-        enable_layout_detection: bool = False,  # Not as relevant for spreadsheets
-        enable_table_extraction: bool = True,  # Very important for Excel
-        ml_confidence_threshold: float = 0.7,
-        # Excel-specific parameters
-        max_rows_per_sheet: int = 1000,  # Limit for very large spreadsheets
-        include_empty_cells: bool = False,
-        include_formulas: bool = True,
+        enrichment_schema=None,
+        kb_metadata: dict | None = None,
     ):
         self.paths = paths
         self.enable_llm_enrichment = enable_llm_enrichment
-        self.extra_metadata = extra_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
-
-        # ML processing configuration
-        self.enable_ml_processing = enable_ml_processing
-        self.enable_layout_detection = enable_layout_detection
-        self.enable_table_extraction = enable_table_extraction
-        self.ml_confidence_threshold = ml_confidence_threshold
-
-        # Excel-specific configuration
-        self.max_rows_per_sheet = max_rows_per_sheet
-        self.include_empty_cells = include_empty_cells
-        self.include_formulas = include_formulas
-
-        # Initialize ML processor
-        self.ml_processor = None
-        if self.enable_ml_processing:
-            try:
-                from ..processors.universal_ml_processor import UniversalMLProcessor
-
-                self.ml_processor = UniversalMLProcessor()
-                if self.ml_processor.is_available():
-                    logger.info("✅ ML processing enabled for ExcelKnowledgeSource")
-                else:
-                    logger.warning("⚠️ ML processing requested but not available")
-                    self.enable_ml_processing = False
-            except ImportError as e:
-                logger.warning(f"⚠️ Could not initialize ML processor: {e}")
-                self.enable_ml_processing = False
-
-        # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config,
-            chunk_size,
-            chunk_overlap,
-            "json",  # Structured data approach
-        )
-
-        # Create appropriate chunker
-        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
     async def _read_excel(self, file_path: str) -> tuple[str, dict]:
         """
         Reads an Excel file and returns its content with metadata.
 
-        Uses pandas for robust Excel reading with fallback options.
+        Requires pandas - will fail if not installed.
         """
-        try:
-            # Try to use pandas for Excel reading (most robust)
-            try:
-                import pandas as pd
+        import pandas as pd
 
-                # Read all sheets
-                all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=self.max_rows_per_sheet)
+        # Read all sheets
+        all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=self.max_rows_per_sheet)
 
-                content_parts = []
-                metadata = {"sheet_count": len(all_sheets), "sheets": []}
+        content_parts = []
+        metadata = {"sheet_count": len(all_sheets), "sheets": []}
 
-                for sheet_name, df in all_sheets.items():
-                    # Skip empty sheets
-                    if df.empty:
-                        continue
+        for sheet_name, df in all_sheets.items():
+            # Skip empty sheets
+            if df.empty:
+                continue
 
-                    sheet_metadata = {
-                        "sheet_name": sheet_name,
-                        "rows": len(df),
-                        "columns": len(df.columns),
-                        "column_names": list(df.columns),
-                    }
+            sheet_metadata = {
+                "sheet_name": sheet_name,
+                "rows": len(df),
+                "columns": len(df.columns),
+                "column_names": list(df.columns),
+            }
 
-                    # Convert DataFrame to readable text
-                    sheet_content = [f"\n=== SHEET: {sheet_name} ==="]
-                    sheet_content.append(f"Dimensions: {len(df)} rows × {len(df.columns)} columns")
+            # Convert DataFrame to readable text
+            sheet_content = [f"\n=== SHEET: {sheet_name} ==="]
+            sheet_content.append(f"Dimensions: {len(df)} rows × {len(df.columns)} columns")
 
-                    if not df.empty:
-                        # Add column headers
-                        sheet_content.append(f"Columns: {', '.join(map(str, df.columns))}")
+            if not df.empty:
+                # Add column headers
+                sheet_content.append(f"Columns: {', '.join(map(str, df.columns))}")
 
-                        # Add sample of data (first few rows)
-                        sheet_content.append("\nData preview:")
+                # Add sample of data (first few rows)
+                sheet_content.append("\nData preview:")
 
-                        # Convert to string representation, handling various data types
-                        df_str = df.head(10).to_string(index=True, na_rep="", max_cols=20)
-                        sheet_content.append(df_str)
+                # Convert to string representation, handling various data types
+                df_str = df.head(10).to_string(index=True, na_rep="", max_cols=20)
+                sheet_content.append(df_str)
 
-                        # Add summary statistics for numeric columns
-                        numeric_cols = df.select_dtypes(include=["number"]).columns
-                        if len(numeric_cols) > 0:
-                            sheet_content.append("\nNumeric column summaries:")
-                            for col in numeric_cols[:5]:  # Limit to first 5 numeric columns
-                                series = df[col].dropna()
-                                if len(series) > 0:
-                                    sheet_content.append(
-                                        f"  {col}: min={series.min():.2f}, max={series.max():.2f}, mean={series.mean():.2f}"
-                                    )
+                # Add summary statistics for numeric columns
+                numeric_cols = df.select_dtypes(include=["number"]).columns
+                if len(numeric_cols) > 0:
+                    sheet_content.append("\nNumeric column summaries:")
+                    for col in numeric_cols[:5]:  # Limit to first 5 numeric columns
+                        series = df[col].dropna()
+                        if len(series) > 0:
+                            sheet_content.append(
+                                f"  {col}: min={series.min():.2f}, max={series.max():.2f}, mean={series.mean():.2f}"
+                            )
 
-                    content_parts.append("\n".join(sheet_content))
-                    metadata["sheets"].append(sheet_metadata)
+            content_parts.append("\n".join(sheet_content))
+            metadata["sheets"].append(sheet_metadata)
 
-                content = "\n\n".join(content_parts)
-                logger.debug(f"Extracted content from Excel: {len(content)} chars, {len(all_sheets)} sheets")
+        content = "\n\n".join(content_parts)
+        logger.debug(f"Extracted content from Excel: {len(content)} chars, {len(all_sheets)} sheets")
 
-                return content, metadata
-
-            except ImportError:
-                logger.warning("pandas not available for Excel reading, using fallback")
-                # Fallback to basic file info
-                return f"Excel file: {os.path.basename(file_path)}", {"sheet_count": 0}
-
-        except Exception as e:
-            logger.error(f"Error reading Excel file {file_path}: {e}")
-            return "", {}
+        return content, metadata
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Load and process Excel files with ML-enhanced table extraction.
+        Load and process Excel files with ML-enhanced table extraction and batch enrichment.
         """
+        # Step 1: Load all files and prepare metadata
+        files_to_process = []
+        
         for file_path in self.paths:
             try:
                 logger.info(f"Processing Excel file: {file_path}")
@@ -192,15 +135,9 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                 }
 
                 # Merge user-supplied metadata
-                try:
-                    base = Path(file_path).name
-                    per_file = self.per_file_metadata.get(base, {})
-                    if self.extra_metadata:
-                        chunking_metadata.update(self.extra_metadata)
-                    if per_file:
-                        chunking_metadata.update(per_file)
-                except Exception:
-                    pass
+                base = Path(file_path).name
+                if self.kb_metadata:
+                    chunking_metadata.update(self.kb_metadata)
 
                 # Apply ML processing if enabled (especially table extraction)
                 ml_results = {}
@@ -228,11 +165,54 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                     except Exception as e:
                         logger.warning(f"ML processing failed for {file_path}: {e}")
 
+                files_to_process.append({
+                    "path": file_path,
+                    "content": content,
+                    "metadata": chunking_metadata,
+                    "ml_results": ml_results,  # Store ML results for later reference
+                })
+
+            except Exception as e:
+                logger.error(f"Error loading Excel file {file_path}: {e}")
+                continue
+
+        # Step 2: Batch enrich all files if configured
+        if self.enrichment_schema and files_to_process:
+            try:
+                from framework.knowledge.enrichment import EnrichmentProcessor
+                
+                processor = EnrichmentProcessor(self.enrichment_schema)
+                
+                # Prepare batch items: (content, context) tuples
+                batch_items = [
+                    (
+                        file_data["content"],
+                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]}
+                    )
+                    for file_data in files_to_process
+                ]
+                
+                # Batch enrich in parallel
+                enrichment_results = await processor.enrich_batch(batch_items)
+                
+                # Apply enrichment results to metadata
+                for file_data, result in zip(files_to_process, enrichment_results):
+                    if result["success"]:
+                        file_data["metadata"].update(result["metadata"])
+                    else:
+                        logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
+                        
+            except Exception as e:
+                logger.warning(f"Batch enrichment failed, skipping: {e}")
+
+        # Step 3: Chunk and yield documents
+        for file_data in files_to_process:
+            try:
                 # Split content into enhanced chunks
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                    content,
-                    file_path,
-                    chunking_metadata,
+                    file_data["content"],
+                    file_data["path"],
+                    file_data["metadata"],
                     enable_llm_enrichment=self.enable_llm_enrichment,
                 )
 
@@ -261,15 +241,11 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                             ),
                             # ML processing results
                             "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (len(ml_results.get("tables", [])) if ml_results else 0),
-                            "ml_elements_extracted": (len(ml_results.get("layout_elements", [])) if ml_results else 0),
+                            "ml_tables_extracted": (len(file_data["ml_results"].get("tables", [])) if file_data["ml_results"] else 0),
+                            "ml_elements_extracted": (len(file_data["ml_results"].get("layout_elements", [])) if file_data["ml_results"] else 0),
                         },
                     )
 
-                logger.info(
-                    f"Successfully processed Excel {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
-                )
-
             except Exception as e:
-                logger.error(f"Error processing Excel file {file_path}: {e}")
+                logger.error(f"Error processing Excel file {file_data['path']}: {e}")
                 continue

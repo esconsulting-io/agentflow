@@ -166,7 +166,7 @@ class ConversationService:
         """Create a new tool call record in the database."""
         try:
             logger.info(f"ConversationService.create_tool_call called for {tool_call_data.get('call_id')}")
-        db = await get_database()
+            db = await get_database()
 
             result = await db.create_tool_call(tool_call_data)
 
@@ -188,7 +188,7 @@ class ConversationService:
         try:
             logger.info(f"ConversationService.update_tool_call called for {call_id}")
             logger.debug(f"Update parameters: {updates}")
-        db = await get_database()
+            db = await get_database()
 
             result = await db.update_tool_call(call_id, updates)
 
@@ -209,7 +209,7 @@ class ConversationService:
         """List tool calls for a conversation."""
         try:
             logger.info(f"ConversationService.list_tool_calls called for conversation {conversation_id}")
-        db = await get_database()
+            db = await get_database()
 
             result = await db.list_tool_calls(conversation_id, limit, offset)
 
@@ -228,7 +228,7 @@ class ConversationService:
         """Get a specific tool call record."""
         try:
             logger.info(f"ConversationService.get_tool_call called for {call_id}")
-        db = await get_database()
+            db = await get_database()
 
             result = await db.get_tool_call(call_id)
 

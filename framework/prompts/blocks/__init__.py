@@ -28,9 +28,7 @@ __all__ = [
     "UI_FORMATTING",
     "UI_STRATEGY",
     "UI",
-    "DATA_ANALYSIS_WORKFLOW",
     "TOOL_GUIDANCE",
-    "MEMORY_USAGE",
     "ERROR_HANDLING",
     "SALESFORCE_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
@@ -38,9 +36,10 @@ __all__ = [
     "SOURCE_ATTRIBUTION",
     # Execution blocks
     "PLANNING_PROMPT",
-    "REASONING_PROMPT",
     "REFLECTION_PROMPT",
     # Context blocks
+    "SALESFORCE_AGENT_CONTEXT",
+    "get_salesforce_agent_context",
     "get_datetime_context",
     "get_examples_context",
     "get_custom_context",

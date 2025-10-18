@@ -6,9 +6,8 @@ the universal interface for tools, agents, and sub-agents.
 
 This module focuses solely on execution lifecycle management and event streaming,
 with other concerns handled by dedicated modules:
-- LLM features: framework.llm.token_counter, framework.llm.cost_calculator
-- Reliability patterns: framework.reliability.*
-- Monitoring: framework.reliability.health_monitor
+- LLM features: Direct LiteLLM integration for token counting and cost tracking
+- Retry logic: framework.llm.retry_manager
 """
 
 import asyncio
@@ -387,10 +386,9 @@ class Executable(ABC):
     - Simple performance metrics
 
     Production features are handled by separate modules:
-    - LLM token counting/cost: framework.llm.*
-    - Rate limiting: framework.reliability.rate_limiter
-    - Circuit breakers: framework.reliability.circuit_breaker
-    - Health monitoring: framework.reliability.health_monitor
+    - LLM token counting/cost: Direct LiteLLM integration
+    - Retry logic: framework.llm.retry_manager
+    - Timeouts: framework.knowledge.internals.timeout_utils (for knowledge operations)
     """
 
     def __init__(

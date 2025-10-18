@@ -1,6 +1,6 @@
 """Conversation title generation service with database integration."""
 
-from framework.llm.llm_service import LLMService
+from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 
@@ -72,12 +72,24 @@ class ConversationTitleService:
             logger.debug(
                 f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}..."
             )
-
-            # Use your existing LLM service
+            
+            # Use title-specific configuration for optimal cost/performance
+            from config.settings import (
+                DEFAULT_TITLE_LLM_MODEL,
+                DEFAULT_TITLE_LLM_TEMPERATURE,
+                DEFAULT_TITLE_MAX_TOKENS,
+            )
+            
+            logger.debug(
+                f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
+                f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
+            )
+            
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
-                model="gpt-4o-mini",  # Use a cheaper model for title generation
-                temperature=0.3,  # Lower temperature for more consistent titles
+                model=DEFAULT_TITLE_LLM_MODEL,  # Use configured title model (GPT-5-nano)
+                temperature=DEFAULT_TITLE_LLM_TEMPERATURE,  # Configured temperature for titles
+                max_tokens=DEFAULT_TITLE_MAX_TOKENS,  # Limit tokens for short titles
                 stream=False,
                 tools=None,
                 tool_choice="auto",
@@ -122,28 +134,18 @@ class ConversationTitleService:
             return fallback_title
 
     def _auto_initialize_llm_service(self) -> LLMService:
-        """Auto-initialize LLM service if not already available."""
-        import os
+        """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
+        # Use title-specific model configuration (lightweight model for simple title generation)
+        from config.settings import DEFAULT_TITLE_LLM_MODEL
+        from framework.llm.litellm_service import LiteLLMService
 
-        from openai import AsyncOpenAI
-
-        from framework.llm.llm_service import OpenAICompletionService
-
-        # Check if API key is available
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "Cannot auto-initialize LLM service for title generation: "
-                "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
-            )
-
-        # Create OpenAI client and service
-        openai_client = AsyncOpenAI(api_key=api_key)
-        llm_service = OpenAICompletionService(client=openai_client)
+        # Create LiteLLM service with title-specific defaults
+        # Uses GPT-5-nano for cost-effective, fast title generation
+        llm_service = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)
-        logger.info("Auto-initialized and registered LLM service for title generation")
+        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {DEFAULT_TITLE_LLM_MODEL}")
 
         return llm_service
 
@@ -194,13 +196,37 @@ class ConversationTitleService:
         # For database titles, use the async get_title method
         return self._conversation_titles.get(conversation_id)
 
-    def set_title(self, conversation_id: str, title: str) -> None:
-        """Manually set a title for a conversation."""
+    async def set_title(self, conversation_id: str, title: str) -> None:
+        """Manually set a title for a conversation (database-backed)."""
+        # Update in-memory cache
         self._conversation_titles[conversation_id] = title
+        
+        # Persist to database
+        await self._persist_title_to_database(conversation_id, title)
 
-    def get_all_titles(self) -> dict[str, str]:
-        """Get all conversation titles."""
-        return self._conversation_titles.copy()
+    async def get_all_titles(self) -> dict[str, str]:
+        """Get all conversation titles (database-backed)."""
+        try:
+            from framework.services.conversation_service import ConversationService
+            
+            # Fetch from database
+            conversations = await ConversationService.list_conversations(limit=1000, offset=0)
+            
+            # Build titles dict from database
+            db_titles = {
+                conv.conversation_id: conv.title or "New Conversation"
+                for conv in conversations
+            }
+            
+            # Update in-memory cache with database values
+            self._conversation_titles.update(db_titles)
+            
+            return db_titles
+            
+        except Exception as e:
+            logger.warning(f"Failed to fetch titles from database: {e}")
+            # Fallback to in-memory cache
+            return self._conversation_titles.copy()
 
     def clear_title(self, conversation_id: str) -> None:
         """Clear the title for a conversation."""

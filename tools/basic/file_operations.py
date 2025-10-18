@@ -125,9 +125,10 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                         lines.append(line)
                     content = "".join(lines)
                     if len(content) == 0:
-                        # Fallback for single-line large files: read limited characters
-                        f.seek(0)
-                        content = f.read(10000)
+                        raise ValueError(
+                            f"File '{path}' appears to be a single line exceeding {max_lines} lines. "
+                            "Cannot read such large files. Consider processing the file in chunks."
+                        )
                     # Always cap limited reads to a reasonable size to ensure it's shorter
                     if len(content) > 10000:
                         content = content[:10000]
@@ -418,23 +419,6 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
     except Exception as e:
         logger.error(f"Error searching attachments: {e}")
         return f"Error searching attachments: {str(e)}"
-
-
-# Legacy compatibility function
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="list_files",
-    description="LEGACY: Use list_directory instead. Lists files and directories with basic formatting.",
-    tags=["file", "filesystem", "list", "legacy"],
-    group="File Operations",
-    icon="document-text",
-)
-async def list_files(
-    directory: str,
-    pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*",
-) -> str:
-    """Legacy wrapper for list_directory with basic output."""
-    return await list_directory(directory, pattern, show_details=False)
 
 
 async def _write_file(path: str, content: str) -> str:

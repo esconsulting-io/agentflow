@@ -41,7 +41,6 @@ class TestAgentInitialization:
             name="FullTestAgent",
             description="A fully configured test agent",
             enable_planning=True,
-            enable_reasoning=True,
             enable_reflection=True,
             enable_retrieval=True,
         )
@@ -50,7 +49,6 @@ class TestAgentInitialization:
         assert agent.description == "A fully configured test agent"
         # Fix: Access capabilities through config
         assert agent.config.enable_planning is True
-        assert agent.config.enable_reasoning is True
         assert agent.config.enable_reflection is True
         assert agent.config.enable_retrieval is True
 
@@ -253,15 +251,6 @@ class TestAgentCapabilities:
         capabilities = agent.get_capabilities()
         assert capabilities["planning"] is True
 
-    def test_reasoning_capability(self, full_test_environment):
-        """Test reasoning capability enablement."""
-        agent = Agent(name="TestAgent", enable_reasoning=True)
-
-        # Fix: Access through config
-        assert agent.config.enable_reasoning is True
-
-        capabilities = agent.get_capabilities()
-        assert capabilities["reasoning"] is True
 
     def test_reflection_capability(self, full_test_environment):
         """Test reflection capability enablement."""
@@ -288,7 +277,6 @@ class TestAgentCapabilities:
         agent = Agent(
             name="TestAgent",
             enable_planning=True,
-            enable_reasoning=True,
             enable_reflection=True,
             enable_retrieval=True,
         )
@@ -296,7 +284,6 @@ class TestAgentCapabilities:
         # Verify all capabilities are enabled
         capabilities = agent.get_capabilities()
         assert capabilities["planning"] is True
-        assert capabilities["reasoning"] is True
         assert capabilities["reflection"] is True
         assert capabilities["retrieval"] is True
 

@@ -8,7 +8,7 @@ from starlette.responses import StreamingResponse  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
-from framework.llm.llm_service import LLMService
+from framework.llm.llm_protocol import LLMService
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
 
@@ -103,8 +103,7 @@ async def preview_knowledge_base(
     chunk_overlap: int = Form(50),
     chunking_strategy: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),
-    user_metadata: str | None = Form(None),
-    per_file_metadata: str | None = Form(None),
+    kb_metadata: str | None = Form(None),
     # Optional preview controls (kept in body as Form for compatibility)
     max_files: int = Form(3),
     max_chunks_per_file: int = Form(5),
@@ -130,14 +129,10 @@ async def preview_knowledge_base(
         default_metadata: dict[str, Any] | None = None
         per_file_meta: dict[str, dict[str, Any]] | None = None
         try:
-            if user_metadata:
+            if kb_metadata:
                 import json
 
-                default_metadata = json.loads(user_metadata)
-            if per_file_metadata:
-                import json
-
-                per_file_meta = json.loads(per_file_metadata)
+                default_metadata = json.loads(kb_metadata)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}") from e
 
@@ -192,8 +187,7 @@ async def preview_knowledge_base(
                     paths=[file_path],
                     chunking_config=chunking_config,
                     enable_llm_enrichment=enable_llm_enrichment,
-                    extra_metadata=default_metadata,
-                    per_file_metadata=per_file_meta,
+                    kb_metadata=default_metadata,
                 )
             elif source_type == "docx":
                 from framework.knowledge.sources.docx import DocxKnowledgeSource
@@ -202,8 +196,7 @@ async def preview_knowledge_base(
                     paths=[file_path],
                     chunking_config=chunking_config,
                     enable_llm_enrichment=enable_llm_enrichment,
-                    extra_metadata=default_metadata,
-                    per_file_metadata=per_file_meta,
+                    kb_metadata=default_metadata,
                 )
             elif source_type == "powerpoint":
                 from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
@@ -212,8 +205,7 @@ async def preview_knowledge_base(
                     paths=[file_path],
                     chunking_config=chunking_config,
                     enable_llm_enrichment=enable_llm_enrichment,
-                    extra_metadata=default_metadata,
-                    per_file_metadata=per_file_meta,
+                    kb_metadata=default_metadata,
                 )
             elif source_type == "excel":
                 from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
@@ -222,8 +214,7 @@ async def preview_knowledge_base(
                     paths=[file_path],
                     chunking_config=chunking_config,
                     enable_llm_enrichment=enable_llm_enrichment,
-                    extra_metadata=default_metadata,
-                    per_file_metadata=per_file_meta,
+                    kb_metadata=default_metadata,
                 )
             else:
                 from framework.knowledge.sources.file import FileKnowledgeSource
@@ -232,8 +223,7 @@ async def preview_knowledge_base(
                     paths=[file_path],
                     chunking_config=chunking_config,
                     enable_llm_enrichment=enable_llm_enrichment,
-                    extra_metadata=default_metadata,
-                    per_file_metadata=per_file_meta,
+                    kb_metadata=default_metadata,
                 )
 
             # Load up to MAX_CHUNKS_PER_FILE chunks and collect metrics
@@ -337,7 +327,7 @@ async def preview_knowledge_base(
                     if not mv_fields:
                         mv_fields = ["title", "summary"]
                     suggestions = {
-                        "user_metadata_keys": sorted(metadata_keys)[:20],
+                        "kb_metadata_keys": sorted(metadata_keys)[:20],
                         "multi_vector_fields": mv_fields,
                         "llm_enrichment_recommended": enable_llm_enrichment
                         or any(k in metadata_keys for k in ("keywords", "llm_summary")),
@@ -377,7 +367,7 @@ async def preview_knowledge_base(
             mv_fields = ["title", "summary"]
 
         suggestions = {
-            "user_metadata_keys": sorted(metadata_keys)[:20],
+            "kb_metadata_keys": sorted(metadata_keys)[:20],
             "multi_vector_fields": mv_fields,
             "llm_enrichment_recommended": enable_llm_enrichment
             or any(k in metadata_keys for k in ("keywords", "llm_summary")),
@@ -408,10 +398,12 @@ async def preview_knowledge_base(
                 f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
+            from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+            
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="gpt-4o-mini",
-                temperature=0.2,
+                model=DEFAULT_ENRICHMENT_LLM_MODEL,
+                temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                 stream=False,
             )
             content = None
@@ -426,9 +418,9 @@ async def preview_knowledge_base(
                 parsed = json.loads(content)
                 if isinstance(parsed, dict):
                     if isinstance(parsed.get("recommended_metadata_fields"), list):
-                        suggestions["user_metadata_keys"] = list(
+                        suggestions["kb_metadata_keys"] = list(
                             {
-                                *suggestions["user_metadata_keys"],
+                                *suggestions["kb_metadata_keys"],
                                 *[str(x) for x in parsed["recommended_metadata_fields"]][:10],
                             }
                         )[:20]

@@ -80,10 +80,13 @@ class GraphQLClient:
         prof = self._get_profile(profile)
 
         payload = {
-            "operationName": operation_name,
             "query": query,
-            "variables": variables or {},
         }
+        # Only add operationName and variables if they have values
+        if operation_name:
+            payload["operationName"] = operation_name
+        if variables:
+            payload["variables"] = variables
 
         auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
         headers = {
@@ -124,7 +127,7 @@ class GraphQLClient:
                 details={"operation": operation_name, "profile": profile or "default"},
                 is_retryable=True,
                 error_type="HTTP_ERROR",
-            )
+            ) from e
 
         if response.status_code != 200:
             try:

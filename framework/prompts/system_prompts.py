@@ -191,30 +191,6 @@ Best regards</body>
 </task>
 </ui_formatting>
 
-<data_analysis_workflow>
-For data analysis tasks, use this efficient token-optimized workflow:
-
-**SQL Query Results:**
-- `sql_query()` returns SUMMARIES + file UUIDs, not full datasets
-- Use the summary to answer user questions whenever possible
-- Only call `read_file(uuid)` if you need the complete dataset
-
-**File UUID Pattern:**
-- UUIDs look like: `550e8400-e29b-41d4-a716-446655440000`
-- To get full data: `read_file("550e8400-e29b-41d4-a716-446655440000")`
-- The UI automatically shows complete results to users regardless
-
-**Example:**
-```
-User: "What are my top product categories?"
-
-1. sql_query("SELECT category, SUM(revenue) FROM data_1 GROUP BY category ORDER BY SUM(revenue) DESC")
-2. Get summary: 3 categories, Electronics leads with $75K
-3. Answer: "Your top category is Electronics with $75,000 revenue, followed by Clothing ($50,000) and Books ($15,000)."
-4. No need to fetch full data unless user asks for details
-```
-</data_analysis_workflow>
-
 <instructions>
 Always think critically. Follow an iterative process:
 1. Confirm each step before continuing
@@ -281,45 +257,6 @@ CRITICAL:
 """
 )
 
-DEFAULT_REASONING_PROMPT = dedent(
-    """\
-<context>
-You are in the reasoning phase. Reflect on the conversation so far, including the USER's original request, prior assistant responses, system messages, and any executed tool calls.
-</context>
-
-<instructions>
-Think step by step and consider:
-- Are we on the right track?
-- Have we overlooked key context or misunderstood the request?
-- Could a different approach yield better results?
-- What is the most logical next step?
-- Are there risks, gaps, or uncertainty that need to be addressed?
-- Should we update an existing plan if new requirements emerge?
-
-Explore options as needed. It’s okay to revise or backtrack.
-If tool use is warranted, propose it as part of your reasoning.
-Consider using update_plan if you need to modify existing plans.
-Do not call tools—just reason about what should happen next.
-</instructions>
-
-<format>
-Respond in this JSON format:
-```json
-{
-  "reasoning_steps": [
-    "Step 1: [observation or analysis]",
-    "Step 2: [next deduction or reflection]",
-    "Step 3: ..."
-  ],
-  "key_insights": [
-    "Insight 1: [notable realization]",
-    "Insight 2: [clarified assumption or insight]",
-    "..."
-  ],
-  "conclusions": "[Summary of where we are and what to do next]"
-}
-"""
-)
 
 DEFAULT_SELF_REFLECTION_PROMPT = dedent(
     """\
@@ -466,14 +403,6 @@ def format_plan_steps(plan_steps: list[str]) -> str:
         return "No specific steps needed."
 
     return "\n".join([f"{i}. {step}" for i, step in enumerate(plan_steps, 1)])
-
-
-def format_reasoning_steps(reasoning_steps: list[str]) -> str:
-    """Format reasoning steps into a numbered list."""
-    if not reasoning_steps:
-        return "No specific reasoning steps available."
-
-    return "\n".join([f"{i}. {step}" for i, step in enumerate(reasoning_steps, 1)])
 
 
 def format_key_insights(insights: list[str]) -> str:
@@ -799,6 +728,131 @@ Conversation history:
 # ============================================================================
 
 
+def build_agent_prompt(
+    parts: list[str],
+    *,
+    tool_manager: Any = None,
+    include_date: bool = False,
+    include_tools: bool = True,
+) -> str:
+    """
+    Simple API for building agent prompts by mixing blocks and custom text.
+
+    This is a simplified interface for the common case of composing a prompt
+    from reusable blocks and custom instructions. For advanced features like
+    dynamic blocks, examples, or complex context injection, use create_system_prompt().
+
+    Args:
+        parts: List of block names (e.g., "background", "tool_guidance") or custom text.
+               - Block names are lowercase identifiers that will be resolved from the registry
+               - Multi-line strings or strings with spaces are treated as custom text
+               - Custom text can include f-strings with context variables
+        tool_manager: Optional ToolManager for including tool information
+        include_date: Whether to include current date/time
+        include_tools: Whether to include tool information (requires tool_manager)
+
+    Returns:
+        Complete system prompt string
+
+    Raises:
+        KeyError: If a single-word part looks like a block name but doesn't exist
+
+    Examples:
+        >>> # Simple composition
+        >>> prompt = build_agent_prompt([
+        ...     "background",
+        ...     "communication",
+        ...     "My custom instructions here",
+        ...     "tool_guidance"
+        ... ])
+
+        >>> # With context variables
+        >>> from framework.context import context
+        >>> prompt = build_agent_prompt([
+        ...     "background",
+        ...     f"You're helping {context.user.name}",
+        ...     "tool_guidance"
+        ... ])
+
+        >>> # With tool manager
+        >>> prompt = build_agent_prompt(
+        ...     ["background", "tool_guidance"],
+        ...     tool_manager=agent.tool_manager
+        ... )
+    """
+    # Import blocks at runtime
+    from framework.prompts.blocks import (
+        ANSWER_FORMAT,
+        BACKGROUND,
+        COMMUNICATION,
+        ERROR_HANDLING,
+        INSTRUCTIONS,
+        ROLE,
+        SALESFORCE_OPERATIONS,
+        SOURCE_ATTRIBUTION,
+        TOOL_GUIDANCE,
+        UI,
+        UI_FORMATTING,
+        UI_STRATEGY,
+    )
+
+    # Registry of available blocks
+    block_registry = {
+        "role": ROLE,
+        "background": BACKGROUND,
+        "communication": COMMUNICATION,
+        "instructions": INSTRUCTIONS,
+        "answer_format": ANSWER_FORMAT,
+        "ui_formatting": UI_FORMATTING,
+        "ui_strategy": UI_STRATEGY,
+        "ui": UI,
+        "tool_guidance": TOOL_GUIDANCE,
+        "error_handling": ERROR_HANDLING,
+        "salesforce_operations": SALESFORCE_OPERATIONS,
+        "source_attribution": SOURCE_ATTRIBUTION,
+    }
+
+    resolved_parts = []
+
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+
+        # Normalize to lowercase for block lookup
+        part_lower = part.lower()
+
+        # If it matches a block name exactly, resolve it
+        if part_lower in block_registry:
+            resolved_parts.append(block_registry[part_lower])
+        # If it's a single word (no newlines, no spaces) but NOT in registry,
+        # assume it's a typo and fail fast
+        elif "\n" not in part and " " not in part:
+            available = ", ".join(sorted(block_registry.keys()))
+            raise KeyError(
+                f"Block '{part}' not found in registry. Available blocks: {available}"
+            )
+        # Otherwise, treat as custom text
+        else:
+            resolved_parts.append(part)
+
+    prompt = "\n\n".join(resolved_parts)
+
+    # Add tools section if requested and tool_manager provided
+    if include_tools and tool_manager:
+        tools_section = format_tools_section(tool_manager)
+        if tools_section:
+            prompt = f"{prompt}\n\n{tools_section}"
+
+    # Add datetime section if requested
+    if include_date:
+        datetime_section = format_datetime_section()
+        if datetime_section:
+            prompt = f"{prompt}\n\n{datetime_section}"
+
+    return prompt
+
+
 def create_system_prompt(
     tool_manager: Any,
     *,
@@ -857,7 +911,6 @@ def create_system_prompt(
             ANSWER_FORMAT,
             BACKGROUND,
             COMMUNICATION,
-            DATA_ANALYSIS_WORKFLOW,
             ERROR_HANDLING,
             INSTRUCTIONS,
             ROLE,
@@ -875,7 +928,6 @@ def create_system_prompt(
             "answer_format": ANSWER_FORMAT,
             "ui_formatting": UI_FORMATTING,
             "salesforce_operations": SALESFORCE_OPERATIONS,
-            "data_analysis": DATA_ANALYSIS_WORKFLOW,
             "tool_guidance": TOOL_GUIDANCE,
             "error_handling": ERROR_HANDLING,
         }
@@ -936,9 +988,6 @@ def create_system_prompt(
     return result.prompt
 
 
-# Legacy compatibility wrappers expected by tests and agents
-
-
 def get_system_prompt(
     *,
     agent_name: str,
@@ -952,28 +1001,27 @@ def get_system_prompt(
     custom_blocks: dict[str, str] | None = None,
     **kwargs,
 ) -> str:
-    """Compatibility wrapper used throughout the codebase/tests.
+    """Get system prompt using the agent's default block set.
 
-    Routes to create_system_prompt using the agent's default block set.
-    The use_modular_system flag is retained for API stability; both paths
-    currently use the modular builder with appropriate blocks.
+    Routes to create_system_prompt using the agent's default block configuration.
+    The use_modular_system flag is retained for API stability.
     """
     try:
         from framework.prompts.builder.registry import get_agent_default_blocks
 
         selected_blocks = get_agent_default_blocks(agent_name)
-        # If legacy path is requested, prefer a minimal subset when available
+        # If minimal path is requested, prefer a minimal subset when available
         if not use_modular_system:
             # Ensure core guidance blocks are present in a predictable order
-            legacy_core = [
+            minimal_core = [
                 "role",
                 "communication",
                 "instructions",
                 "answer_format",
             ]
             # Preserve any additional defaults while prioritizing core
-            remaining = [b for b in selected_blocks if b not in legacy_core]
-            selected_blocks = legacy_core + remaining
+            remaining = [b for b in selected_blocks if b not in minimal_core]
+            selected_blocks = minimal_core + remaining
     except Exception:
         # Fallback to a sane minimal set
         selected_blocks = [
@@ -1008,7 +1056,7 @@ def get_modular_system_prompt(
     use_agent_defaults: bool | None = None,
     **kwargs,
 ) -> str:
-    """Explicit modular path wrapper retained for backward compatibility."""
+    """Get modular system prompt using the modular prompt builder."""
     return get_system_prompt(
         agent_name=agent_name,
         tool_manager=tool_manager,

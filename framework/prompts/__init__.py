@@ -1,4 +1,3 @@
-# Export functions from system_prompts for backward compatibility
 # API functions for frontend
 from framework.prompts.api import (
     build_prompt_preview,
@@ -32,12 +31,11 @@ from framework.prompts.system_prompts import (
     DEFAULT_PLANNING_CONTEXT_PROMPT,
     DEFAULT_PLANNING_PROMPT,
     DEFAULT_QUERY_REWRITE_PROMPT,
-    DEFAULT_REASONING_CONTEXT_PROMPT,
-    DEFAULT_REASONING_PROMPT,
     DEFAULT_REFINEMENT_PROMPT,
     DEFAULT_REFLECTION_CONTEXT_PROMPT,
     DEFAULT_RETRIEVAL_CONTEXT_PROMPT,
     DEFAULT_SELF_REFLECTION_PROMPT,
+    build_agent_prompt,
     create_system_prompt,
     estimate_attachment_tokens,
     format_context_section,
@@ -48,7 +46,6 @@ from framework.prompts.system_prompts import (
     format_file_documents_for_context,
     format_key_insights,
     format_plan_steps,
-    format_reasoning_steps,
     format_single_file_attachment,
     format_tools_section,
     get_current_time_info,
@@ -59,13 +56,13 @@ from framework.prompts.system_prompts import (
 # Complete list of exports
 __all__ = [
     # System prompt creation
+    "build_agent_prompt",
     "create_system_prompt",
     "get_system_prompt",
     "get_modular_system_prompt",
     "DEFAULT_BASE_SYSTEM_PROMPT",
     # Capability execution prompts
     "DEFAULT_PLANNING_PROMPT",
-    "DEFAULT_REASONING_PROMPT",
     "DEFAULT_SELF_REFLECTION_PROMPT",
     "DEFAULT_REFINEMENT_PROMPT",
     "DEFAULT_QUERY_REWRITE_PROMPT",
@@ -73,11 +70,9 @@ __all__ = [
     "DEFAULT_RETRIEVAL_CONTEXT_PROMPT",
     "DEFAULT_COMBINED_CONTEXT_PROMPT",
     "DEFAULT_PLANNING_CONTEXT_PROMPT",
-    "DEFAULT_REASONING_CONTEXT_PROMPT",
     "DEFAULT_REFLECTION_CONTEXT_PROMPT",
     # Formatting helper functions
     "format_plan_steps",
-    "format_reasoning_steps",
     "format_key_insights",
     "format_documents",
     "format_file_documents_for_context",

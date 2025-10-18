@@ -17,6 +17,7 @@ from app.endpoints.knowledge_bases import (
     delete,
     documents,
     files,
+    filter,
     list_get,
     preview,
     refresh,

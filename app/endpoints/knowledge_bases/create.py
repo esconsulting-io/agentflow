@@ -20,7 +20,7 @@ async def create_knowledge_base(
     files: list[UploadFile] = File(None),
     archive: UploadFile | None = File(None),
     archive_bytes: bytes | None = File(None),
-    # NEW: Website crawling parameters
+    # Website crawling parameters
     website_url: str | None = Form(None),
     source_type: str = Form("file"),  # Allow explicit source type specification
     max_crawl_depth: int = Form(3),
@@ -42,16 +42,16 @@ async def create_knowledge_base(
     chunk_overlap: int = Form(50),
     chunking_strategy: str | None = Form(None),
     vector_db_type: str = Form("faiss"),
-    user_metadata: str | None = Form(None),
-    per_file_metadata: str | None = Form(None),
+    kb_metadata: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),
+    enrichment_schema: str | None = Form(None),
     enable_multi_vector: bool = Form(False),
     multi_vector_fields: str | None = Form(None),
     default_title_alpha: float | None = Form(None),
     default_field_alphas: str | None = Form(None),
     enable_reranking: bool = Form(False),
     reranker_model: str | None = Form(None),
-    # NEW: ML Processing Parameters
+    # ML Processing Parameters
     enable_ml_processing: bool = Form(False),
     enable_layout_detection: bool = Form(True),
     enable_table_extraction: bool = Form(True),
@@ -271,22 +271,23 @@ async def create_knowledge_base(
             # Best-effort; fall back to provided defaults on any error
             pass
 
-        default_metadata: dict[str, Any] | None = None
-        per_file_meta: dict[str, dict[str, Any]] | None = None
+        kb_meta: dict[str, Any] | None = None
         fields_list: list[str] | None = None
         try:
-            if user_metadata:
+            if kb_metadata:
                 import json
 
-                default_metadata = json.loads(user_metadata)
-            if per_file_metadata:
-                import json
-
-                per_file_meta = json.loads(per_file_metadata)
+                kb_meta = json.loads(kb_metadata)
             if multi_vector_fields:
                 import json
 
                 fields_list = json.loads(multi_vector_fields)
+            # Parse enrichment schema if provided
+            parsed_enrichment_schema = None
+            if enrichment_schema:
+                import json
+
+                parsed_enrichment_schema = json.loads(enrichment_schema)
             # Parse optional per-field alpha weights
             default_field_alphas_map: dict[str, float] | None = None
             if default_field_alphas:
@@ -315,14 +316,6 @@ async def create_knowledge_base(
             raise HTTPException(status_code=400, detail=f"Invalid metadata or fields JSON: {e}")
 
         # Strict type validation with clear messages
-        if per_file_meta is not None:
-            # Ensure values are objects
-            for k, v in per_file_meta.items():
-                if not isinstance(v, dict):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"per_file_metadata['{k}'] must be an object of key/value pairs",
-                    )
         if fields_list is not None:
             if not isinstance(fields_list, list) or not all(isinstance(x, (str,)) for x in fields_list):
                 raise HTTPException(
@@ -332,7 +325,7 @@ async def create_knowledge_base(
 
         if (not description or not description.strip()) and enable_llm_enrichment:
             try:
-                from framework.llm.llm_service import LLMService
+                from framework.llm.llm_protocol import LLMService
                 from framework.services import ServiceRegistry
 
                 llm_service = ServiceRegistry.get("llm_service", LLMService)
@@ -344,10 +337,12 @@ async def create_knowledge_base(
                     f"Files (sample):\n{file_list_preview}\n\n"
                     "Return only the description."
                 )
+                from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+                
                 completion = await llm_service.create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
-                    model="gpt-4o-mini",
-                    temperature=0.2,
+                    model=DEFAULT_ENRICHMENT_LLM_MODEL,
+                    temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                     stream=False,
                 )
                 if completion and hasattr(completion, "choices") and completion.choices:
@@ -373,9 +368,9 @@ async def create_knowledge_base(
             chunk_overlap=chunk_overlap,
             chunking_strategy=chunking_strategy,
             vector_db_type=vector_db_type or "faiss",
-            default_metadata=default_metadata,
-            per_file_metadata=per_file_meta,
+            kb_metadata=kb_meta,
             enable_llm_enrichment=enable_llm_enrichment,
+            enrichment_schema=parsed_enrichment_schema,
             enable_multi_vector=enable_multi_vector,
             multi_vector_fields=fields_list or ["title", "section_title", "summary", "description"],
             default_title_alpha=default_title_alpha,

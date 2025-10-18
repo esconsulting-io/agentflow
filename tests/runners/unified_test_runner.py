@@ -533,17 +533,6 @@ class UnifiedTestRunner:
                 description="Production environment validation",
                 markers={"real_api"},
             ),
-            # Evaluation Tests
-            TestFile(
-                "tests/evaluation/test_rag_evaluation.py",
-                "RAG Evaluation",
-                TestCategory.EVALUATION,
-                TestSpeed.VERY_SLOW,
-                "python -m pytest tests/evaluation/test_rag_evaluation.py -v",
-                300,
-                description="RAG system evaluation benchmarks",
-                markers={"slow"},
-            ),
         ]
 
         # Filter to only include tests that exist

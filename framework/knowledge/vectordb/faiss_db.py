@@ -255,6 +255,10 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
                     if similarity_score >= threshold:
                         doc = self.doc_map.get(int(faiss_id))
                         if doc:
+                            # Apply metadata filtering before adding to results
+                            if metadata_filters and not self.matches_metadata_filters(doc.metadata, metadata_filters):
+                                continue
+                                
                             # Add semantic search metadata
                             doc_with_metadata = Document(
                                 id=doc.id,

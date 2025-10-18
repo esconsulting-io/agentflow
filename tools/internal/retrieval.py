@@ -31,7 +31,7 @@ async def search_knowledge_bases(
     metadata_filters: dict[str, Any] | None = None,
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search
     agent_name: str | None = None,
-    # New options
+    # Advanced options
     dynamic_threshold_percentile: float | None = None,  # 0-100; when set, derive threshold per query
     mmr_lambda: float = 0.5,  # Diversification strength for MMR
     # passthroughs accepted by vector backends/endpoints
@@ -131,8 +131,11 @@ async def search_knowledge_bases(
             except Exception:
                 mmr_lambda = 0.5  # type: ignore
 
-        # Filter to specific KBs if requested
-        available_kbs = [kb for kb in all_kbs if kb.id in kb_filter] if kb_filter else all_kbs
+        # Filter to specific KBs if requested (supports both ID and name)
+        if kb_filter:
+            available_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]
+        else:
+            available_kbs = all_kbs
 
         if not available_kbs:
             return {
@@ -272,7 +275,8 @@ async def search_knowledge_bases(
                 metadata = getattr(doc, "metadata", {}) or {}
                 metadata = {
                     **metadata,
-                    "rrf_score": float(score),
+                    "score": float(score),  # ALWAYS normalize final score to "score" field
+                    "rrf_score": float(score),  # Keep rrf_score for debugging/transparency
                     "fusion_sources": doc_sources.get(doc_id, []),
                 }
                 # Produce a shallow copy Document preserving id/content but updated metadata
@@ -421,23 +425,23 @@ async def search_knowledge_bases(
             candidates = docs.copy()
             # Precompute embeddings lazily for top-N pool to cap cost
             pool = candidates[: min(len(candidates), max(k * 5, k))]
-            try:
-                contents = [d.content for d in pool]
-                embeddings = []
-                kb_list = KnowledgeBase.list()
-                if (
-                    kb_list
-                    and getattr(kb_list[0], "embedder", None)
-                    and hasattr(kb_list[0].embedder, "embed_documents")
-                ):
-                    # Guard the embedder call with a timeout to prevent hanging the entire retrieval
-                    try:
-                        embeddings = await asyncio.wait_for(kb_list[0].embedder.embed_documents(contents), timeout=8.0)
-                    except asyncio.TimeoutError:
-                        # Timeout: skip embeddings; fallback to relevance-only diversification
-                        embeddings = []
-            except Exception:
-                embeddings = []
+            contents = [d.content for d in pool]
+            embeddings = []
+            kb_list = KnowledgeBase.list()
+            if (
+                kb_list
+                and getattr(kb_list[0], "embedder", None)
+                and hasattr(kb_list[0].embedder, "embed_documents")
+            ):
+                # Guard the embedder call with a timeout to prevent hanging
+                try:
+                    embeddings = await asyncio.wait_for(kb_list[0].embedder.embed_documents(contents), timeout=8.0)
+                except asyncio.TimeoutError as e:
+                    raise RuntimeError("Embedding generation timed out after 8 seconds") from e
+                except Exception as e:
+                    raise RuntimeError(f"Embedding generation failed: {e}") from e
+            else:
+                raise RuntimeError("No embedder available for MMR diversification")
 
             def sim(i: int, j: int) -> float:
                 if not embeddings:
@@ -487,17 +491,97 @@ async def search_knowledge_bases(
             metadata = _to_jsonable(raw_metadata)
             if not isinstance(metadata, dict):
                 metadata = {}
+            
+            # Flatten custom metadata (Pydantic DocumentMetadata puts scores in "custom" dict)
+            if "custom" in metadata and isinstance(metadata["custom"], dict):
+                # Merge custom fields into top-level metadata for API response
+                custom_data = metadata.pop("custom")
+                metadata = {**metadata, **custom_data}
+            
             # Normalize metadata keys
             if "source" in metadata and "search_source" not in metadata:
                 metadata = {**metadata, "search_source": metadata.get("source")}
-            source_file = metadata.get("source_file") or metadata.get("source", "unknown")
-            score = (
-                metadata.get("score")
-                or metadata.get("weighted_score")
-                or metadata.get("rrf_score")
-                or metadata.get("semantic_score")
-                or metadata.get("bm25_normalized_score", 0.0)
-            )
+            
+            # source_file is required - fail if missing
+            source_file = metadata.get("source_file")
+            if not source_file:
+                raise ValueError(f"Document missing 'source_file' in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+            
+            # For user-facing display, prefer original search scores over fusion scores
+            # Fusion scores (RRF) are mathematically sound but not intuitive (e.g., 1.6%)
+            
+            # Get source field from metadata (check both top-level and custom for enriched documents)
+            source = metadata.get("source")
+            if not source:
+                custom = metadata.get("custom", {})
+                source = custom.get("source") if isinstance(custom, dict) else None
+            if not source:
+                raise ValueError(f"Document missing 'source' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+            
+            # Helper function to get field from metadata (check both top-level and custom)
+            def get_metadata_field(field_name: str):
+                # Check top level first
+                value = metadata.get(field_name)
+                if value is not None:
+                    return value
+                # Check custom metadata
+                custom = metadata.get("custom", {})
+                if isinstance(custom, dict):
+                    return custom.get(field_name)
+                return None
+
+            if source == "semantic":
+                # Pure semantic result - MUST have semantic_score (check both locations)
+                semantic_score = metadata.get("semantic_score")
+                if semantic_score is None:
+                    custom = metadata.get("custom", {})
+                    semantic_score = custom.get("semantic_score") if isinstance(custom, dict) else None
+                
+                # DEBUG: Log what we found
+                logger.info(f"DEBUG: Doc {getattr(doc, 'id', 'unknown')[:50]}, semantic_score={semantic_score}, has_custom={bool(metadata.get('custom'))}")
+                
+                if semantic_score is None:
+                    raise ValueError(f"Semantic result missing 'semantic_score'. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                score = semantic_score
+                
+            elif source == "keyword":
+                # Pure keyword result - MUST have bm25_normalized_score (check both locations)
+                bm25_score = metadata.get("bm25_normalized_score")
+                if bm25_score is None:
+                    custom = metadata.get("custom", {})
+                    bm25_score = custom.get("bm25_normalized_score") if isinstance(custom, dict) else None
+                if bm25_score is None:
+                    raise ValueError(f"Keyword result missing 'bm25_normalized_score'. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                score = bm25_score
+                
+            elif source == "both":
+                # Hybrid result - MUST have both scores (check both locations for each)
+                semantic_score = metadata.get("semantic_score")
+                if semantic_score is None:
+                    custom = metadata.get("custom", {})
+                    semantic_score = custom.get("semantic_score") if isinstance(custom, dict) else None
+                
+                bm25_score = metadata.get("bm25_normalized_score")
+                if bm25_score is None:
+                    custom = metadata.get("custom", {})
+                    bm25_score = custom.get("bm25_normalized_score") if isinstance(custom, dict) else None
+                
+                if semantic_score is None or bm25_score is None:
+                    raise ValueError(
+                        f"Hybrid result missing required scores. Has semantic: {semantic_score is not None}, "
+                        f"Has bm25: {bm25_score is not None}. Doc ID: {getattr(doc, 'id', 'unknown')}"
+                    )
+                score = max(semantic_score, bm25_score)
+                
+            else:
+                raise ValueError(f"Unknown source type: '{source}'. Expected 'semantic', 'keyword', or 'both'")
+            
+            # Update metadata.score to match the display score
+            # Set at both levels for compatibility
+            metadata["score"] = score
+            custom = metadata.get("custom", {})
+            if isinstance(custom, dict):
+                custom["score"] = score
             content = doc.content
             word_count = len(content.split())
             char_count = len(content)

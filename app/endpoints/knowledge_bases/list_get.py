@@ -43,7 +43,7 @@ async def list_knowledge_bases():
                     "enable_query_rewrite": kb.enable_query_rewriting,
                     "enable_query_expansion": True,
                     "enable_hyde": True,
-                    "enable_surrounding_chunks": True,
+                    "enable_surrounding_chunks": getattr(kb, "enable_surrounding_chunks", True),
                 }
             )
 
@@ -120,7 +120,7 @@ async def get_knowledge_base(id: str = Path(...)):
                 "enable_query_rewrite": kb.enable_query_rewriting,
                 "enable_query_expansion": True,
                 "enable_hyde": True,
-                "enable_surrounding_chunks": True,
+                "enable_surrounding_chunks": getattr(kb, "enable_surrounding_chunks", True),
             }
         )
 

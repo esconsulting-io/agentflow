@@ -357,8 +357,8 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
 )
 async def list_tasks(
     query: dict[str, Any] | None = None,
-    _limit: int | None = None,
-    _offset: int | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
 ) -> dict[str, Any]:
     client = await get_graphql_client()
     # Build QueryPayload, allowing backward-compatible limit/offset mapping

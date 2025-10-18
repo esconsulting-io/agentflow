@@ -31,117 +31,70 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         paths: list[str],
-        chunking_config: ChunkingConfig | None = None,
-        # Legacy parameters for backward compatibility
-        chunk_size: int = 800,  # Smaller for slide-based content
-        chunk_overlap: int = 100,
+        chunking_config: ChunkingConfig,
         enable_llm_enrichment: bool = False,
-        extra_metadata: dict | None = None,
-        per_file_metadata: dict | None = None,
-        # ML processing parameters
-        enable_ml_processing: bool = True,  # Default enabled for PowerPoint
-        enable_layout_detection: bool = True,
-        enable_table_extraction: bool = True,
-        ml_confidence_threshold: float = 0.6,
+        enrichment_schema=None,
+        kb_metadata: dict | None = None,
     ):
         self.paths = paths
         self.enable_llm_enrichment = enable_llm_enrichment
-        self.extra_metadata = extra_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
-
-        # ML processing configuration
-        self.enable_ml_processing = enable_ml_processing
-        self.enable_layout_detection = enable_layout_detection
-        self.enable_table_extraction = enable_table_extraction
-        self.ml_confidence_threshold = ml_confidence_threshold
-
-        # Initialize ML processor
-        self.ml_processor = None
-        if self.enable_ml_processing:
-            try:
-                from ..processors.universal_ml_processor import UniversalMLProcessor
-
-                self.ml_processor = UniversalMLProcessor()
-                if self.ml_processor.is_available():
-                    logger.info("✅ ML processing enabled for PowerPointKnowledgeSource")
-                else:
-                    logger.warning("⚠️ ML processing requested but not available")
-                    self.enable_ml_processing = False
-            except ImportError as e:
-                logger.warning(f"⚠️ Could not initialize ML processor: {e}")
-                self.enable_ml_processing = False
-
-        # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config, chunk_size, chunk_overlap, "docx"  # Similar to docx
-        )
-
-        # Create appropriate chunker
-        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
     async def _read_powerpoint(self, file_path: str) -> tuple[str, dict]:
         """
         Reads a PowerPoint file and returns its text content with metadata.
 
-        Uses python-pptx for basic extraction, then ML for enhanced analysis.
+        Requires python-pptx - will fail if not installed.
         """
-        try:
-            # Try to use python-pptx for basic extraction
-            try:
-                from pptx import Presentation
+        from pptx import Presentation
 
-                presentation = Presentation(file_path)
+        presentation = Presentation(file_path)
 
-                content_parts = []
-                metadata = {"slide_count": len(presentation.slides), "slides": []}
+        content_parts = []
+        metadata = {"slide_count": len(presentation.slides), "slides": []}
 
-                for slide_idx, slide in enumerate(presentation.slides):
-                    slide_content = []
-                    slide_metadata = {
-                        "slide_number": slide_idx + 1,
-                        "layout_name": (slide.slide_layout.name if slide.slide_layout else "Unknown"),
-                    }
+        for slide_idx, slide in enumerate(presentation.slides):
+            slide_content = []
+            slide_metadata = {
+                "slide_number": slide_idx + 1,
+                "layout_name": (slide.slide_layout.name if slide.slide_layout else "Unknown"),
+            }
 
-                    # Extract text from shapes
-                    for shape in slide.shapes:
-                        if hasattr(shape, "text") and shape.text.strip():
-                            slide_content.append(shape.text.strip())
+            # Extract text from shapes
+            for shape in slide.shapes:
+                if hasattr(shape, "text") and shape.text.strip():
+                    slide_content.append(shape.text.strip())
 
-                    # Extract notes if available
-                    if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
-                        notes_text = slide.notes_slide.notes_text_frame.text.strip()
-                        if notes_text:
-                            slide_content.append(f"[Speaker Notes: {notes_text}]")
+            # Extract notes if available
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                notes_text = slide.notes_slide.notes_text_frame.text.strip()
+                if notes_text:
+                    slide_content.append(f"[Speaker Notes: {notes_text}]")
 
-                    if slide_content:
-                        slide_text = f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n" + "\n".join(
-                            slide_content
-                        )
-                        content_parts.append(slide_text)
-                        metadata["slides"].append(slide_metadata)
-
-                content = "\n\n".join(content_parts)
-                logger.debug(
-                    f"Extracted content from PowerPoint: {len(content)} chars, {len(presentation.slides)} slides"
+            if slide_content:
+                slide_text = f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n" + "\n".join(
+                    slide_content
                 )
+                content_parts.append(slide_text)
+                metadata["slides"].append(slide_metadata)
 
-                return content, metadata
+        content = "\n\n".join(content_parts)
+        logger.debug(
+            f"Extracted content from PowerPoint: {len(content)} chars, {len(presentation.slides)} slides"
+        )
 
-            except ImportError:
-                logger.warning("python-pptx not available, using fallback extraction")
-                # Fallback to basic text reading
-                with open(file_path, "rb"):
-                    # Very basic fallback - just return file info
-                    return f"PowerPoint file: {os.path.basename(file_path)}", {"slide_count": 0}
-
-        except Exception as e:
-            logger.error(f"Error reading PowerPoint file {file_path}: {e}")
-            return "", {}
+        return content, metadata
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Load and process PowerPoint files with ML enhancement.
+        Load and process PowerPoint files with ML enhancement and batch enrichment.
         """
+        # Step 1: Load all files and prepare metadata
+        files_to_process = []
+        
         for file_path in self.paths:
             try:
                 logger.info(f"Processing PowerPoint file: {file_path}")
@@ -167,15 +120,9 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                 }
 
                 # Merge user-supplied metadata
-                try:
-                    base = Path(file_path).name
-                    per_file = self.per_file_metadata.get(base, {})
-                    if self.extra_metadata:
-                        chunking_metadata.update(self.extra_metadata)
-                    if per_file:
-                        chunking_metadata.update(per_file)
-                except Exception:
-                    pass
+                base = Path(file_path).name
+                if self.kb_metadata:
+                    chunking_metadata.update(self.kb_metadata)
 
                 # Apply ML processing if enabled
                 ml_results = {}
@@ -203,11 +150,54 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                     except Exception as e:
                         logger.warning(f"ML processing failed for {file_path}: {e}")
 
+                files_to_process.append({
+                    "path": file_path,
+                    "content": content,
+                    "metadata": chunking_metadata,
+                    "ml_results": ml_results,  # Store ML results for later reference
+                })
+
+            except Exception as e:
+                logger.error(f"Error loading PowerPoint file {file_path}: {e}")
+                continue
+
+        # Step 2: Batch enrich all files if configured
+        if self.enrichment_schema and files_to_process:
+            try:
+                from framework.knowledge.enrichment import EnrichmentProcessor
+                
+                processor = EnrichmentProcessor(self.enrichment_schema)
+                
+                # Prepare batch items: (content, context) tuples
+                batch_items = [
+                    (
+                        file_data["content"],
+                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]}
+                    )
+                    for file_data in files_to_process
+                ]
+                
+                # Batch enrich in parallel
+                enrichment_results = await processor.enrich_batch(batch_items)
+                
+                # Apply enrichment results to metadata
+                for file_data, result in zip(files_to_process, enrichment_results):
+                    if result["success"]:
+                        file_data["metadata"].update(result["metadata"])
+                    else:
+                        logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
+                        
+            except Exception as e:
+                logger.warning(f"Batch enrichment failed, skipping: {e}")
+
+        # Step 3: Chunk and yield documents
+        for file_data in files_to_process:
+            try:
                 # Split content into enhanced chunks
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                    content,
-                    file_path,
-                    chunking_metadata,
+                    file_data["content"],
+                    file_data["path"],
+                    file_data["metadata"],
                     enable_llm_enrichment=self.enable_llm_enrichment,
                 )
 
@@ -236,15 +226,11 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                             ),
                             # ML processing results
                             "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (len(ml_results.get("tables", [])) if ml_results else 0),
-                            "ml_elements_extracted": (len(ml_results.get("layout_elements", [])) if ml_results else 0),
+                            "ml_tables_extracted": (len(file_data["ml_results"].get("tables", [])) if file_data["ml_results"] else 0),
+                            "ml_elements_extracted": (len(file_data["ml_results"].get("layout_elements", [])) if file_data["ml_results"] else 0),
                         },
                     )
 
-                logger.info(
-                    f"Successfully processed PowerPoint {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
-                )
-
             except Exception as e:
-                logger.error(f"Error processing PowerPoint file {file_path}: {e}")
+                logger.error(f"Error processing PowerPoint file {file_data['path']}: {e}")
                 continue

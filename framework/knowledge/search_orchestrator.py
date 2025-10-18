@@ -14,7 +14,7 @@ from framework.knowledge.base import Document
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
     from framework.knowledge.search_models import SearchType
-from framework.knowledge.exceptions import SearchError, log_and_handle_error
+from framework.knowledge.exceptions import SearchError
 from framework.knowledge.search_models import (
     ProcessedQuery,
     SearchRequest,
@@ -67,12 +67,7 @@ class QueryProcessor:
 
         except Exception as e:
             # Log but don't fail - fall back to original query
-            log_and_handle_error(
-                e,
-                {"operation": "query_processing", "original_query": request.query},
-                level="warning",
-            )
-
+            logger.warning(f"Query processing failed for '{request.query}': {e}")
             processed.add_processing_step("fallback", {"reason": "processing_failed", "error": str(e)})
 
             return processed, [processed.processed_query]
@@ -228,15 +223,7 @@ class SearchExecutor:
                 except Exception as e:
                     error_msg = f"Search failed for query '{query}': {str(e)}"
                     search_errors.append(error_msg)
-                    log_and_handle_error(
-                        e,
-                        {
-                            "query": query,
-                            "search_type": str(validated_search_type),
-                            "kb_name": self.kb.name,
-                        },
-                        level="warning",
-                    )
+                    logger.warning(f"Search failed for query '{query}' (type={validated_search_type}, kb={self.kb.name}): {e}")
             return local_results
 
         # Launch all queries concurrently
@@ -245,7 +232,7 @@ class SearchExecutor:
 
         for result in per_query_results:
             if isinstance(result, Exception):
-                # Already logged inside run_single via log_and_handle_error
+                # Already logged inside run_single
                 continue
             all_results.extend(result)
 

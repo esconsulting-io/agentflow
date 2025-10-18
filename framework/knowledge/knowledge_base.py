@@ -132,18 +132,13 @@ class KnowledgeBase:
         contextual_model: str = "openai/gpt-5-mini",
         contextual_batch_size: int = 10,
         # Metadata and enrichment
-        default_metadata: dict[str, Any] | None = None,
-        per_file_metadata: dict[str, dict[str, Any]] | None = None,
+        kb_metadata: dict[str, Any] | None = None,
         enable_llm_enrichment: bool = False,
+        enrichment_schema: Any | None = None,  # EnrichmentSchema or dict
         # UI configuration
         icon_variant: str = "outline",
         icon_color: str = "blue",
         animation_type: str = "none",
-        # ML Processing configuration
-        enable_ml_processing: bool = False,
-        enable_layout_detection: bool = True,
-        enable_table_extraction: bool = True,
-        ml_confidence_threshold: float = 0.6,
         # Website crawling configuration (for source_type="website")
         max_crawl_depth: int = 3,
         max_crawl_pages: int = 20,
@@ -218,48 +213,16 @@ class KnowledgeBase:
         self.default_title_alpha: float | None = kwargs.get("default_title_alpha")
         self.default_field_alphas: dict[str, float] = kwargs.get("default_field_alphas", {})
 
-        # Sensible defaults for multi-vector weighting
-        try:
-            mv_fields = set(self.multi_vector_fields or [])
-            # Default a small title weight if title/section_title present and not explicitly provided
-            if self.default_title_alpha is None and ("title" in mv_fields or "section_title" in mv_fields):
-                self.default_title_alpha = 0.1
-            # Default small weights for summary/description if present and not set
-            field_defaults: dict[str, float] = {}
-            for candidate, w in [("summary", 0.05), ("description", 0.05)]:
-                if candidate in mv_fields and candidate not in self.default_field_alphas:
-                    field_defaults[candidate] = w
-            if field_defaults:
-                merged = {**field_defaults, **self.default_field_alphas}
-                # Normalize cap: keep total extra weight <= 0.3 (so body keeps majority)
-                total_extra = float(self.default_title_alpha or 0.0) + sum(merged.values())
-                cap = 0.3
-                if total_extra > cap and total_extra > 0:
-                    scale = cap / total_extra
-                    if self.default_title_alpha:
-                        self.default_title_alpha = float(self.default_title_alpha) * scale
-                    merged = {k: float(v) * scale for k, v in merged.items()}
-                self.default_field_alphas = merged
-        except Exception as e:
-            # Fail-safe: leave as-is on any error but log it properly
-            from framework.knowledge.internals.error_handling import (
-                ErrorCategory,
-                ErrorSeverity,
-                log_structured_error_sync,
-            )
-
-            log_structured_error_sync(
-                message=str(e),
-                category=ErrorCategory.CONFIGURATION,
-                severity=ErrorSeverity.LOW,
-                operation="multi_vector_field_initialization",
-                context={"kb_name": getattr(self, "name", "unknown")},
-                original_exception=e,
-            )
+        # Multi-vector defaults (if not provided)
+        if self.default_title_alpha is None:
+            self.default_title_alpha = 0.1
+        if not self.default_field_alphas:
+            self.default_field_alphas = {"summary": 0.05, "description": 0.05}
 
         # Advanced features (initialization time)
         self.enable_reranking = enable_reranking
         self.enable_query_rewriting = enable_query_rewriting
+        self.enable_surrounding_chunks = kwargs.get("enable_surrounding_chunks", False)
         # Normalize reranker model to known-good identifiers for FlashRank
         if isinstance(reranker_model, str) and reranker_model.startswith("sentence-transformers/"):
             logger.warning(
@@ -279,15 +242,15 @@ class KnowledgeBase:
         self.contextual_model = contextual_model
         self.contextual_batch_size = contextual_batch_size
         # Metadata and enrichment
-        self.default_metadata = default_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
+        self.kb_metadata = kb_metadata or {}
         self.enable_llm_enrichment = enable_llm_enrichment
-
-        # ML processing configuration - store as instance attributes
-        self.enable_ml_processing = enable_ml_processing
-        self.enable_layout_detection = enable_layout_detection
-        self.enable_table_extraction = enable_table_extraction
-        self.ml_confidence_threshold = ml_confidence_threshold
+        
+        # Schema-driven enrichment
+        from framework.knowledge.enrichment import EnrichmentSchema
+        if isinstance(enrichment_schema, dict):
+            self.enrichment_schema = EnrichmentSchema.from_dict(enrichment_schema)
+        else:
+            self.enrichment_schema = enrichment_schema
 
         # Website crawling configuration
         self.max_crawl_depth = max_crawl_depth
@@ -368,11 +331,8 @@ class KnowledgeBase:
         implement stronger staleness detection. For file-backed sources, we do a
         lightweight presence check only.
         """
-        try:
-            cache_path = self._get_cache_path()
-            return bool(self.vector_db.index_exists(cache_path))
-        except Exception:
-            return False
+        cache_path = self._get_cache_path()
+        return bool(self.vector_db.index_exists(cache_path))
 
     def _create_vector_db(self) -> BaseVectorDB:
         """Factory method to create the appropriate vector DB, namespaced by embedder signature.
@@ -421,153 +381,97 @@ class KnowledgeBase:
         # Override with current settings for backward compatibility
         chunking_config.chunk_size = self.chunk_size
         chunking_config.chunk_overlap = self.chunk_overlap
-        # Optional: override strategy if provided
-        try:
-            if getattr(self, "chunking_strategy", None):
-                from framework.knowledge.chunking import ChunkingStrategy
+        # Override strategy if provided
+        if self.chunking_strategy:
+            from framework.knowledge.chunking import ChunkingStrategy
 
-                strategy_map = {
-                    "recursive": ChunkingStrategy.RECURSIVE,
-                    "character": ChunkingStrategy.CHARACTER,
-                    "semantic": ChunkingStrategy.SEMANTIC,
-                    "markdown": ChunkingStrategy.MARKDOWN,
-                    "html": ChunkingStrategy.HTML,
-                    "code": ChunkingStrategy.CODE,
-                    "json": ChunkingStrategy.JSON,
-                    "token": ChunkingStrategy.TOKEN,
-                }
-                cs = strategy_map.get(str(self.chunking_strategy).lower())
-                if cs:
-                    chunking_config.strategy = cs
-        except Exception:
-            pass
+            strategy_map = {
+                "recursive": ChunkingStrategy.RECURSIVE,
+                "character": ChunkingStrategy.CHARACTER,
+                "semantic": ChunkingStrategy.SEMANTIC,
+                "markdown": ChunkingStrategy.MARKDOWN,
+                "html": ChunkingStrategy.HTML,
+                "code": ChunkingStrategy.CODE,
+                "json": ChunkingStrategy.JSON,
+                "token": ChunkingStrategy.TOKEN,
+            }
+            strategy_str = str(self.chunking_strategy).lower()
+            if strategy_str not in strategy_map:
+                raise ValueError(f"Invalid chunking strategy '{self.chunking_strategy}'. Valid: {list(strategy_map.keys())}")
+            chunking_config.strategy = strategy_map[strategy_str]
 
-        # Get ML processing parameters (with fallbacks for backward compatibility)
-        enable_ml_processing = getattr(self, "enable_ml_processing", False)
-        enable_layout_detection = getattr(self, "enable_layout_detection", True)
-        enable_table_extraction = getattr(self, "enable_table_extraction", True)
-        ml_confidence_threshold = getattr(self, "ml_confidence_threshold", 0.6)
-
-        # Create source with enhanced chunking and ML processing
+        # Create source
         if self.source_type == "file":
             return FileKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                enrichment_schema=self.enrichment_schema,
+                kb_metadata=self.kb_metadata,
             )
         elif self.source_type == "pdf":
             return PdfKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                kb_metadata=self.kb_metadata,
             )
         elif self.source_type == "docx":
             return DocxKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                kb_metadata=self.kb_metadata,
             )
         elif self.source_type == "powerpoint" or self.source_type == "pptx":
-            # NEW: PowerPoint support
             from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
 
             return PowerPointKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                kb_metadata=self.kb_metadata,
             )
         elif self.source_type == "excel" or self.source_type == "xlsx":
-            # NEW: Excel support
             from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
 
             return ExcelKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                kb_metadata=self.kb_metadata,
             )
         elif self.source_type == "url":
             return UrlKnowledgeSource(
                 urls=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                enrichment_schema=self.enrichment_schema,
+                kb_metadata=self.kb_metadata,
             )
         elif self.source_type == "website":
-            # Website crawling support - expect single URL in source_paths
             if not self.source_paths or len(self.source_paths) != 1:
                 raise ValueError("Website source type requires exactly one starting URL")
 
-            # Get website-specific parameters from the KnowledgeBase instance
-            max_depth = getattr(self, "max_crawl_depth", 3)
-            max_pages = getattr(self, "max_crawl_pages", 20)
-            crawl_delay = getattr(self, "crawl_delay", 1.0)
-            exclude_patterns = getattr(self, "exclude_patterns", None)
-            include_patterns = getattr(self, "include_patterns", None)
-
             return WebsiteKnowledgeSource(
                 url=self.source_paths[0],
-                max_depth=max_depth,
-                max_pages=max_pages,
+                max_depth=self.max_crawl_depth,
+                max_pages=self.max_crawl_pages,
                 chunking_config=chunking_config,
-                delay_between_requests=crawl_delay,
-                exclude_patterns=exclude_patterns,
-                include_patterns=include_patterns,
+                delay_between_requests=self.crawl_delay,
+                exclude_patterns=self.exclude_patterns,
+                include_patterns=self.include_patterns,
                 enable_llm_enrichment=self.enable_llm_enrichment,
-                extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata,
-                # ML processing parameters
-                enable_ml_processing=enable_ml_processing,
-                enable_layout_detection=enable_layout_detection,
-                enable_table_extraction=enable_table_extraction,
-                ml_confidence_threshold=ml_confidence_threshold,
+                enrichment_schema=self.enrichment_schema,
+                kb_metadata=self.kb_metadata,
             )
         else:
-            # Fallback to file source with legacy parameters for backward compatibility
             return FileKnowledgeSource(
                 paths=self.source_paths,
-                chunk_size=self.chunk_size,
-                chunk_overlap=self.chunk_overlap,
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                enrichment_schema=self.enrichment_schema,
+                kb_metadata=self.kb_metadata,
             )
 
     @property
@@ -755,15 +659,14 @@ class KnowledgeBase:
                 docs_to_embed.append(doc)
 
             if docs_to_embed:
+                # Apply global chunk numbering across all documents in the KB
+                self._apply_global_chunk_numbering(docs_to_embed)
                 # Apply contextual processing if enabled
                 final_docs = await self._apply_contextual_processing(docs_to_embed)
 
                 contents = [doc.content for doc in final_docs]
                 # Ensure embedder is ready
-                try:
-                    await self.embedder.initialize()  # type: ignore[attr-defined]
-                except Exception:
-                    pass
+                await self.embedder.initialize()  # type: ignore[attr-defined]
                 embeddings = await self.embedder.embed_documents(contents)
                 title_embeddings = None
                 additional_field_embeddings: dict[str, list[list[float]]] = {}
@@ -774,7 +677,8 @@ class KnowledgeBase:
                         titles.append(t)
                     try:
                         title_embeddings = await self.embedder.embed_documents(titles)
-                    except Exception:
+                    except Exception as e:
+                        logger.warning(f"Title embedding failed, disabling title search: {e}")
                         title_embeddings = None
 
                     # Generic fields
@@ -785,7 +689,8 @@ class KnowledgeBase:
                         try:
                             field_embs = await self.embedder.embed_documents(values)
                             additional_field_embeddings[field] = field_embs
-                        except Exception:
+                        except Exception as e:
+                            logger.warning(f"Field '{field}' embedding failed, skipping: {e}")
                             continue
 
                 await self.vector_db.add_documents(
@@ -899,6 +804,61 @@ class KnowledgeBase:
             logger.error(f"Error in contextual processing, falling back to original documents: {e}")
             return documents
 
+    def _apply_global_chunk_numbering(self, documents: list[BaseDocument]) -> None:
+        """
+        Apply global chunk numbering across all documents in the knowledge base.
+        
+        This ensures chunk indices are unique across the entire KB rather than 
+        restarting from 0 for each document. Critical for multi-document KBs
+        where users expect sequential chunk numbering.
+        
+        Args:
+            documents: List of all documents/chunks to renumber
+        """
+        logger.debug(f"Applying global chunk numbering to {len(documents)} documents")
+        
+        # Group documents by source file to maintain document-level context
+        doc_groups: dict[str, list[BaseDocument]] = {}
+        for doc in documents:
+            source_file = doc.metadata.get("source_file", "unknown")
+            if source_file not in doc_groups:
+                doc_groups[source_file] = []
+            doc_groups[source_file].append(doc)
+        
+        # Apply global numbering across all documents
+        global_chunk_index = 0
+        total_chunks = len(documents)
+        
+        # Sort document groups by source file for consistent ordering
+        for source_file in sorted(doc_groups.keys()):
+            doc_list = doc_groups[source_file]
+            
+            # Sort chunks within each document by their original index
+            doc_list.sort(key=lambda d: d.metadata.get("chunk_index", 0))
+            
+            for doc in doc_list:
+                # Update both top-level and metadata chunk_index
+                doc.chunk_index = global_chunk_index
+                
+                # Update metadata (handle both dict and DocumentMetadata objects)
+                if hasattr(doc.metadata, 'custom'):
+                    doc.metadata.custom["chunk_index"] = global_chunk_index
+                    doc.metadata.custom["kb_chunk_index"] = global_chunk_index  # For clarity
+                    doc.metadata.custom["total_kb_chunks"] = total_chunks
+                    # Move source field from custom to top level for hybrid search compatibility
+                    if "source" in doc.metadata.custom:
+                        # Use setattr to set top-level field on DocumentMetadata object
+                        setattr(doc.metadata, "source", doc.metadata.custom["source"])
+                elif isinstance(doc.metadata, dict):
+                    doc.metadata["chunk_index"] = global_chunk_index
+                    doc.metadata["kb_chunk_index"] = global_chunk_index
+                    doc.metadata["total_kb_chunks"] = total_chunks
+                    # For dict metadata, source should already be at top level
+                
+                global_chunk_index += 1
+        
+        logger.info(f"Applied global chunk numbering: 0-{global_chunk_index-1} across {len(doc_groups)} documents")
+
     async def search(
         self,
         query: str,
@@ -981,6 +941,15 @@ class KnowledgeBase:
             ...     filter_by_author="John Doe"
             ... )
         """
+        # Respect KB-level surrounding chunks setting (don't allow override if KB has it disabled)
+        kb_surrounding_chunks_disabled = not getattr(self, "enable_surrounding_chunks", False)
+        final_enable_surrounding_chunks = enable_surrounding_chunks and not kb_surrounding_chunks_disabled
+        final_neighboring_chunks_count = neighboring_chunks_count if not kb_surrounding_chunks_disabled else 0
+        
+        # DEBUG: Log the override logic
+        if kb_surrounding_chunks_disabled and neighboring_chunks_count > 0:
+            logger.info(f"OVERRIDE DEBUG: KB '{self.name}' disabled surrounding chunks, forcing neighboring_chunks_count from {neighboring_chunks_count} to 0")
+        
         # Create search request with all parameters
         request = SearchRequest(
             query=query,
@@ -992,8 +961,8 @@ class KnowledgeBase:
             enable_query_rewrite=enable_query_rewrite,
             enable_query_expansion=enable_query_expansion,
             enable_hyde=enable_hyde,
-            enable_surrounding_chunks=enable_surrounding_chunks,
-            neighboring_chunks_count=neighboring_chunks_count,
+            enable_surrounding_chunks=final_enable_surrounding_chunks,
+            neighboring_chunks_count=final_neighboring_chunks_count,
             enable_query_processors=enable_query_processors,
             query_processor_config=query_processor_config,
             metadata_filters=metadata_filters,
@@ -1052,8 +1021,13 @@ class KnowledgeBase:
                 # Get query embedding for MMR calculation
                 query_embedding = await self.embedder.embed_query(query)
                 if query_embedding:
-                    # Convert Document results to (Document, score) tuples
-                    document_score_tuples = [(doc, doc.metadata.get("score", 1.0)) for doc in final_documents]
+                    # Convert Document results to (Document, score) tuples - score must exist
+                    document_score_tuples = []
+                    for doc in final_documents:
+                        score = doc.metadata.get("score")
+                        if score is None:
+                            raise ValueError(f"Document missing required 'score' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                        document_score_tuples.append((doc, score))
 
                     # Apply MMR and return the documents
                     mmr_results = apply_maximal_marginal_relevance(
@@ -1294,7 +1268,7 @@ class KnowledgeBase:
                     "query_rewriting": self.enable_query_rewriting,
                     "query_expansion": True,
                     "hyde": True,
-                    "surrounding_chunks": True,
+                    "surrounding_chunks": self.enable_surrounding_chunks,
                     "llm_metadata_enrichment": self.enable_llm_enrichment,
                     "multi_vector": multi_vector_effective,
                 },
@@ -1516,6 +1490,116 @@ class KnowledgeBase:
                     results[name] = result
 
         return results
+
+    # ===================================================================
+    # Document Listing and Filtering API
+    # ===================================================================
+
+    async def list_documents(
+        self,
+        metadata_filters: dict[str, Any] | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str | None = None,
+        sort_order: str = "asc",
+    ) -> list[Document]:
+        """
+        List documents from the knowledge base with optional metadata filtering.
+        
+        This provides metadata-only filtering without semantic search - useful for:
+        - Browsing documents by category/tags
+        - Administrative views of KB contents
+        - Filtering by enriched metadata fields
+        
+        Args:
+            metadata_filters: Metadata filters to apply (same format as search)
+            limit: Maximum number of documents to return
+            offset: Number of documents to skip (pagination)
+            sort_by: Metadata field to sort by (e.g., 'last_modified', 'category')
+            sort_order: 'asc' or 'desc'
+            
+        Returns:
+            List of documents matching the filters
+            
+        Examples:
+            # Get all Support category documents
+            docs = await kb.list_documents(metadata_filters={"category": "Support"})
+            
+            # Get urgent documents with pagination
+            docs = await kb.list_documents(
+                metadata_filters={"urgency": ["Critical", "High"]},
+                limit=20,
+                offset=0
+            )
+            
+            # Get positive sentiment documents, sorted by date
+            docs = await kb.list_documents(
+                metadata_filters={"sentiment": "positive"},
+                sort_by="last_modified",
+                sort_order="desc"
+            )
+        """
+        if not self._initialized:
+            await self.initialize()
+        
+        # Get all documents from vector DB
+        all_docs = []
+        vdb = self.vector_db
+        
+        # FAISS: Use doc_map
+        if hasattr(vdb, "doc_map") and isinstance(vdb.doc_map, dict):
+            all_docs = list(vdb.doc_map.values())
+        
+        # Chroma: Get from collection
+        elif hasattr(vdb, "collection"):
+            try:
+                res = vdb.collection.get()
+                ids = res.get("ids", []) or []
+                docs = res.get("documents", []) or []
+                metas = res.get("metadatas", []) or []
+                
+                for i, doc_id in enumerate(ids):
+                    all_docs.append(Document(
+                        id=doc_id,
+                        content=docs[i] if i < len(docs) else "",
+                        metadata=metas[i] if i < len(metas) else {}
+                    ))
+            except Exception as e:
+                logger.warning(f"Error getting documents from Chroma: {e}")
+        
+        # PGVector: Query from database
+        elif hasattr(vdb, "_pool"):
+            try:
+                async with vdb._pool.acquire() as conn:
+                    rows = await conn.fetch(f"SELECT id, content, metadata FROM {vdb.table_name} WHERE kb_id = $1", self.id)
+                    for row in rows:
+                        all_docs.append(Document(
+                            id=row["id"],
+                            content=row["content"],
+                            metadata=row["metadata"] or {}
+                        ))
+            except Exception as e:
+                logger.warning(f"Error getting documents from PGVector: {e}")
+        
+        # Apply metadata filtering using the mixin
+        if metadata_filters and hasattr(vdb, "filter_documents_by_metadata"):
+            all_docs = vdb.filter_documents_by_metadata(all_docs, metadata_filters)
+        
+        # Apply sorting
+        if sort_by and all_docs:
+            reverse = (sort_order.lower() == "desc")
+            all_docs.sort(
+                key=lambda d: d.metadata.get(sort_by, ""),
+                reverse=reverse
+            )
+        
+        # Apply pagination
+        if offset > 0:
+            all_docs = all_docs[offset:]
+        if limit is not None:
+            all_docs = all_docs[:limit]
+        
+        return all_docs
 
     # ===================================================================
     # Discovery API

@@ -82,10 +82,31 @@ class SubAgent(Agent):
 
         # Store registration metadata
         self._registration_metadata: dict[str, Any] | None = None
+        
+        # Track if prompt context has been loaded
+        self._prompt_context_loaded = False
 
         # Auto-configure as tool if not decorated
         if not hasattr(self.__class__, "_agent_config"):
             self._auto_configure_as_tool()
+
+    async def _load_prompt_context(self) -> None:
+        """
+        Load prompt context automatically before execution.
+        
+        This loads context variables (user, salesforce, etc.) so they're
+        available in system prompts. Loads once per agent instance.
+        """
+        if not self._prompt_context_loaded:
+            try:
+                from framework.context import context
+                await context.load_async()
+                self._prompt_context_loaded = True
+                logger.debug(f"Loaded prompt context for {self.name}")
+            except Exception as e:
+                # If loading fails, we'll use defaults - don't block execution
+                logger.debug(f"Failed to load prompt context for {self.name}: {e}")
+                self._prompt_context_loaded = True  # Mark as attempted
 
     def _auto_configure_as_tool(self) -> None:
         """
@@ -164,13 +185,6 @@ class SubAgent(Agent):
                     str,
                     Field(default="", description=final_context_description),
                 ),
-                "conversation_id": (
-                    Optional[str],
-                    Field(
-                        default=None,
-                        description="The ID of the current conversation, if available.",
-                    ),
-                ),
                 "model": (
                     Optional[str],
                     Field(
@@ -187,39 +201,11 @@ class SubAgent(Agent):
                         description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
                     ),
                 ),
-                "enable_planning": (
-                    Optional[bool],
+                "reasoning_effort": (
+                    Optional[str],
                     Field(
                         default=None,
-                        description="Enable a pre-execution planning phase for complex tasks. The agent will formulate a step-by-step plan before acting. Set to True to enable, False to disable.",
-                    ),
-                ),
-                "enable_reasoning": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="Enable a post-tool execution thinking phase. The agent will analyze tool results and reflect on its progress before deciding on the next action. Set to True to enable, False to disable.",
-                    ),
-                ),
-                "enable_reflection": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="Enable a post-response self-critique phase. The agent will evaluate its own answer for quality and accuracy, and attempt to refine it if necessary. Set to True to enable, False to disable.",
-                    ),
-                ),
-                "enable_retrieval": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="Enable retrieval (knowledge base auto-search) phase.",
-                    ),
-                ),
-                "reset_conversation_history": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="If True, clears this sub-agent's conversation history for this conversation before running.",
+                        description="Override reasoning effort for this sub-agent call. Valid values: minimal, low, medium, high. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
                     ),
                 ),
             }
@@ -304,10 +290,7 @@ class SubAgent(Agent):
         conversation_id: str | None = None,
         model: str | None = None,
         temperature: float | None = None,
-        enable_retrieval: bool | None = None,
-        enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
-        enable_reflection: bool | None = None,
+        reasoning_effort: str | None = None,
         parent_call_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -325,18 +308,21 @@ class SubAgent(Agent):
             conversation_id: Conversation ID (inherited from parent)
             model: Override LLM model
             temperature: Override LLM temperature
-            enable_retrieval: Override retrieval setting
-            enable_planning: Override planning setting
-            enable_reasoning: Override reasoning setting
-            enable_reflection: Override reflection setting
+            reasoning_effort: Override reasoning effort (minimal, low, medium, high)
             parent_call_id: Parent call ID for context inheritance
             message_id: Message ID for context inheritance
             conversation_history: Optional conversation history from parent agent
+            reset_conversation_history: Reset sub-agent's conversation history before running
             **kwargs: Additional arguments
 
         Yields:
             Events from sub-agent execution
         """
+        # Sub-agents need selected_tools set (framework requirement, not user input)
+        # Default to all tools since sub-agents should have access to their tools
+        if 'selected_tools' not in kwargs or kwargs['selected_tools'] is None:
+            kwargs['selected_tools'] = ['all']
+        
         # Create call ID for this sub-agent call
         call_id = build_call_id("sub_agent")
 
@@ -361,6 +347,7 @@ class SubAgent(Agent):
             # Pass LLM overrides only (not capability overrides)
             model_override=model,
             temperature_override=temperature,
+            reasoning_effort=reasoning_effort,
             # Pass reset flag to _do method
             reset_conversation_history=reset_conversation_history,
         ):
@@ -410,6 +397,9 @@ class SubAgent(Agent):
         Yields:
             Events from sub-agent execution
         """
+        # Auto-load prompt context before execution
+        await self._load_prompt_context()
+        
         # Handle conversation store operations (load history, apply memory management)
         reset_requested = kwargs.pop("reset_conversation_history", None)
 

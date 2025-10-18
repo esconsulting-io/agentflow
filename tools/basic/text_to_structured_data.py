@@ -4,12 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_CONFIG, MASTER_AGENT_NAME
 from framework import tool
-
-# Remove direct import to prevent circular imports
-# from core import llm_service_instance, master_agent
-# Import LLMService type hint
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +24,10 @@ class StructuredDataInput(BaseModel):
     group="Data Processing",
 )
 async def convert_text_to_structured_data(
-    llm_service: Any, input_text: str, description_of_fields_and_attributes: str
+    llm_service: Any, 
+    input_text: str, 
+    description_of_fields_and_attributes: str,
+    **kwargs  # Hidden parameters for framework use (model, temperature, etc.)
 ) -> dict[str, Any]:
     """
     Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the
@@ -39,6 +38,7 @@ async def convert_text_to_structured_data(
         llm_service: The LLM service instance to use for the conversion.
         input_text: The text from which data will be derived
         description_of_fields_and_attributes: User input of data to be extracted from the text block
+        **kwargs: Hidden parameters like model, temperature (uses centralized defaults from settings)
 
     Returns:
         dict: Structured data extracted from the text in JSON format
@@ -48,9 +48,6 @@ async def convert_text_to_structured_data(
         # convert_text_to_structured_data(llm_service_instance, "The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
         # Expected Output: {"temperature": 75, "weather": "rainy"}
     """
-
-    # Remove the local import
-    # from core import llm_service_instance
 
     # Create template for extraction
     template = f"""
@@ -77,11 +74,17 @@ async def convert_text_to_structured_data(
         {"role": "user", "content": template},
     ]
 
+    # Use centralized tool LLM defaults, allow hidden overrides via kwargs
+    target_model = kwargs.get("model") or DEFAULT_TOOL_LLM_CONFIG["model"]
+    target_temperature = kwargs.get("temperature", DEFAULT_TOOL_LLM_CONFIG["temperature"])
+    target_max_tokens = kwargs.get("max_tokens", DEFAULT_TOOL_LLM_CONFIG["max_tokens"])
+
     # Use the injected LLM service
     completion = await llm_service.create_completion(
         messages=messages,
-        model="gpt-4o-mini",
-        temperature=0.0,  # Low temperature for consistent, deterministic output
+        model=target_model,
+        temperature=target_temperature,
+        max_tokens=target_max_tokens,
     )
 
     # Extract the content from the completion

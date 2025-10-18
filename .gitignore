@@ -119,3 +119,6 @@ tests/fixtures/test_*
 **/tmp_test_*
 **/temp_kb_*
 test_*.tmp
+
+# Stratas DSR documents
+knowledge_bases/stratas_dsr_*.docx

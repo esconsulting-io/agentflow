@@ -19,9 +19,6 @@ except ImportError:
         print("Warning: Could not import ToolResponse for serialization. Using dict fallback.")
 
 
-# Use standard logger or get enhanced logger if preferred
-# from ..enhanced_logger import get_logger
-# logger = get_logger(__name__)
 logger = logging.getLogger(__name__)
 
 

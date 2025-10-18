@@ -21,13 +21,12 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 if TYPE_CHECKING:
-    from ..llm.llm_service import LLMService
+    from ..llm.llm_protocol import LLMService
     from .conversation_memory import ConversationMemoryManager
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
-    DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
     DEFAULT_LLM_TIMEOUT,
@@ -93,10 +92,14 @@ class Agent(Executable):
         icon: str | None = None,
         llm_service: Any | None = None,
         llm_config: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         system_prompt: str | None = None,
         enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL,
         enable_planning: bool = DEFAULT_ENABLE_PLANNING,
-        enable_reasoning: bool = DEFAULT_ENABLE_REASONING,
         enable_reflection: bool = DEFAULT_ENABLE_REFLECTION,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
         max_turns: int = DEFAULT_MAX_TURNS,
@@ -114,10 +117,14 @@ class Agent(Executable):
             icon: Optional icon for UI
             llm_service: LLM service for conversation
             llm_config: LLM configuration (model, temperature, etc.)
+            reasoning_effort: Default reasoning effort for this agent (minimal, low, medium, high)
+            max_tokens: Maximum output tokens for this agent
+            top_p: Nucleus sampling parameter (0.0 to 1.0)
+            frequency_penalty: Repetition penalty (-2.0 to 2.0)
+            presence_penalty: Topic diversity penalty (-2.0 to 2.0)
             system_prompt: Custom system prompt
             enable_retrieval: Enable retrieval capabilities
             enable_planning: Enable planning capabilities
-            enable_reasoning: Enable reasoning capabilities
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping (default from config)
             max_conversation_messages: Maximum total messages before pruning (default: 50)
@@ -140,10 +147,14 @@ class Agent(Executable):
             "description": description,
             "icon": icon,
             "llm_config": merged_llm_config,
+            "reasoning_effort": reasoning_effort,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
             "system_prompt": system_prompt,
             "enable_retrieval": enable_retrieval,
             "enable_planning": enable_planning,
-            "enable_reasoning": enable_reasoning,
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
@@ -156,6 +167,7 @@ class Agent(Executable):
         # Timeout and retry configuration
         self._tool_timeout = getattr(self, "_tool_timeout", DEFAULT_TOOL_TIMEOUT)
         self._llm_timeout = getattr(self, "_llm_timeout", DEFAULT_LLM_TIMEOUT)
+
         self._tool_retry_config = None  # Lazy-loaded
 
         # Service overrides
@@ -187,7 +199,8 @@ class Agent(Executable):
         if not self._initialized:
             # Initialize components that don't require LLM service
             _ = self.tool_manager
-            _ = self.config
+            # NOTE: Don't access self.config here - it will cache before __init__ completes
+            # Config will be lazily loaded when first accessed
 
             # Auto-register capability tools if enabled
             self._register_capability_tools()
@@ -198,24 +211,37 @@ class Agent(Executable):
 
     def _register_capability_tools(self) -> None:
         """
-        Register all capability tools for this agent.
+        Register capability tools for this agent.
 
-        IMPORTANT: Capability tools are ALWAYS registered and available for LLM function calling,
-        regardless of the agent's default capability settings (enable_retrieval, enable_planning, etc.).
+        Capability tools are only registered if at least one capability is enabled.
+        This prevents unnecessary tool definitions from being sent to the LLM,
+        improving performance and reducing token costs.
 
-        The capability flags (enable_*) only control:
-        1. Whether capabilities run automatically at their designated phases:
+        The capability flags (enable_*) control:
+        1. Whether capability tools are registered and available for LLM function calling
+        2. Whether capabilities run automatically at their designated phases:
            - retrieval & planning: PRE-CONVERSATION (before main chat loop)
            - reasoning: POST-TOOL (after non-capability tool calls during conversation)
            - reflection: POST-RESPONSE (after LLM generates response)
-        2. Whether frontend overrides can enable/disable automatic execution
-
-        The LLM can always call these tools during conversation, regardless of capability settings.
-        This design allows maximum flexibility - the LLM can decide when to use capabilities,
-        and the frontend can control automatic pre-conversation execution.
 
         Uses shared tool instances from the global registry to prevent duplication.
         """
+        # Performance optimization: Skip capability tool registration if ALL capabilities are disabled
+        # This is especially important for sub-agents that don't need planning/reasoning/reflection
+        has_any_capability = any([
+            self.config.enable_retrieval,
+            self.config.enable_planning,
+            self.config.enable_reflection,
+        ])
+        
+        if not has_any_capability:
+            logger.debug(
+                f"Skipping capability tool registration for '{self.name}' - all capabilities disabled"
+            )
+            # Still register agent-specific tools
+            self._register_agent_specific_tools()
+            return
+        
         try:
             # Import the global registry
             from ..registry import global_tool_registry
@@ -334,7 +360,7 @@ class Agent(Executable):
         """Build configuration from decorator + overrides."""
         decorator_config = getattr(self.__class__, "_agent_config", {})
 
-        # Extract only config-related overrides (not service instances)
+        # Extract only config-related keys (filter out internal keys like agent_class, agent_type, etc.)
         config_keys = {
             "description",
             "icon",
@@ -345,18 +371,36 @@ class Agent(Executable):
             "examples",
             "enable_planning",
             "enable_reflection",
-            "enable_reasoning",
             "enable_retrieval",
             "max_reflection_attempts",
             "knowledge_bases",
             "max_turns",  # Added to support max_turns configuration
+            # LLM generation parameters
+            "reasoning_effort",
+            "max_tokens",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            # Memory management parameters
+            "max_conversation_messages",
+            "target_conversation_messages",
+            "preserve_recent_turns",
+            # Capability-specific configurations
+            "planning_config",
+            "reasoning_config",
+            "reflection_config",
+            "retrieval_config",
         }
-        config_overrides = {k: v for k, v in self._config_overrides.items() if k in config_keys}
+        
+        # Filter both decorator config and overrides to only include valid AgentConfig keys
+        filtered_decorator_config = {k: v for k, v in decorator_config.items() if k in config_keys}
+        # Only include non-None values from overrides (don't override decorator values with None)
+        config_overrides = {k: v for k, v in self._config_overrides.items() if k in config_keys and v is not None}
 
         config_data = {
             "name": self.name,
-            **decorator_config,  # Start with decorator values
-            **config_overrides,  # Override with constructor values
+            **filtered_decorator_config,  # Start with decorator values (filtered)
+            **config_overrides,  # Override with constructor values (filtered, non-None only)
         }
 
         return AgentConfig(**config_data)
@@ -375,7 +419,7 @@ class Agent(Executable):
 
         # Try to get from registry first
         try:
-            from ..llm.llm_service import (
+            from ..llm.llm_protocol import (
                 LLMService,  # Lazy import to avoid circular dependency
             )
 
@@ -402,24 +446,14 @@ class Agent(Executable):
         return ConversationMemoryManager(memory_config)
 
     def _auto_initialize_llm_service(self) -> "LLMService":
-        """Auto-initialize LLM service if not already available."""
-        import os
+        """Auto-initialize LLM service using configured defaults (supports 100+ providers via LiteLLM)."""
+        # Use configured default model (supports all LiteLLM providers)
+        from config.settings import DEFAULT_AGENT_LLM_MODEL
+        from ..llm.litellm_service import LiteLLMService
 
-        from openai import AsyncOpenAI
-
-        # Check if API key is available
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                f"Cannot auto-initialize LLM service for agent '{self.name}': "
-                "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
-            )
-
-        # Create OpenAI client and service
-        from ..llm.llm_service import OpenAICompletionService
-
-        openai_client = AsyncOpenAI(api_key=api_key)
-        llm_service = OpenAICompletionService(client=openai_client)
+        # Create LiteLLM service with configured defaults
+        # LiteLLM will automatically handle API key validation for the specific provider
+        llm_service = LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL)
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)
@@ -431,7 +465,7 @@ class Agent(Executable):
         if self._llm_service is not None:
             return True
         try:
-            from ..llm.llm_service import (
+            from ..llm.llm_protocol import (
                 LLMService,  # Lazy import to avoid circular dependency
             )
 
@@ -778,7 +812,7 @@ class Agent(Executable):
         """
         return self._sub_agent_ids.copy()
 
-    @property
+    @cached_property
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
         tools = self.tool_manager.get_openai_tools()
@@ -796,7 +830,6 @@ class Agent(Executable):
             return {
                 "retrieval": getattr(self.config, "enable_retrieval", False),
                 "planning": getattr(self.config, "enable_planning", False),
-                "reasoning": getattr(self.config, "enable_reasoning", False),
                 "reflection": getattr(self.config, "enable_reflection", False),
             }
         except Exception as e:
@@ -804,7 +837,6 @@ class Agent(Executable):
             return {
                 "retrieval": False,
                 "planning": False,
-                "reasoning": False,
                 "reflection": False,
             }
 
@@ -870,7 +902,6 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute planning capability directly.
@@ -903,7 +934,6 @@ class Agent(Executable):
         llm_config_override = build_llm_overrides_simple(
             model=model_override,
             temperature=temperature_override,
-            reasoning_effort=reasoning_effort,
         )
 
         async for event in tool.run(
@@ -971,67 +1001,6 @@ class Agent(Executable):
         ):
             yield event
 
-    async def reason(
-        self,
-        query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
-    ) -> AsyncIterator[Event]:
-        """
-        Execute reasoning capability directly.
-
-        Args:
-            query: The user query to reason about
-            conversation_history: Optional conversation history to include
-            call_id: Optional call ID to use for the reasoning execution
-            verbose: Optional verbose setting (inherits from parent context if not provided)
-            parent_call_id: Optional parent call ID for proper call hierarchy
-            root_call_id: Optional root call ID for proper call hierarchy
-            conversation_id: Optional conversation ID (inherits from parent context if not provided)
-            message_id: Optional message ID (inherits from parent context if not provided)
-
-        Yields:
-            Events from reasoning execution
-        """
-        # Get the reasoning tool directly and call it
-        tool = self.tool_manager.get_tool("reasoning")
-        if tool is None:
-            raise ValueError("Reasoning tool not found")
-
-        arguments = {
-            "query": query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        # Pass UI overrides into tool context for LLM config
-        llm_config_override = build_llm_overrides_simple(
-            model=model_override,
-            temperature=temperature_override,
-            reasoning_effort=reasoning_effort,
-        )
-
-        async for event in tool.run(
-            input=json.dumps(arguments, default=json_serialize_fallback),
-            call_id=call_id or build_call_id("reasoning"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
-        ):
-            yield event
 
     async def reflect(
         self,
@@ -1046,7 +1015,6 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute reflection capability directly.
@@ -1081,7 +1049,6 @@ class Agent(Executable):
         llm_config_override = build_llm_overrides_simple(
             model=model_override,
             temperature=temperature_override,
-            reasoning_effort=reasoning_effort,
         )
 
         async for event in tool.run(
@@ -1241,28 +1208,33 @@ class Agent(Executable):
         logger.info(f"🔍 chat() called with selected_tools={selected_tools} (type={type(selected_tools)})")
 
         # Get tools if available - apply filtering if selected_tools is provided
-        # IMPORTANT: Empty list [] means "no tools", None means "all tools"
+        # IMPORTANT: Empty list [] means "no tools", None means "all tools", ["all"] means "all tools"
         if selected_tools is not None and len(selected_tools) > 0:
-            # Strip agent name prefix if present (format: 'AgentName::tool_name')
-            # The UI sends tools in the format 'MainAgent::get_current_weather'
-            # but filtering expects just 'get_current_weather'
-            normalized_tools = []
-            for tool_id in selected_tools:
-                if isinstance(tool_id, str) and "::" in tool_id:
-                    # Strip the agent prefix
-                    normalized_tools.append(tool_id.split("::", 1)[1])
-                else:
-                    normalized_tools.append(tool_id)
+            # Check if "all" is requested (UI sends ["all"] to mean "use all tools")
+            if selected_tools == ["all"] or "all" in selected_tools:
+                logger.info(f"🔧 selected_tools=['all'] detected - using ALL {len(self.tool_manager.list_tools())} tools")
+                tools = self.get_tool_definitions
+            else:
+                # Strip agent name prefix if present (format: 'AgentName::tool_name')
+                # The UI sends tools in the format 'MainAgent::get_current_weather'
+                # but filtering expects just 'get_current_weather'
+                normalized_tools = []
+                for tool_id in selected_tools:
+                    if isinstance(tool_id, str) and "::" in tool_id:
+                        # Strip the agent prefix
+                        normalized_tools.append(tool_id.split("::", 1)[1])
+                    else:
+                        normalized_tools.append(tool_id)
 
-            logger.info(f"   Normalized {len(selected_tools)} tools: {normalized_tools[:5]}...")
-            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
-            logger.info(
-                f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
-                agent=self.name,
-                selected_tools=selected_tools,
-                filtered_count=len(tools),
-                total_count=len(self.tool_manager.list_tools()),
-            )
+                logger.info(f"   Normalized {len(selected_tools)} tools: {normalized_tools[:5]}...")
+                tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
+                logger.info(
+                    f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
+                    agent=self.name,
+                    selected_tools=selected_tools,
+                    filtered_count=len(tools),
+                    total_count=len(self.tool_manager.list_tools()),
+                )
         elif selected_tools is not None and len(selected_tools) == 0:
             # Empty list explicitly means no tools
             tools = []
@@ -1315,6 +1287,10 @@ class Agent(Executable):
             logger.error(f"❌ NO TOOLS being passed to LLM for agent '{self.name}'!")
         elif len(tools) < 10:
             logger.warning(f"⚠️ Only {len(tools)} tools for LLM (expected 40+)")
+        else:
+            # Log sample of tool names being passed
+            tool_names = [t.get("function", {}).get("name", "unknown") for t in tools[:5]]
+            logger.info(f"📋 Sample tools being passed: {tool_names} (showing 5/{len(tools)})")
 
         # Create streaming chat completion with timeout (LLM service has its own retry)
         stream_generator = await asyncio.wait_for(
@@ -1360,18 +1336,23 @@ class Agent(Executable):
 
             # Handle tool calls streaming
             if getattr(delta, "tool_calls", None):
+                logger.info(f"🔧 Agent received tool call delta: {delta.tool_calls}")
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
             # Handle completion
             if getattr(choice, "finish_reason", None):
                 break
 
+        # Log final tool calls buffer for debugging
+        tool_calls_list = list(tool_calls_buffer.values())
+        logger.info(f"🔧 Final tool_calls_buffer contains {len(tool_calls_list)} tool calls: {tool_calls_list}")
+
         # Return the final response
         yield Event.delta(
             call_id=context.call_id,
             content={
                 "final_response": content_buffer,
-                "tool_calls": list(tool_calls_buffer.values()),
+                "tool_calls": tool_calls_list,
             },
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
@@ -1435,10 +1416,6 @@ class Agent(Executable):
         content: str = "",
         model_override: str | None = None,
         temperature_override: float | None = None,
-        enable_retrieval: bool | None = None,
-        enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
-        enable_reflection: bool | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute tool calls concurrently and stream events to client.
@@ -1446,6 +1423,9 @@ class Agent(Executable):
         Args:
             tool_calls: List of tool calls in OpenAI format
             context: Execution context
+            content: Assistant message content before tool calls
+            model_override: LLM model override to pass to sub-agents
+            temperature_override: Temperature override to pass to sub-agents
 
         Yields:
             Events from tool execution (tools emit their own events)
@@ -1545,6 +1525,7 @@ class Agent(Executable):
                             subagent_inner_call_id = None
                             subtree_call_ids = set()
 
+                            # Call the sub-agent wrapper function
                             async for event in tool.func(
                                 **args,
                                 parent_call_id=tool_call_id,
@@ -2191,7 +2172,6 @@ class Agent(Executable):
         reasoning_effort: str | None = None,
         enable_retrieval: bool | None = None,
         enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         **kwargs,
@@ -2213,7 +2193,6 @@ class Agent(Executable):
             temperature_override: Override LLM temperature for this conversation
             enable_retrieval: Override retrieval capability for this execution
             enable_planning: Override planning capability for this execution
-            enable_reasoning: Override reasoning capability for this execution
             enable_reflection: Override reflection capability for this execution
             **kwargs: Additional arguments
 
@@ -2286,7 +2265,6 @@ class Agent(Executable):
         capability_overrides = {
             "retrieval": enable_retrieval,
             "planning": enable_planning,
-            "reasoning": enable_reasoning,
             "reflection": enable_reflection,
         }
 
@@ -2296,7 +2274,7 @@ class Agent(Executable):
         }
 
         # Capability tools that should be prevented from creating reasoning loops
-        CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
+        CAPABILITY_TOOLS = {"retrieval", "planning", "reflection"}
 
         # =================================================================
         # AUTOMATIC CAPABILITY EXECUTION PHASES
@@ -2337,7 +2315,6 @@ class Agent(Executable):
                 message_id=context.message_id,
                 model_override=model_override,
                 temperature_override=temperature_override,
-                reasoning_effort=reasoning_effort,
             ):
                 yield event
                 # Capture planning call_id for result checking
@@ -2419,32 +2396,9 @@ class Agent(Executable):
                     content_buffer,
                     model_override,
                     temperature_override,
-                    enable_retrieval,
-                    enable_planning,
-                    enable_reasoning,
-                    enable_reflection,
                 ):
                     yield tool_event
 
-                # 3. POST-TOOL REASONING (only for non-capability tools)
-                if effective_capabilities["reasoning"]:
-                    non_capability_tools = [tc for tc in tool_calls if tc["function"]["name"] not in CAPABILITY_TOOLS]
-
-                    if non_capability_tools:
-                        # Use the new developer API method with effective reasoning setting
-                        async for event in self.reason(
-                            input,
-                            context.conversation_history[-10:],
-                            verbose=context.verbose,
-                            parent_call_id=context.call_id,
-                            root_call_id=context.root_call_id,
-                            conversation_id=context.conversation_id,
-                            message_id=context.message_id,
-                            model_override=model_override,
-                            temperature_override=temperature_override,
-                            reasoning_effort=reasoning_effort,
-                        ):
-                            yield event
 
                 # Continue conversation loop with tool results
                 continue
@@ -2471,7 +2425,6 @@ class Agent(Executable):
                         message_id=context.message_id,
                         model_override=model_override,
                         temperature_override=temperature_override,
-                        reasoning_effort=reasoning_effort,
                     ):
                         yield event  # Always return reflection response to client
                         # Capture reflection call_id for result checking

@@ -363,9 +363,10 @@ async def preview_system_prompt(
         if final_context_message:
             final_prompt += "\n\n" + final_context_message
 
-        from framework.llm.token_counter import default_token_counter
+        import litellm
+        from config.settings import DEFAULT_AGENT_LLM_MODEL
 
-        estimated_tokens = default_token_counter.count_tokens(final_prompt)
+        estimated_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=final_prompt)
 
         return SystemPromptPreviewResponse(system_prompt=final_prompt, tokens_estimated=estimated_tokens)
 

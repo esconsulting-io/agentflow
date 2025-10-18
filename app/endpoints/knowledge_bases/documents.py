@@ -14,8 +14,10 @@ async def get_document_content(file_path: str = Query(..., description="Path to 
             raise HTTPException(status_code=400, detail="file_path parameter is required")
 
         file_path = os.path.normpath(file_path)
-        if ".." in file_path or file_path.startswith("/"):
-            raise HTTPException(status_code=400, detail="Invalid file path")
+        
+        # Security check: only block path traversal attacks
+        if ".." in file_path:
+            raise HTTPException(status_code=400, detail="Path traversal not allowed")
 
         if not os.path.exists(file_path):
             raise HTTPException(status_code=404, detail=f"Document not found: {file_path}")
@@ -26,19 +28,38 @@ async def get_document_content(file_path: str = Query(..., description="Path to 
         mime_type, _ = mimetypes.guess_type(file_path)
         file_extension = PathLib(file_path).suffix.lower()
 
-        try:
-            with open(file_path, encoding="utf-8") as f:
-                content = f.read()
-            encoding = "utf-8"
-        except UnicodeDecodeError:
+        # Handle different file types appropriately
+        if file_extension == ".docx":
             try:
-                with open(file_path, encoding="latin-1") as f:
+                # Use docx parsing for Word documents
+                from docx import Document as DocxDocument
+                doc = DocxDocument(file_path)
+                paragraphs = []
+                for para in doc.paragraphs:
+                    if para.text.strip():
+                        paragraphs.append(para.text)
+                content = "\n\n".join(paragraphs)
+                encoding = "docx-parsed"
+            except Exception as e:
+                logger.error(f"Failed to parse DOCX file {file_path}: {e}")
+                raise HTTPException(status_code=400, detail=f"Could not parse DOCX file: {str(e)}")
+        elif file_extension in [".pdf"]:
+            raise HTTPException(status_code=400, detail=f"PDF viewing not supported in this endpoint. File: {os.path.basename(file_path)}")
+        else:
+            # Handle text files
+            try:
+                with open(file_path, encoding="utf-8") as f:
                     content = f.read()
-                encoding = "latin-1"
-            except Exception:
-                with open(file_path, encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-                encoding = "utf-8-ignore"
+                encoding = "utf-8"
+            except UnicodeDecodeError:
+                try:
+                    with open(file_path, encoding="latin-1") as f:
+                        content = f.read()
+                    encoding = "latin-1"
+                except Exception:
+                    with open(file_path, encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                    encoding = "utf-8-ignore"
 
         file_type_map = {
             ".txt": "text",

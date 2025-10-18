@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from framework.attachments.parsers import get_parser
-from framework.llm.token_counter import default_token_counter
+import litellm
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services import ServiceRegistry
@@ -70,9 +71,13 @@ def estimate_tokens(text: str, model: str = "gpt-4o") -> int:
     """
     Fast token estimation using LiteLLM.
 
-    🚀 PERFORMANCE: Uses optimized LiteLLM token counting instead of tiktoken.
+    Uses LiteLLM token counting for accurate counts.
     """
-    return default_token_counter.count_tokens(text, model)
+    target_model = model or DEFAULT_AGENT_LLM_MODEL
+    try:
+        return litellm.token_counter(model=target_model, text=text)
+    except Exception as e:
+        raise RuntimeError(f"Token counting failed for model '{target_model}': {e}") from e
 
 
 async def ingest_file(file_path: str, original_filename: str, agent_id: str, conversation_id: str) -> dict[str, Any]:

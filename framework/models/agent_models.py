@@ -14,13 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
-    DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     DEFAULT_PLANNING_LLM_CONFIG,
-    DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_REFLECTION_LLM_CONFIG,
     DEFAULT_RETRIEVAL_LLM_CONFIG,
 )
@@ -76,11 +74,6 @@ class PlanningConfig(BaseModel):
     prompt_template: str | None = None
 
 
-class ReasoningConfig(BaseModel):
-    """Configuration for reasoning capability."""
-
-    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_REASONING_LLM_CONFIG.copy())
-    prompt_template: str | None = None
 
 
 class ReflectionConfig(BaseModel):
@@ -128,7 +121,7 @@ class KnowledgeConfig(BaseModel):
     # Enhanced chunking configuration
     chunking_config: ChunkingConfig | None = None
 
-    # Legacy parameters (for backward compatibility)
+    # Direct configuration parameters (used when chunking_config is not provided)
     chunk_size: int = 500  # Size of text chunks for processing
     chunk_overlap: int = 50  # Overlap between chunks
     top_k: int = 10  # Number of top documents to retrieve
@@ -142,12 +135,12 @@ class KnowledgeConfig(BaseModel):
         if self.chunking_config:
             return self.chunking_config
 
-        # Create default config from legacy parameters
+        # Create default config from direct parameters
         from framework.knowledge.chunking import get_document_type_config
 
         base_config = get_document_type_config(self.source_type)
 
-        # Override with legacy values for backward compatibility
+        # Override with configured values
         base_config.chunk_size = self.chunk_size
         base_config.chunk_overlap = self.chunk_overlap
 
@@ -172,17 +165,22 @@ class AgentConfig(BaseAgentInfo):
     additional_context: dict[str, Any] | None = None
     examples: list[dict[str, Any]] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
+    
+    # LLM generation parameters (agent-specific defaults)
+    reasoning_effort: str | None = None  # Default reasoning effort for this agent (minimal, low, medium, high)
+    max_tokens: int | None = None  # Maximum output tokens for this agent
+    top_p: float | None = None  # Nucleus sampling parameter (0.0 to 1.0)
+    frequency_penalty: float | None = None  # Repetition penalty (-2.0 to 2.0)
+    presence_penalty: float | None = None  # Topic diversity penalty (-2.0 to 2.0)
 
     # Capability toggles
     enable_planning: bool = DEFAULT_ENABLE_PLANNING
-    enable_reasoning: bool = DEFAULT_ENABLE_REASONING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
     enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL
     max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
 
     # Capability configurations - now properly included
     planning_config: PlanningConfig | None = None
-    reasoning_config: ReasoningConfig | None = None
     reflection_config: ReflectionConfig | None = None
     retrieval_config: RetrievalConfig | None = None
 

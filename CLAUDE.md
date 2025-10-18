@@ -308,11 +308,14 @@ See `tests/TEST_CATEGORIZATION_GUIDE.md` for complete marker documentation.
 
 ### Linting & Formatting
 ```bash
-# Format with black
-black . --line-length 88
+# Format with ruff
+ruff format .
 
 # Lint with ruff (includes relative import checking)
 ruff check . --fix
+
+# Format and lint in one command
+ruff check . --fix && ruff format .
 
 # Check for relative imports specifically
 ruff check . --select TID
@@ -351,7 +354,7 @@ mypy framework/
 ## Configuration Files
 - **requirements.txt** - Python dependencies (in root directory)
 - **requirements.lock** - Locked dependencies for reproducible installs
-- **pyproject.toml** - Black, Ruff, and Pytest configuration
+- **pyproject.toml** - Ruff and Pytest configuration
 - **.pre-commit-config.yaml** - Pre-commit hooks for code quality
 - **.editorconfig** - Consistent formatting across editors/IDEs
 - **.env** - Environment variables and API keys (create from .env.sample)
@@ -386,14 +389,12 @@ These files exceed 2000 lines and should be split:
 3. `app/endpoints/management.py` (2202 lines)
 
 ## Current TODOs in Codebase
-- `app/endpoints/tracked_data_points.py:149` - Filter data points based on agent type
 - `app/endpoints/prompts.py:35` - Replace in-memory storage with persistent storage
 
 ## Testing Strategy
 - **Unit tests** in `tests/unit/`
 - **Integration tests** in `tests/integration/`
 - **API tests** in `tests/api/`
-- **Evaluation benchmarks** in `tests/evaluation/`
 - Test markers: `@pytest.mark.integration`, `@pytest.mark.slow`, `@pytest.mark.smoke`
 
 ## Debugging Tips

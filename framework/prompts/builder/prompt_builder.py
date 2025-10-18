@@ -10,7 +10,6 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ...constants import CHARS_PER_TOKEN_ESTIMATE
 from ...logging.enhanced_logger import get_logger
 
 # Import all blocks from the main blocks module
@@ -18,7 +17,6 @@ from ..blocks import (
     ANSWER_FORMAT,
     BACKGROUND,
     COMMUNICATION,
-    DATA_ANALYSIS_WORKFLOW,
     ERROR_HANDLING,
     INSTRUCTIONS,
     ROLE,
@@ -125,11 +123,6 @@ class PromptBuilder:
                 "Salesforce Operations",
                 PromptBlockCategory.CAPABILITIES,
                 SALESFORCE_OPERATIONS,
-            ),
-            "data_analysis": (
-                "Data Analysis",
-                PromptBlockCategory.CAPABILITIES,
-                DATA_ANALYSIS_WORKFLOW,
             ),
             "tool_guidance": (
                 "Tool Guidance",
@@ -426,7 +419,7 @@ class PromptBuilder:
 
         # Add custom instructions if provided
         if self.custom_instructions:
-            instruction_content = f"\n<custom_instructions>\n{self.custom_instructions}\n</custom_instructions>"
+            instruction_content = f"<custom_instructions>\n{self.custom_instructions}\n</custom_instructions>"
             prompt_parts.append(instruction_content)
             blocks_used.append("custom_instructions")
 
@@ -441,7 +434,7 @@ class PromptBuilder:
 
                 tools_content = format_tools_section(tools_definitions, detailed=True)
                 if tools_content:
-                    prompt_parts.append(f"\n<tools>\n{tools_content}\n</tools>")
+                    prompt_parts.append(f"<tools>\n{tools_content}\n</tools>")
                     blocks_used.append("tools")
             except Exception as e:
                 logger.warning(f"Failed to add tool information: {e}")
@@ -452,8 +445,14 @@ class PromptBuilder:
         # Assemble final prompt with proper spacing between sections
         final_prompt = "\n\n".join(prompt_parts).strip()
 
-        # Estimate tokens (rough approximation: 1 token ≈ average characters per token)
-        estimated_tokens = len(final_prompt) // CHARS_PER_TOKEN_ESTIMATE
+        # Estimate tokens using LiteLLM
+        try:
+            import litellm
+            from config.settings import DEFAULT_AGENT_LLM_MODEL
+            estimated_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=final_prompt)
+        except Exception as e:
+            logger.warning(f"Token counting failed, cannot estimate: {e}")
+            raise RuntimeError(f"Failed to count tokens for prompt: {e}") from e
 
         return PromptAssemblyResult(
             prompt=final_prompt,

@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from app.endpoints.shared import (
     AgentConfigResponse,
-    AgentConfigUpdate,  # Added for config updates
+    AgentConfigUpdate,
     SubAgentConfigResponse,
     SubAgentConfigUpdate,
     SubAgentRegistrationRequest,
@@ -1958,7 +1958,8 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
                 prompt = "\n\n".join(p for p in prompt_parts if p)
                 # Model config
                 llm_cfg = cfg.get('llm_config') or {}
-                model = llm_cfg.get('model') or os.getenv('OPENAI_MODEL', 'gpt-4o-mini')
+                from config.settings import DEFAULT_AGENT_LLM_MODEL
+                model = llm_cfg.get('model') or os.getenv('OPENAI_MODEL', DEFAULT_AGENT_LLM_MODEL)
                 temperature = float(llm_cfg.get('temperature') or 0.3)
                 answer = _chat_completion(prompt, model=model, temperature=temperature)
                 return {"result": answer}

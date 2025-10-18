@@ -24,10 +24,7 @@ from typing import Any, Literal
 import asyncpg
 
 from framework.knowledge.base import BaseVectorDB, Document
-from framework.knowledge.exceptions import (
-    IndexingError,
-    log_and_handle_error,
-)
+from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
 
@@ -393,11 +390,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         )
                         results.append((doc, similarity))
             except Exception as e:
-                log_and_handle_error(
-                    e,
-                    {"operation": "semantic_search", "db_type": "pgvector"},
-                    level="warning",
-                )
+                logger.warning(f"PGVector semantic search failed: {e}")
                 return []
 
         return results

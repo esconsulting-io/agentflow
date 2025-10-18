@@ -18,7 +18,6 @@ from config.settings import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.utils.reasoning_utils import extract_streaming_reasoning
 from framework.utils.sse import create_sse_response
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
@@ -47,7 +46,6 @@ class LLMChatRequest(BaseModel):
     seed: int | None = None
 
     # Reasoning controls
-    include_reasoning: bool | None = None
     reasoning_effort: str | None = None  # e.g., "low" | "medium" | "high" (provider-specific)
 
 
@@ -174,32 +172,12 @@ async def llm_chat(request: LLMChatRequest):
 
             total_ms = (time.perf_counter() - handler_start) * 1000.0
 
-            # Extract reasoning metadata if requested
-            reasoning_metadata = {}
-            if request.include_reasoning:
-                from framework.utils.reasoning_utils import (
-                    get_full_reasoning_content,
-                    get_reasoning_summary,
-                    has_reasoning_content,
-                )
-
-                has_reasoning = has_reasoning_content(result)
-                reasoning_metadata = {
-                    "has_reasoning": has_reasoning,
-                    "content": (get_full_reasoning_content(result) if has_reasoning else None),
-                    "summary": get_reasoning_summary(result) if has_reasoning else None,
-                }
-
             # Build standardized response
             response_data = {
                 "content": content,
                 "model": model,
                 "usage": usage,
             }
-
-            # Add reasoning metadata if available
-            if reasoning_metadata:
-                response_data["metadata"] = {"reasoning": reasoning_metadata}
 
             payload = response_data
             return JSONResponse(
@@ -245,7 +223,6 @@ async def llm_chat(request: LLMChatRequest):
                         except Exception:
                             pass
                         first_logged = True
-                    reasoning_text = extract_streaming_reasoning(chunk)
                     content_delta = _extract_chunk_content(chunk)
 
                     data = {
@@ -253,10 +230,6 @@ async def llm_chat(request: LLMChatRequest):
                         "delta": content_delta,
                         "finish_reason": _extract_finish_reason(chunk),
                     }
-
-                    # Add reasoning text if present (any provider via LiteLLM)
-                    if reasoning_text is not None:
-                        data["reasoning_text"] = reasoning_text
 
                     yield data
             except Exception as e:

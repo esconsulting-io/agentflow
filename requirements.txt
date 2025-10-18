@@ -21,7 +21,7 @@ python-docx
 numpy<2.0
 rank-bm25
 # tiktoken removed - using LiteLLM's optimized token counting instead for better performance
-litellm>=1.74.0  # Multi-provider LLM support (stable X.ai streaming)
+litellm>=1.78.2  # Multi-provider LLM support
 wasm_exec>=0.1.9
 RestrictedPython>=8.0
 # =============================================================================
