@@ -1200,41 +1200,6 @@ class Agent(Executable):
         Yields:
             Events with LLM response tokens
         """
-<<<<<<< HEAD
-        # Get tools based on explicit selection from UI
-        # UI sends exactly which tools are selected:
-        # - []: Use NO tools (user disabled all tools)
-        # - ["all"]: Special marker to use ALL available tools
-        # - ["tool1", "tool2"]: Use only these specific tools
-        # - None: Fallback for backward compatibility (use all tools)
-        
-        if selected_tools is not None:
-            # Check for special "all" marker from UI
-            if selected_tools == ["all"] or (len(selected_tools) == 1 and selected_tools[0] == "all"):
-                # UI explicitly requested all tools
-                tools = self.tool_manager.get_tool_definitions()
-                logger.debug(
-                    f"Using all tools for agent '{self.name}': {len(tools)} tools (UI sent 'all' marker)",
-                    agent=self.name,
-                    tool_count=len(tools),
-                )
-            else:
-                # Use exact tools provided by UI (can be empty list for no tools)
-                tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
-                logger.debug(
-                    f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
-                    agent=self.name,
-                    selected_tools=selected_tools,
-                    filtered_count=len(tools),
-                    total_count=len(self.tool_manager.list_tools()),
-                )
-        else:
-            # None means use all tools
-            # This handles cases where sub-agents or programmatic calls don't specify tools
-            tools = self.tool_manager.get_tool_definitions()
-            logger.debug(
-                f"Using all tools for agent '{self.name}': {len(tools)} tools (backward compatibility - None provided)",
-=======
         # DEBUG: Log selected_tools parameter
         logger.info(f"🔍 chat() called with selected_tools={selected_tools} (type={type(selected_tools)})")
 
@@ -1274,7 +1239,6 @@ class Agent(Executable):
             logger.info(
                 f"🔧 TOOLS FOR LLM: Agent '{self.name}' has {len(tools)} tools. "
                 f"First 5: {[t['function']['name'] for t in tools[:5]] if tools else 'none'}",
->>>>>>> e2ca92610d29dd79cdcbcd340fab78f09faacc12
                 agent=self.name,
                 tool_count=len(tools),
             )
@@ -1304,32 +1268,6 @@ class Agent(Executable):
         # Validate required configuration keys exist
         self._validate_llm_config(llm_config)
 
-<<<<<<< HEAD
-        # Get effective LLM parameters (override > agent default > global default)
-        # Priority: request override → agent config default → None (LiteLLM applies global defaults)
-        effective_max_tokens = max_tokens_override if max_tokens_override is not None else self.config.max_tokens
-        effective_top_p = top_p_override if top_p_override is not None else self.config.top_p
-        effective_frequency_penalty = (
-            frequency_penalty_override if frequency_penalty_override is not None else self.config.frequency_penalty
-        )
-        effective_presence_penalty = (
-            presence_penalty_override if presence_penalty_override is not None else self.config.presence_penalty
-        )
-
-        # Create streaming chat completion (LiteLLM handles timeout and retry natively)
-        stream_generator = await self.llm_service.create_chat_completion(
-            messages=messages,
-            model=llm_config["model"],
-            temperature=llm_config["temperature"],
-            stream=True,
-            tools=tools,
-            tool_choice="auto" if tools else "none",
-            context=context,
-            max_tokens=effective_max_tokens,
-            top_p=effective_top_p,
-            frequency_penalty=effective_frequency_penalty,
-            presence_penalty=effective_presence_penalty,
-=======
         # Log what we're about to send to LLM for debugging
         tool_choice = "auto" if tools else "none"
         logger.info(
@@ -1358,7 +1296,6 @@ class Agent(Executable):
                 reasoning_effort=reasoning_effort,
             ),
             timeout=self._llm_timeout,
->>>>>>> e2ca92610d29dd79cdcbcd340fab78f09faacc12
         )
 
         # Stream the response
