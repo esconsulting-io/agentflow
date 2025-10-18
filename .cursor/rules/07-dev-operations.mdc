@@ -12,10 +12,10 @@ Use the Makefile for common dev and ops tasks. These targets wrap Docker Compose
 - Show URLs: `make urls`
 
 ## Environments
-- Production API: `http://localhost:8000`
-- Development API: `http://localhost:8001`
-- PostgreSQL: `postgresql://agentflow:agentflow123@localhost:5432/agentflow`
+- Local API: `http://localhost:8000`
+- PostgreSQL: `postgresql://postgres:postgres@localhost:5432/agentflow`
 - Redis: `redis://localhost:6379`
+- Important: Only ever run any python commands using the virtual env (venv)
 
 ## Lifecycle
 - Build images: `make build`

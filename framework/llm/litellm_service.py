@@ -520,6 +520,13 @@ class LiteLLMService:
                     ttft = first_token_time - stream_start
                     logger.info(f"⚡ First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
 
+                # DEBUG: Log tool calls in chunks
+                if chunk and hasattr(chunk, "choices") and chunk.choices:
+                    choice = chunk.choices[0]
+                    delta = getattr(choice, "delta", None)
+                    if delta and hasattr(delta, "tool_calls") and delta.tool_calls:
+                        logger.info(f"🔧 Tool call chunk detected: {delta.tool_calls}")
+
                 # Always yield the raw chunk through
                 yield chunk
 
@@ -775,10 +782,13 @@ class LiteLLMService:
             if is_xai:
                 # For X.ai: include tools but omit tool_choice entirely
                 litellm_params["tools"] = tools
+                logger.debug(f"🔧 X.ai model - added {len(tools)} tools WITHOUT tool_choice")
             else:
                 litellm_params["tools"] = tools
-                if tool_choice and tool_choice != "auto":
-                    litellm_params["tool_choice"] = tool_choice
+                # ALWAYS send tool_choice when tools are present
+                # Even "auto" needs to be explicit for some providers
+                litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
+                logger.debug(f"🔧 Non-X.ai model - added {len(tools)} tools WITH tool_choice={litellm_params['tool_choice']}")
         # If no tools, do not send tool_choice at all for any provider
 
         if response_format:
@@ -859,9 +869,18 @@ class LiteLLMService:
         reasoning_info = (
             f", reasoning_effort={effective_reasoning_effort or 'default'}" if effective_reasoning_effort else ""
         )
+        tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get('tools') else ", tools=0"
+        tool_choice_info = f", tool_choice={litellm_params.get('tool_choice', 'none')}"
         logger.info(
-            f"🚀 Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}"
+            f"🚀 Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}{tools_info}{tool_choice_info}"
         )
+        
+        # DEBUG: Log the exact parameters being sent to LiteLLM
+        debug_params = {k: v for k, v in litellm_params.items() if k != "messages"}
+        if "tools" in debug_params and debug_params["tools"]:
+            # Log tool count and first tool as sample
+            debug_params["tools"] = f"[{len(debug_params['tools'])} tools, first: {debug_params['tools'][0].get('function', {}).get('name', 'unknown')}]"
+        logger.debug(f"🔍 LiteLLM params: {debug_params}")
 
         try:
             if stream:

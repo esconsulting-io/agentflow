@@ -10,6 +10,7 @@ from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
+    DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
@@ -178,10 +179,6 @@ async def llm_chat(request: LLMChatRequest):
                 "usage": usage,
             }
 
-            # Add reasoning metadata if available
-            if reasoning_metadata:
-                response_data["metadata"] = {"reasoning": reasoning_metadata}
-
             payload = response_data
             return JSONResponse(
                 content=payload,
@@ -226,7 +223,6 @@ async def llm_chat(request: LLMChatRequest):
                         except Exception:
                             pass
                         first_logged = True
-                    reasoning_text = extract_streaming_reasoning(chunk)
                     content_delta = _extract_chunk_content(chunk)
 
                     data = {
@@ -234,10 +230,6 @@ async def llm_chat(request: LLMChatRequest):
                         "delta": content_delta,
                         "finish_reason": _extract_finish_reason(chunk),
                     }
-
-                    # Add reasoning text if present (any provider via LiteLLM)
-                    if reasoning_text is not None:
-                        data["reasoning_text"] = reasoning_text
 
                     yield data
             except Exception as e:

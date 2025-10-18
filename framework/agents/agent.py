@@ -29,6 +29,7 @@ from config.settings import (
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
+    DEFAULT_LLM_TIMEOUT,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     DEFAULT_TOOL_BACKOFF_FACTOR,
@@ -165,6 +166,7 @@ class Agent(Executable):
 
         # Timeout and retry configuration
         self._tool_timeout = getattr(self, "_tool_timeout", DEFAULT_TOOL_TIMEOUT)
+        self._llm_timeout = getattr(self, "_llm_timeout", DEFAULT_LLM_TIMEOUT)
 
         self._tool_retry_config = None  # Lazy-loaded
 
@@ -1181,6 +1183,7 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
         selected_tools: list[str] | None = None,
     ) -> AsyncIterator[Event]:
         """
@@ -1195,6 +1198,7 @@ class Agent(Executable):
             top_p_override: Override top_p for this request
             frequency_penalty_override: Override frequency penalty for this request
             presence_penalty_override: Override presence penalty for this request
+            reasoning_effort: Override reasoning effort for this request
             selected_tools: List of tool names/IDs to filter available tools, None for all tools
 
         Yields:
@@ -1204,28 +1208,33 @@ class Agent(Executable):
         logger.info(f"🔍 chat() called with selected_tools={selected_tools} (type={type(selected_tools)})")
 
         # Get tools if available - apply filtering if selected_tools is provided
-        # IMPORTANT: Empty list [] means "no tools", None means "all tools"
+        # IMPORTANT: Empty list [] means "no tools", None means "all tools", ["all"] means "all tools"
         if selected_tools is not None and len(selected_tools) > 0:
-            # Strip agent name prefix if present (format: 'AgentName::tool_name')
-            # The UI sends tools in the format 'MainAgent::get_current_weather'
-            # but filtering expects just 'get_current_weather'
-            normalized_tools = []
-            for tool_id in selected_tools:
-                if isinstance(tool_id, str) and "::" in tool_id:
-                    # Strip the agent prefix
-                    normalized_tools.append(tool_id.split("::", 1)[1])
-                else:
-                    normalized_tools.append(tool_id)
+            # Check if "all" is requested (UI sends ["all"] to mean "use all tools")
+            if selected_tools == ["all"] or "all" in selected_tools:
+                logger.info(f"🔧 selected_tools=['all'] detected - using ALL {len(self.tool_manager.list_tools())} tools")
+                tools = self.get_tool_definitions
+            else:
+                # Strip agent name prefix if present (format: 'AgentName::tool_name')
+                # The UI sends tools in the format 'MainAgent::get_current_weather'
+                # but filtering expects just 'get_current_weather'
+                normalized_tools = []
+                for tool_id in selected_tools:
+                    if isinstance(tool_id, str) and "::" in tool_id:
+                        # Strip the agent prefix
+                        normalized_tools.append(tool_id.split("::", 1)[1])
+                    else:
+                        normalized_tools.append(tool_id)
 
-            logger.info(f"   Normalized {len(selected_tools)} tools: {normalized_tools[:5]}...")
-            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
-            logger.info(
-                f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
-                agent=self.name,
-                selected_tools=selected_tools,
-                filtered_count=len(tools),
-                total_count=len(self.tool_manager.list_tools()),
-            )
+                logger.info(f"   Normalized {len(selected_tools)} tools: {normalized_tools[:5]}...")
+                tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
+                logger.info(
+                    f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
+                    agent=self.name,
+                    selected_tools=selected_tools,
+                    filtered_count=len(tools),
+                    total_count=len(self.tool_manager.list_tools()),
+                )
         elif selected_tools is not None and len(selected_tools) == 0:
             # Empty list explicitly means no tools
             tools = []
@@ -1278,6 +1287,10 @@ class Agent(Executable):
             logger.error(f"❌ NO TOOLS being passed to LLM for agent '{self.name}'!")
         elif len(tools) < 10:
             logger.warning(f"⚠️ Only {len(tools)} tools for LLM (expected 40+)")
+        else:
+            # Log sample of tool names being passed
+            tool_names = [t.get("function", {}).get("name", "unknown") for t in tools[:5]]
+            logger.info(f"📋 Sample tools being passed: {tool_names} (showing 5/{len(tools)})")
 
         # Create streaming chat completion with timeout (LLM service has its own retry)
         stream_generator = await asyncio.wait_for(
@@ -1323,18 +1336,23 @@ class Agent(Executable):
 
             # Handle tool calls streaming
             if getattr(delta, "tool_calls", None):
+                logger.info(f"🔧 Agent received tool call delta: {delta.tool_calls}")
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
             # Handle completion
             if getattr(choice, "finish_reason", None):
                 break
 
+        # Log final tool calls buffer for debugging
+        tool_calls_list = list(tool_calls_buffer.values())
+        logger.info(f"🔧 Final tool_calls_buffer contains {len(tool_calls_list)} tool calls: {tool_calls_list}")
+
         # Return the final response
         yield Event.delta(
             call_id=context.call_id,
             content={
                 "final_response": content_buffer,
-                "tool_calls": list(tool_calls_buffer.values()),
+                "tool_calls": tool_calls_list,
             },
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
@@ -2150,6 +2168,7 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
         enable_retrieval: bool | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
@@ -2343,6 +2362,7 @@ class Agent(Executable):
                 top_p_override=top_p_override,
                 frequency_penalty_override=frequency_penalty_override,
                 presence_penalty_override=presence_penalty_override,
+                reasoning_effort=reasoning_effort,
                 selected_tools=selected_tools,
             ):
                 if event.type == EventType.DELTA:

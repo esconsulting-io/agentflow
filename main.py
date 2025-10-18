@@ -499,15 +499,6 @@ async def lifespan(app: FastAPI):
         except Exception as _auto_err:
             logger.warning(f"KB auto-discovery failed: {_auto_err}")
 
-    # Start single evaluation worker for RAG evaluation dev API
-    try:
-        from app.endpoints.rag_evaluation_dev import start_evaluation_worker
-
-        await start_evaluation_worker()
-        logger.info("Evaluation worker started (single in-process queue)")
-    except Exception as _w_err:
-        logger.warning(f"Failed to start evaluation worker: {_w_err}")
-
     logger.info("Application startup complete.")
 
     try:
