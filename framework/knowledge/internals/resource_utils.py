@@ -177,7 +177,7 @@ async def managed_connection(
     Async context manager for managed connections.
 
     Usage:
-        async with managed_connection("chromadb", ChromaVectorDB, path=path):
+        async with managed_connection("pgvector", PGVectorDB, kb_id=kb_id):
             # Use the connection
             pass  # Automatic cleanup
     """
@@ -307,16 +307,12 @@ async def vector_db_connection(vector_db_type: str, **kwargs):
         from framework.knowledge.vectordb.faiss_db import FaissVectorDB
 
         vdb_class = FaissVectorDB
-    elif vector_db_type == "chroma":
-        from framework.knowledge.vectordb.chroma_db import ChromaVectorDB
-
-        vdb_class = ChromaVectorDB
     elif vector_db_type == "pgvector":
         from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
         vdb_class = PGVectorDB
     else:
-        raise ValueError(f"Unsupported vector database type: {vector_db_type}")
+        raise ValueError(f"Unsupported vector database type: {vector_db_type} (supported: faiss, pgvector)")
 
     async with managed_connection(
         f"vectordb_{vector_db_type}",

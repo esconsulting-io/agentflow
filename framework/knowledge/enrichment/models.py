@@ -8,7 +8,7 @@ from documents, emails, meetings, and other content.
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
 
@@ -43,9 +43,7 @@ class EnrichmentField(BaseModel):
     type: EnrichmentType = Field(description="Type of enrichment operation")
 
     # For CATEGORY type
-    categories: list[str] | None = Field(
-        None, description="Predefined categories (can be overridden at runtime)"
-    )
+    categories: list[str] | None = Field(None, description="Predefined categories (can be overridden at runtime)")
     category_mode: CategoryMode = Field(
         default=CategoryMode.SINGLE, description="Single or multi-select for categories"
     )
@@ -65,21 +63,17 @@ class EnrichmentSchema(BaseModel):
     specific fields, categories, and extraction instructions.
     """
 
-    fields: list[EnrichmentField] = Field(
-        min_length=1, description="Fields to extract (must have at least one)"
-    )
+    fields: list[EnrichmentField] = Field(min_length=1, description="Fields to extract (must have at least one)")
 
     # LLM configuration
     model: str = Field(
         default_factory=lambda: DEFAULT_ENRICHMENT_LLM_MODEL,
-        description="LLM model to use for extraction (defaults to DEFAULT_ENRICHMENT_LLM_MODEL from settings)"
+        description="LLM model to use for extraction (defaults to DEFAULT_ENRICHMENT_LLM_MODEL from settings)",
     )
     temperature: float = Field(
         default=1.0, ge=0.0, le=2.0, description="LLM temperature (1.0 required for GPT-5 models)"
     )
-    max_tokens: int = Field(
-        default=1024, ge=64, le=4096, description="Maximum tokens in LLM response"
-    )
+    max_tokens: int = Field(default=1024, ge=64, le=4096, description="Maximum tokens in LLM response")
 
     # Context configuration
     include_context: bool = Field(default=False)
@@ -99,4 +93,3 @@ __all__ = [
     "EnrichmentField",
     "EnrichmentSchema",
 ]
-

@@ -217,7 +217,7 @@ if __name__ == "__main__":
                     "enable_ml_processing": True,
                     "enable_table_extraction": True,
                     "enable_reranking": True,  # Multiple files
-                    "vector_db_type": "chroma",  # For filtering
+                    "vector_db_type": "pgvector",  # For filtering
                 },
             },
             {
@@ -606,7 +606,7 @@ if __name__ == "__main__":
 
         # Vector database choice
         if file_analysis["has_structured_data"] and file_analysis["file_count"] > 5:
-            recommendations["vector_db_type"] = "chroma"  # Better for filtering
+            recommendations["vector_db_type"] = "pgvector"  # Better for filtering
         else:
             recommendations["vector_db_type"] = "faiss"  # Simple and fast
 

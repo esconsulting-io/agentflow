@@ -7,7 +7,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 @pytest.mark.asyncio
-async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
+async def test_hybrid_search_faiss_and_pgvector_with_filters(tmp_path):
     # Prepare small in-memory files
     file1 = tmp_path / "doc_a.txt"
     file2 = tmp_path / "doc_b.txt"
@@ -34,15 +34,15 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
     )
     await kb_faiss.initialize()
 
-    # Create Chroma KB (persistent under tmp)
-    kb_chroma = KnowledgeBase(
-        name="kb_chroma_test",
+    # Create PGVector KB
+    kb_pgvector = KnowledgeBase(
+        name="kb_pgvector_test",
         description="",
-        vector_db_type="chroma",
+        vector_db_type="pgvector",
         search_type="hybrid",
         **common_kwargs,
     )
-    await kb_chroma.initialize()
+    await kb_pgvector.initialize()
 
     # No metadata filters to keep the test tolerant across backends
     metadata_filters = None
@@ -64,29 +64,29 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
             # Accept both dict and Pydantic model types
             assert metadata is not None, f"Document {doc} has None metadata"
 
-    # Run hybrid search on Chroma
-    res_chroma = await kb_chroma.search(
+    # Run hybrid search on PGVector
+    res_pgvector = await kb_pgvector.search(
         query="analytics customer support",
         search_type="hybrid",
         top_k=3,
         similarity_threshold=0.0,
         metadata_filters=metadata_filters,
     )
-    assert isinstance(res_chroma, list)
-    if res_chroma:
+    assert isinstance(res_pgvector, list)
+    if res_pgvector:
         # Check that all documents have metadata (either as dict or Pydantic model)
-        for doc in res_chroma:
+        for doc in res_pgvector:
             assert hasattr(doc, "metadata"), f"Document {doc} missing metadata attribute"
             metadata = doc.metadata
             # Accept both dict and Pydantic model types
             assert metadata is not None, f"Document {doc} has None metadata"
 
     # If both are empty (e.g., when optional deps/tokenizers are unavailable), skip
-    if len(res_faiss) == 0 and len(res_chroma) == 0:
+    if len(res_faiss) == 0 and len(res_pgvector) == 0:
         pytest.skip("Hybrid search returned no results on minimal corpus; optional deps may be unavailable")
 
     # Check stats include expected keys
-    for kb in (kb_faiss, kb_chroma):
+    for kb in (kb_faiss, kb_pgvector):
         stats = kb.get_stats()
         for key in ("total_documents", "total_chunks", "initialized"):
             assert key in stats

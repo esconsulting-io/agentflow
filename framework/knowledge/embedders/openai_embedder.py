@@ -80,7 +80,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
             if not api_key:
                 raise ValueError(
-                    "OpenAI API key not provided. " "Set OPENAI_API_KEY environment variable or pass api_key parameter."
+                    "OpenAI API key not provided. Set OPENAI_API_KEY environment variable or pass api_key parameter."
                 )
 
             self.client = AsyncOpenAI(api_key=api_key)
@@ -354,36 +354,10 @@ class OpenAIEmbedder(BaseEmbedder):
 
     def get_chroma_embedding_function(self) -> Any | None:
         """
-        Returns an embedding function compatible with ChromaDB.
-
-        Returns:
-            ChromaDB-compatible embedding function or None if not available
+        ChromaDB support removed - returns None.
+        Kept for backwards compatibility.
         """
-        try:
-            from chromadb.utils import embedding_functions
-
-            # Use ChromaDB's built-in OpenAI embedding function
-            # This is the proper way to integrate with ChromaDB
-            embedding_func = embedding_functions.OpenAIEmbeddingFunction(
-                api_key=self.client.api_key, model_name=self.model
-            )
-
-            # Add dimensions if specified and supported
-            if (
-                self.dimensions
-                and self.model in ["text-embedding-3-small", "text-embedding-3-large"]
-                and hasattr(embedding_func, "_dimensions")
-            ):
-                embedding_func._dimensions = self.dimensions
-
-            return embedding_func
-
-        except ImportError:
-            logger.warning("ChromaDB not available, cannot create ChromaDB embedding function")
-            return None
-        except Exception as e:
-            logger.warning(f"Failed to create ChromaDB embedding function: {str(e)}")
-            return None
+        return None
 
     def get_embedding_dimension(self) -> int:
         """

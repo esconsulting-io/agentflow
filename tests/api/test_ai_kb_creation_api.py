@@ -47,7 +47,7 @@ class TestAIKBCreationAPI:
             "ml_confidence_threshold": 0.65,
             "enable_reranking": True,
             "enable_llm_enrichment": False,
-            "vector_db_type": "chroma",
+            "vector_db_type": "pgvector",
             # Standard settings
             "search_type": "hybrid",
             "top_k": 5,
@@ -73,7 +73,7 @@ class TestAIKBCreationAPI:
         ]
         assert isinstance(ai_enhanced_payload["enable_ml_processing"], bool)
         assert 0.1 <= ai_enhanced_payload["ml_confidence_threshold"] <= 1.0
-        assert ai_enhanced_payload["vector_db_type"] in ["faiss", "chroma", "pgvector"]
+        assert ai_enhanced_payload["vector_db_type"] in ["faiss", "pgvector", "pgvector"]
 
         print("✅ AI-enhanced request payload validated")
 
@@ -97,7 +97,7 @@ class TestAIKBCreationAPI:
                 ml_confidence_threshold=0.65,
                 enable_reranking=True,
                 enable_llm_enrichment=False,
-                vector_db_type="chroma",
+                vector_db_type="pgvector",
             )
 
             # Verify all AI settings are stored
@@ -109,7 +109,7 @@ class TestAIKBCreationAPI:
             assert kb.enable_table_extraction
             assert kb.ml_confidence_threshold == 0.65
             assert kb.enable_reranking
-            assert kb.vector_db_type == "chroma"
+            assert kb.vector_db_type == "pgvector"
 
             print("✅ KnowledgeBase stores all AI configuration correctly")
             return True

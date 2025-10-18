@@ -92,7 +92,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
         """
         # Step 1: Load all files and prepare metadata
         files_to_process = []
-        
+
         for file_path in self.paths:
             if not os.path.isfile(file_path) or not file_path.lower().endswith(".docx"):
                 logger.warning(f"Path {file_path} is not a valid DOCX file. Skipping.")
@@ -121,16 +121,17 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                 }
 
                 # Merge user-supplied metadata (global and per-file)
-                from pathlib import Path as _Path
 
                 if self.kb_metadata:
                     chunking_metadata.update(self.kb_metadata)
 
-                files_to_process.append({
-                    "path": file_path,
-                    "content": content,
-                    "metadata": chunking_metadata,
-                })
+                files_to_process.append(
+                    {
+                        "path": file_path,
+                        "content": content,
+                        "metadata": chunking_metadata,
+                    }
+                )
 
             except Exception as e:
                 logger.error(f"Error loading DOCX file {file_path}: {e}")
@@ -140,28 +141,28 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
         if self.enrichment_schema and files_to_process:
             try:
                 from framework.knowledge.enrichment import EnrichmentProcessor
-                
+
                 processor = EnrichmentProcessor(self.enrichment_schema)
-                
+
                 # Prepare batch items: (content, context) tuples
                 batch_items = [
                     (
                         file_data["content"],
-                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]}
+                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]},
                     )
                     for file_data in files_to_process
                 ]
-                
+
                 # Batch enrich in parallel
                 enrichment_results = await processor.enrich_batch(batch_items)
-                
+
                 # Apply enrichment results to metadata
-                for file_data, result in zip(files_to_process, enrichment_results):
+                for file_data, result in zip(files_to_process, enrichment_results, strict=False):
                     if result["success"]:
                         file_data["metadata"].update(result["metadata"])
                     else:
                         logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
-                        
+
             except Exception as e:
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 

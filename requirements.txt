@@ -44,11 +44,8 @@ alembic>=1.13.0  # Database migration tool for SQLAlchemy
 # - Docker: Use pgvector/pgvector:pg16 image
 # - Fly.io: Included in fly postgres create (see docs/POSTGRES_DEPLOYMENT.md)
 
-# ChromaDB backend - persistent vector storage
-chromadb>=0.4.0  # ChromaDB vector database (CPU-only, no CUDA)
-
-# FAISS backend - high-performance similarity search (CPU-only)
-faiss-cpu>=1.7.0  # CPU-only FAISS (avoids CUDA dependencies)
+# FAISS backend - high-performance in-memory fallback (CPU-only)
+faiss-cpu>=1.7.0  # CPU-only FAISS for in-memory testing/fallback (avoids CUDA dependencies)
 
 # Google Drive API client
 google-api-python-client>=2.126.0

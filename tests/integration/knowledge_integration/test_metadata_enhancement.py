@@ -69,7 +69,7 @@ Created: 2025-09-24
                 description="Testing metadata enhancement pipeline",
                 source_type="file",
                 source_paths=[test_file],
-                vector_db_type="chroma",
+                vector_db_type="pgvector",
                 chunk_size=200,
                 chunk_overlap=30,
                 enable_llm_enrichment=False,  # Focus on core metadata first
@@ -287,7 +287,7 @@ The ML processing should extract these elements and add appropriate metadata.
                 description="Testing ML processing features",
                 source_type="file",
                 source_paths=[test_file],
-                vector_db_type="chroma",
+                vector_db_type="pgvector",
                 chunk_size=200,
                 chunk_overlap=30,
                 enable_ml_processing=True,  # Enable ML processing
@@ -630,7 +630,7 @@ Content about microservices, APIs, and integration patterns.
                 description="Testing metadata searchability",
                 source_type="file",
                 source_paths=[test_file],
-                vector_db_type="chroma",
+                vector_db_type="pgvector",
                 chunk_size=120,
                 chunk_overlap=20,
                 default_metadata={

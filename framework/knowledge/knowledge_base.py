@@ -27,7 +27,7 @@ Usage:
         description="Advanced knowledge base",
         source_paths=["./docs/"],
         source_type="pdf",
-        vector_db_type="chroma",
+        vector_db_type="pgvector",
         enable_reranking=True,
         enable_query_rewriting=True
     )
@@ -70,7 +70,6 @@ from framework.knowledge.search_orchestrator import SearchOrchestrator
 
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
-from framework.knowledge.vectordb.chroma_db import ChromaVectorDB
 
 # Import VDB types
 from framework.knowledge.vectordb.faiss_db import FaissVectorDB
@@ -165,7 +164,7 @@ class KnowledgeBase:
             search_type: Default search type ("semantic", "keyword", "hybrid")
             top_k: Default number of results to return
             similarity_threshold: Minimum similarity score for results
-            vector_db_type: Vector database type ("faiss", "chroma")
+            vector_db_type: Vector database type ("faiss", "pgvector")
             collection_name: Name for vector database collection
             enable_reranking: Enable result reranking
             enable_query_rewriting: Enable query rewriting with LLM
@@ -355,16 +354,12 @@ class KnowledgeBase:
 
         if self.vector_db_type == "faiss":
             return FaissVectorDB()
-        elif self.vector_db_type == "chroma":
-            # Store Chroma data alongside other KB caches under uploads
-            path = os.path.join("uploads", ".cache", "knowledge", "chroma", self.name)
-            return ChromaVectorDB(path=path, collection_name=collection_name, embedder=self.embedder)
         elif self.vector_db_type == "pgvector":
             # Provide kb_id namespaced by collection name and embedder signature for stable reuse across runs
             kb_partition = f"{self.collection_name}__{embedder_tag}"
             return PGVectorDB(kb_id=kb_partition, additional_vector_fields=self.multi_vector_fields)
         else:
-            raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
+            raise ValueError(f"Unsupported vector DB type: {self.vector_db_type} (supported: faiss, pgvector)")
 
     def _create_source(self) -> BaseKnowledgeSource:
         """Factory method to create the appropriate knowledge source."""
@@ -1341,17 +1336,6 @@ class KnowledgeBase:
                             stats["total_documents"] = index.ntotal
                             stats["total_chunks"] = index.ntotal
 
-                    elif hasattr(self._vector_db, "collection"):
-                        # ChromaDB collection
-                        try:
-                            collection = getattr(self._vector_db, "collection", None)
-                            if collection and hasattr(collection, "count"):
-                                count_result = collection.count()
-                                stats["total_documents"] = count_result
-                                stats["total_chunks"] = count_result
-                        except Exception:
-                            pass
-
                     stats["status"] = "ready"
                 except Exception as e:
                     logger.warning(f"Error getting stats from vector DB: {e}")
@@ -1560,25 +1544,6 @@ class KnowledgeBase:
         # FAISS: Use doc_map
         if hasattr(vdb, "doc_map") and isinstance(vdb.doc_map, dict):
             all_docs = list(vdb.doc_map.values())
-
-        # Chroma: Get from collection
-        elif hasattr(vdb, "collection"):
-            try:
-                res = vdb.collection.get()
-                ids = res.get("ids", []) or []
-                docs = res.get("documents", []) or []
-                metas = res.get("metadatas", []) or []
-
-                for i, doc_id in enumerate(ids):
-                    all_docs.append(
-                        Document(
-                            id=doc_id,
-                            content=docs[i] if i < len(docs) else "",
-                            metadata=metas[i] if i < len(metas) else {},
-                        )
-                    )
-            except Exception as e:
-                logger.warning(f"Error getting documents from Chroma: {e}")
 
         # PGVector: Query from database
         elif hasattr(vdb, "_pool"):
