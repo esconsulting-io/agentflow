@@ -11,16 +11,14 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 def _pg_available() -> bool:
-    if os.getenv("PG_DSN"):
-        return True
-    required = ["PG_HOST", "PG_DATABASE", "PG_USER"]
-    return all(os.getenv(k) for k in required)
+    """Check if DATABASE_URL is configured for PGVector tests."""
+    return bool(os.getenv("DATABASE_URL"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not _pg_available(),
-    reason="PG not configured; set PG_DSN or PG_* env vars to enable",
+    reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
 async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(tmp_path):
     kb = KnowledgeBase(
@@ -56,7 +54,7 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not _pg_available(),
-    reason="PG not configured; set PG_DSN or PG_* env vars to enable",
+    reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
 async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
     kb = KnowledgeBase(

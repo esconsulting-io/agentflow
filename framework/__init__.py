@@ -25,8 +25,8 @@ except ImportError:
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 
-# Import decorators
-from framework.decorators import agent, register_agent, tool
+# Import decorators (only tool decorator is still used)
+from framework.decorators import tool
 
 # LLMService imported lazily to avoid circular imports
 # Import model classes
@@ -56,8 +56,6 @@ __all__ = [
     # Services
     "ServiceRegistry",
     # Decorators
-    "agent",
-    "register_agent",
     "tool",
     # Models
     "ToolRequest",

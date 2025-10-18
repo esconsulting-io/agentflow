@@ -1,6 +1,4 @@
-from config.settings import MASTER_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
-from framework.decorators import sub_agent
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts import create_system_prompt
 
@@ -18,22 +16,10 @@ MEETINGS_CUSTOM_INSTRUCTIONS = """When answering questions about meetings:
 """
 
 
-@sub_agent(
-    name="MeetingsAgent",
-    description=(
-        "A specialized AI assistant for querying and analyzing meeting data. "
-        "Call this agent when you need to search meetings, analyze meeting patterns, "
-        "find meetings by attendees or purpose, check ratings and feedback, "
-        "or track follow-up tasks, agendas, and action items."
-    ),
-    icon="google_calendar",
-    master_agents=[MASTER_AGENT_NAME],
-    custom_instructions=MEETINGS_CUSTOM_INSTRUCTIONS,
-    enable_retrieval=False,
-    enable_planning=False,
-    enable_reasoning=False,
-    enable_reflection=False,
-)
+# NOTE: Agent configuration now comes from database
+# This class is registered via AgentFactory in agents/__init__.py
+# Database agent type: 'meetings'
+# Parent agent: MainAgent (via agent_relationships table)
 class MeetingsAgent(SubAgent):
     """
     Specialized agent for meetings operations.

@@ -129,7 +129,13 @@ fly deploy --app agentflow --dockerfile Dockerfile.fly
 
 ### PostgreSQL with PGVector Setup
 
-AgentFlow requires PostgreSQL with the PGVector extension for knowledge base functionality.
+AgentFlow uses PostgreSQL with PGVector for:
+- Agent persistence with stable IDs (migration 002)
+- Conversation and message history
+- Knowledge base embeddings
+- Tool execution tracking
+
+**Important:** Migrations run automatically via `release_command` in fly.toml.
 
 #### Automated Setup
 

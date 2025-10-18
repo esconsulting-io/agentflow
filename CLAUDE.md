@@ -10,9 +10,10 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
 - **agents/** - Agent implementations (master_agent, salesforce_agent, meetings_agent, etc.)
 - **framework/** - Core framework code
   - `agents/agent.py` - Base Agent class (2600+ lines - needs refactoring)
+  - `database/` - PostgreSQL database layer with agent/conversation persistence
   - `tools/` - Tool management and registration system
   - `knowledge/` - Knowledge base and RAG implementation
-  - `services/` - Service registry and approval management
+  - `services/` - Service registry, conversation/agent persistence, approval management
   - `logging/` - Enhanced logging with event types
 - **tools/** - Tool implementations organized by category
   - `salesforce/` - Salesforce integration tools
@@ -21,6 +22,7 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
   - `basic/` - Common utility tools
 - **app/endpoints/** - FastAPI route handlers
 - **tests/** - Test suite with multiple runners
+- **migrations/** - Alembic database migration scripts
 
 ### Key Design Patterns
 
@@ -333,6 +335,18 @@ mypy framework/
    pip install -r requirements.txt
    ```
 4. **Environment Variables**: Copy `.env.sample` to `.env` and fill in your credentials
+5. **Database** (Optional): Set DATABASE_URL for PostgreSQL persistence
+   ```bash
+   # Local development
+   export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentflow"
+
+   # Run migrations
+   python scripts/db_migrate.py
+
+   # Verify setup
+   python scripts/check_database.py
+   ```
+   Leave DATABASE_URL unset to use in-memory storage (default)
 
 ## Configuration Files
 - **requirements.txt** - Python dependencies (in root directory)
@@ -343,10 +357,21 @@ mypy framework/
 - **.env** - Environment variables and API keys (create from .env.sample)
 
 ## Database & Storage
-- **PostgreSQL** with PGVector for embeddings storage
-- **ChromaDB** for local vector storage
-- **DuckDB** for analytical queries
-- **File uploads** stored in `uploads/` directory
+
+### PostgreSQL (Optional - Production Recommended)
+- **Setup:** `make db-setup` (creates `agentflow_${USER}` database per developer)
+- **Tables:** agents, conversations, messages, tool_calls, execution_metrics, attachments
+- **Agent IDs:** Stable IDs from migration `002_seed_default_agents.py`
+- **Multi-dev:** Each developer gets isolated database
+- **Graceful degradation:** Works without DATABASE_URL (in-memory mode)
+- **Local:** PostgreSQL 15+ with PGVector extension required
+- **Production:** Fly.io Postgres with PGVector (auto-configured)
+
+### Other Storage
+- **DuckDB** - Analytical queries (`uploads/.cache/duckdb/`)
+- **ChromaDB** - Optional local vector storage
+- **File uploads** - `uploads/` directory
+- **Knowledge bases** - `knowledge_bases/` directory
 
 ## Knowledge Base System
 - Documents stored in `knowledge_bases/` directory
@@ -435,11 +460,192 @@ These files exceed 2000 lines and should be split:
 ## Development Workflow
 0. This is a python environment, use python3 and ensure you are using the virtual environment by doing `source .venv/bin/activate`
 1. Create feature branch from main
-2. Write tests for new functionality (**MUST follow Testing Standards below**)
-3. Implement feature with proper logging
-4. Run test suite
-5. Format with black
-6. Create PR with clear description
+2. Set up database (optional): `export DATABASE_URL="postgresql://localhost/agentflow"`
+3. Run migrations (if using database): `python scripts/db_migrate.py`
+4. Write tests for new functionality (**MUST follow Testing Standards below**)
+5. Implement feature with proper logging
+6. Run test suite
+7. Format with black
+8. Create PR with clear description
+
+## Database Operations
+
+### Agent Persistence
+
+Agent IDs are stored in the database. Default agents are seeded by migration `002_seed_default_agents.py` with stable IDs:
+- MainAgent: `314c9222-262c-4110-822f-f81e34b7859f`
+- MeetingsAgent: `038f1be6-fe25-4fc2-af2b-6c9666705ec1`
+- SalesforceAgent: `7fa82919-7a1f-4a8e-ab07-7ab97498d2ed`
+- WordOfTheDayAgent: `d7908fea-8020-4832-be39-7e329947662e`
+
+Query agents:
+```bash
+psql $DATABASE_URL -c "SELECT agent_id, name FROM agents;"
+```
+
+### Migrations
+
+#### Quick Commands (Makefile)
+```bash
+# Setup and migration
+make db-setup      # Automated local PostgreSQL setup
+make db-migrate    # Run all pending migrations
+make db-check      # Verify database health
+
+# Migration management
+make db-current    # Show current migration revision
+make db-history    # Show migration history
+make db-heads      # Check for migration conflicts (multi-dev)
+make db-upgrade    # Upgrade to latest migration
+make db-downgrade  # Rollback one migration
+
+# Database access
+make db-shell-local  # PostgreSQL shell (local)
+make db-shell        # PostgreSQL shell (Docker)
+make db-reset        # Reset database (WARNING: deletes all data)
+```
+
+#### Creating New Migrations
+```bash
+# Auto-generate migration from model changes
+alembic revision --autogenerate -m "add user preferences table"
+
+# Create empty migration (for data migrations)
+alembic revision -m "migrate user data format"
+
+# Always check the generated migration file!
+# Alembic may miss some changes or generate incorrect code
+```
+
+#### Multi-Developer Workflow
+
+**IMPORTANT**: In a multi-developer environment, migration conflicts can occur when multiple developers create migrations simultaneously.
+
+**Before Creating a Migration:**
+```bash
+# 1. Pull latest changes
+git pull origin main
+
+# 2. Check for conflicts
+make db-heads  # Should show single head
+
+# 3. If multiple heads exist, resolve before creating new migration
+```
+
+**Handling Migration Conflicts:**
+```bash
+# Check if conflicts exist
+alembic heads  # Multiple heads = conflict
+
+# View the conflicting migrations
+alembic history --verbose
+
+# Merge the conflicting heads
+alembic merge -m "merge migration heads" <rev1> <rev2>
+
+# This creates a new migration that merges both branches
+# Commit and push the merge migration
+
+# Update your database
+alembic upgrade head
+```
+
+**CI Conflict Detection:**
+The CI pipeline automatically detects migration conflicts and will fail the build if multiple heads are found. This prevents merging conflicting migrations.
+
+#### Migration Best Practices
+
+**DO:**
+- ✓ Pull latest before creating migrations
+- ✓ Check `make db-heads` before creating new migrations
+- ✓ Review auto-generated migrations carefully
+- ✓ Test migrations locally before committing
+- ✓ Use descriptive migration messages
+- ✓ Include both upgrade() and downgrade() paths
+- ✓ Test the downgrade path works
+
+**DON'T:**
+- ✗ Edit existing migrations after they're merged to main
+- ✗ Skip testing migrations locally
+- ✗ Create data migrations without backups
+- ✗ Use string literals for SQL defaults (use `sa.text()`)
+- ✗ Ignore migration conflicts
+
+#### Common Migration Operations
+```bash
+# Show current migration state
+alembic current
+
+# Show migration history
+alembic history --verbose
+
+# Upgrade to specific revision
+alembic upgrade <revision>
+
+# Downgrade to specific revision
+alembic downgrade <revision>
+
+# Downgrade one step
+alembic downgrade -1
+
+# Show SQL without executing
+alembic upgrade head --sql
+
+# Stamp database with revision (without running migration)
+alembic stamp head
+```
+
+#### Troubleshooting Migrations
+
+**"Multiple heads" error:**
+```bash
+# Check conflicting heads
+alembic heads
+
+# Merge them
+alembic merge -m "merge heads" <rev1> <rev2>
+alembic upgrade head
+```
+
+**"Can't locate revision" error:**
+```bash
+# Database is out of sync with migration files
+# Check current state
+alembic current
+
+# If database has revision not in files, you may need to:
+# 1. Restore migration files from git history
+# 2. Or stamp database to correct revision
+alembic stamp <known_good_revision>
+```
+
+**Migration fails partway through:**
+```bash
+# Check what revision database thinks it's at
+alembic current
+
+# If it's at the failed migration, stamp it back
+alembic stamp <previous_revision>
+
+# Fix the migration file
+# Then try again
+alembic upgrade head
+```
+
+#### Testing Migrations
+```bash
+# Test migration on fresh database
+createdb agentflow_test
+export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentflow_test"
+python scripts/db_migrate.py
+
+# Test downgrade works
+alembic downgrade -1
+alembic upgrade head
+
+# Clean up
+dropdb agentflow_test
+```
 
 ## Testing Standards & Requirements
 

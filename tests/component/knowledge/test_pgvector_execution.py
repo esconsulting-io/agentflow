@@ -3,7 +3,7 @@
 PGVector execution smoke test
 
 Validates that semantic search path executes without SQL placeholder errors
-when PG credentials are provided. Skipped if PG isn't configured.
+when DATABASE_URL is configured. Skipped if DATABASE_URL isn't configured.
 """
 
 import os
@@ -15,17 +15,15 @@ pytestmark = [pytest.mark.core, pytest.mark.slow]
 
 
 def _pg_available() -> bool:
-    if os.getenv("PG_DSN"):
-        return True
-    required = ["PG_HOST", "PG_DATABASE", "PG_USER"]
-    return all(os.getenv(k) for k in required)
+    """Check if DATABASE_URL is configured for PGVector tests."""
+    return bool(os.getenv("DATABASE_URL"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.skipif(
     not _pg_available(),
-    reason="PG not configured; set PG_DSN or PG_* env vars to enable",
+    reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
 async def test_pgvector_semantic_executes_without_placeholder_error(tmp_path):
     from framework.knowledge.base import Document

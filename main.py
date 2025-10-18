@@ -1,9 +1,7 @@
 import asyncio
-import json
 import logging
 import os
 import sys
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path as PathLibPath
 from typing import Any
@@ -160,8 +158,13 @@ class AgentRegistry:
     def register(self, agent: Agent, agent_id: str | None = None) -> str:
         """Register an agent and return its UUID."""
         if agent_id is None:
-            # Try to get existing UUID for this agent name first
-            agent_id = self._get_persistent_uuid(agent.name)
+            # Check if agent has a database ID from startup
+            if hasattr(agent, "_db_agent_id") and agent._db_agent_id:
+                agent_id = agent._db_agent_id
+                logger.info(f"Using database ID for '{agent.name}': {agent_id}")
+            else:
+                # Try to get existing UUID for this agent name first
+                agent_id = self._get_persistent_uuid(agent.name)
 
         # Check for duplicate names
         if agent.name in self._name_to_id:
@@ -225,60 +228,61 @@ class AgentRegistry:
         return bool(self._agents)
 
     def _load_existing_uuids(self) -> None:
-        """Load existing UUID mappings from disk on startup."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            if uuid_file.exists():
-                with open(uuid_file) as f:
-                    uuid_map = json.load(f)
-                    # Store in a class variable for quick lookup during registration
-                    self._persistent_uuids = uuid_map
-                    logger.info(f"Loaded {len(uuid_map)} persistent UUID mappings")
-            else:
-                self._persistent_uuids = {}
-                logger.debug("No existing UUID file found, will create new mappings")
-        except Exception as e:
-            logger.warning(f"Failed to load existing UUIDs: {e}")
-            self._persistent_uuids = {}
+        """Load existing UUID mappings (database is now source of truth)."""
+        # Database is the source of truth for agent IDs (migration 002_seed_default_agents)
+        # Agents are loaded from database on startup by core/startup.py
+        logger.debug("Agent IDs managed in database - see migration 002_seed_default_agents")
 
     def _get_uuid_file_path(self) -> PathLibPath:
-        """Get the path to the UUID persistence file."""
-        return PathLibPath(".agent_uuids.json")
+        """Get UUID file path (deprecated - database is source of truth)."""
+        return PathLibPath(".agent_uuids.json.deprecated")
 
     def _get_persistent_uuid(self, agent_name: str) -> str:
-        """Get a persistent UUID for an agent name, or generate a new one."""
-        # Check if we have a persistent UUID for this agent
-        if hasattr(self, "_persistent_uuids") and agent_name in self._persistent_uuids:
-            return self._persistent_uuids[agent_name]
+        """
+        Get persistent UUID for agent from database cache.
 
-        # Generate new UUID for this agent
-        return str(uuid.uuid4())
+        DATABASE IS REQUIRED - All agent IDs must come from the database.
+        The agent ID cache must be populated during startup before any
+        agents are registered.
+
+        Args:
+            agent_name: Name of the agent
+
+        Returns:
+            Agent ID from database cache
+
+        Raises:
+            RuntimeError: If agent ID not found in cache (database must be populated first)
+
+        Note: This should rarely be called directly. Agents should have their
+        _db_agent_id set during startup, which takes precedence in register().
+        """
+        from framework.database.agent_id_cache import get_agent_id
+
+        # Get ID from cache (populated at startup from database)
+        agent_id = get_agent_id(agent_name)
+
+        if agent_id:
+            logger.debug(f"Retrieved {agent_name} ID from DB cache: {agent_id}")
+            return agent_id
+
+        # If not in cache, this is an error - DB should have been populated
+        error_msg = (
+            f"Agent '{agent_name}' not found in database cache. "
+            f"All agents must be seeded in the database before registration. "
+            f"Run migrations to ensure default agents are seeded."
+        )
+        logger.error(error_msg)
+        raise RuntimeError(error_msg)
 
     def _persist_uuid(self, agent_name: str, agent_id: str) -> None:
-        """Persist a UUID mapping to disk."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            uuid_map = {}
+        """
+        Persist UUID to database (handled asynchronously by startup.py).
 
-            # Load existing mappings if file exists
-            if uuid_file.exists():
-                try:
-                    with open(uuid_file) as f:
-                        uuid_map = json.load(f)
-                except json.JSONDecodeError:
-                    # If file is corrupted, start fresh
-                    pass
-
-            # Update the mapping
-            uuid_map[agent_name] = agent_id
-
-            # Save back to file
-            with open(uuid_file, "w") as f:
-                json.dump(uuid_map, f, indent=2)
-
-        except Exception as e:
-            logger.warning(f"Failed to persist UUID for agent '{agent_name}': {e}")
-            # Don't raise - persistence failure shouldn't break agent registration
+        Note: Database persistence is handled by sync_agents_to_database()
+        in core/startup.py after all agents are fully registered.
+        """
+        logger.debug(f"Agent {agent_name} ({agent_id}) will be persisted by startup sequence")
 
     def get_persistent_uuids(self) -> dict[str, str]:
         """Get all persistent UUID mappings for debugging."""
@@ -355,41 +359,31 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting application initialization...")
 
-    # Initialize core services and agents
-    from core.startup import complete_initialization, initialize_app
+    # Initialize with new database-driven architecture
+    from core.startup import initialize_application
 
-    services = await initialize_app()
+    application = await initialize_application()
 
     # Register the master agent from startup
-    if "master_agent" in services:
-        master_agent = services["master_agent"]
-        if isinstance(master_agent, Agent):
-            agent_id = agent_registry.register(master_agent)
-            logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
+    master_agent = application.master_agent
+    if isinstance(master_agent, Agent):
+        logger.info(
+            f"📝 Registering master agent in old registry: id={id(master_agent)}, tools={len(master_agent.get_tools())}"
+        )
+        agent_id = agent_registry.register(master_agent)
+        logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
 
-            # Process pending sub-agent auto-registrations BEFORE complete_initialization
-            # This ensures sub-agents are available when tools try to register with them
-            from framework.registry import process_pending_sub_agent_registrations
-
-            logger.info("Processing pending sub-agent auto-registrations...")
-            process_pending_sub_agent_registrations(agent_registry)
-
-            # Register any sub-agents that were just processed
-            sub_agents = master_agent.get_sub_agents()
-            for sub_agent in sub_agents:
-                if isinstance(sub_agent, Agent):
-                    sub_agent_id = agent_registry.register(sub_agent)
-                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'")
-                else:
-                    logger.warning(f"Sub-agent '{sub_agent.name}' is not an Agent instance: {type(sub_agent)}")
-        else:
-            logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
+        # Register sub-agents (loaded from database via lazy loading)
+        for sub_agent_id in master_agent._sub_agent_ids:
+            try:
+                sub_agent = await master_agent.get_sub_agent(sub_agent_id)
+                if sub_agent and isinstance(sub_agent, Agent):
+                    registered_id = agent_registry.register(sub_agent)
+                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{registered_id}'")
+            except Exception as e:
+                logger.error(f"Failed to load sub-agent {sub_agent_id}: {e}")
     else:
-        logger.warning("Master agent not found in services during startup")
-
-    # Complete initialization with deferred registrations
-    # Skip sub-agent registration since it was already processed above
-    complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
+        logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
 
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
@@ -522,6 +516,9 @@ async def lifespan(app: FastAPI):
         logger.info("Starting application shutdown cleanup...")
 
         try:
+            # Shutdown the application (handles database cleanup)
+            await application.shutdown()
+
             # Clean up knowledge base resources
             await _cleanup_knowledge_bases()
 
@@ -905,15 +902,11 @@ async def list_agents():
     # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
     try:
         if not agent_registry:
-            from core.startup import complete_initialization, initialize_app
+            from core.startup import initialize_application
 
-            services = await initialize_app()
-            if "master_agent" in services and isinstance(services["master_agent"], Agent):
-                agent_registry.register(services["master_agent"])  # type: ignore
-                from framework.registry import process_pending_sub_agent_registrations
-
-                process_pending_sub_agent_registrations(agent_registry)
-                complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
+            application = await initialize_application()
+            if application.master_agent and isinstance(application.master_agent, Agent):
+                agent_registry.register(application.master_agent)  # type: ignore
     except Exception:
         pass
 
@@ -1105,6 +1098,6 @@ if __name__ == "__main__":
     try:
         _kill_process_on_port(port)
         logger.info(f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO)
-        uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
+        uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
     except Exception as e:
         logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)

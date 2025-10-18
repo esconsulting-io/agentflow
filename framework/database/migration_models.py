@@ -1,0 +1,293 @@
+"""
+SQLAlchemy models for Alembic migrations only.
+
+These models are used solely for database schema generation and migrations.
+Runtime database operations use Pydantic models (AgentConfig, etc.) defined
+in framework.models.agent_models.
+
+DO NOT use these models for runtime database operations.
+"""
+
+import uuid
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+
+Base = declarative_base()
+
+
+class Agent(Base):
+    """Agent table storing agent configurations. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "agents"
+
+    agent_id = Column(String(255), primary_key=True)
+    name = Column(String(255), nullable=False)
+    description = Column(Text)
+    icon = Column(String(100))
+    agent_type = Column(String(50), nullable=False, server_default="generic")
+    tool_count = Column(Integer, default=0, nullable=False)
+    sub_agent_count = Column(Integer, default=0, nullable=False)
+    llm_config = Column(JSON)
+    system_prompt = Column(Text)
+    custom_instructions = Column(Text)
+    additional_context = Column(JSON)
+    examples = Column(JSON)
+    max_turns = Column(Integer, default=10, nullable=False)
+    enable_planning = Column(Boolean, default=False, nullable=False)
+    enable_reasoning = Column(Boolean, default=False, nullable=False)
+    enable_reflection = Column(Boolean, default=False, nullable=False)
+    enable_retrieval = Column(Boolean, default=False, nullable=False)
+    max_reflection_attempts = Column(Integer, default=3, nullable=False)
+    planning_config = Column(JSON)
+    reasoning_config = Column(JSON)
+    reflection_config = Column(JSON)
+    retrieval_config = Column(JSON)
+    knowledge_bases = Column(JSON)
+    max_conversation_messages = Column(Integer, default=50, nullable=False)
+    target_conversation_messages = Column(Integer, default=30, nullable=False)
+    preserve_recent_turns = Column(Integer, default=10, nullable=False)
+    extra_metadata = Column(JSON)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    # Relationships
+    conversations = relationship("Conversation", back_populates="agent", cascade="all, delete-orphan")
+
+    # Indexes
+    __table_args__ = (
+        Index("idx_agents_name", "name"),
+        Index("idx_agents_is_active", "is_active"),
+        Index("idx_agents_created_at", "created_at"),
+        Index("idx_agent_type", "agent_type"),
+        Index("idx_agents_enable_planning", "enable_planning"),
+        Index("idx_agents_enable_reasoning", "enable_reasoning"),
+        Index("idx_agents_enable_reflection", "enable_reflection"),
+        Index("idx_agents_enable_retrieval", "enable_retrieval"),
+    )
+
+
+class Conversation(Base):
+    """Conversation table storing chat sessions. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "conversations"
+
+    conversation_id = Column(String(255), primary_key=True)
+    title = Column(String(500))
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="SET NULL"))
+    agent_config = Column(JSON)
+    extra_metadata = Column(JSON)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    # Relationships
+    agent = relationship("Agent", back_populates="conversations")
+    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
+    tool_calls = relationship("ToolCall", back_populates="conversation", cascade="all, delete-orphan")
+    execution_metrics = relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
+    attachments = relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
+
+    # Indexes
+    __table_args__ = (
+        Index("idx_conversations_agent_id", "agent_id"),
+        Index("idx_conversations_created_at", "created_at"),
+        Index("idx_conversations_is_active", "is_active"),
+    )
+
+
+class Message(Base):
+    """Message table storing individual chat messages. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "messages"
+
+    message_id = Column(String(255), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role = Column(String(50), nullable=False)  # user, assistant, tool, system
+    content = Column(Text, nullable=False)
+    tool_calls = Column(JSON)  # Structured tool call information
+    tool_call_id = Column(String(255))
+    parent_call_id = Column(String(255))
+    call_depth = Column(Integer, default=0)
+    timestamp = Column(DateTime, default=func.now(), nullable=False)
+    extra_metadata = Column(JSON)
+
+    # Relationships
+    conversation = relationship("Conversation", back_populates="messages")
+    attachments = relationship("Attachment", back_populates="message", cascade="all, delete-orphan")
+
+    # Constraints and indexes
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant', 'tool', 'system')", name="check_message_role"),
+        CheckConstraint("call_depth >= 0", name="check_call_depth_positive"),
+        Index("idx_messages_conversation_id", "conversation_id"),
+        Index("idx_messages_timestamp", "timestamp"),
+        Index("idx_messages_role", "role"),
+        Index("idx_messages_tool_call_id", "tool_call_id"),
+        Index("idx_messages_parent_call_id", "parent_call_id"),
+    )
+
+
+class ToolCall(Base):
+    """Tool call table storing tool execution records. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "tool_calls"
+
+    call_id = Column(String(255), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
+    tool_name = Column(String(255), nullable=False)
+    execution_type = Column(String(50), nullable=False)  # tool, agent, sub_agent
+    input_data = Column(JSON, nullable=False)
+    output_data = Column(JSON)
+    error_info = Column(JSON)
+    parent_call_id = Column(String(255))
+    root_call_id = Column(String(255))
+    call_depth = Column(Integer, default=0)
+    started_at = Column(DateTime, default=func.now(), nullable=False)
+    completed_at = Column(DateTime)
+    duration_ms = Column(Integer)
+    status = Column(String(50), default="running", nullable=False)  # running, completed, failed, cancelled
+
+    # Relationships
+    conversation = relationship("Conversation", back_populates="tool_calls")
+    message = relationship("Message")
+    execution_metrics = relationship("ExecutionMetric", back_populates="tool_call", cascade="all, delete-orphan")
+
+    # Constraints and indexes
+    __table_args__ = (
+        CheckConstraint(
+            "execution_type IN ('tool', 'agent', 'sub_agent')",
+            name="check_execution_type",
+        ),
+        CheckConstraint(
+            "status IN ('running', 'completed', 'failed', 'cancelled')",
+            name="check_tool_call_status",
+        ),
+        CheckConstraint("call_depth >= 0", name="check_tool_call_depth_positive"),
+        CheckConstraint("duration_ms >= 0", name="check_duration_positive"),
+        Index("idx_tool_calls_conversation_id", "conversation_id"),
+        Index("idx_tool_calls_tool_name", "tool_name"),
+        Index("idx_tool_calls_status", "status"),
+        Index("idx_tool_calls_started_at", "started_at"),
+        Index("idx_tool_calls_parent_call_id", "parent_call_id"),
+        Index("idx_tool_calls_root_call_id", "root_call_id"),
+        Index("idx_tool_calls_execution_type", "execution_type"),
+    )
+
+
+class ExecutionMetric(Base):
+    """Execution metrics table storing performance and LLM usage data. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "execution_metrics"
+
+    metric_id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
+    call_id = Column(
+        String(255),
+        ForeignKey("tool_calls.call_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    execution_type = Column(String(50), nullable=False)
+
+    # Token and cost metrics
+    total_tokens = Column(Integer, default=0)
+    input_tokens = Column(Integer, default=0)
+    output_tokens = Column(Integer, default=0)
+    total_cost = Column(Float, default=0.0)
+    llm_calls = Column(Integer, default=0)
+    models_used = Column(JSON)  # List of model names used
+
+    # Performance metrics
+    duration_ms = Column(Integer)
+    success = Column(Boolean, default=True)
+    error_type = Column(String(255))
+    error_message = Column(Text)
+
+    # Custom metrics
+    custom_metrics = Column(JSON)
+    timestamp = Column(DateTime, default=func.now(), nullable=False)
+
+    # Relationships
+    conversation = relationship("Conversation", back_populates="execution_metrics")
+    tool_call = relationship("ToolCall", back_populates="execution_metrics")
+
+    # Constraints and indexes
+    __table_args__ = (
+        CheckConstraint("total_tokens >= 0", name="check_total_tokens_positive"),
+        CheckConstraint("input_tokens >= 0", name="check_input_tokens_positive"),
+        CheckConstraint("output_tokens >= 0", name="check_output_tokens_positive"),
+        CheckConstraint("total_cost >= 0", name="check_total_cost_positive"),
+        CheckConstraint("llm_calls >= 0", name="check_llm_calls_positive"),
+        CheckConstraint("duration_ms >= 0", name="check_metric_duration_positive"),
+        Index("idx_execution_metrics_conversation_id", "conversation_id"),
+        Index("idx_execution_metrics_call_id", "call_id"),
+        Index("idx_execution_metrics_execution_type", "execution_type"),
+        Index("idx_execution_metrics_timestamp", "timestamp"),
+        Index("idx_execution_metrics_success", "success"),
+    )
+
+
+class Attachment(Base):
+    """Attachment table storing file attachments linked to messages. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "attachments"
+
+    attachment_id = Column(String(255), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id = Column(
+        String(255),
+        ForeignKey("messages.message_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    filename = Column(String(500), nullable=False)
+    file_type = Column(String(50), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    content_type = Column(String(255))
+    file_path = Column(String(1000), nullable=False)
+    extra_metadata = Column(JSON)
+    uploaded_at = Column(DateTime, default=func.now(), nullable=False)
+
+    # Relationships
+    conversation = relationship("Conversation", back_populates="attachments")
+    message = relationship("Message", back_populates="attachments")
+
+    # Constraints and indexes
+    __table_args__ = (
+        CheckConstraint("file_size >= 0", name="check_file_size_positive"),
+        Index("idx_attachments_conversation_id", "conversation_id"),
+        Index("idx_attachments_message_id", "message_id"),
+        Index("idx_attachments_file_type", "file_type"),
+        Index("idx_attachments_uploaded_at", "uploaded_at"),
+    )

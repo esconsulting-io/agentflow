@@ -1,4 +1,4 @@
-"""Conversation title generation service for in-memory conversations."""
+"""Conversation title generation service with database integration."""
 
 from framework.llm.llm_service import LLMService
 from framework.logging.enhanced_logger import get_logger
@@ -8,11 +8,11 @@ logger = get_logger()
 
 
 class ConversationTitleService:
-    """Service for generating conversation titles from user messages."""
+    """Service for generating conversation titles from user messages with database persistence."""
 
     def __init__(self, llm_service: LLMService | None = None):
         self.llm_service = llm_service
-        # In-memory storage for conversation titles
+        # In-memory cache for conversation titles (for performance)
         self._conversation_titles: dict[str, str] = {}
 
     async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
@@ -29,9 +29,11 @@ class ConversationTitleService:
         if not message or message.strip() == "":
             return None
 
-        # Check if title already exists
+        # Check if title already exists in cache
         if conversation_id in self._conversation_titles:
-            return self._conversation_titles[conversation_id]
+            existing_title = self._conversation_titles[conversation_id]
+            if existing_title != "New Conversation":
+                return self._conversation_titles[conversation_id]
 
         # Truncate very long messages to avoid excessive token usage
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
@@ -51,11 +53,19 @@ class ConversationTitleService:
             messages = [
                 {
                     "role": "system",
-                    "content": "You are a helpful assistant that generates concise, descriptive titles for conversations with AI agents. Given a user message (which may be truncated), generate a concise, descriptive title for the conversation. Return only the title, with no additional text, quotes, or explanations.",
+                    "content": (
+                        "You are a helpful assistant that generates concise, descriptive titles for conversations "
+                        "with AI agents. Given a user message (which may be truncated), generate a concise, "
+                        "descriptive title for the conversation. Return only the title, with no additional text, "
+                        "quotes, or explanations."
+                    ),
                 },
                 {
                     "role": "user",
-                    "content": f"Generate a title (maximum {max_length} characters) for a conversation that starts with this message:\n\n{truncated_message}",
+                    "content": (
+                        f"Generate a title (maximum {max_length} characters) for a conversation "
+                        f"that starts with this message:\n\n{truncated_message}"
+                    ),
                 },
             ]
 
@@ -84,9 +94,13 @@ class ConversationTitleService:
             if len(title) > max_length:
                 title = title[: max_length - 3] + "..."
 
-            # Store in memory
+            # Store in memory cache
             self._conversation_titles[conversation_id] = title
-            logger.info(f"Generated title for conversation {conversation_id}: {title}")
+
+            # Persist title to database
+            await self._persist_title_to_database(conversation_id, title)
+
+            logger.info(f"Generated and persisted title for conversation {conversation_id}: {title}")
             return title
 
         except Exception as e:
@@ -97,6 +111,13 @@ class ConversationTitleService:
             # Generate fallback title
             fallback_title = self.get_fallback_title(message, max_length)
             self._conversation_titles[conversation_id] = fallback_title
+
+            # Persist fallback title to database
+            try:
+                await self._persist_title_to_database(conversation_id, fallback_title)
+            except Exception as persist_error:
+                logger.error(f"Failed to persist fallback title to database: {persist_error}")
+
             logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
             return fallback_title
 
@@ -126,6 +147,17 @@ class ConversationTitleService:
 
         return llm_service
 
+    async def _persist_title_to_database(self, conversation_id: str, title: str) -> None:
+        """Persist conversation title to database."""
+        try:
+            from framework.services.conversation_service import ConversationService
+
+            await ConversationService.update_conversation(conversation_id, title=title)
+            logger.debug(f"Persisted title to database for conversation {conversation_id}: {title}")
+        except Exception as e:
+            logger.debug(f"Could not persist title to database: {e}")
+            # Don't fail title generation if database persistence fails
+
     def get_fallback_title(self, message: str, max_length: int = 50) -> str:
         """Generate a fallback title when LLM generation fails."""
         message = message.strip()
@@ -134,8 +166,32 @@ class ConversationTitleService:
             title += "..."
         return title or "New Conversation"
 
-    def get_title(self, conversation_id: str) -> str | None:
-        """Get the title for a conversation."""
+    async def get_title(self, conversation_id: str) -> str | None:
+        """Get the title for a conversation from cache or database."""
+        # First check memory cache
+        if conversation_id in self._conversation_titles:
+            return self._conversation_titles[conversation_id]
+
+        # If not in cache, try to get from database
+        try:
+            from framework.services.conversation_service import ConversationService
+
+            conversation = await ConversationService.get_conversation(conversation_id)
+            if conversation and conversation.title:
+                # Cache the title for future use
+                self._conversation_titles[conversation_id] = conversation.title
+                logger.debug(f"Retrieved title '{conversation.title}' from database for conversation {conversation_id}")
+                return conversation.title
+
+        except Exception as e:
+            logger.debug(f"Could not retrieve title from database for conversation {conversation_id}: {e}")
+
+        return None
+
+    def get_title_sync(self, conversation_id: str) -> str | None:
+        """Synchronous version of get_title for backward compatibility."""
+        # This method is used by the execution endpoint and can only return cached titles
+        # For database titles, use the async get_title method
         return self._conversation_titles.get(conversation_id)
 
     def set_title(self, conversation_id: str, title: str) -> None:

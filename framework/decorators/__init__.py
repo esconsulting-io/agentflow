@@ -1,30 +1,19 @@
 """
-Modern Decorator Framework
+Tool Decorator Framework
 
-This package provides clean, readable decorators for defining agents, sub-agents, and tools.
-Each decorator type is in its own module for better organization and maintainability.
+This package provides the @tool decorator for defining agent tools.
+
+Agent and sub-agent decorators have been removed in favor of database-driven
+agent registration via AgentFactory. See agents/__init__.py for the new pattern.
 
 Usage:
-    from framework.decorators import tool, agent, sub_agent, register_agent
+    from framework.decorators import tool
 
-    # Regular agent (master agent, orchestrator)
-    @agent(name="MasterAgent", description="Main orchestrator agent")
-    class MasterAgent(Agent):
-        pass
-
-    # Sub-agent (tool-callable, can be auto-registered)
-    @sub_agent(name="ResearchAgent", master_agents=["MasterAgent"])
-    class ResearchAgent(SubAgent):
-        pass
-
-    # Tool
     @tool()
     def my_tool(x: int) -> str:
         return str(x)
 """
 
-from framework.decorators.agent import agent
-from framework.decorators.sub_agent import register_agent, sub_agent
 from framework.decorators.tool import tool
 
-__all__ = ["tool", "agent", "sub_agent", "register_agent"]
+__all__ = ["tool"]
