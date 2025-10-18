@@ -10,7 +10,7 @@ kill_timeout = "30s"
 
 [deploy]
   release_command = "python scripts/db_migrate.py"  # Run database migrations on deployment
-  strategy = "bluegreen"  # Zero-downtime deployments
+  strategy = "immediate"
 
 [env]
   PORT = "8000"
