@@ -79,7 +79,7 @@ DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 DEFAULT_PLANNING_MAX_TOKENS = 768
 
 
-# Title Generation Configuration  
+# Title Generation Configuration
 DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_TITLE_LLM_TEMPERATURE = 0.3  # Slightly creative but focused
 DEFAULT_TITLE_MAX_TOKENS = 100  # Short titles only
@@ -150,7 +150,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
-        "enable_reranking": True,
+        "enable_reranking": False,  # DISABLED: Re-ranking dependencies removed for lighter image
         "enable_query_rewriting": False,
         "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
@@ -175,7 +175,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
-        "enable_reranking": True,
+        "enable_reranking": False,  # DISABLED: Re-ranking dependencies removed for lighter image
         "enable_query_rewriting": False,
         "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
@@ -229,7 +229,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #             },
     #             {
     #                 "name": "content_category",
-    #                 "type": "category", 
+    #                 "type": "category",
     #                 "categories": ["Getting Started", "User Guide", "API Reference", "Examples", "Troubleshooting"],
     #                 "category_mode": "single",
     #                 "required": True
@@ -299,14 +299,14 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #                 "required": True
     #             },
     #             {
-    #                 "name": "hull_number", 
+    #                 "name": "hull_number",
     #                 "type": "extraction",
     #                 "prompt": "Extract the hull number (e.g., 'T-AO-203', 'T-ARC-7') from this Daily Status Report. Return only the hull number designation.",
     #                 "required": False
     #             },
     #             {
     #                 "name": "issue_type",
-    #                 "type": "extraction", 
+    #                 "type": "extraction",
     #                 "prompt": "Extract the issue type from this DSR. Look for terms like 'Hardware', 'Software', 'Configuration', 'Network', 'Authentication', 'Security', 'Integration', 'Performance'. Return only the issue type category.",
     #                 "required": True
     #             },
@@ -330,7 +330,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #             },
     #             {
     #                 "name": "technician_assigned",
-    #                 "type": "extraction", 
+    #                 "type": "extraction",
     #                 "prompt": "Extract the name of the assigned technician from this DSR. Look for 'Assigned Technician:' or 'Primary Technician:' fields. Return only the technician's name.",
     #                 "required": False
     #             },
@@ -361,7 +361,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #             },
     #             {
     #                 "name": "mission_impact",
-    #                 "type": "category", 
+    #                 "type": "category",
     #                 "categories": ["No_Impact", "Minimal", "Moderate", "Significant", "Critical"],
     #                 "category_mode": "single",
     #                 "required": False
