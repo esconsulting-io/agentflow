@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test format lint security
+.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed
 
 # Default target
 .DEFAULT_GOAL := help
@@ -111,9 +111,61 @@ type-check: ## Run type checker (mypy)
 	@$(DOCKER_COMPOSE) exec agentflow-dev mypy . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 # Database commands
-db-shell: ## Access PostgreSQL shell
+db-setup: ## Set up local PostgreSQL database (non-Docker)
+	@echo -e "$(BLUE)Setting up local PostgreSQL database...$(NC)"
+	@bash scripts/local-postgres-setup.sh
+
+db-migrate: ## Run database migrations
+	@echo -e "$(BLUE)Running database migrations...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && python scripts/db_migrate.py
+
+db-check: ## Verify database setup and health
+	@echo -e "$(BLUE)Checking database setup...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && python scripts/check_database.py
+
+db-reset: ## Reset local database (WARNING: Deletes all data)
+	@echo -e "$(YELLOW)⚠️  WARNING: This will delete all data!$(NC)"
+	@bash scripts/reset-local-db.sh
+
+db-shell: ## Access PostgreSQL shell (Docker)
 	@echo -e "$(BLUE)Accessing PostgreSQL shell...$(NC)"
-	@$(DOCKER_COMPOSE) exec postgres psql -U agentflow -d agentflow
+	@$(DOCKER_COMPOSE) --profile database exec postgres psql -U postgres -d agentflow
+
+db-shell-local: ## Access local PostgreSQL shell (non-Docker)
+	@echo -e "$(BLUE)Accessing local PostgreSQL shell...$(NC)"
+	@psql $$DATABASE_URL || psql -U postgres -d agentflow
+
+# Migration management commands
+db-current: ## Show current migration revision
+	@echo -e "$(BLUE)Current migration revision:$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && alembic current
+
+db-history: ## Show migration history
+	@echo -e "$(BLUE)Migration history:$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && alembic history --verbose
+
+db-heads: ## Show migration heads (detect conflicts)
+	@echo -e "$(BLUE)Checking migration heads...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && alembic heads || echo -e "$(RED)Error checking heads$(NC)"
+	@HEAD_COUNT=$$(source .venv/bin/activate 2>/dev/null && alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
+	if [ "$$HEAD_COUNT" -gt 1 ]; then \
+		echo -e "$(RED)❌ Multiple heads detected! Migration conflict exists.$(NC)"; \
+		echo -e "$(YELLOW)Run: alembic merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
+	elif [ "$$HEAD_COUNT" -eq 1 ]; then \
+		echo -e "$(GREEN)✓ Single head - no conflicts$(NC)"; \
+	fi
+
+db-upgrade: ## Upgrade database to latest migration
+	@echo -e "$(BLUE)Upgrading database to latest migration...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && alembic upgrade head
+
+db-downgrade: ## Downgrade database by one migration
+	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && alembic downgrade -1
+
+db-seed: ## Seed database with development data
+	@echo -e "$(BLUE)Seeding database with development data...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed-dev-data.py
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"

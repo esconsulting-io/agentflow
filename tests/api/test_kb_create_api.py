@@ -483,7 +483,10 @@ def test_json_append_and_replace_flow(tmp_path):
     assert del_resp.status_code in (200, 404)
 
 
-@pytest.mark.skipif(not os.getenv("PG_DSN"), reason="PG_DSN not configured for pgvector tests")
+@pytest.mark.skipif(
+    not os.getenv("DATABASE_URL"),
+    reason="DATABASE_URL not configured for pgvector tests",
+)
 def test_retrieval_filters_on_pgvector_when_available():
     kb_name = _kb_name("kb_pgvector")
     files = {"files": ("pg.txt", b"postgres vector test", "text/plain")}

@@ -72,6 +72,76 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 **API Documentation:** `http://localhost:8000/docs`
 
+## 🗄️ **Database Setup (Optional)**
+
+AgentFlow supports PostgreSQL with PGVector for persistent storage of agents, conversations, and execution history. Database persistence is **optional** - the application works perfectly without it using in-memory storage.
+
+### Quick Setup
+
+```bash
+# Automated setup (recommended)
+make db-setup
+
+# Or run the script directly
+./scripts/local-postgres-setup.sh
+```
+
+This will:
+- Check PostgreSQL installation
+- Create the `agentflow` database
+- Enable PGVector extension
+- Run database migrations
+- Update your `.env` file
+- Verify the setup
+
+### Manual Setup
+
+```bash
+# 1. Install PostgreSQL with PGVector
+brew install postgresql@15 pgvector  # macOS
+# OR
+sudo apt-get install postgresql-15 postgresql-15-pgvector  # Linux
+
+# 2. Create database and enable extension
+createdb agentflow
+psql agentflow -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+# 3. Set environment variable in .env
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow
+
+# 4. Run migrations
+python scripts/db_migrate.py
+
+# 5. Verify setup
+python scripts/check_database.py
+```
+
+### Database Commands
+
+```bash
+make db-setup      # Set up local database
+make db-migrate    # Run migrations
+make db-check      # Verify database health
+make db-reset      # Reset database (WARNING: deletes all data)
+make db-shell      # Open PostgreSQL shell
+```
+
+### Docker Setup
+
+```bash
+# Start with database
+docker-compose --profile database up -d
+
+# Or use makefile
+make dev-db  # Development with database
+```
+
+**Documentation:**
+- **Complete Setup Guide**: `docs/POSTGRES_DEPLOYMENT.md`
+- **Migration Conflicts**: `docs/MIGRATION_CONFLICTS.md` (multi-developer teams)
+- **Existing Install Migration**: `docs/MIGRATING_TO_POSTGRES.md`
+- **Production Checklist**: `docs/PRODUCTION_MIGRATION_CHECKLIST.md`
+
 ## 🏗️ **Architecture Overview**
 
 ```

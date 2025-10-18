@@ -25,7 +25,13 @@ from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig  # for type hints only
 from framework.models.enums import ExecutionType, RetryStrategy
-from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
+from framework.models.executable import (
+    Event,
+    EventMetadata,
+    EventType,
+    Executable,
+    ExecutionContext,
+)
 
 logger = get_logger()
 
@@ -383,6 +389,13 @@ class Tool(Executable):
 
         # Approval configuration
         self.approval_config = approval_config
+
+        # Sub-agent reference (for sub-agent tools)
+        # This is set when the tool wraps a sub-agent for delegation
+        self.sub_agent_instance = kwargs.get("sub_agent_instance")
+
+        # Callable type (TOOL, AGENT, SUB_AGENT)
+        self.callable_type = kwargs.get("callable_type", ExecutionType.TOOL)
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -860,7 +873,11 @@ class Tool(Executable):
             ApprovalDeniedError: If approval is denied
             ApprovalError: For other approval-related errors
         """
-        from framework.models.approval_models import ApprovalDeniedError, ApprovalRequest, ApprovalTimeoutError
+        from framework.models.approval_models import (
+            ApprovalDeniedError,
+            ApprovalRequest,
+            ApprovalTimeoutError,
+        )
         from framework.services.approval_manager import get_approval_manager
 
         # Create enhanced approval request

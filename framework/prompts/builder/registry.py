@@ -79,7 +79,7 @@ def list_all_agents() -> list[str]:
 
 
 # Backwards-compatibility shim for older tests expecting a registry class
-class AgentRegistry:
+class PromptTemplateRegistry:
     _registry: dict[str, dict[str, list[str]]] = {
         name: {
             "core": blocks,
@@ -139,4 +139,8 @@ class AgentRegistry:
 
 # Older API alias used by tests
 def get_agent_defaults(agent_name: str) -> dict[str, list[str]]:
-    return AgentRegistry.get_defaults(agent_name)
+    return PromptTemplateRegistry.get_defaults(agent_name)
+
+
+# Backwards compatibility - old name
+AgentRegistry = PromptTemplateRegistry

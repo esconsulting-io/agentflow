@@ -149,6 +149,10 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
         agent = get_agent_by_id(agent_id)
         agent_lookup_ms = (time.perf_counter() - agent_lookup_start) * 1000.0
 
+        # DEBUG: Log agent instance and tool count
+        tool_count = len(agent.get_tools())
+        logger.info(f"🔍 Agent lookup: {agent.name} (id={id(agent)}, tools={tool_count})")
+
         # STEP 2: Extract client IDs
         ids_start = time.perf_counter()
         conversation_id, message_id = extract_client_ids(request)
@@ -477,7 +481,11 @@ Guidance: When referencing the above knowledge base material, include inline cit
             request,
             include_ids=False,  # We handle IDs separately
             include_capabilities=False,  # We handle capabilities separately
-            additional_overrides=["max_turns", "max_reflection_attempts", "selected_tools"],
+            additional_overrides=[
+                "max_turns",
+                "max_reflection_attempts",
+                "selected_tools",
+            ],
         )
 
         # Remove parameters we handle separately to avoid conflicts
@@ -828,7 +836,7 @@ async def call_sub_agent_directly(
 async def get_conversation_title(conversation_id: str = Path(..., description="The conversation ID")):
     """Get the title for a specific conversation."""
     try:
-        title = title_service.get_title(conversation_id)
+        title = await title_service.get_title(conversation_id)
         if title is None:
             raise HTTPException(
                 status_code=404,
@@ -898,7 +906,7 @@ async def generate_conversation_title(
             raise HTTPException(status_code=400, detail="'seed_message' is required")
 
         if not force:
-            existing = title_service.get_title(conversation_id)
+            existing = await title_service.get_title(conversation_id)
             if existing is not None:
                 return {"conversation_id": conversation_id, "title": existing}
 

@@ -141,26 +141,18 @@ class SubAgent(Agent):
         return self._create_tool_schema()
 
     @cached_property
-    def conversation_store(self) -> "ConversationStore | None":
-        """Get conversation store with cached lookup and fallback creation."""
-        try:
-            from framework.services import ServiceRegistry
-            from framework.services.conversation_store import ConversationStore
+    def conversation_store(self) -> "ConversationStore":
+        """Get conversation store from service registry (DB-backed)."""
+        from framework.services import ServiceRegistry
+        from framework.services.conversation_store import ConversationStore
 
-            return ServiceRegistry.get("conversation_store", ConversationStore)
-        except Exception:
-            # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
-            try:
-                from framework.services import ServiceRegistry
-                from framework.services.in_memory_conversation_store import (
-                    InMemoryConversationStore,
-                )
-
-                ServiceRegistry.register("conversation_store", InMemoryConversationStore())
-                return ServiceRegistry.get("conversation_store", ConversationStore)
-            except Exception:
-                logger.warning("Failed to initialize conversation store for sub-agent")
-                return None  # Proceed without store if even fallback fails
+        store = ServiceRegistry.get("conversation_store", ConversationStore)
+        if store is None:
+            raise RuntimeError(
+                "ConversationStore not registered in ServiceRegistry. "
+                "Ensure database is configured and startup has completed."
+            )
+        return store
 
     def _create_tool_schema(self) -> type[BaseModel]:
         """
@@ -425,18 +417,24 @@ class SubAgent(Agent):
         # Handle conversation store operations (load history, apply memory management)
         reset_requested = kwargs.pop("reset_conversation_history", None)
 
-        try:
-            from framework.services.conversation_store import build_thread_key
+        from framework.services.conversation_store import build_thread_key
 
-            thread_key = build_thread_key(context.conversation_id, self.identifier)
-            if thread_key:
-                # Use cached conversation store
+        thread_key = build_thread_key(context.conversation_id, self.identifier)
+        if thread_key:
+            try:
+                # Get conversation store (DB-backed)
                 store = self.conversation_store
+
+                # Reset thread if requested
                 if reset_requested:
                     store.reset_thread(thread_key)
+                    logger.debug(f"Reset conversation history for thread {thread_key}")
+
+                # Load prior messages
                 prior_messages = store.load_messages(thread_key)
                 if prior_messages:
                     context.conversation_history = prior_messages
+                    logger.debug(f"Loaded {len(prior_messages)} messages for thread {thread_key}")
 
                     # Apply memory management BEFORE execution (like main agent's _do start)
                     from framework.agents.conversation_memory import (
@@ -453,9 +451,10 @@ class SubAgent(Agent):
                     context.conversation_history = memory_manager.manage_conversation_history(
                         context.conversation_history
                     )
-        except Exception:
-            # If store not available, proceed with original history
-            pass
+            except Exception as e:
+                # Log error but proceed with execution - don't let storage issues block the sub-agent
+                logger.error(f"Failed to load conversation history for thread {thread_key}: {e}")
+                # Continue with whatever history is in context
 
         # Try to parse input as JSON (tool call format)
         message = input
@@ -483,23 +482,24 @@ class SubAgent(Agent):
             yield event
 
         # After execution completes, save the updated conversation history to store
-        try:
-            from framework.services.conversation_store import build_thread_key
+        from framework.services.conversation_store import build_thread_key
 
-            thread_key = build_thread_key(context.conversation_id, self.identifier)
-            if thread_key:
-                # Use cached conversation store
+        thread_key = build_thread_key(context.conversation_id, self.identifier)
+        if thread_key:
+            try:
+                # Get conversation store (DB-backed)
                 store = self.conversation_store
-                if store:
-                    # Store the complete updated conversation history (same as main agent approach)
-                    # The context.conversation_history has been updated by reference during execution
-                    store.store_messages(thread_key, context.conversation_history)
 
-                    # Apply memory management (implementation handles config internally)
-                    store.apply_memory_management(thread_key)
-        except Exception:
-            # Store failures must not impact execution
-            pass
+                # Store the complete updated conversation history
+                # The context.conversation_history has been updated by reference during execution
+                store.store_messages(thread_key, context.conversation_history)
+                logger.debug(f"Stored {len(context.conversation_history)} messages for thread {thread_key}")
+
+                # Apply memory management (implementation handles config internally)
+                store.apply_memory_management(thread_key)
+            except Exception as e:
+                # Log error but don't let storage failures impact execution completion
+                logger.error(f"Failed to store conversation history for thread {thread_key}: {e}")
 
     def to_dict(self) -> dict[str, Any]:
         """

@@ -177,6 +177,11 @@ class Agent(Executable):
         # Sub-agent registry (tools now managed by ToolManager only)
         self._sub_agents: dict[str, Agent] = {}
 
+        # Database-driven architecture support
+        self._db_agent_id: str | None = None  # Database agent ID (set by AgentFactory)
+        self._sub_agent_ids: list[str] = []  # Sub-agent IDs for lazy loading
+        self._sub_agents_cache: dict[str, Agent] = {}  # Cache for loaded sub-agents
+
         # Knowledge base management
         self._registered_knowledge_bases: list[str] = []
 
@@ -313,6 +318,9 @@ class Agent(Executable):
         This is useful when tools are registered after agent initialization.
         Returns the number of new tools registered.
         """
+        logger.info(
+            f"🔄 Reloading tools for agent '{self.name}' - current tools: {len(self.tool_manager.list_tools())}"
+        )
         try:
             # Import the global registry
             from ..registry import global_tool_registry
@@ -335,6 +343,9 @@ class Agent(Executable):
 
             if new_tools_count > 0:
                 logger.info(f"Reloaded {new_tools_count} new tools for agent '{self.name}'")
+
+            final_tool_count = len(self.tool_manager.list_tools())
+            logger.info(f"✅ Agent '{self.name}' now has {final_tool_count} total tools after reload")
 
             return new_tools_count
 
@@ -708,13 +719,28 @@ class Agent(Executable):
         """
         Get a sub-agent by name or ID.
 
+        WARNING: This is a SYNCHRONOUS method that only returns already-loaded sub-agents.
+        For database-driven architecture, use `await get_sub_agent(agent_id)` instead.
+
         Args:
             identifier: Sub-agent name or ID (UUID)
 
         Returns:
-            Sub-agent instance if found, None otherwise
+            Sub-agent instance if found in cache, None otherwise
         """
-        # Primary: lookup by name (sub-agents are stored by name)
+        # Database-driven architecture: check cache first
+        if hasattr(self, "_sub_agents_cache") and identifier in self._sub_agents_cache:
+            return self._sub_agents_cache.get(identifier)
+
+        # Check cache by matching agent IDs
+        if hasattr(self, "_sub_agents_cache"):
+            for sub_agent in self._sub_agents_cache.values():
+                if hasattr(sub_agent, "_db_agent_id") and sub_agent._db_agent_id == identifier:
+                    return sub_agent
+                if hasattr(sub_agent, "name") and sub_agent.name == identifier:
+                    return sub_agent
+
+        # Old architecture: lookup by name (sub-agents are stored by name)
         if identifier in self._sub_agents:
             return self._sub_agents.get(identifier)
 
@@ -725,56 +751,71 @@ class Agent(Executable):
 
         return None
 
+    def register_sub_agent_id(self, agent_id: str) -> None:
+        """
+        Register a sub-agent ID for lazy loading (database-driven architecture).
 
-    @cached_property  
+        This method stores the agent ID without loading the full agent instance.
+        The agent will be loaded on-demand when accessed via get_sub_agent().
+
+        Args:
+            agent_id: Database UUID of the sub-agent
+        """
+        if agent_id not in self._sub_agent_ids:
+            self._sub_agent_ids.append(agent_id)
+
+    async def get_sub_agent(self, agent_id: str) -> Optional["Agent"]:
+        """
+        Lazy load a sub-agent by ID (database-driven architecture).
+
+        This method loads the sub-agent from database on first access,
+        then caches it for subsequent calls.
+
+        Args:
+            agent_id: Database UUID of the sub-agent
+
+        Returns:
+            Loaded agent instance or None if not found
+
+        Raises:
+            ImportError: If AgentFactory is not available
+        """
+        # Check cache first
+        if agent_id in self._sub_agents_cache:
+            return self._sub_agents_cache[agent_id]
+
+        # Load from database using AgentFactory
+        try:
+            from framework.agents.agent_factory import AgentFactory
+
+            sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            if sub_agent:
+                self._sub_agents_cache[agent_id] = sub_agent
+                return sub_agent
+            return None
+
+        except Exception as e:
+            from framework.logging.enhanced_logger import get_logger
+
+            logger = get_logger(__name__)
+            logger.error(f"Failed to load sub-agent {agent_id}: {e}")
+            return None
+
+    def list_sub_agent_ids(self) -> list[str]:
+        """
+        List registered sub-agent IDs (database-driven architecture).
+
+        Returns:
+            List of sub-agent database UUIDs
+        """
+        return self._sub_agent_ids.copy()
+
+    @cached_property
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
-        return self.tool_manager.get_openai_tools()
-    
-    def get_filtered_tool_definitions(self, selected_tools: list[str] | None = None) -> list[dict[str, Any]]:
-        """
-        Get tool definitions with optional filtering and smart caching.
-        
-        This method handles dynamic tool selection from frontend while maintaining
-        performance through caching. Cache is automatically invalidated when 
-        tool selections change.
-        
-        Args:
-            selected_tools: List of tool names/IDs from frontend selection
-            
-        Returns:
-            List of OpenAI tool definitions (filtered or all)
-        """
-        # Initialize cache if it doesn't exist
-        if not hasattr(self, '_tool_definitions_cache'):
-            self._tool_definitions_cache: dict[str, list[dict[str, Any]]] = {}
-        
-        # If no selection provided, return all tools (use cached property)
-        if not selected_tools:
-            return self.get_tool_definitions
-        
-        # Create cache key based on selected tools
-        cache_key = "|".join(sorted(selected_tools))
-        
-        # Check cache first
-        if cache_key in self._tool_definitions_cache:
-            return self._tool_definitions_cache[cache_key]
-        
-        # Generate filtered tool definitions using ToolManager's filtering
-        tools = self.tool_manager.get_filtered_tools(tool_filter=selected_tools, format="openai")
-        
-        # Cache the result
-        self._tool_definitions_cache[cache_key] = tools
-        
+        tools = self.tool_manager.get_openai_tools()
+        logger.debug(f"get_tool_definitions for '{self.name}': returning {len(tools)} tools")
         return tools
-    
-    def invalidate_tool_cache(self):
-        """Invalidate tool definitions cache when tools are modified."""
-        if hasattr(self, '_tool_definitions_cache'):
-            self._tool_definitions_cache.clear()
-        # Also clear the cached property
-        if 'get_tool_definitions' in self.__dict__:
-            del self.__dict__['get_tool_definitions']
 
     def get_capabilities(self) -> dict[str, bool]:
         """
@@ -1159,6 +1200,7 @@ class Agent(Executable):
         Yields:
             Events with LLM response tokens
         """
+<<<<<<< HEAD
         # Get tools based on explicit selection from UI
         # UI sends exactly which tools are selected:
         # - []: Use NO tools (user disabled all tools)
@@ -1192,6 +1234,47 @@ class Agent(Executable):
             tools = self.tool_manager.get_tool_definitions()
             logger.debug(
                 f"Using all tools for agent '{self.name}': {len(tools)} tools (backward compatibility - None provided)",
+=======
+        # DEBUG: Log selected_tools parameter
+        logger.info(f"🔍 chat() called with selected_tools={selected_tools} (type={type(selected_tools)})")
+
+        # Get tools if available - apply filtering if selected_tools is provided
+        # IMPORTANT: Empty list [] means "no tools", None means "all tools"
+        if selected_tools is not None and len(selected_tools) > 0:
+            # Strip agent name prefix if present (format: 'AgentName::tool_name')
+            # The UI sends tools in the format 'MainAgent::get_current_weather'
+            # but filtering expects just 'get_current_weather'
+            normalized_tools = []
+            for tool_id in selected_tools:
+                if isinstance(tool_id, str) and "::" in tool_id:
+                    # Strip the agent prefix
+                    normalized_tools.append(tool_id.split("::", 1)[1])
+                else:
+                    normalized_tools.append(tool_id)
+
+            logger.info(f"   Normalized {len(selected_tools)} tools: {normalized_tools[:5]}...")
+            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
+            logger.info(
+                f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
+                agent=self.name,
+                selected_tools=selected_tools,
+                filtered_count=len(tools),
+                total_count=len(self.tool_manager.list_tools()),
+            )
+        elif selected_tools is not None and len(selected_tools) == 0:
+            # Empty list explicitly means no tools
+            tools = []
+            logger.warning(
+                f"⚠️ selected_tools=[] - explicitly disabling all tools for agent '{self.name}'",
+                agent=self.name,
+            )
+        else:
+            # None or not provided - use all tools
+            tools = self.get_tool_definitions
+            logger.info(
+                f"🔧 TOOLS FOR LLM: Agent '{self.name}' has {len(tools)} tools. "
+                f"First 5: {[t['function']['name'] for t in tools[:5]] if tools else 'none'}",
+>>>>>>> e2ca92610d29dd79cdcbcd340fab78f09faacc12
                 agent=self.name,
                 tool_count=len(tools),
             )
@@ -1221,6 +1304,7 @@ class Agent(Executable):
         # Validate required configuration keys exist
         self._validate_llm_config(llm_config)
 
+<<<<<<< HEAD
         # Get effective LLM parameters (override > agent default > global default)
         # Priority: request override → agent config default → None (LiteLLM applies global defaults)
         effective_max_tokens = max_tokens_override if max_tokens_override is not None else self.config.max_tokens
@@ -1245,6 +1329,36 @@ class Agent(Executable):
             top_p=effective_top_p,
             frequency_penalty=effective_frequency_penalty,
             presence_penalty=effective_presence_penalty,
+=======
+        # Log what we're about to send to LLM for debugging
+        tool_choice = "auto" if tools else "none"
+        logger.info(
+            f"🚀 CALLING LLM: model={llm_config['model']}, tools={len(tools) if tools else 0}, "
+            f"tool_choice={tool_choice}, temp={llm_config['temperature']}"
+        )
+        if not tools:
+            logger.error(f"❌ NO TOOLS being passed to LLM for agent '{self.name}'!")
+        elif len(tools) < 10:
+            logger.warning(f"⚠️ Only {len(tools)} tools for LLM (expected 40+)")
+
+        # Create streaming chat completion with timeout (LLM service has its own retry)
+        stream_generator = await asyncio.wait_for(
+            self.llm_service.create_chat_completion(
+                messages=messages,
+                model=llm_config["model"],
+                temperature=llm_config["temperature"],
+                stream=True,
+                tools=tools,
+                tool_choice=tool_choice,
+                context=context,
+                max_tokens=max_tokens_override,
+                top_p=top_p_override,
+                frequency_penalty=frequency_penalty_override,
+                presence_penalty=presence_penalty_override,
+                reasoning_effort=reasoning_effort,
+            ),
+            timeout=self._llm_timeout,
+>>>>>>> e2ca92610d29dd79cdcbcd340fab78f09faacc12
         )
 
         # Stream the response

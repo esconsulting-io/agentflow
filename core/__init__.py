@@ -6,11 +6,17 @@ from config.settings import (
     master_agent,
     settings,
 )
-from core.startup import create_services, initialize_app_clean
+
+# New database-driven architecture imports
+from core.startup import initialize_application, startup_sequence
+
+# Legacy aliases for backwards compatibility
+initialize_app = initialize_application
 
 __all__ = [
-    "initialize_app_clean",
-    "create_services",
+    "initialize_application",
+    "initialize_app",  # Legacy alias
+    "startup_sequence",
     "settings",
     "MASTER_AGENT_NAME",
     "llm_service",

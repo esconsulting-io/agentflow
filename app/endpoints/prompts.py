@@ -40,6 +40,27 @@ _saved_configurations: dict[str, dict[str, Any]] = {}
 # =============================================================================
 
 
+async def get_sub_agent_by_id(agent, subagent_id: str):
+    """
+    Get sub-agent by ID, supporting both database-driven and in-memory architectures.
+
+    Args:
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+
+    Returns:
+        Sub-agent instance or None if not found
+    """
+    # Database-driven architecture: use async lazy loading
+    if hasattr(agent, "get_sub_agent"):
+        sub_agent = await agent.get_sub_agent(subagent_id)
+        if sub_agent:
+            return sub_agent
+
+    # Fallback to sync method for old architecture or cache lookup
+    return agent.get_sub_agent_by_identifier(subagent_id)
+
+
 def _get_default_blocks(agent_name: str) -> list[str]:
     """Extract all default blocks for an agent."""
     defaults_data = get_agent_defaults(agent_name)
@@ -485,7 +506,7 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
     """Get available prompt blocks for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -511,7 +532,7 @@ async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, blo
     """Get detailed information about a specific prompt block for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -537,7 +558,7 @@ async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
     """Get current prompt configuration for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -556,7 +577,7 @@ async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, re
     """Save prompt configuration for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -584,7 +605,7 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
     """Reset sub-agent prompt configuration to defaults."""
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -602,7 +623,7 @@ async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: 
     """Generate prompt preview for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 

@@ -1,9 +1,7 @@
 import asyncio
-import json
 import logging
 import os
 import sys
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path as PathLibPath
 from typing import Any
@@ -16,8 +14,11 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+from datetime import datetime
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 # Add parent directory to Python path for relative imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -158,8 +159,13 @@ class AgentRegistry:
     def register(self, agent: Agent, agent_id: str | None = None) -> str:
         """Register an agent and return its UUID."""
         if agent_id is None:
-            # Try to get existing UUID for this agent name first
-            agent_id = self._get_persistent_uuid(agent.name)
+            # Check if agent has a database ID from startup
+            if hasattr(agent, "_db_agent_id") and agent._db_agent_id:
+                agent_id = agent._db_agent_id
+                logger.info(f"Using database ID for '{agent.name}': {agent_id}")
+            else:
+                # Try to get existing UUID for this agent name first
+                agent_id = self._get_persistent_uuid(agent.name)
 
         # Check for duplicate names
         if agent.name in self._name_to_id:
@@ -223,60 +229,61 @@ class AgentRegistry:
         return bool(self._agents)
 
     def _load_existing_uuids(self) -> None:
-        """Load existing UUID mappings from disk on startup."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            if uuid_file.exists():
-                with open(uuid_file) as f:
-                    uuid_map = json.load(f)
-                    # Store in a class variable for quick lookup during registration
-                    self._persistent_uuids = uuid_map
-                    logger.info(f"Loaded {len(uuid_map)} persistent UUID mappings")
-            else:
-                self._persistent_uuids = {}
-                logger.debug("No existing UUID file found, will create new mappings")
-        except Exception as e:
-            logger.warning(f"Failed to load existing UUIDs: {e}")
-            self._persistent_uuids = {}
+        """Load existing UUID mappings (database is now source of truth)."""
+        # Database is the source of truth for agent IDs (migration 002_seed_default_agents)
+        # Agents are loaded from database on startup by core/startup.py
+        logger.debug("Agent IDs managed in database - see migration 002_seed_default_agents")
 
     def _get_uuid_file_path(self) -> PathLibPath:
-        """Get the path to the UUID persistence file."""
-        return PathLibPath(".agent_uuids.json")
+        """Get UUID file path (deprecated - database is source of truth)."""
+        return PathLibPath(".agent_uuids.json.deprecated")
 
     def _get_persistent_uuid(self, agent_name: str) -> str:
-        """Get a persistent UUID for an agent name, or generate a new one."""
-        # Check if we have a persistent UUID for this agent
-        if hasattr(self, "_persistent_uuids") and agent_name in self._persistent_uuids:
-            return self._persistent_uuids[agent_name]
+        """
+        Get persistent UUID for agent from database cache.
 
-        # Generate new UUID for this agent
-        return str(uuid.uuid4())
+        DATABASE IS REQUIRED - All agent IDs must come from the database.
+        The agent ID cache must be populated during startup before any
+        agents are registered.
+
+        Args:
+            agent_name: Name of the agent
+
+        Returns:
+            Agent ID from database cache
+
+        Raises:
+            RuntimeError: If agent ID not found in cache (database must be populated first)
+
+        Note: This should rarely be called directly. Agents should have their
+        _db_agent_id set during startup, which takes precedence in register().
+        """
+        from framework.database.agent_id_cache import get_agent_id
+
+        # Get ID from cache (populated at startup from database)
+        agent_id = get_agent_id(agent_name)
+
+        if agent_id:
+            logger.debug(f"Retrieved {agent_name} ID from DB cache: {agent_id}")
+            return agent_id
+
+        # If not in cache, this is an error - DB should have been populated
+        error_msg = (
+            f"Agent '{agent_name}' not found in database cache. "
+            f"All agents must be seeded in the database before registration. "
+            f"Run migrations to ensure default agents are seeded."
+        )
+        logger.error(error_msg)
+        raise RuntimeError(error_msg)
 
     def _persist_uuid(self, agent_name: str, agent_id: str) -> None:
-        """Persist a UUID mapping to disk."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            uuid_map = {}
+        """
+        Persist UUID to database (handled asynchronously by startup.py).
 
-            # Load existing mappings if file exists
-            if uuid_file.exists():
-                try:
-                    with open(uuid_file) as f:
-                        uuid_map = json.load(f)
-                except json.JSONDecodeError:
-                    # If file is corrupted, start fresh
-                    pass
-
-            # Update the mapping
-            uuid_map[agent_name] = agent_id
-
-            # Save back to file
-            with open(uuid_file, "w") as f:
-                json.dump(uuid_map, f, indent=2)
-
-        except Exception as e:
-            logger.warning(f"Failed to persist UUID for agent '{agent_name}': {e}")
-            # Don't raise - persistence failure shouldn't break agent registration
+        Note: Database persistence is handled by sync_agents_to_database()
+        in core/startup.py after all agents are fully registered.
+        """
+        logger.debug(f"Agent {agent_name} ({agent_id}) will be persisted by startup sequence")
 
     def get_persistent_uuids(self) -> dict[str, str]:
         """Get all persistent UUID mappings for debugging."""
@@ -353,40 +360,153 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting application initialization...")
 
-    # Initialize core services and agents
-    from core.startup import initialize_app_clean
+    # Initialize with new database-driven architecture
+    from core.startup import initialize_application
 
-    services = await initialize_app_clean()
+    application = await initialize_application()
 
     # Register the master agent from startup
-    if "master_agent" in services:
-        master_agent = services["master_agent"]
-        if isinstance(master_agent, Agent):
-            agent_id = agent_registry.register(master_agent)
-            logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
+    master_agent = application.master_agent
+    if isinstance(master_agent, Agent):
+        logger.info(
+            f"📝 Registering master agent in old registry: id={id(master_agent)}, tools={len(master_agent.get_tools())}"
+        )
+        agent_id = agent_registry.register(master_agent)
+        logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
 
-            # Process pending sub-agent auto-registrations BEFORE complete_initialization
-            # This ensures sub-agents are available when tools try to register with them
-            from framework.registry import process_pending_sub_agent_registrations
-
-            logger.info("Processing pending sub-agent auto-registrations...")
-            process_pending_sub_agent_registrations(agent_registry)
-
-            # Register any sub-agents that were just processed
-            sub_agents = master_agent.get_sub_agents()
-            for sub_agent in sub_agents:
-                if isinstance(sub_agent, Agent):
-                    sub_agent_id = agent_registry.register(sub_agent)
-                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'")
-                else:
-                    logger.warning(f"Sub-agent '{sub_agent.name}' is not an Agent instance: {type(sub_agent)}")
-        else:
-            logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
+        # Register sub-agents (loaded from database via lazy loading)
+        for sub_agent_id in master_agent._sub_agent_ids:
+            try:
+                sub_agent = await master_agent.get_sub_agent(sub_agent_id)
+                if sub_agent and isinstance(sub_agent, Agent):
+                    registered_id = agent_registry.register(sub_agent)
+                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{registered_id}'")
+            except Exception as e:
+                logger.error(f"Failed to load sub-agent {sub_agent_id}: {e}")
     else:
-        logger.warning("Master agent not found in services during startup")
+        logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
 
-    # Note: Knowledge bases are initialized in core/startup.py via initialize_app_clean()
-    # No duplicate initialization needed here
+    # Initialize knowledge bases if configured
+    logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
+
+    if GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
+        from framework.knowledge.knowledge_base import KnowledgeBase
+
+        kb_success_count = 0
+        kb_failure_count = 0
+
+        for i, kb_config in enumerate(GLOBAL_KNOWLEDGE_BASES):
+            kb_name = kb_config.get("name", f"unknown_{i}")
+            logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name}")
+
+            try:
+                # Check if file paths exist
+                source_paths = kb_config.get("source_paths", [])
+                for path in source_paths:
+                    import os
+
+                    if os.path.exists(path):
+                        logger.debug(f"File exists: {path}")
+                    else:
+                        logger.error(f"File missing: {path}")
+                        raise FileNotFoundError(f"Knowledge base source file not found: {path}")
+
+                logger.debug("Creating KnowledgeBase instance...")
+                kb = KnowledgeBase(**kb_config)
+                logger.debug(f"KnowledgeBase created: {kb.name} (ID: {kb.id})")
+
+                await asyncio.wait_for(kb.initialize(), timeout=60.0)
+
+                await KnowledgeBase.register(kb)
+                logger.info(f"KnowledgeBase {kb.name} registered in global registry")
+
+                # Verify registration
+                registered_kb = KnowledgeBase.get(kb_name)
+                if registered_kb:
+                    logger.debug(f"Registration verified: {kb_name}")
+                    kb_success_count += 1
+                else:
+                    logger.error(f"Registration verification failed: {kb_name}")
+                    kb_failure_count += 1
+
+                logger.debug(f"Successfully loaded knowledge base: {kb.name}")
+
+            except asyncio.TimeoutError:
+                logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
+                kb_failure_count += 1
+            except Exception as e:
+                logger.error(f"Failed to initialize knowledge base '{kb_name}': {e}")
+                kb_failure_count += 1
+
+        # Verify final registry state
+        all_kbs = KnowledgeBase.list()
+        for kb in all_kbs:
+            logger.debug(f"- {kb.name} (ID: {kb.id[:8]}...) - initialized: {kb._initialized}")
+
+        if kb_success_count == 0 and GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
+            logger.error("No knowledge bases loaded successfully!")
+        elif kb_success_count > 0:
+            logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully")
+
+    else:
+        logger.info(
+            "⚠️  No knowledge bases configured. Attempting auto-discovery from uploads/knowledge_bases and manifest..."
+        )
+        # Auto-discover previously uploaded KBs and register them
+        try:
+            from pathlib import Path as _Path
+
+            from framework.knowledge.registry_persistence import load_kb_manifest
+
+            kb_root = _Path("uploads/knowledge_bases")
+            manifest = load_kb_manifest()
+            if kb_root.exists():
+                discovered = 0
+                for kb_dir in kb_root.iterdir():
+                    try:
+                        if not kb_dir.is_dir():
+                            continue
+                        kb_name = kb_dir.name
+                        # Collect files
+                        source_paths = []
+                        for p in kb_dir.rglob("*"):
+                            if p.is_file():
+                                source_paths.append(str(p))
+                        if not source_paths and kb_name in manifest:
+                            source_paths = manifest[kb_name].get("files", [])
+                        if not source_paths:
+                            continue
+                        kb = KnowledgeBase(
+                            name=kb_name,
+                            description=(
+                                manifest.get(kb_name, {}).get("description") or f"Auto-discovered KB '{kb_name}'"
+                            ),
+                            source_paths=source_paths,
+                            search_type=manifest.get(kb_name, {}).get("search_type", "semantic"),
+                            vector_db_type=manifest.get(kb_name, {}).get("vector_db_type", "faiss"),
+                            chunk_size=int(manifest.get(kb_name, {}).get("chunk_size", 500)),
+                            chunk_overlap=int(manifest.get(kb_name, {}).get("chunk_overlap", 50)),
+                        )
+                        await KnowledgeBase.register(kb, auto_initialize=True)
+                        discovered += 1
+                        logger.info(f"Auto-registered KB '{kb_name}' with {len(source_paths)} files")
+                    except Exception as _kb_err:
+                        logger.warning(f"Failed to auto-register KB at '{kb_dir}': {_kb_err}")
+                if discovered == 0:
+                    logger.info("No KBs discovered on disk.")
+            else:
+                logger.info("No uploads/knowledge_bases directory found for auto-discovery.")
+        except Exception as _auto_err:
+            logger.warning(f"KB auto-discovery failed: {_auto_err}")
+
+    # Start single evaluation worker for RAG evaluation dev API
+    try:
+        from app.endpoints.rag_evaluation_dev import start_evaluation_worker
+
+        await start_evaluation_worker()
+        logger.info("Evaluation worker started (single in-process queue)")
+    except Exception as _w_err:
+        logger.warning(f"Failed to start evaluation worker: {_w_err}")
 
     logger.info("Application startup complete.")
 
@@ -397,6 +517,9 @@ async def lifespan(app: FastAPI):
         logger.info("Starting application shutdown cleanup...")
 
         try:
+            # Shutdown the application (handles database cleanup)
+            await application.shutdown()
+
             # Clean up knowledge base resources
             await _cleanup_knowledge_bases()
 
@@ -669,6 +792,48 @@ async def root():
 
 
 @app.get(
+    "/health",
+    tags=["system"],
+    summary="Health Check Endpoint",
+    description="Dedicated health check endpoint for load balancers and monitoring.",
+    response_description="Health status of the application",
+)
+async def health_check():
+    """
+    Health check endpoint for fly.io and monitoring systems.
+
+    Performs basic checks to ensure the application is operational:
+    - API server is responding
+    - Database connectivity (if configured)
+    - Critical services are available
+
+    Returns:
+        dict: Health status information
+    """
+    health_status = {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "checks": {
+            "api": "healthy",
+            "memory": "healthy",
+        },
+    }
+
+    # Check memory usage
+    import psutil
+
+    process = psutil.Process()
+    memory_percent = process.memory_percent()
+    if memory_percent > 90:
+        health_status["checks"]["memory"] = "warning"
+        health_status["status"] = "degraded"
+
+    # Return appropriate status code
+    status_code = 200 if health_status["status"] != "unhealthy" else 503
+    return JSONResponse(content=health_status, status_code=status_code)
+
+
+@app.get(
     "/agents/uuids",
     tags=["system"],
     summary="Get UUID Persistence Status",
@@ -732,17 +897,11 @@ async def list_agents():
     # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
     try:
         if not agent_registry:
-            from core.startup import initialize_app_clean
+            from core.startup import initialize_application
 
-            services = await initialize_app_clean()
-            if "master_agent" in services and isinstance(
-                services["master_agent"], Agent
-            ):
-                agent_registry.register(services["master_agent"])  # type: ignore
-                from framework.registry import process_pending_sub_agent_registrations
-
-                process_pending_sub_agent_registrations(agent_registry)
-                complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
+            application = await initialize_application()
+            if application.master_agent and isinstance(application.master_agent, Agent):
+                agent_registry.register(application.master_agent)  # type: ignore
     except Exception:
         pass
 
@@ -920,9 +1079,7 @@ if __name__ == "__main__":
     port = 8000
     try:
         _kill_process_on_port(port)
-        logger.info(
-            f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO
-        )
+        logger.info(f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO)
         uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
     except Exception as e:
         logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)

@@ -149,6 +149,30 @@ async def health_check():
 
     try:
         health_status = {"status": "healthy", "timestamp": _time.time(), "checks": {}}
+
+        # Check database health
+        try:
+            from framework.database.connection import health_check_database, is_database_configured
+
+            if is_database_configured():
+                db_healthy = await health_check_database()
+                health_status["checks"]["database"] = {
+                    "status": "healthy" if db_healthy else "unhealthy",
+                    "message": "Database connection verified" if db_healthy else "Database connection failed"
+                }
+                if not db_healthy:
+                    health_status["status"] = "unhealthy"
+            else:
+                health_status["checks"]["database"] = {
+                    "status": "not_configured",
+                    "message": "Database not configured, using in-memory storage"
+                }
+        except Exception as e:
+            health_status["checks"]["database"] = {
+                "status": "error",
+                "error": str(e)
+            }
+            health_status["status"] = "degraded"
         try:
             registry = get_agent_registry()
             agent_count = len(registry)

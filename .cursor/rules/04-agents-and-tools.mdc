@@ -41,10 +41,12 @@ alwaysApply: true
 - **Metadata enrichment**: Automatic icon colors and content type inference
 
 ## Registry & Persistence
-- **Agent registry**: In-process registry with stable UUID persistence to `.agent_uuids.json`
-- **UUID stability**: Consistent agent identification across restarts
-- **Name consistency**: Changing agent names affects UUID mappings - avoid casual changes
-- **Registry inspection**: Runtime registry state available via `/agents/uuids` endpoint
+- **Agent registry**: In-process registry with database-backed UUID persistence
+- **Database source of truth**: Agent IDs stored in PostgreSQL `agents` table
+- **Migration 002**: Seeds default agents (MainAgent, MeetingsAgent, SalesforceAgent, WordOfTheDayAgent)
+- **Stable IDs**: Consistent agent identification across restarts via database
+- **Graceful degradation**: Generates temporary IDs if database not configured
+- **Registry inspection**: Runtime registry state available via `/agents` endpoint
 
 ## LLM Integration
 - **Multi-provider support**: Comprehensive LLM service layer via [framework/llm/](mdc:framework/llm/)
