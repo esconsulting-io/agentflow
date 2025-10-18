@@ -9,7 +9,8 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Query
+from pydantic import BaseModel
 
 from app.endpoints.shared import (
     BaseAgentRequest,
@@ -26,6 +27,7 @@ from framework.attachments import get_attachment_content
 import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.models.enums import FileType
+from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.utils.sse import create_sse_response
 from framework.vision import (
@@ -47,6 +49,49 @@ IMAGE_FILE_TYPES = {
     FileType.PNG.value,
     FileType.WEBP.value,
 }
+
+# =============================================================================
+# RESPONSE MODELS
+# =============================================================================
+
+
+class ConversationSummary(BaseModel):
+    """Summary of a conversation for list responses."""
+
+    conversation_id: str
+    title: str | None
+    agent_id: str | None
+    created_at: str
+    updated_at: str
+    is_active: bool
+
+
+class ConversationListResponse(BaseModel):
+    """Response for listing conversations."""
+
+    conversations: list[ConversationSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class MessageSummary(BaseModel):
+    """Summary of a message in a conversation."""
+
+    message_id: str
+    conversation_id: str
+    role: str
+    content: str
+    tool_calls: list[dict[str, Any]] | None
+    timestamp: str
+
+
+class FullConversationResponse(BaseModel):
+    """Response for getting a full conversation with messages."""
+
+    conversation: ConversationSummary
+    messages: list[MessageSummary]
+
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -852,12 +897,100 @@ async def get_conversation_title(conversation_id: str = Path(..., description="T
 
 @router.get("/conversations/titles")
 async def get_all_conversation_titles():
-    """Get all conversation titles."""
+    """Get all conversation titles (database-backed)."""
     try:
-        titles = title_service.get_all_titles()
+        # Fetch from database instead of in-memory cache
+        conversations = await ConversationService.list_conversations(limit=1000, offset=0)
+        
+        # Return as dict for backward compatibility
+        titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
         return {"titles": titles}
     except Exception as e:
         logger.error(f"Error getting conversation titles: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/conversations", response_model=ConversationListResponse)
+async def list_conversations(
+    limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
+    offset: int = Query(0, ge=0, description="Number of conversations to skip"),
+    agent_id: str | None = Query(None, description="Filter by agent ID"),
+):
+    """List conversations with pagination for sidebar display."""
+    try:
+        conversations = await ConversationService.list_conversations(
+            limit=limit, offset=offset, agent_id=agent_id
+        )
+        
+        # Convert to response format
+        conversation_summaries = [
+            ConversationSummary(
+                conversation_id=conv.conversation_id,
+                title=conv.title or "New Conversation",
+                agent_id=conv.agent_id,
+                created_at=conv.created_at.isoformat(),
+                updated_at=conv.updated_at.isoformat(),
+                is_active=conv.is_active,
+            )
+            for conv in conversations
+        ]
+        
+        return ConversationListResponse(
+            conversations=conversation_summaries,
+            total=len(conversation_summaries),
+            limit=limit,
+            offset=offset,
+        )
+    except Exception as e:
+        logger.error(f"Error listing conversations: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/conversations/{conversation_id}", response_model=FullConversationResponse)
+async def get_full_conversation(conversation_id: str = Path(..., description="The conversation ID")):
+    """Get a full conversation with all messages."""
+    try:
+        # Get conversation metadata
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Conversation not found: {conversation_id}",
+            )
+        
+        # Get all messages for the conversation
+        messages = await ConversationService.get_conversation_messages(conversation_id, limit=1000)
+        
+        # Convert to response format
+        conversation_summary = ConversationSummary(
+            conversation_id=conversation.conversation_id,
+            title=conversation.title or "New Conversation",
+            agent_id=conversation.agent_id,
+            created_at=conversation.created_at.isoformat(),
+            updated_at=conversation.updated_at.isoformat(),
+            is_active=conversation.is_active,
+        )
+        
+        message_summaries = [
+            MessageSummary(
+                message_id=msg.message_id,
+                conversation_id=msg.conversation_id,
+                role=msg.role,
+                content=msg.content,
+                tool_calls=msg.tool_calls,
+                timestamp=msg.timestamp.isoformat(),
+            )
+            for msg in messages
+        ]
+        
+        return FullConversationResponse(
+            conversation=conversation_summary,
+            messages=message_summaries,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting conversation {conversation_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -875,7 +1008,12 @@ async def update_conversation_title(
         if not new_title:
             raise HTTPException(status_code=400, detail="Title cannot be empty")
 
-        title_service.set_title(conversation_id, new_title)
+        # Persist to database
+        await ConversationService.update_conversation(conversation_id, title=new_title)
+        
+        # Update in-memory cache for backward compatibility
+        await title_service.set_title(conversation_id, new_title)
+        
         return {"conversation_id": conversation_id, "title": new_title}
     except HTTPException:
         raise

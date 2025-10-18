@@ -1525,6 +1525,7 @@ class Agent(Executable):
                             subagent_inner_call_id = None
                             subtree_call_ids = set()
 
+                            # Call the sub-agent wrapper function
                             async for event in tool.func(
                                 **args,
                                 parent_call_id=tool_call_id,

@@ -185,13 +185,6 @@ class SubAgent(Agent):
                     str,
                     Field(default="", description=final_context_description),
                 ),
-                "conversation_id": (
-                    Optional[str],
-                    Field(
-                        default=None,
-                        description="The ID of the current conversation, if available.",
-                    ),
-                ),
                 "model": (
                     Optional[str],
                     Field(
@@ -213,13 +206,6 @@ class SubAgent(Agent):
                     Field(
                         default=None,
                         description="Override reasoning effort for this sub-agent call. Valid values: minimal, low, medium, high. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
-                    ),
-                ),
-                "reset_conversation_history": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="If True, clears this sub-agent's conversation history for this conversation before running.",
                     ),
                 ),
             }

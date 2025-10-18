@@ -196,13 +196,37 @@ class ConversationTitleService:
         # For database titles, use the async get_title method
         return self._conversation_titles.get(conversation_id)
 
-    def set_title(self, conversation_id: str, title: str) -> None:
-        """Manually set a title for a conversation."""
+    async def set_title(self, conversation_id: str, title: str) -> None:
+        """Manually set a title for a conversation (database-backed)."""
+        # Update in-memory cache
         self._conversation_titles[conversation_id] = title
+        
+        # Persist to database
+        await self._persist_title_to_database(conversation_id, title)
 
-    def get_all_titles(self) -> dict[str, str]:
-        """Get all conversation titles."""
-        return self._conversation_titles.copy()
+    async def get_all_titles(self) -> dict[str, str]:
+        """Get all conversation titles (database-backed)."""
+        try:
+            from framework.services.conversation_service import ConversationService
+            
+            # Fetch from database
+            conversations = await ConversationService.list_conversations(limit=1000, offset=0)
+            
+            # Build titles dict from database
+            db_titles = {
+                conv.conversation_id: conv.title or "New Conversation"
+                for conv in conversations
+            }
+            
+            # Update in-memory cache with database values
+            self._conversation_titles.update(db_titles)
+            
+            return db_titles
+            
+        except Exception as e:
+            logger.warning(f"Failed to fetch titles from database: {e}")
+            # Fallback to in-memory cache
+            return self._conversation_titles.copy()
 
     def clear_title(self, conversation_id: str) -> None:
         """Clear the title for a conversation."""
