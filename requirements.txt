@@ -102,13 +102,13 @@ xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
 # No model downloads, GPU setup, or complex configuration required
 
 # =============================================================================
-# DOCUMENT RERANKING (CPU-ONLY)
+# DOCUMENT RERANKING (CPU-ONLY) - COMMENTED OUT FOR LIGHTER IMAGE
 # =============================================================================
 # FlashRank for document reranking - requires CPU-only PyTorch to avoid CUDA
 # Install PyTorch CPU-only first to prevent CUDA installation
---index-url https://download.pytorch.org/whl/cpu
-torch>=2.1.0
-torchvision>=0.16.0
-torchaudio>=2.1.0
---index-url https://pypi.org/simple/
-flashrank>=0.2.0  # Lightweight document reranking with cross-encoders
+# --index-url https://download.pytorch.org/whl/cpu
+# torch>=2.1.0
+# torchvision>=0.16.0
+# torchaudio>=2.1.0
+# --index-url https://pypi.org/simple/
+# flashrank>=0.2.0  # Lightweight document reranking with cross-encoders

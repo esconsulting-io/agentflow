@@ -223,7 +223,9 @@ class SearchExecutor:
                 except Exception as e:
                     error_msg = f"Search failed for query '{query}': {str(e)}"
                     search_errors.append(error_msg)
-                    logger.warning(f"Search failed for query '{query}' (type={validated_search_type}, kb={self.kb.name}): {e}")
+                    logger.warning(
+                        f"Search failed for query '{query}' (type={validated_search_type}, kb={self.kb.name}): {e}"
+                    )
             return local_results
 
         # Launch all queries concurrently
@@ -378,40 +380,41 @@ class ResultProcessor:
         documents = self._convert_to_documents(ranked_results, request)
 
         # Step 4: Apply reranking if enabled or explicitly requested
-        try:
-            should_rerank = bool(self.kb.reranker)
-            if request.additional_params and "rerank" in request.additional_params:
-                should_rerank = bool(request.additional_params.get("rerank"))
-
-            if should_rerank and documents:
-                # Optionally create a reranker on the fly if requested and not present
-                if self.kb.reranker is None and request.additional_params.get("rerank"):
-                    try:
-                        from framework.knowledge.rerankers.sentence_transformer import (
-                            SentenceTransformerReranker,
-                        )
-
-                        model_name = request.additional_params.get("reranker_model") or self.kb.reranker_model
-                        self.kb._reranker = SentenceTransformerReranker(model_name=model_name)
-                    except Exception as e:
-                        logger.warning(f"Failed to initialize reranker dynamically: {e}")
-                # Apply reranking with timeout guard
-                try:
-                    # Properly await async reranking with asyncio timeout
-                    import asyncio as _asyncio
-
-                    from framework.utils.timeout_utils import get_timeout
-
-                    documents = await _asyncio.wait_for(
-                        self._apply_reranking(documents, processed_query.processed_query),
-                        timeout=get_timeout("knowledge_reranking"),
-                    )
-                except Exception:
-                    logger.warning(
-                        f"Reranking timed out after {get_timeout('knowledge_reranking')}s; proceeding without rerank"
-                    )
-        except Exception as e:
-            logger.warning(f"Reranking step failed: {e}")
+        # COMMENTED OUT: Re-ranking dependencies removed for lighter image
+        # try:
+        #     should_rerank = bool(self.kb.reranker)
+        #     if request.additional_params and "rerank" in request.additional_params:
+        #         should_rerank = bool(request.additional_params.get("rerank"))
+        #
+        #     if should_rerank and documents:
+        #         # Optionally create a reranker on the fly if requested and not present
+        #         if self.kb.reranker is None and request.additional_params.get("rerank"):
+        #             try:
+        #                 from framework.knowledge.rerankers.sentence_transformer import (
+        #                     SentenceTransformerReranker,
+        #                 )
+        #
+        #                 model_name = request.additional_params.get("reranker_model") or self.kb.reranker_model
+        #                 self.kb._reranker = SentenceTransformerReranker(model_name=model_name)
+        #             except Exception as e:
+        #                 logger.warning(f"Failed to initialize reranker dynamically: {e}")
+        #         # Apply reranking with timeout guard
+        #         try:
+        #             # Properly await async reranking with asyncio timeout
+        #             import asyncio as _asyncio
+        #
+        #             from framework.utils.timeout_utils import get_timeout
+        #
+        #             documents = await _asyncio.wait_for(
+        #                 self._apply_reranking(documents, processed_query.processed_query),
+        #                 timeout=get_timeout("knowledge_reranking"),
+        #             )
+        #         except Exception:
+        #             logger.warning(
+        #                 f"Reranking timed out after {get_timeout('knowledge_reranking')}s; proceeding without rerank"
+        #             )
+        # except Exception as e:
+        #     logger.warning(f"Reranking step failed: {e}")
 
         # Step 5: Final trimming
         return documents[: request.top_k]
@@ -445,7 +448,9 @@ class ResultProcessor:
         results.sort(key=lambda x: x.score, reverse=True)
 
         # Keep extra results for potential reranking
-        expansion_factor = 3 if self.kb.reranker else 1  # From YAML: reranking expansion
+        # COMMENTED OUT: Re-ranking disabled
+        # expansion_factor = 3 if self.kb.reranker else 1  # From YAML: reranking expansion
+        expansion_factor = 1  # No reranking
         limit = request.top_k * expansion_factor
 
         return results[:limit]
@@ -463,16 +468,17 @@ class ResultProcessor:
 
         return documents
 
-    async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
-        """Apply reranking if reranker is available."""
-        try:
-            reranked = await self.kb.reranker.rerank(query, documents)
-            limited = reranked[: self.kb.reranker_top_n]
-            logger.debug(f"Reranked {len(documents)} documents to top {len(limited)}")
-            return limited
-        except Exception as e:
-            logger.warning(f"Reranking failed: {e}")
-            return documents
+    # COMMENTED OUT: Re-ranking dependencies removed for lighter image
+    # async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
+    #     """Apply reranking if reranker is available."""
+    #     try:
+    #         reranked = await self.kb.reranker.rerank(query, documents)
+    #         limited = reranked[: self.kb.reranker_top_n]
+    #         logger.debug(f"Reranked {len(documents)} documents to top {len(limited)}")
+    #         return limited
+    #     except Exception as e:
+    #         logger.warning(f"Reranking failed: {e}")
+    #         return documents
 
 
 class SearchOrchestrator:

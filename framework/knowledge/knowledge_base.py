@@ -62,7 +62,9 @@ from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 
 # Import Query Processors
 from framework.knowledge.query_processors import MultiQueryProcessor, QueryPipeline
-from framework.knowledge.rerankers.sentence_transformer import SentenceTransformerReranker
+
+# COMMENTED OUT: Re-ranking dependencies removed for lighter image
+# from framework.knowledge.rerankers.sentence_transformer import SentenceTransformerReranker
 from framework.knowledge.search_models import SearchRequest, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
 
@@ -244,9 +246,10 @@ class KnowledgeBase:
         # Metadata and enrichment
         self.kb_metadata = kb_metadata or {}
         self.enable_llm_enrichment = enable_llm_enrichment
-        
+
         # Schema-driven enrichment
         from framework.knowledge.enrichment import EnrichmentSchema
+
         if isinstance(enrichment_schema, dict):
             self.enrichment_schema = EnrichmentSchema.from_dict(enrichment_schema)
         else:
@@ -397,7 +400,9 @@ class KnowledgeBase:
             }
             strategy_str = str(self.chunking_strategy).lower()
             if strategy_str not in strategy_map:
-                raise ValueError(f"Invalid chunking strategy '{self.chunking_strategy}'. Valid: {list(strategy_map.keys())}")
+                raise ValueError(
+                    f"Invalid chunking strategy '{self.chunking_strategy}'. Valid: {list(strategy_map.keys())}"
+                )
             chunking_config.strategy = strategy_map[strategy_str]
 
         # Create source
@@ -498,9 +503,11 @@ class KnowledgeBase:
     @property
     def reranker(self):
         """Get the reranker, creating if needed."""
-        if self._reranker is None and self.enable_reranking:
-            self._reranker = SentenceTransformerReranker(model_name=self.reranker_model)
-        return self._reranker
+        # COMMENTED OUT: Re-ranking dependencies removed for lighter image
+        # if self._reranker is None and self.enable_reranking:
+        #     self._reranker = SentenceTransformerReranker(model_name=self.reranker_model)
+        # return self._reranker
+        return None  # Always return None since reranking is disabled
 
     @property
     def query_rewriter(self):
@@ -807,16 +814,16 @@ class KnowledgeBase:
     def _apply_global_chunk_numbering(self, documents: list[BaseDocument]) -> None:
         """
         Apply global chunk numbering across all documents in the knowledge base.
-        
-        This ensures chunk indices are unique across the entire KB rather than 
+
+        This ensures chunk indices are unique across the entire KB rather than
         restarting from 0 for each document. Critical for multi-document KBs
         where users expect sequential chunk numbering.
-        
+
         Args:
             documents: List of all documents/chunks to renumber
         """
         logger.debug(f"Applying global chunk numbering to {len(documents)} documents")
-        
+
         # Group documents by source file to maintain document-level context
         doc_groups: dict[str, list[BaseDocument]] = {}
         for doc in documents:
@@ -824,39 +831,39 @@ class KnowledgeBase:
             if source_file not in doc_groups:
                 doc_groups[source_file] = []
             doc_groups[source_file].append(doc)
-        
+
         # Apply global numbering across all documents
         global_chunk_index = 0
         total_chunks = len(documents)
-        
+
         # Sort document groups by source file for consistent ordering
         for source_file in sorted(doc_groups.keys()):
             doc_list = doc_groups[source_file]
-            
+
             # Sort chunks within each document by their original index
             doc_list.sort(key=lambda d: d.metadata.get("chunk_index", 0))
-            
+
             for doc in doc_list:
                 # Update both top-level and metadata chunk_index
                 doc.chunk_index = global_chunk_index
-                
+
                 # Update metadata (handle both dict and DocumentMetadata objects)
-                if hasattr(doc.metadata, 'custom'):
+                if hasattr(doc.metadata, "custom"):
                     doc.metadata.custom["chunk_index"] = global_chunk_index
                     doc.metadata.custom["kb_chunk_index"] = global_chunk_index  # For clarity
                     doc.metadata.custom["total_kb_chunks"] = total_chunks
                     # Move source field from custom to top level for hybrid search compatibility
                     if "source" in doc.metadata.custom:
                         # Use setattr to set top-level field on DocumentMetadata object
-                        setattr(doc.metadata, "source", doc.metadata.custom["source"])
+                        doc.metadata.source = doc.metadata.custom["source"]
                 elif isinstance(doc.metadata, dict):
                     doc.metadata["chunk_index"] = global_chunk_index
                     doc.metadata["kb_chunk_index"] = global_chunk_index
                     doc.metadata["total_kb_chunks"] = total_chunks
                     # For dict metadata, source should already be at top level
-                
+
                 global_chunk_index += 1
-        
+
         logger.info(f"Applied global chunk numbering: 0-{global_chunk_index-1} across {len(doc_groups)} documents")
 
     async def search(
@@ -945,11 +952,13 @@ class KnowledgeBase:
         kb_surrounding_chunks_disabled = not getattr(self, "enable_surrounding_chunks", False)
         final_enable_surrounding_chunks = enable_surrounding_chunks and not kb_surrounding_chunks_disabled
         final_neighboring_chunks_count = neighboring_chunks_count if not kb_surrounding_chunks_disabled else 0
-        
+
         # DEBUG: Log the override logic
         if kb_surrounding_chunks_disabled and neighboring_chunks_count > 0:
-            logger.info(f"OVERRIDE DEBUG: KB '{self.name}' disabled surrounding chunks, forcing neighboring_chunks_count from {neighboring_chunks_count} to 0")
-        
+            logger.info(
+                f"OVERRIDE DEBUG: KB '{self.name}' disabled surrounding chunks, forcing neighboring_chunks_count from {neighboring_chunks_count} to 0"
+            )
+
         # Create search request with all parameters
         request = SearchRequest(
             query=query,
@@ -1026,7 +1035,9 @@ class KnowledgeBase:
                     for doc in final_documents:
                         score = doc.metadata.get("score")
                         if score is None:
-                            raise ValueError(f"Document missing required 'score' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                            raise ValueError(
+                                f"Document missing required 'score' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}"
+                            )
                         document_score_tuples.append((doc, score))
 
                     # Apply MMR and return the documents
@@ -1505,33 +1516,33 @@ class KnowledgeBase:
     ) -> list[Document]:
         """
         List documents from the knowledge base with optional metadata filtering.
-        
+
         This provides metadata-only filtering without semantic search - useful for:
         - Browsing documents by category/tags
         - Administrative views of KB contents
         - Filtering by enriched metadata fields
-        
+
         Args:
             metadata_filters: Metadata filters to apply (same format as search)
             limit: Maximum number of documents to return
             offset: Number of documents to skip (pagination)
             sort_by: Metadata field to sort by (e.g., 'last_modified', 'category')
             sort_order: 'asc' or 'desc'
-            
+
         Returns:
             List of documents matching the filters
-            
+
         Examples:
             # Get all Support category documents
             docs = await kb.list_documents(metadata_filters={"category": "Support"})
-            
+
             # Get urgent documents with pagination
             docs = await kb.list_documents(
                 metadata_filters={"urgency": ["Critical", "High"]},
                 limit=20,
                 offset=0
             )
-            
+
             # Get positive sentiment documents, sorted by date
             docs = await kb.list_documents(
                 metadata_filters={"sentiment": "positive"},
@@ -1541,15 +1552,15 @@ class KnowledgeBase:
         """
         if not self._initialized:
             await self.initialize()
-        
+
         # Get all documents from vector DB
         all_docs = []
         vdb = self.vector_db
-        
+
         # FAISS: Use doc_map
         if hasattr(vdb, "doc_map") and isinstance(vdb.doc_map, dict):
             all_docs = list(vdb.doc_map.values())
-        
+
         # Chroma: Get from collection
         elif hasattr(vdb, "collection"):
             try:
@@ -1557,48 +1568,45 @@ class KnowledgeBase:
                 ids = res.get("ids", []) or []
                 docs = res.get("documents", []) or []
                 metas = res.get("metadatas", []) or []
-                
+
                 for i, doc_id in enumerate(ids):
-                    all_docs.append(Document(
-                        id=doc_id,
-                        content=docs[i] if i < len(docs) else "",
-                        metadata=metas[i] if i < len(metas) else {}
-                    ))
+                    all_docs.append(
+                        Document(
+                            id=doc_id,
+                            content=docs[i] if i < len(docs) else "",
+                            metadata=metas[i] if i < len(metas) else {},
+                        )
+                    )
             except Exception as e:
                 logger.warning(f"Error getting documents from Chroma: {e}")
-        
+
         # PGVector: Query from database
         elif hasattr(vdb, "_pool"):
             try:
                 async with vdb._pool.acquire() as conn:
-                    rows = await conn.fetch(f"SELECT id, content, metadata FROM {vdb.table_name} WHERE kb_id = $1", self.id)
+                    rows = await conn.fetch(
+                        f"SELECT id, content, metadata FROM {vdb.table_name} WHERE kb_id = $1", self.id
+                    )
                     for row in rows:
-                        all_docs.append(Document(
-                            id=row["id"],
-                            content=row["content"],
-                            metadata=row["metadata"] or {}
-                        ))
+                        all_docs.append(Document(id=row["id"], content=row["content"], metadata=row["metadata"] or {}))
             except Exception as e:
                 logger.warning(f"Error getting documents from PGVector: {e}")
-        
+
         # Apply metadata filtering using the mixin
         if metadata_filters and hasattr(vdb, "filter_documents_by_metadata"):
             all_docs = vdb.filter_documents_by_metadata(all_docs, metadata_filters)
-        
+
         # Apply sorting
         if sort_by and all_docs:
-            reverse = (sort_order.lower() == "desc")
-            all_docs.sort(
-                key=lambda d: d.metadata.get(sort_by, ""),
-                reverse=reverse
-            )
-        
+            reverse = sort_order.lower() == "desc"
+            all_docs.sort(key=lambda d: d.metadata.get(sort_by, ""), reverse=reverse)
+
         # Apply pagination
         if offset > 0:
             all_docs = all_docs[offset:]
         if limit is not None:
             all_docs = all_docs[:limit]
-        
+
         return all_docs
 
     # ===================================================================
