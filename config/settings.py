@@ -143,7 +143,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "source_paths": [
             str(_AGENTFLOW_ROOT / "knowledge_bases/customer_success_playbook.txt"),
         ],
-        "vector_db_type": "chroma",
+        "vector_db_type": "pgvector",
         "collection_name": "playbook_collection",
         "search_type": "hybrid",
         "similarity_threshold": 0.1,
@@ -168,7 +168,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "source_paths": [
             str(_AGENTFLOW_ROOT / "knowledge_bases/mariana_tek_product_guide.txt"),
         ],
-        "vector_db_type": "chroma",
+        "vector_db_type": "pgvector",
         "collection_name": "mariana_tek_collection",
         "search_type": "hybrid",
         "similarity_threshold": 0.1,
@@ -196,7 +196,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #     "source_paths": [
     #         "https://docs.datarobot.com/en/docs/api/index.html",
     #     ],
-    #     "vector_db_type": "chroma",
+    #     "vector_db_type": "pgvector",
     #     "collection_name": "datarobot_api_collection",
     #     "search_type": "hybrid",
     #     "similarity_threshold": 0.1,
@@ -276,7 +276,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #         str(_AGENTFLOW_ROOT / "knowledge_bases/stratas_dsr_21_USNS_EXTENDED_TEST_20251015.docx"),
     #         str(_AGENTFLOW_ROOT / "knowledge_bases/stratas_dsr_22_USNS_COMPREHENSIVE_1_20251020.docx"),
     #     ],
-    #     "vector_db_type": "chroma",
+    #     "vector_db_type": "pgvector",
     #     "collection_name": "stratas_dsr_collection",
     #     "search_type": "hybrid",
     #     "similarity_threshold": 0.1,

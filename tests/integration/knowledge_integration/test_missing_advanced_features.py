@@ -397,7 +397,7 @@ The system supports title_alpha weighting and field_alphas configuration for fin
                 description="Multi-vector field embeddings test",
                 source_type="file",
                 source_paths=[test_file],
-                vector_db_type="chroma",  # Use ChromaDB for reliability
+                vector_db_type="pgvector",  # Use ChromaDB for reliability
                 chunk_size=150,
                 chunk_overlap=20,
                 enable_multi_vector=True,
@@ -546,7 +546,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
                 test_file = f.name
 
             chunking_tests = [
-                ("recursive", "chroma"),
+                ("recursive", "pgvector"),
                 ("semantic", "faiss"),
                 ("token", "pgvector"),
             ]

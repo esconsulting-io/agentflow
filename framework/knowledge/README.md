@@ -27,7 +27,7 @@ The AgentFlow Knowledge Base system provides enterprise-grade document processin
 - **Advanced Chunking**: 8+ intelligent chunking strategies with semantic awareness
 - **Multi-Vector Embeddings**: Store and search across multiple document representations
 - **Hybrid Search**: Combine semantic and keyword-based retrieval for optimal results
-- **Vector Database Support**: FAISS, PGVector (PostgreSQL), and ChromaDB
+- **Vector Database Support**: FAISS, PGVector (PostgreSQL), and PGVector
 - **Production Ready**: Thread-safe, scalable, with comprehensive error handling
 
 ## 🏗️ **Architecture**
@@ -48,7 +48,7 @@ The AgentFlow Knowledge Base system provides enterprise-grade document processin
 │  │ Vector DB   │    │   Search    │    │   Fusion    │           │
 │  │  • FAISS    │    │  • Semantic │    │  • RRF      │           │
 │  │  • PGVector │    │  • Keyword  │    │  • Weighted │           │
-│  │  • ChromaDB │    │  • Hybrid   │    │  • Borda    │           │
+│  │  • PGVector │    │  • Hybrid   │    │  • Borda    │           │
 │  └─────────────┘    └─────────────┘    └─────────────┘           │
 │         │                       │                       │        │
 ├─────────────────────────────────────────────────────────────────┤
@@ -82,7 +82,7 @@ kb = KnowledgeBase(
     name="my_kb",
     description="My documentation KB",
     source_paths=["docs/", "README.md"],
-    vector_db_type="faiss",  # or "pgvector", "chroma"
+    vector_db_type="faiss",  # or "pgvector", "pgvector"
     chunk_size=1000,
     chunk_overlap=200
 )
@@ -166,14 +166,14 @@ kb = KnowledgeBase(
 
 **Performance**: ~500-2000 QPS depending on configuration
 
-### **ChromaDB**
+### **PGVector**
 
 **Best for**: Collection-based organization, experimental features
 
 ```python
 kb = KnowledgeBase(
-    name="chroma_kb",
-    vector_db_type="chroma",
+    name="pgvector_kb",
+    vector_db_type="pgvector",
     source_paths=["docs/"]
 )
 ```
@@ -426,7 +426,7 @@ kb = KnowledgeBase(
     embedder_model="text-embedding-3-small",
 
     # Vector DB
-    vector_db_type="faiss",     # faiss, pgvector, chroma
+    vector_db_type="faiss",     # faiss, pgvector, pgvector
 
     # Advanced features
     enable_contextual_retrieval=True,
@@ -773,7 +773,7 @@ Conclusion content.""",
 |---------------|-----|---------|------------|
 | FAISS (dev) | ~1000 | <1ms | Memory |
 | PGVector (prod) | 500-2000 | 2-5ms | Disk |
-| ChromaDB | 200-500 | 5-10ms | Disk |
+| PGVector | 200-500 | 5-10ms | Disk |
 
 ### **Optimization Strategies**
 

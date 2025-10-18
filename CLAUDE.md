@@ -372,7 +372,7 @@ mypy framework/
 
 ### Other Storage
 - **DuckDB** - Analytical queries (`uploads/.cache/duckdb/`)
-- **ChromaDB** - Optional local vector storage
+- **PGVector** - PostgreSQL vector storage for production
 - **File uploads** - `uploads/` directory
 - **Knowledge bases** - `knowledge_bases/` directory
 

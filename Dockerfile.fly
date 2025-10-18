@@ -81,7 +81,6 @@ COPY --chown=agentflow:agentflow . .
 RUN mkdir -p /data/knowledge_bases \
     /data/uploads \
     /data/duckdb \
-    /data/chroma \
     /data/logs \
     && chown -R agentflow:agentflow /data
 

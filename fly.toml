@@ -24,8 +24,6 @@ kill_timeout = "30s"
   TOKENIZERS_PARALLELISM = "false"
   # DuckDB path for persistent storage
   DUCKDB_PATH = "/data/duckdb/agent_analysis.duckdb"
-  # ChromaDB persistent directory
-  CHROMA_PERSIST_DIR = "/data/chroma"
   # Knowledge base storage
   KNOWLEDGE_BASE_DIR = "/data/knowledge_bases"
   # Upload directory

@@ -83,7 +83,7 @@ environment:
     - pydantic
   optional_packages:
     - faiss-cpu
-    - chromadb
+    - pgvector
     - sentence-transformers
 
 # Reporting configuration

@@ -33,7 +33,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         except Exception:
             # If torch is not available or these functions are unsupported, silently continue.
             pass
-        self.model_name = model_name  # Store model name for ChromaDB compatibility
+        self.model_name = model_name  # Store model name for identification
         self.model = None  # Lazy init in initialize()
 
     async def initialize(self) -> None:
@@ -128,41 +128,11 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         return embedding.tolist()
 
     def get_chroma_embedding_function(self):
-        # Always return a wrapper that calls the same encode path to guarantee identical embeddings
-        class _Wrapper:
-            def __init__(self, encoder):
-                self._encoder = encoder
-
-            def name(self):
-                # Chroma uses this for conflict checks
-                try:
-                    return f"sentence-transformers::{self._encoder.model_name}"
-                except Exception:
-                    return "sentence-transformers::unknown"
-
-            def __call__(self, input):
-                if isinstance(input, list):
-                    try:
-                        return [
-                            list(
-                                map(
-                                    float,
-                                    self._encoder.model.encode(t, convert_to_numpy=False),
-                                )
-                            )
-                            for t in input
-                        ]  # type: ignore
-                    except Exception:
-                        # Fallback if model not available
-                        return [[0.0] * (self._encoder.get_embedding_dimension() or 384) for _ in input]
-                else:
-                    try:
-                        vec = self._encoder.model.encode(input, convert_to_numpy=False)  # type: ignore
-                        return list(map(float, vec))
-                    except Exception:
-                        return [0.0] * (self._encoder.get_embedding_dimension() or 384)
-
-        return _Wrapper(self)
+        """
+        ChromaDB support removed - returns None.
+        Kept for backwards compatibility.
+        """
+        return None
 
     def get_embedding_dimension(self) -> int | None:
         try:
