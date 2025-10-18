@@ -13,7 +13,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/responses/gpt-5-mini"  # Use Responses API for clean reasoning separation
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
 DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default that works with most models
 
@@ -29,7 +29,7 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 # Centralized LLM defaults for tools that need LLM access
 # When tools need to make LLM calls, they should use these defaults
 # This allows changing models/providers globally without updating individual tools
-DEFAULT_TOOL_LLM_MODEL = "openai/responses/gpt-5-nano"  # Use Responses API for clean reasoning separation
+DEFAULT_TOOL_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_TOOL_LLM_TEMPERATURE = 0.0  # Deterministic by default for consistent tool behavior
 DEFAULT_TOOL_MAX_TOKENS = 2048  # Reasonable limit for tool responses
 
@@ -43,7 +43,7 @@ DEFAULT_TOOL_LLM_CONFIG: dict[str, Any] = {
 # ============ ENRICHMENT DEFAULTS ============
 # LLM defaults for document/content enrichment and metadata extraction
 # Used for categorization, sentiment analysis, and structured metadata extraction
-DEFAULT_ENRICHMENT_LLM_MODEL = "openai/responses/gpt-5-nano"  # Use Responses API for clean reasoning separation
+DEFAULT_ENRICHMENT_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_ENRICHMENT_LLM_TEMPERATURE = 1.0
 DEFAULT_ENRICHMENT_MAX_TOKENS = 1024
 
@@ -55,7 +55,6 @@ DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
 
 # ============ CHAT REASONING DEFAULTS ============
 # Backend defaults for reasoning-related chat parameters
-DEFAULT_CHAT_INCLUDE_REASONING: bool = False
 DEFAULT_CHAT_REASONING_EFFORT: str | None = (
     "minimal"  # OpenAI supports minimal; other providers map to "low" via LiteLLM
 )
@@ -69,19 +68,19 @@ DEFAULT_ENABLE_REFLECTION = False
 # ============ CAPABILITY-SPECIFIC CONFIGURATIONS ============
 
 # Reflection Configuration
-DEFAULT_REFLECTION_LLM_MODEL = "openai/responses/gpt-5-mini"
+DEFAULT_REFLECTION_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
 DEFAULT_REFLECTION_MAX_TOKENS = 1024
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 
 # Planning Configuration
-DEFAULT_PLANNING_LLM_MODEL = "openai/responses/gpt-5-mini"
+DEFAULT_PLANNING_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 DEFAULT_PLANNING_MAX_TOKENS = 768
 
 
 # Title Generation Configuration  
-DEFAULT_TITLE_LLM_MODEL = "openai/responses/gpt-5-nano"  # Use Responses API for clean reasoning separation
+DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_TITLE_LLM_TEMPERATURE = 0.3  # Slightly creative but focused
 DEFAULT_TITLE_MAX_TOKENS = 100  # Short titles only
 
@@ -469,7 +468,6 @@ __all__ = [
     "DEFAULT_AGENT_LLM_TEMPERATURE",
     "DEFAULT_AGENT_MAX_TOKENS",
     # Chat reasoning defaults
-    "DEFAULT_CHAT_INCLUDE_REASONING",
     "DEFAULT_CHAT_REASONING_EFFORT",
     # Capability configurations
     "DEFAULT_REFLECTION_LLM_CONFIG",

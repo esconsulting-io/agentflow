@@ -845,7 +845,6 @@ class LiteLLMService:
                     f"Mapped reasoning_effort '{effective_reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'"
                 )
 
-        # Note: include_reasoning parameter was removed - it's not supported by OpenAI API
         # The parameter only exists for o1/o3 reasoning models and is handled differently
         
         # Configure LiteLLM to drop unsupported parameters instead of failing

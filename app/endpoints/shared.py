@@ -629,9 +629,6 @@ def build_execution_kwargs(
     if request.reasoning_effort is not None:
         kwargs["reasoning_effort"] = request.reasoning_effort
 
-    if request.include_reasoning is not None:
-        kwargs["include_reasoning"] = request.include_reasoning
-
     # Include IDs if requested
     if include_ids:
         if hasattr(request, "conversation_id") and request.conversation_id is not None:

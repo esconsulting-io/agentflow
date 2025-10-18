@@ -27,7 +27,6 @@ class MockBehaviorConfig:
     # Response behavior
     variable_response_length: bool = True
     simulate_streaming_delays: bool = True
-    include_reasoning: bool = True
 
     # Error simulation
     simulate_network_errors: bool = False
@@ -299,10 +298,6 @@ class EnhancedMockLLMService:
         ]
 
         response = random.choice(default_responses)
-
-        # Add some reasoning if configured
-        if self.behavior_config.include_reasoning:
-            response += f"\n\nFirst, let me understand what you're asking for: {last_message[:100]}..."
 
         return response, None
 
