@@ -55,6 +55,7 @@ class MessageData(BaseModel):
     call_depth: int = 0
     timestamp: datetime
     metadata: dict[str, Any] | None = None
+    llm_params: dict[str, Any] | None = None
 
 
 class ToolCallData(BaseModel):
@@ -75,6 +76,7 @@ class ToolCallData(BaseModel):
     completed_at: datetime | None = None
     duration_ms: int | None = None
     status: str = "running"  # running, completed, failed, cancelled
+    display_metadata: dict[str, Any] | None = None  # icon, icon_color, animation_type, content_type, etc.
 
 
 class ExecutionMetricData(BaseModel):

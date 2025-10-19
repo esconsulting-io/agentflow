@@ -62,6 +62,7 @@ try:
     )
     from app.endpoints import kb_router as agent_kb_router
     from app.endpoints.approval import router as approval_router
+    from app.endpoints.conversations import router as conversations_router
 except ImportError:
     # For testing when run as standalone script, try relative import
     try:
@@ -102,6 +103,7 @@ except ImportError:
         s3_management_router = None
         approval_router = None
         llm_router = None
+        conversations_router = None
         tool_cache_router = None
 
 # Import enhanced documentation
@@ -734,6 +736,8 @@ if "llm_router" in globals() and llm_router:
     app.include_router(llm_router)
 if tool_cache_router:
     app.include_router(tool_cache_router)
+if conversations_router:
+    app.include_router(conversations_router)
 
 # Set the agent registry reference for endpoints
 try:

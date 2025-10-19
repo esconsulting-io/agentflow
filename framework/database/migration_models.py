@@ -130,6 +130,7 @@ class Message(Base):
     call_depth = Column(Integer, default=0)
     timestamp = Column(DateTime, default=func.now(), nullable=False)
     extra_metadata = Column(JSON)
+    llm_params = Column(JSON)  # LLM configuration snapshot for this message
 
     # Relationships
     conversation = relationship("Conversation", back_populates="messages")
@@ -171,6 +172,7 @@ class ToolCall(Base):
     completed_at = Column(DateTime)
     duration_ms = Column(Integer)
     status = Column(String(50), default="running", nullable=False)  # running, completed, failed, cancelled
+    display_metadata = Column(JSON)  # Stores icon, icon_color, animation_type, etc. for UI rendering
 
     # Relationships
     conversation = relationship("Conversation", back_populates="tool_calls")

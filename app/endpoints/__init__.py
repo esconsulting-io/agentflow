@@ -4,6 +4,7 @@ from app.endpoints.attachments import router as attachments_router
 from app.endpoints.attachments import universal_router as universal_attachments_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
+from app.endpoints.conversations import router as conversations_router
 from app.endpoints.emails import router as emails_router
 from app.endpoints.enrichment import router as enrichment_router
 from app.endpoints.execution import router as execution_router
@@ -23,6 +24,7 @@ __all__ = [
     "cancellation_router",
     "attachments_router",
     "universal_attachments_router",
+    "conversations_router",
     "emails_router",
     "enrichment_router",
     "prompts_router",

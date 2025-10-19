@@ -4,9 +4,11 @@ Agent Execution Endpoints.
 This module contains endpoints for executing agents, tools, and sub-agents
 """
 
+import asyncio
 import json
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Query
@@ -96,6 +98,19 @@ class FullConversationResponse(BaseModel):
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
+
+
+async def _generate_title_background(conversation_id: str, user_message: str):
+    """Background task to generate conversation title from first user message."""
+    try:
+        logger.info(f"🏷️ Generating title for new conversation: {conversation_id}")
+        title = await title_service.generate_title(user_message, conversation_id, max_length=60)
+        if title:
+            logger.info(f"✅ Generated title for {conversation_id}: '{title}'")
+        else:
+            logger.warning(f"⚠️ Title generation returned None for {conversation_id}")
+    except Exception as e:
+        logger.error(f"❌ Failed to generate title for {conversation_id}: {e}", exc_info=True)
 
 
 @contextmanager
@@ -202,6 +217,37 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
         ids_start = time.perf_counter()
         conversation_id, message_id = extract_client_ids(request)
         ids_ms = (time.perf_counter() - ids_start) * 1000.0
+        
+        # STEP 2.5: Ensure conversation exists in database
+        is_new_conversation = False
+        try:
+            existing_conv = await ConversationService.get_conversation(conversation_id)
+            if not existing_conv:
+                is_new_conversation = True
+                # Auto-create conversation on first message
+                # Capture agent config snapshot for reference
+                agent_config_snapshot = None
+                if hasattr(agent, 'config'):
+                    try:
+                        # Try to serialize agent config
+                        if hasattr(agent.config, 'model_dump'):
+                            agent_config_snapshot = agent.config.model_dump(exclude_none=True)
+                        elif hasattr(agent.config, 'dict'):
+                            agent_config_snapshot = agent.config.dict(exclude_none=True)
+                    except Exception as e:
+                        logger.debug(f"Could not serialize agent config: {e}")
+                
+                await ConversationService.create_conversation(
+                    conversation_id=conversation_id,
+                    title="New Conversation",
+                    agent_id=agent_id,
+                    agent_config=agent_config_snapshot,
+                    metadata={"auto_created": True, "first_message_at": datetime.utcnow().isoformat()}
+                )
+                logger.info(f"📝 Auto-created conversation: {conversation_id}")
+        except Exception as e:
+            # Log but don't fail - conversation persistence is optional
+            logger.warning(f"Failed to ensure conversation exists: {e}")
 
         # Conversation history used for execution context
         conversation_history = request.conversation_history or []
@@ -686,6 +732,11 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
                 except Exception:
                     pass
+                
+                # For streaming, use background task (don't block first token)
+                if is_new_conversation:
+                    asyncio.create_task(_generate_title_background(conversation_id, request.message))
+                
                 return resp
             else:
                 # Support both async and sync collectors. If the collector is sync (e.g., a test stub),
@@ -714,6 +765,16 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     )
                 except Exception:
                     pass
+                
+                # For non-streaming, run synchronously (user already waiting for full response)
+                # GPT-5-nano is fast (~500ms) so acceptable latency
+                if is_new_conversation:
+                    try:
+                        await _generate_title_background(conversation_id, request.message)
+                        logger.info(f"✅ Title generated synchronously for non-streaming response")
+                    except Exception as title_error:
+                        logger.warning(f"Title generation failed: {title_error}")
+                
                 return {"events": events}
 
     except HTTPException:
@@ -1051,6 +1112,8 @@ async def generate_conversation_title(
         title = await title_service.generate_title(str(seed_message), conversation_id)
         if not title:
             raise HTTPException(status_code=500, detail="Title generation failed")
+        
+        logger.info(f"✅ Generated title for {conversation_id}: '{title}'")
         return {"conversation_id": conversation_id, "title": title}
     except HTTPException:
         raise

@@ -217,6 +217,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     call_depth=message.call_depth,
                     timestamp=message.timestamp,
                     extra_metadata=message.metadata,
+                    llm_params=message.llm_params,
                 )
                 session.add(db_message)
                 await session.commit()
@@ -240,37 +241,62 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Tool Call Operations
-    async def create_tool_call(self, tool_call_data: dict[str, Any]) -> Any | None:
+    async def create_tool_call(self, tool_call_data: ToolCallData | dict[str, Any]) -> ToolCallData | None:
         """Create a new tool call record."""
         try:
             async with self.async_session_factory() as session:
-                # Create ToolCall model instance
-                db_tool_call = ToolCall(
-                    call_id=tool_call_data["call_id"],
-                    conversation_id=tool_call_data["conversation_id"],
-                    message_id=tool_call_data.get("message_id"),
-                    tool_name=tool_call_data["tool_name"],
-                    execution_type=tool_call_data["execution_type"],
-                    input_data=tool_call_data["input_data"],
-                    output_data=tool_call_data.get("output_data"),
-                    error_info=tool_call_data.get("error_info"),
-                    parent_call_id=tool_call_data.get("parent_call_id"),
-                    root_call_id=tool_call_data.get("root_call_id"),
-                    call_depth=tool_call_data.get("call_depth", 0),
-                    status=tool_call_data.get("status", "running"),
-                    duration_ms=tool_call_data.get("duration_ms"),
-                )
+                # Handle both ToolCallData objects and dicts for backward compatibility
+                if isinstance(tool_call_data, ToolCallData):
+                    # Pydantic model - access attributes
+                    db_tool_call = ToolCall(
+                        call_id=tool_call_data.call_id,
+                        conversation_id=tool_call_data.conversation_id,
+                        message_id=tool_call_data.message_id,
+                        tool_name=tool_call_data.tool_name,
+                        execution_type=tool_call_data.execution_type.value if hasattr(tool_call_data.execution_type, 'value') else tool_call_data.execution_type,
+                        input_data=tool_call_data.input_data,
+                        output_data=tool_call_data.output_data,
+                        error_info=tool_call_data.error_info,
+                        parent_call_id=tool_call_data.parent_call_id,
+                        root_call_id=tool_call_data.root_call_id,
+                        call_depth=tool_call_data.call_depth,
+                        started_at=tool_call_data.started_at,
+                        completed_at=tool_call_data.completed_at,
+                        status=tool_call_data.status,
+                        duration_ms=tool_call_data.duration_ms,
+                        display_metadata=tool_call_data.display_metadata,
+                    )
+                    call_id_for_log = tool_call_data.call_id
+                else:
+                    # Dict - access via subscript (backward compatibility)
+                    db_tool_call = ToolCall(
+                        call_id=tool_call_data["call_id"],
+                        conversation_id=tool_call_data["conversation_id"],
+                        message_id=tool_call_data.get("message_id"),
+                        tool_name=tool_call_data["tool_name"],
+                        execution_type=tool_call_data["execution_type"],
+                        input_data=tool_call_data["input_data"],
+                        output_data=tool_call_data.get("output_data"),
+                        error_info=tool_call_data.get("error_info"),
+                        parent_call_id=tool_call_data.get("parent_call_id"),
+                        root_call_id=tool_call_data.get("root_call_id"),
+                        call_depth=tool_call_data.get("call_depth", 0),
+                        status=tool_call_data.get("status", "running"),
+                        duration_ms=tool_call_data.get("duration_ms"),
+                        display_metadata=tool_call_data.get("display_metadata"),
+                    )
+                    call_id_for_log = tool_call_data["call_id"]
 
                 session.add(db_tool_call)
                 await session.commit()
                 await session.refresh(db_tool_call)
 
-                logger.info(f"✅ Successfully created tool call {tool_call_data['call_id']} in database")
+                logger.info(f"✅ Successfully created tool call {call_id_for_log} in database")
                 return self._tool_call_to_data(db_tool_call)
 
         except SQLAlchemyError as e:
             logger.error(
-                f"❌ SQLAlchemy error creating tool call {tool_call_data.get('call_id')}: {e}",
+                f"❌ SQLAlchemy error creating tool call: {e}",
                 exc_info=True,
             )
             raise
@@ -368,6 +394,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             "completed_at": db_tool_call.completed_at,
             "duration_ms": db_tool_call.duration_ms,
             "status": db_tool_call.status,
+            "display_metadata": db_tool_call.display_metadata,
         }
 
     async def get_conversation_messages(
@@ -1123,6 +1150,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             call_depth=db_message.call_depth,
             timestamp=db_message.timestamp,
             metadata=db_message.extra_metadata,
+            llm_params=db_message.llm_params,
         )
 
     def _tool_call_to_data(self, db_tool_call: ToolCall) -> ToolCallData:
@@ -1145,6 +1173,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             completed_at=db_tool_call.completed_at,
             duration_ms=db_tool_call.duration_ms,
             status=db_tool_call.status,
+            display_metadata=db_tool_call.display_metadata,
         )
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:

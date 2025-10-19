@@ -32,6 +32,7 @@ class ExecutionService:
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         call_depth: int = 0,
+        display_metadata: dict[str, Any] | None = None,
     ) -> ToolCallData | None:
         """Start tracking a new execution (tool call or agent run)."""
         tool_call = ToolCallData(
@@ -50,6 +51,7 @@ class ExecutionService:
             completed_at=None,
             duration_ms=None,
             status="running",
+            display_metadata=display_metadata,
         )
         db = await get_database()
         return await db.create_tool_call(tool_call)

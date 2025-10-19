@@ -1416,19 +1416,31 @@ class Agent(Executable):
         content: str = "",
         model_override: str | None = None,
         temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
+        effective_capabilities: dict[str, bool] | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute tool calls concurrently and stream events to client.
 
         Args:
-            tool_calls: List of tool calls in OpenAI format
-            context: Execution context
-            content: Assistant message content before tool calls
-            model_override: LLM model override to pass to sub-agents
-            temperature_override: Temperature override to pass to sub-agents
+            tool_calls (list[dict[str, Any]]): List of tool calls in OpenAI format.
+            context (ExecutionContext): The execution context for the current run.
+            content (str, optional): Assistant message content before tool calls.
+            model_override (str | None, optional): LLM model override to pass to sub-agents.
+            temperature_override (float | None, optional): Temperature override to pass to sub-agents.
+            max_tokens_override (int | None, optional): Max tokens override for sub-agents.
+            top_p_override (float | None, optional): Top-p (nucleus sampling) override for sub-agents.
+            frequency_penalty_override (float | None, optional): Frequency penalty override for sub-agents.
+            presence_penalty_override (float | None, optional): Presence penalty override for sub-agents.
+            reasoning_effort (str | None, optional): Reasoning effort label override for tool calls.
+            effective_capabilities (dict[str, bool] | None, optional): Overridden capability toggles for the tool execution.
 
         Yields:
-            Events from tool execution (tools emit their own events)
+            Event: Events from tool execution (tools emit their own events)
         """
         if not tool_calls:
             return
@@ -1442,6 +1454,56 @@ class Agent(Executable):
                 "tool_calls": tool_calls,
             }
         )
+        
+        # Save initial assistant message with tool_calls to database
+        # We'll update it with final content after tools complete
+        assistant_message_id = f"msg_asst_{context.call_id}"
+        if context.conversation_id:
+            try:
+                from framework.services.conversation_service import ConversationService
+                from datetime import datetime
+                
+                # Build LLM params snapshot
+                llm_params_snapshot = {
+                    "model": model_override or self.config.llm_config.get("model", "unknown"),
+                    "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
+                    "max_tokens": max_tokens_override or self.config.max_tokens,
+                    "top_p": top_p_override or self.config.top_p,
+                    "frequency_penalty": frequency_penalty_override or self.config.frequency_penalty,
+                    "presence_penalty": presence_penalty_override or self.config.presence_penalty,
+                    "reasoning_effort": reasoning_effort or self.config.reasoning_effort,
+                    "capabilities": effective_capabilities or {
+                        "enable_retrieval": self.config.enable_retrieval,
+                        "enable_planning": False,
+                        "enable_reasoning": False,
+                        "enable_reflection": self.config.enable_reflection,
+                    },
+                    "tool_choice": "auto",
+                    "context_window_size": context.metrics_collector.get("context_window_size"),
+                    "knowledge_bases": self.config.knowledge_bases,
+                }
+                
+                logger.info(f"💾 Saving ASSISTANT message with {len(tool_calls)} tool calls to conversation {context.conversation_id}")
+                logger.debug(f"   Message ID: {assistant_message_id}")
+                logger.debug(f"   Tool calls: {[tc['function']['name'] for tc in tool_calls]}")
+                logger.debug(f"   Content: {content[:100] if content else '(empty)'}...")
+                
+                await ConversationService.add_assistant_message(
+                    conversation_id=context.conversation_id,
+                    content=content,  # Initial "thinking" content
+                    message_id=assistant_message_id,
+                    tool_calls=tool_calls,  # Include tool_calls array
+                    llm_params=llm_params_snapshot,
+                    metadata={
+                        "call_id": context.call_id,
+                        "parent_call_id": context.parent_call_id,
+                        "has_tool_calls": True,
+                        "timestamp": datetime.utcnow().isoformat(),
+                    }
+                )
+                logger.info(f"✅ Successfully saved ASSISTANT message with tool_calls")
+            except Exception as e:
+                logger.error(f"❌ Failed to save assistant message to database: {e}", exc_info=True)
 
         tool_names = [tc["function"]["name"] for tc in tool_calls]
 
@@ -1458,6 +1520,56 @@ class Agent(Executable):
             nonlocal has_errors  # Allow modification of outer scope variable
             tool_name = tool_call["function"]["name"]
             tool_call_id = tool_call["id"]
+            
+            # Parse tool arguments
+            import json as json_module
+            try:
+                tool_args = json_module.loads(tool_call["function"]["arguments"])
+            except:
+                tool_args = {}
+            
+            # Start tracking tool execution in database
+            if context.conversation_id:
+                try:
+                    from framework.services.execution_service import ExecutionService
+                    from framework.models.enums import ExecutionType
+                    
+                    # Determine if this is a sub-agent
+                    is_sub_agent = tool_name in self._sub_agents
+                    exec_type = ExecutionType.SUB_AGENT if is_sub_agent else ExecutionType.TOOL
+                    
+                    # Capture tool display metadata for UI rendering
+                    tool_obj = self.tool_manager.get_tool(tool_name) if not is_sub_agent else self._sub_agents.get(tool_name)
+                    display_metadata = None
+                    if tool_obj:
+                        display_metadata = {
+                            "icon": getattr(tool_obj, "icon", None),
+                            "icon_color": getattr(tool_obj, "icon_color", None),
+                            "animation_type": getattr(tool_obj, "animation_type", None),
+                            "content_type": getattr(tool_obj, "inferred_content_type", None),
+                            "display_name": getattr(tool_obj, "name", tool_name),
+                            "description": getattr(tool_obj, "description", None),
+                        }
+                    
+                    logger.info(f"💾 Starting tool call tracking: {tool_name} (type={exec_type.value}, call_id={tool_call_id})")
+                    
+                    await ExecutionService.start_execution(
+                        call_id=tool_call_id,
+                        conversation_id=context.conversation_id,
+                        tool_name=tool_name,
+                        execution_type=exec_type,
+                        input_data=tool_args,
+                        message_id=f"msg_asst_{context.call_id}",
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        call_depth=1,
+                        display_metadata=display_metadata,
+                    )
+                    
+                    logger.info(f"✅ Tool call tracking started successfully for {tool_name}")
+                except Exception as e:
+                    logger.error(f"❌ CRITICAL: Failed to start tracking tool execution for {tool_name}: {e}", exc_info=True)
+                    logger.error(f"❌ Tool call ID: {tool_call_id}, Conversation ID: {context.conversation_id}")
 
             # Check if it's a regular tool
             tool = self.tool_manager.get_tool(tool_name)
@@ -2105,6 +2217,35 @@ class Agent(Executable):
                     "result": error_msg,
                     "success": False,
                 }
+            
+            # Complete tool execution tracking in database
+            if context.conversation_id:
+                try:
+                    from framework.services.execution_service import ExecutionService
+                    
+                    tool_result_data = tool_results.get(tool_call_id, {})
+                    result = tool_result_data.get("result")
+                    
+                    # Ensure output_data is always a dict (JSON column requirement)
+                    if isinstance(result, dict):
+                        output_data = result
+                    elif isinstance(result, str):
+                        output_data = {"result": result, "type": "string"}
+                    elif result is not None:
+                        output_data = {"result": str(result), "type": "other"}
+                    else:
+                        output_data = None
+                    
+                    await ExecutionService.complete_execution(
+                        call_id=tool_call_id,
+                        output_data=output_data,
+                        error_info={"error": str(result)} if not tool_result_data.get("success") else None,
+                        status="completed" if tool_result_data.get("success") else "failed",
+                    )
+                    
+                    logger.info(f"✅ Tool call {tool_call_id} completed tracking saved")
+                except Exception as e:
+                    logger.error(f"❌ Failed to complete tracking tool execution {tool_call_id}: {e}", exc_info=True)
 
             # Mark tool as completed
             completed_tools.add(tool_call_id)
@@ -2140,6 +2281,33 @@ class Agent(Executable):
                         "content": content_for_history,
                     }
                 )
+                
+                # Save tool result message to database
+                if context.conversation_id:
+                    try:
+                        from framework.services.conversation_service import ConversationService
+                        from datetime import datetime
+                        
+                        logger.info(f"💾 Saving TOOL result message for {result['tool_name']} to conversation {context.conversation_id}")
+                        logger.debug(f"   Message ID: msg_tool_{tool_call_id}")
+                        logger.debug(f"   Tool call ID: {tool_call_id}")
+                        logger.debug(f"   Content length: {len(content_for_history)} chars")
+                        
+                        await ConversationService.add_tool_message(
+                            conversation_id=context.conversation_id,
+                            content=content_for_history,
+                            tool_call_id=tool_call_id,
+                            message_id=f"msg_tool_{tool_call_id}",
+                            parent_call_id=context.call_id,
+                            call_depth=1,
+                            metadata={
+                                "tool_name": result["tool_name"],
+                                "timestamp": datetime.utcnow().isoformat(),
+                            }
+                        )
+                        logger.info(f"✅ Successfully saved TOOL result message")
+                    except Exception as e:
+                        logger.error(f"❌ Failed to save tool result message to database: {e}", exc_info=True)
 
         # Store error information in context for final result
         if has_errors:
@@ -2221,6 +2389,30 @@ class Agent(Executable):
         # (Vision content may have already been added as a multimodal user message)
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
+        
+        # Save user message to database if conversation tracking is enabled
+        if context.conversation_id and context.message_id:
+            try:
+                from framework.services.conversation_service import ConversationService
+                from datetime import datetime
+                
+                logger.info(f"💾 Saving USER message to conversation {context.conversation_id}")
+                logger.debug(f"   Message ID: {context.message_id}")
+                logger.debug(f"   Content: {input[:100]}..." if len(input) > 100 else f"   Content: {input}")
+                
+                await ConversationService.add_user_message(
+                    conversation_id=context.conversation_id,
+                    content=input,
+                    message_id=context.message_id,
+                    metadata={
+                        "call_id": context.call_id,
+                        "timestamp": datetime.utcnow().isoformat(),
+                    }
+                )
+                logger.info(f"✅ Successfully saved USER message")
+            except Exception as e:
+                # Log error but don't fail execution
+                logger.error(f"❌ Failed to save user message to database: {e}", exc_info=True)
 
         # Apply conversation memory management using cached instance
         context.conversation_history = self.memory_manager.manage_conversation_history(context.conversation_history)
@@ -2396,6 +2588,12 @@ class Agent(Executable):
                     content_buffer,
                     model_override,
                     temperature_override,
+                    max_tokens_override,
+                    top_p_override,
+                    frequency_penalty_override,
+                    presence_penalty_override,
+                    reasoning_effort,
+                    effective_capabilities,
                 ):
                     yield tool_event
 
@@ -2404,8 +2602,56 @@ class Agent(Executable):
                 continue
 
             elif content_buffer:
-                # LLM provided final response
+                # LLM provided final response (no tool calls this time)
                 context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
+                
+                # Save final assistant message to database
+                if context.conversation_id:
+                    try:
+                        from framework.services.conversation_service import ConversationService
+                        from datetime import datetime
+                        
+                        # Build LLM params snapshot for final response
+                        llm_params_snapshot = {
+                            "model": model_override or self.config.llm_config.get("model", "unknown"),
+                            "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
+                            "max_tokens": max_tokens_override or self.config.max_tokens,
+                            "top_p": top_p_override or self.config.top_p,
+                            "frequency_penalty": frequency_penalty_override or self.config.frequency_penalty,
+                            "presence_penalty": presence_penalty_override or self.config.presence_penalty,
+                            "reasoning_effort": reasoning_effort or self.config.reasoning_effort,
+                            "capabilities": effective_capabilities or {
+                                "enable_retrieval": self.config.enable_retrieval,
+                                "enable_planning": False,
+                                "enable_reasoning": False,
+                                "enable_reflection": self.config.enable_reflection,
+                            },
+                            "tool_choice": "none",  # Final response has no tool calls
+                            "context_window_size": context.metrics_collector.get("context_window_size"),
+                            "knowledge_bases": self.config.knowledge_bases,
+                        }
+                        
+                        logger.info(f"💾 Saving FINAL ASSISTANT message (turn {turn}) to conversation {context.conversation_id}")
+                        logger.debug(f"   Message ID: msg_final_{context.call_id}_{turn}")
+                        logger.debug(f"   Content: {content_buffer[:100]}..." if len(content_buffer) > 100 else f"   Content: {content_buffer}")
+                        logger.debug(f"   Has tool_calls: False (final response)")
+                        
+                        await ConversationService.add_assistant_message(
+                            conversation_id=context.conversation_id,
+                            content=content_buffer,
+                            message_id=f"msg_final_{context.call_id}_{turn}",
+                            tool_calls=None,
+                            llm_params=llm_params_snapshot,
+                            metadata={
+                                "call_id": context.call_id,
+                                "turn": turn,
+                                "is_final_response": True,
+                                "timestamp": datetime.utcnow().isoformat(),
+                            }
+                        )
+                        logger.info(f"✅ Successfully saved FINAL ASSISTANT message")
+                    except Exception as e:
+                        logger.error(f"❌ Failed to save final assistant message to database: {e}", exc_info=True)
 
                 # 4. POST-RESPONSE REFLECTION
                 reflection_result = None  # Initialize to None to prevent UnboundLocalError
@@ -2483,6 +2729,48 @@ class Agent(Executable):
         # Check termination conditions
         if turn >= max_turns:
             raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+        
+        # Save execution metrics to database at end of agent execution
+        if context.conversation_id:
+            try:
+                from framework.services.execution_service import ExecutionService
+                from framework.models.enums import ExecutionType
+                from framework.models.executable import ExecutionMetrics
+                import time
+                
+                logger.info(f"💾 Saving execution metrics for conversation {context.conversation_id}")
+                
+                # Calculate execution duration (approximate - would need start_time tracked)
+                duration_ms = context.metrics_collector.get("duration_ms", 0)
+                
+                # Build ExecutionMetrics from context
+                metrics = ExecutionMetrics(
+                    duration=duration_ms / 1000.0 if duration_ms else None,
+                    success=True,
+                    total_tokens=context.metrics_collector["total_tokens"],
+                    input_tokens=context.metrics_collector["input_tokens"],
+                    output_tokens=context.metrics_collector["output_tokens"],
+                    total_cost=context.metrics_collector["total_cost"],
+                    llm_calls=context.metrics_collector["llm_calls"],
+                    models_used=list(context.metrics_collector["models_used"]),
+                    context_window_size=context.metrics_collector["context_window_size"],
+                    context_usage_percentage=context.metrics_collector["context_usage_percentage"],
+                    custom_metrics=context.get_custom_metrics(),
+                )
+                
+                logger.info(f"📊 Metrics to save: {metrics.total_tokens} tokens, ${metrics.total_cost:.4f}")
+                
+                await ExecutionService.log_execution_metrics(
+                    call_id=context.call_id,
+                    conversation_id=context.conversation_id,
+                    execution_type=ExecutionType.AGENT,
+                    metrics=metrics,
+                )
+                
+                logger.info(f"✅ Execution metrics saved successfully")
+            except Exception as e:
+                # Log error but don't fail execution
+                logger.error(f"❌ Failed to save execution metrics to database: {e}", exc_info=True)
 
     def to_dict(self) -> dict[str, Any]:
         """

@@ -126,6 +126,7 @@ class ConversationService:
         parent_call_id: str | None = None,
         call_depth: int = 0,
         metadata: dict[str, Any] | None = None,
+        llm_params: dict[str, Any] | None = None,
     ) -> MessageData | None:
         """Add a message to a conversation."""
         if not message_id:
@@ -142,6 +143,7 @@ class ConversationService:
             call_depth=call_depth,
             timestamp=datetime.utcnow(),
             metadata=metadata,
+            llm_params=llm_params,
         )
         db = await get_database()
 
@@ -308,6 +310,7 @@ class ConversationService:
         content: str,
         message_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        llm_params: dict[str, Any] | None = None,
     ) -> MessageData | None:
         """Convenience method to add a user message."""
         return await ConversationService.add_message(
@@ -316,6 +319,7 @@ class ConversationService:
             content=content,
             message_id=message_id,
             metadata=metadata,
+            llm_params=llm_params,
         )
 
     @staticmethod
@@ -325,6 +329,7 @@ class ConversationService:
         message_id: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
+        llm_params: dict[str, Any] | None = None,
     ) -> MessageData | None:
         """Convenience method to add an assistant message."""
         return await ConversationService.add_message(
@@ -334,6 +339,7 @@ class ConversationService:
             message_id=message_id,
             tool_calls=tool_calls,
             metadata=metadata,
+            llm_params=llm_params,
         )
 
     @staticmethod
@@ -378,6 +384,7 @@ class ConversationService:
                 call_depth=msg.get("call_depth", 0),
                 timestamp=datetime.utcnow(),
                 metadata=msg.get("metadata"),
+                llm_params=msg.get("llm_params"),
             )
             message_data_list.append(message_data)
 
