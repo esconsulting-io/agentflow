@@ -76,7 +76,7 @@ async def get_sub_agent_by_id(agent, subagent_id: str):
 async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
     """Get basic information about an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Get counts
         tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
@@ -162,7 +162,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
 @router.get("/{agent_id}/config", response_model=AgentConfigResponse)
 async def get_agent_config(agent_id: str) -> AgentConfigResponse:
     """Get complete agent configuration."""
-    agent = get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(agent_id)
 
     def config_to_dict(config_obj):
         """Convert config object to dict, handling both dict and object types."""
@@ -204,7 +204,7 @@ async def update_agent_config(
     agent_id: str = Path(..., description="The agent ID"),
 ) -> AgentConfigResponse:
     """Update agent configuration at runtime."""
-    agent = get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(agent_id)
 
     def config_to_dict(config_obj):
         """Convert config object to dict, handling both dict and object types."""
@@ -320,7 +320,7 @@ async def list_tools(agent_id: str = Path(..., description="The agent ID")):
     to MasterAgent during application startup.
     """
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         logger.debug(f"Listing tools for agent: {agent.name}")
 
         # Use the API format to get data matching ToolInfo model
@@ -356,7 +356,7 @@ async def get_tool_info(
 ):
     """Get detailed information about a specific tool."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Get the tool object using either ID or name
         tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
@@ -394,7 +394,7 @@ class ToolApprovalUpdate(BaseModel):
 @router.put("/{agent_id}/tools/{tool_identifier}/approval")
 async def update_tool_approval(agent_id: str, tool_identifier: str, update: ToolApprovalUpdate):
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
@@ -422,7 +422,7 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
 async def list_sub_agents(agent_id: str = Path(..., description="The agent ID")):
     """List all sub-agents available to an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         sub_agents = []
 
@@ -494,7 +494,7 @@ async def get_sub_agent_info(
 ):
     """Get detailed information about a specific sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -537,7 +537,7 @@ async def register_tool(
 ):
     """Register a new tool with an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Import Tool class
         from framework.models.approval_models import ApprovalConfig
@@ -859,7 +859,7 @@ async def unregister_tool(
 ):
     """Unregister a tool from an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Get the tool first to find its name for removal
         tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
@@ -929,7 +929,7 @@ async def register_sub_agent(
 ):
     """Register a sub-agent with an agent (registry-based or dynamic creation)."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # DETECTION LOGIC: llm_config presence indicates dynamic creation
         if request.llm_config:
@@ -965,7 +965,7 @@ async def unregister_sub_agent(
 ):
     """Unregister a sub-agent from an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent first
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -993,7 +993,7 @@ async def get_subagent_tools(agent_id: str, subagent_id: str) -> list[ToolInfo]:
     need the sub-agent's own toolset.
     """
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
@@ -1025,7 +1025,7 @@ async def register_subagent_tool(
     For creating new tools for sub-agents, use the separate tool creation endpoint.
     """
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -1072,7 +1072,7 @@ async def create_subagent_tool(
     For registering existing tools to sub-agents, use the main tools endpoint.
     """
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -1111,7 +1111,7 @@ async def unregister_subagent_tool(
 ):
     """Unregister a tool from a sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -1147,7 +1147,7 @@ async def unregister_subagent_tool(
 @router.get("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
 async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfigResponse:
     """Get complete sub-agent configuration."""
-    agent = get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(agent_id)
 
     def config_to_dict(config_obj):
         """Convert config object to dict, handling both dict and object types."""
@@ -1196,7 +1196,7 @@ async def update_subagent_config(
     subagent_id: str = Path(..., description="The sub-agent ID"),
 ) -> SubAgentConfigResponse:
     """Update sub-agent configuration at runtime."""
-    agent = get_agent_by_id(agent_id)
+    agent = await get_agent_by_id(agent_id)
 
     def config_to_dict(config_obj):
         """Convert config object to dict, handling both dict and object types."""
@@ -1329,7 +1329,7 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
         import textwrap
         from zipfile import ZIP_DEFLATED, ZipFile
 
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")

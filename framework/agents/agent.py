@@ -48,7 +48,8 @@ from ..services import ServiceRegistry
 from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
-from ..utils.serialization import json_serialize_fallback, serialize_tool_result
+from ..utils.serialization import serialize_tool_result
+from ..utils.sse import safe_json_serialize
 
 logger = get_logger()
 
@@ -937,7 +938,7 @@ class Agent(Executable):
         )
 
         async for event in tool.run(
-            input=json.dumps(arguments, default=json_serialize_fallback),
+            input=json.dumps(arguments),
             call_id=call_id or build_call_id("planning"),
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
@@ -989,7 +990,7 @@ class Agent(Executable):
         }
 
         async for event in tool.run(
-            input=json.dumps(arguments, default=json_serialize_fallback),
+            input=json.dumps(arguments),
             call_id=call_id or build_call_id("retrieval"),
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
@@ -1052,7 +1053,7 @@ class Agent(Executable):
         )
 
         async for event in tool.run(
-            input=json.dumps(arguments, default=json_serialize_fallback),
+            input=json.dumps(arguments),
             call_id=call_id or build_call_id("reflection"),
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
@@ -1121,7 +1122,7 @@ class Agent(Executable):
 
         # Call the tool directly via run() - let errors bubble up
         async for event in tool.run(
-            input=json.dumps(arguments, default=json_serialize_fallback),
+            input=json.dumps(arguments),
             call_id=build_call_id(f"tool_{tool_name}"),
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,

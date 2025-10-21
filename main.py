@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path as PathLibPath
 from typing import Any
@@ -36,77 +37,28 @@ from framework.logging.enhanced_logger import (
 from framework.services import ServiceRegistry
 
 # Import knowledge base endpoints
-try:
-    from app.endpoints.knowledge_bases import doc_router
-    from app.endpoints.knowledge_bases import router as kb_router
-except ImportError:
-    # For testing when run as standalone script
-    kb_router = None
-    doc_router = None
+from app.endpoints.knowledge_bases import doc_router, router as kb_router
 
 # Import agent endpoints
-try:
-    from app.endpoints import (
-        attachments_router,
-        cancellation_router,
-        capabilities_router,
-        emails_router,
-        enrichment_router,
-        execution_router,
-        llm_router,
-        management_router,
-        prompts_router,
-        s3_management_router,
-        tool_cache_router,
-        universal_attachments_router,
-    )
-    from app.endpoints import kb_router as agent_kb_router
-    from app.endpoints.approval import router as approval_router
-    from app.endpoints.conversations import router as conversations_router
-except ImportError:
-    # For testing when run as standalone script, try relative import
-    try:
-        # Add the current directory to path for relative imports
-        import os
-        import sys
+from app.endpoints import (
+    attachments_router,
+    cancellation_router,
+    capabilities_router,
+    emails_router,
+    enrichment_router,
+    execution_router,
+    kb_router as agent_kb_router,
+    llm_router,
+    management_router,
+    prompts_router,
+    s3_management_router,
+    tool_cache_router,
+    universal_attachments_router,
+)
+from app.endpoints.approval import router as approval_router
+from app.endpoints.conversations import router as conversations_router
 
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        if current_dir not in sys.path:
-            sys.path.insert(0, current_dir)
-        from app.endpoints import (
-            attachments_router,
-            cancellation_router,
-            capabilities_router,
-            emails_router,
-            enrichment_router,
-            execution_router,
-            llm_router,
-            management_router,
-            prompts_router,
-            s3_management_router,
-            tool_cache_router,
-            universal_attachments_router,
-        )
-        from app.endpoints import kb_router as agent_kb_router
-        from app.endpoints.approval import router as approval_router
-    except ImportError:
-        management_router = None
-        execution_router = None
-        capabilities_router = None
-        agent_kb_router = None
-        cancellation_router = None
-        attachments_router = None
-        universal_attachments_router = None
-        emails_router = None
-        enrichment_router = None
-        prompts_router = None
-        s3_management_router = None
-        approval_router = None
-        llm_router = None
-        conversations_router = None
-        tool_cache_router = None
-
-# Import enhanced documentation
+# Import enhanced documentation (optional)
 try:
     from docs.api_docs import add_documentation_routes
 
@@ -146,195 +98,26 @@ class AgentCreationRequest(BaseModel):
 
 
 # =============================================================================
-# AGENT REGISTRY WITH UUID SUPPORT
+# LEGACY CODE REMOVED
 # =============================================================================
-
-
-class AgentRegistry:
-    """Registry for managing agents with UUID support."""
-
-    def __init__(self):
-        self._agents: dict[str, Agent] = {}  # agent_id -> Agent
-        self._name_to_id: dict[str, str] = {}  # agent_name -> agent_id
-        self._load_existing_uuids()
-
-    def register(self, agent: Agent, agent_id: str | None = None) -> str:
-        """Register an agent and return its UUID."""
-        if agent_id is None:
-            # Check if agent has a database ID from startup
-            if hasattr(agent, "_db_agent_id") and agent._db_agent_id:
-                agent_id = agent._db_agent_id
-                logger.info(f"Using database ID for '{agent.name}': {agent_id}")
-            else:
-                # Try to get existing UUID for this agent name first
-                agent_id = self._get_persistent_uuid(agent.name)
-
-        # Check for duplicate names
-        if agent.name in self._name_to_id:
-            existing_id = self._name_to_id[agent.name]
-            if existing_id != agent_id:
-                raise ValueError(f"Agent name '{agent.name}' already exists with ID '{existing_id}'")
-
-        self._agents[agent_id] = agent
-        self._name_to_id[agent.name] = agent_id
-
-        # Set the agent ID on the agent instance so it can access it
-        agent._registry_id = agent_id
-
-        # Persist the UUID for future restarts
-        self._persist_uuid(agent.name, agent_id)
-
-        logger.info(f"Registered agent '{agent.name}' with ID '{agent_id}'")
-        return agent_id
-
-    def get_by_id(self, agent_id: str) -> Agent | None:
-        """Get agent by UUID."""
-        return self._agents.get(agent_id)
-
-    def get_by_name(self, agent_name: str) -> Agent | None:
-        """Get agent by name."""
-        agent_id = self._name_to_id.get(agent_name)
-        return self._agents.get(agent_id) if agent_id else None
-
-    def get(self, agent_name: str) -> Agent | None:
-        """Get agent by name (alias for get_by_name for backward compatibility)."""
-        return self.get_by_name(agent_name)
-
-    def get_id_by_name(self, agent_name: str) -> str | None:
-        """Get agent ID by name."""
-        return self._name_to_id.get(agent_name)
-
-    def list_all(self) -> list[tuple[str, Agent]]:
-        """List all agents as (id, agent) tuples."""
-        return [(agent_id, agent) for agent_id, agent in self._agents.items()]
-
-    def remove(self, agent_id: str) -> bool:
-        """Remove an agent by UUID."""
-        if agent_id in self._agents:
-            agent = self._agents[agent_id]
-            del self._agents[agent_id]
-            if agent.name in self._name_to_id:
-                del self._name_to_id[agent.name]
-            logger.info(f"Removed agent '{agent.name}' with ID '{agent_id}'")
-            return True
-        return False
-
-    def clear(self):
-        """Clear all agents."""
-        self._agents.clear()
-        self._name_to_id.clear()
-
-    def __len__(self) -> int:
-        return len(self._agents)
-
-    def __bool__(self) -> bool:
-        return bool(self._agents)
-
-    def _load_existing_uuids(self) -> None:
-        """Load existing UUID mappings (database is now source of truth)."""
-        # Database is the source of truth for agent IDs (migration 002_seed_default_agents)
-        # Agents are loaded from database on startup by core/startup.py
-        logger.debug("Agent IDs managed in database - see migration 002_seed_default_agents")
-
-    def _get_uuid_file_path(self) -> PathLibPath:
-        """Get UUID file path (deprecated - database is source of truth)."""
-        return PathLibPath(".agent_uuids.json.deprecated")
-
-    def _get_persistent_uuid(self, agent_name: str) -> str:
-        """
-        Get persistent UUID for agent from database cache.
-
-        DATABASE IS REQUIRED - All agent IDs must come from the database.
-        The agent ID cache must be populated during startup before any
-        agents are registered.
-
-        Args:
-            agent_name: Name of the agent
-
-        Returns:
-            Agent ID from database cache
-
-        Raises:
-            RuntimeError: If agent ID not found in cache (database must be populated first)
-
-        Note: This should rarely be called directly. Agents should have their
-        _db_agent_id set during startup, which takes precedence in register().
-        """
-        from framework.database.agent_id_cache import get_agent_id
-
-        # Get ID from cache (populated at startup from database)
-        agent_id = get_agent_id(agent_name)
-
-        if agent_id:
-            logger.debug(f"Retrieved {agent_name} ID from DB cache: {agent_id}")
-            return agent_id
-
-        # If not in cache, this is an error - DB should have been populated
-        error_msg = (
-            f"Agent '{agent_name}' not found in database cache. "
-            f"All agents must be seeded in the database before registration. "
-            f"Run migrations to ensure default agents are seeded."
-        )
-        logger.error(error_msg)
-        raise RuntimeError(error_msg)
-
-    def _persist_uuid(self, agent_name: str, agent_id: str) -> None:
-        """
-        Persist UUID to database (handled asynchronously by startup.py).
-
-        Note: Database persistence is handled by sync_agents_to_database()
-        in core/startup.py after all agents are fully registered.
-        """
-        logger.debug(f"Agent {agent_name} ({agent_id}) will be persisted by startup sequence")
-
-    def get_persistent_uuids(self) -> dict[str, str]:
-        """Get all persistent UUID mappings for debugging."""
-        return getattr(self, "_persistent_uuids", {}).copy()
-
-    def cleanup_persistent_uuids(self) -> None:
-        """Clean up the UUID persistence file (useful for testing or reset)."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            if uuid_file.exists():
-                uuid_file.unlink()
-                logger.info("UUID persistence file cleaned up")
-        except Exception as e:
-            logger.warning(f"Failed to cleanup UUID persistence file: {e}")
-
-
-# Global agent registry
-agent_registry = AgentRegistry()
+# The old AgentRegistry class has been removed. The application now uses
+# DatabaseBackedRegistry from framework.agents.database_registry, which loads
+# agents from the database on-demand instead of storing them in memory.
+# 
+# This provides:
+# - Single source of truth (database)
+# - Lazy loading with caching
+# - No UUID file persistence needed
+# - Better scalability
+#
+# The registry is initialized in core/startup.py and made available to endpoints
+# via app.endpoints.shared.set_agent_registry() during lifespan startup.
 
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
-
-
-def get_agent_by_id(agent_id: str) -> Agent:
-    """Get agent by ID or raise HTTPException."""
-    agent = agent_registry.get_by_id(agent_id)
-    if not agent:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-    return agent
-
-
-def get_agent_by_name(agent_name: str) -> Agent:
-    """Get agent by name or raise HTTPException."""
-    agent = agent_registry.get_by_name(agent_name)
-    if not agent:
-        raise HTTPException(status_code=404, detail=f"Agent '{agent_name}' not found")
-    return agent
-
-
-def get_master_agent() -> tuple[str, Agent]:
-    """Get the master agent by name and return (id, agent)."""
-    agent = agent_registry.get_by_name(MASTER_AGENT_NAME)
-    if not agent:
-        raise HTTPException(status_code=404, detail=f"Master agent '{MASTER_AGENT_NAME}' not found")
-    agent_id = agent_registry.get_id_by_name(MASTER_AGENT_NAME)
-    if not agent_id:
-        raise HTTPException(status_code=500, detail=f"Master agent '{MASTER_AGENT_NAME}' has no ID")
-    return agent_id, agent
+# Agent lookup functions have been moved to app/endpoints/shared.py
+# to centralize endpoint utilities and use the DatabaseBackedRegistry.
 
 
 def _kill_process_on_port(port: int):
@@ -367,26 +150,16 @@ async def lifespan(app: FastAPI):
 
     application = await initialize_application()
 
-    # Register the master agent from startup
-    master_agent = application.master_agent
-    if isinstance(master_agent, Agent):
-        logger.info(
-            f"📝 Registering master agent in old registry: id={id(master_agent)}, tools={len(master_agent.get_tools())}"
-        )
-        agent_id = agent_registry.register(master_agent)
-        logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
+    # Store application instance globally for cleanup
+    app.state.application = application
 
-        # Register sub-agents (loaded from database via lazy loading)
-        for sub_agent_id in master_agent._sub_agent_ids:
-            try:
-                sub_agent = await master_agent.get_sub_agent(sub_agent_id)
-                if sub_agent and isinstance(sub_agent, Agent):
-                    registered_id = agent_registry.register(sub_agent)
-                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{registered_id}'")
-            except Exception as e:
-                logger.error(f"Failed to load sub-agent {sub_agent_id}: {e}")
-    else:
-        logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
+    # Set the database-backed registry for endpoints
+    from app.endpoints.shared import set_agent_registry
+    set_agent_registry(application.registry)
+
+    logger.info(f"✅ Application initialized with master agent: {application.master_agent.name}")
+    logger.info(f"✅ Database-backed registry contains {await application.registry.get_agent_count()} agents")
+    logger.info("✅ Database-backed registry connected to endpoints")
 
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
@@ -517,15 +290,7 @@ async def lifespan(app: FastAPI):
             await _cleanup_knowledge_bases()
 
             # Clean up agent registry resources
-            await _cleanup_agents()
-
-            # Persist UUIDs before shutdown (defensive programming)
-            try:
-                persistent_uuids = agent_registry.get_persistent_uuids()
-                if persistent_uuids:
-                    logger.debug(f"Persisting {len(persistent_uuids)} UUID mappings before shutdown")
-            except Exception as e:
-                logger.warning(f"Failed to persist UUIDs during shutdown: {e}")
+            await _cleanup_agents(application.registry)
 
             # Clean up service registry
             _cleanup_services()
@@ -551,20 +316,12 @@ async def _cleanup_knowledge_bases():
         logger.error(f"Error cleaning up knowledge bases: {e}", exc_info=True)
 
 
-async def _cleanup_agents():
+async def _cleanup_agents(registry):
     """Clean up agent resources."""
     try:
-        for _agent_id, agent in agent_registry.list_all():
-            try:
-                logger.debug(f"Cleaning up agent: {agent.name}")
-            except Exception as agent_error:
-                logger.error(
-                    f"Error cleaning up agent '{agent.name}': {agent_error}",
-                    exc_info=True,
-                )
-
-        agent_registry.clear()
-        logger.debug("Agent cleanup completed")
+        # Clear the cache (database entries persist)
+        await registry.invalidate_cache()
+        logger.debug("Agent registry cache cleared")
     except Exception as e:
         logger.error(f"Error cleaning up agents: {e}", exc_info=True)
 
@@ -701,52 +458,43 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Include API routers (only if they were imported successfully)
-if kb_router:
-    app.include_router(kb_router)
-if doc_router:
-    app.include_router(doc_router)
+# Add global exception handler for clean error responses
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc: Exception):
+    """
+    Global exception handler for uncaught exceptions.
+    
+    FastAPI automatically handles HTTPException properly, so this only
+    catches truly unexpected exceptions and logs them before returning 500.
+    
+    This eliminates the need for try-except blocks in most endpoints.
+    """
+    logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": str(exc)}
+    )
 
-# Include new agent endpoint routers
-if management_router:
-    app.include_router(management_router)
-if execution_router:
-    app.include_router(execution_router)
-if capabilities_router:
-    app.include_router(capabilities_router)
-if agent_kb_router:
-    app.include_router(agent_kb_router)
-if cancellation_router:
-    app.include_router(cancellation_router)
-if attachments_router:
-    app.include_router(attachments_router)
-if universal_attachments_router:
-    app.include_router(universal_attachments_router)
-if emails_router:
-    app.include_router(emails_router)
-if enrichment_router:
-    app.include_router(enrichment_router)
-if prompts_router:
-    app.include_router(prompts_router)
-    if s3_management_router:
-        app.include_router(s3_management_router)
-if approval_router:
-    app.include_router(approval_router)
-if "llm_router" in globals() and llm_router:
-    app.include_router(llm_router)
-if tool_cache_router:
-    app.include_router(tool_cache_router)
-if conversations_router:
-    app.include_router(conversations_router)
+# Include API routers
+app.include_router(kb_router)
+app.include_router(doc_router)
+app.include_router(management_router)
+app.include_router(execution_router)
+app.include_router(capabilities_router)
+app.include_router(agent_kb_router)
+app.include_router(cancellation_router)
+app.include_router(attachments_router)
+app.include_router(universal_attachments_router)
+app.include_router(emails_router)
+app.include_router(enrichment_router)
+app.include_router(prompts_router)
+app.include_router(s3_management_router)
+app.include_router(approval_router)
+app.include_router(llm_router)
+app.include_router(tool_cache_router)
+app.include_router(conversations_router)
 
-# Set the agent registry reference for endpoints
-try:
-    from app.endpoints.shared import set_agent_registry
-
-    set_agent_registry(agent_registry)
-    logger.debug("Agent registry reference set for endpoints")
-except ImportError:
-    logger.warning("Could not set agent registry reference for endpoints")
+# Registry is set during lifespan startup (see lifespan function above)
 
 # Add enhanced documentation routes
 if documentation_available:
@@ -829,36 +577,47 @@ async def health_check():
 
 
 @app.get(
-    "/agents/uuids",
+    "/agents/stats",
     tags=["system"],
-    summary="Get UUID Persistence Status",
-    description="Get information about persistent UUID mappings for agents.",
-    response_description="UUID persistence status and mappings",
+    summary="Get Agent Registry Statistics",
+    description="Get information about the agent registry and database status.",
+    response_description="Registry statistics and agent information",
 )
-async def get_uuid_status():
+async def get_agent_stats():
     """
-    Get the status of UUID persistence for debugging purposes.
+    Get agent registry statistics for debugging and monitoring.
 
     Returns:
-        dict: UUID persistence information including file status and mappings
+        dict: Registry statistics including agent counts and cache stats
     """
     try:
-        uuid_file = agent_registry._get_uuid_file_path()
-        persistent_uuids = agent_registry.get_persistent_uuids()
-
+        from app.endpoints.shared import get_agent_registry
+        
+        registry = get_agent_registry()
+        
+        # Get cache stats
+        cache_stats = registry.get_cache_stats()
+        
+        # Get agent count
+        agent_count = await registry.get_agent_count()
+        
+        # List all agents
+        agent_configs = await registry.list_active_agents()
+        agent_names = [config.name for config in agent_configs]
+        
         return {
-            "uuid_file_exists": uuid_file.exists(),
-            "uuid_file_path": str(uuid_file),
-            "persistent_mappings_count": len(persistent_uuids),
-            "persistent_mappings": persistent_uuids,
-            "current_agents": list(agent_registry._name_to_id.keys()),
+            "total_agents": agent_count,
+            "active_agents": len(agent_names),
+            "agent_names": agent_names,
+            "cache_stats": cache_stats,
+            "source": "database",
         }
     except Exception as e:
-        logger.error(f"Error getting UUID status: {e}", exc_info=True)
+        logger.error(f"Error getting agent stats: {e}", exc_info=True)
         return {
             "error": str(e),
-            "uuid_file_exists": False,
-            "persistent_mappings_count": 0,
+            "total_agents": 0,
+            "source": "error",
         }
 
 
@@ -888,19 +647,12 @@ async def list_agents():
             - sub_agent_count: Number of sub-agents registered
             - status: Current agent status
     """
+    from app.endpoints.shared import get_agent_registry
+    
+    registry = get_agent_registry()
     response_agents = []
-    # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
-    try:
-        if not agent_registry:
-            from core.startup import initialize_application
 
-            application = await initialize_application()
-            if application.master_agent and isinstance(application.master_agent, Agent):
-                agent_registry.register(application.master_agent)  # type: ignore
-    except Exception:
-        pass
-
-    for agent_id, agent in agent_registry.list_all():
+    for agent_id, agent in await registry.list_all():
         try:
             # Use the new to_dict method
             agent_dict = agent.to_dict()
@@ -918,29 +670,16 @@ async def list_agents():
 async def create_agent(
     agent_request: AgentCreationRequest,
 ):
-    """Create a new agent."""
-    try:
-        agent = Agent(
-            name=agent_request.name,
-            description=agent_request.description,
-            icon=agent_request.icon,
-            llm_config=agent_request.llm_config,
-            enable_retrieval=agent_request.enable_retrieval,
-            enable_planning=agent_request.enable_planning,
-            enable_reasoning=agent_request.enable_reasoning,
-            enable_reflection=agent_request.enable_reflection,
-        )
-
-        agent_id = agent_registry.register(agent)
-
-        # Use the new to_dict method
-        agent_dict = agent.to_dict()
-        agent_dict["id"] = agent_id
-        agent_dict["status"] = "created"
-        return agent_dict
-    except Exception as e:
-        logger.error(f"Error creating agent: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}") from e
+    """
+    Create a new agent.
+    
+    NOTE: This endpoint needs to be refactored for the new database-first architecture.
+    Agents should be created via database migrations or admin API, not this endpoint.
+    """
+    raise HTTPException(
+        status_code=501,
+        detail="Agent creation endpoint disabled. Use database migrations or admin API to create agents."
+    )
 
 
 def format_model_display_name(model_name: str, provider: str) -> str:

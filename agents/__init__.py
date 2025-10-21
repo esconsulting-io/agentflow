@@ -8,6 +8,7 @@ All agent implementations must be registered here during application startup.
 """
 
 # Import all agent implementation classes
+from agents.emails_agent import EmailsAgent
 from agents.master_agent import MasterAgent
 from agents.meetings_agent import MeetingsAgent
 from agents.salesforce_agent import SalesforceAgent
@@ -29,6 +30,7 @@ def register_agent_implementations() -> None:
         - 'master' -> MasterAgent (MainAgent in database)
         - 'salesforce' -> SalesforceAgent
         - 'meetings' -> MeetingsAgent
+        - 'emails' -> EmailsAgent
         - 'secret' -> SecretAgent (WordOfTheDayAgent in database)
     """
     # Register master agent
@@ -37,6 +39,7 @@ def register_agent_implementations() -> None:
     # Register sub-agents
     AgentFactory.register_implementation("salesforce", SalesforceAgent)
     AgentFactory.register_implementation("meetings", MeetingsAgent)
+    AgentFactory.register_implementation("emails", EmailsAgent)
     AgentFactory.register_implementation("secret", SecretAgent)
 
 
@@ -49,6 +52,7 @@ __all__ = [
     "MasterAgent",
     "SalesforceAgent",
     "MeetingsAgent",
+    "EmailsAgent",
     "SecretAgent",
     "register_agent_implementations",
 ]

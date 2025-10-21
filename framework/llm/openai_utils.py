@@ -92,11 +92,7 @@ def parse_tool_calls(tool_calls: list[dict] | None) -> dict[str, dict[str, str]]
     return result
 
 
-def convert_mcp_tools_to_openai_format(mcp_tools: list[dict]) -> list[dict]:
-    """Convert MCP tools to OpenAI format, skipping malformed entries."""
-    # This function is DEPRECATED as MCP is removed.
-    logger.warning("convert_mcp_tools_to_openai_format is deprecated and should not be called.")
-    return []
+# convert_mcp_tools_to_openai_format removed - deprecated MCP support
 
 
 def extract_tool_result(result: Any) -> str:

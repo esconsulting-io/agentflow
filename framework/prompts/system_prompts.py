@@ -142,7 +142,7 @@ Example:
 **Usage Tips:**
 - When an attribute contains JSON, wrap the attribute value in single quotes and keep inner JSON double quotes; do not wrap XML tags in code fences or duplicate large datasets outside attributes.
 - Mix tags with markdown.
-- Use charts for trends/comparisons, code blocks for technical responses, highlights for key points.
+- Use charts for trends/comparisons, code blocks for technical responses, and highlights for key points (use sparringly when you want to strongly emphasize a specific point).
 - Separate chart data with commas (no spaces).
 
 **Examples:**

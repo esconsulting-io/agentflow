@@ -1,46 +1,17 @@
-# agent-server/framework/utils/serialization.py
+"""Serialization utilities for tool results and JSON handling."""
+
 import json
 import logging
 from datetime import datetime
 from typing import Any
 
-# Framework imports (assuming models.py and enhanced_logger.py are accessible)
-# Adjust relative paths if needed based on final structure
-try:
-    # Attempt relative import first
-    from ..models import ToolResponse
-except ImportError:
-    try:
-        # Fallback for different structure or direct execution
-        from framework.models.core_models import ToolResponse
-    except ImportError:
-        # Basic fallback if import fails during intermediate steps
-        ToolResponse = dict
-        print("Warning: Could not import ToolResponse for serialization. Using dict fallback.")
-
+from framework.models.core_models import ToolResponse
 
 logger = logging.getLogger(__name__)
 
 
-def json_serialize_fallback(obj):
-    """Fallback JSON serializer for common non-serializable types."""
-    if isinstance(obj, datetime):
-        return obj.isoformat()
-    if isinstance(obj, bytes):
-        try:
-            return obj.decode("utf-8")
-        except UnicodeDecodeError:
-            return obj.hex()
-    # Add other specific type handlers here if needed
-    try:
-        # Check standard JSON types first (more efficient)
-        if isinstance(obj, str | int | float | bool | list | dict | type(None)):
-            return obj
-        # Fallback to string representation for unknown types
-        return str(obj)
-    except Exception:
-        # Last resort if str(obj) fails
-        return f"<unserializable type: {type(obj).__name__}>"
+# JSON serialization fallback removed - use safe_json_serialize from framework.utils.sse instead
+# This eliminates duplication between json_serialize_fallback and safe_json_serialize
 
 
 def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | None = None) -> Any:
@@ -135,8 +106,10 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
         else:
             # Serialize the successful result content
             try:
-                # Use json.dumps with the fallback for complex types
-                return json.dumps(content_to_serialize, default=json_serialize_fallback)
+                # Use safe_json_serialize for complex types
+                from framework.utils.sse import safe_json_serialize
+                serialized = safe_json_serialize(content_to_serialize)
+                return json.dumps(serialized)
             except TypeError as te:
                 # Fallback if default serializer still fails
                 logger.warning(

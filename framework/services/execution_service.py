@@ -295,24 +295,16 @@ class ExecutionService:
         return await db.bulk_create_tool_calls(tool_call_data_list)
 
     @staticmethod
-    async def get_active_executions(
-        conversation_id: str | None = None,
-    ) -> list[ToolCallData]:
-        """Get currently running executions."""
+    async def get_active_executions(conversation_id: str) -> list[ToolCallData]:
+        """
+        Get currently running executions for a specific conversation.
+        
+        Args:
+            conversation_id: The conversation to get active executions for
+            
+        Returns:
+            List of currently running tool calls
+        """
         db = await get_database()
-
-        if conversation_id:
-            all_calls = await db.get_conversation_tool_calls(conversation_id, limit=1000)
-            return [call for call in all_calls if call.status == "running"]
-        else:
-            # This would require a new database method to get all running executions
-            # For now, return empty list
-            return []
-
-    @staticmethod
-    async def cleanup_old_executions(days_old: int = 30) -> int:
-        """Clean up old completed executions (placeholder for future implementation)."""
-        # This would require additional database methods
-        # For now, return 0
-        logger.info(f"Cleanup of executions older than {days_old} days not implemented yet")
-        return 0
+        all_calls = await db.get_conversation_tool_calls(conversation_id, limit=1000)
+        return [call for call in all_calls if call.status == "running"]

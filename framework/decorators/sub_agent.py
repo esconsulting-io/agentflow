@@ -22,21 +22,11 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field, create_model
 
+from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 
 logger = get_logger()
-
-
-# === Exceptions ===
-
-
-class InvalidAgentDefinitionError(Exception):
-    """Exception raised for invalid agent definitions."""
-
-    def __init__(self, agent_name: str, message: str):
-        super().__init__(f"Invalid agent definition for '{agent_name}': {message}")
-        self.agent_name = agent_name
 
 
 # === Main Sub-Agent Decorator ===

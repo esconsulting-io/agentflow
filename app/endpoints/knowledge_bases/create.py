@@ -1,6 +1,7 @@
 import contextlib
+import json
 import mimetypes
-from pathlib import Path as PathLib
+from pathlib import Path
 from typing import Any
 
 from fastapi import File, Form, HTTPException, UploadFile  # type: ignore
@@ -85,13 +86,13 @@ async def create_knowledge_base(
                             for root, _, filenames in _os.walk(extract_dir):
                                 for fn in filenames:
                                     full = _os.path.join(root, fn)
-                                    from pathlib import Path as _Path
+                                    
 
-                                    ext = _Path(full).suffix.lower()
+                                    ext = Path(full).suffix.lower()
                                     if ext not in SUPPORTED_FILE_TYPES:
                                         continue
                                     mime, _ = mimetypes.guess_type(full)
-                                    f = StarletteUploadFile(filename=_Path(full).name, file=open(full, "rb"))
+                                    f = StarletteUploadFile(filename=Path(full).name, file=open(full, "rb"))
                                     with contextlib.suppress(Exception):
                                         f.content_type = mime or "application/octet-stream"
                                     all_files.append(f)  # type: ignore
@@ -140,13 +141,13 @@ async def create_knowledge_base(
                     for root, _, filenames in _os.walk(extract_dir):
                         for fn in filenames:
                             full = _os.path.join(root, fn)
-                            from pathlib import Path as _Path
+                            
 
-                            ext = _Path(full).suffix.lower()
+                            ext = Path(full).suffix.lower()
                             if ext not in SUPPORTED_FILE_TYPES:
                                 continue
                             mime, _ = mimetypes.guess_type(full)
-                            f = StarletteUploadFile(filename=_Path(full).name, file=open(full, "rb"))
+                            f = StarletteUploadFile(filename=Path(full).name, file=open(full, "rb"))
                             with contextlib.suppress(Exception):
                                 f.content_type = mime or "application/octet-stream"
                             all_files.append(f)  # type: ignore
@@ -174,8 +175,6 @@ async def create_knowledge_base(
             exclude_list = None
             if exclude_patterns:
                 try:
-                    import json
-
                     exclude_list = json.loads(exclude_patterns)
                     if not isinstance(exclude_list, list):
                         raise ValueError("exclude_patterns must be a JSON array")
@@ -185,8 +184,6 @@ async def create_knowledge_base(
             include_list = None
             if include_patterns:
                 try:
-                    import json
-
                     include_list = json.loads(include_patterns)
                     if not isinstance(include_list, list):
                         raise ValueError("include_patterns must be a JSON array")
@@ -222,7 +219,7 @@ async def create_knowledge_base(
                 and int(chunk_overlap or 0) == 50
             ):
                 import os as _os
-                from pathlib import Path as _Path
+                
 
                 ext_counts: dict[str, int] = {}
                 total_size = 0
@@ -230,7 +227,7 @@ async def create_knowledge_base(
                     with contextlib.suppress(Exception):
                         total_size += int(_os.path.getsize(p) or 0)
                     try:
-                        ext = _Path(p).suffix.lower().lstrip(".")
+                        ext = Path(p).suffix.lower().lstrip(".")
                         if ext:
                             ext_counts[ext] = ext_counts.get(ext, 0) + 1
                     except Exception:
@@ -275,24 +272,16 @@ async def create_knowledge_base(
         fields_list: list[str] | None = None
         try:
             if kb_metadata:
-                import json
-
                 kb_meta = json.loads(kb_metadata)
             if multi_vector_fields:
-                import json
-
                 fields_list = json.loads(multi_vector_fields)
             # Parse enrichment schema if provided
             parsed_enrichment_schema = None
             if enrichment_schema:
-                import json
-
                 parsed_enrichment_schema = json.loads(enrichment_schema)
             # Parse optional per-field alpha weights
             default_field_alphas_map: dict[str, float] | None = None
             if default_field_alphas:
-                import json
-
                 parsed = json.loads(default_field_alphas)
                 if isinstance(parsed, dict):
                     default_field_alphas_map = {}
@@ -329,7 +318,7 @@ async def create_knowledge_base(
                 from framework.services import ServiceRegistry
 
                 llm_service = ServiceRegistry.get("llm_service", LLMService)
-                file_list_preview = "\n".join([f"- {PathLib(p).name}" for p in saved_files[:20]])
+                file_list_preview = "\n".join([f"- {Path(p).name}" for p in saved_files[:20]])
                 prompt = (
                     "You are summarizing a knowledge base composed of uploaded documents.\n"
                     "Write a concise 2-4 sentence description suitable for end-users.\n"
@@ -445,7 +434,7 @@ async def create_knowledge_base(
     except Exception as e:
         logger.error(f"Error creating knowledge base '{name}': {e}", exc_info=True)
         try:
-            dir = PathLib("uploads/knowledge_bases") / name
+            dir = Path("uploads/knowledge_bases") / name
             if dir.exists():
                 import shutil
 

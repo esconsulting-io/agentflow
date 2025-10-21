@@ -47,7 +47,7 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 # Core imports
-from core.startup import create_services, initialize_app
+from core.startup import initialize_application
 from framework.agents.agent import Agent
 from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
@@ -146,7 +146,7 @@ class RealEndToEndTester:
         print("   ✅ Cleared existing services")
 
         # 3. Initialize REAL services using the production startup code
-        await create_services()
+        app = await initialize_application()
         print("   ✅ Initialized real production services")
 
         # 4. Basic server connectivity check (non-fatal)
@@ -546,7 +546,7 @@ class RealEndToEndTester:
             print("\n🎯 Testing complete real workflow...")
 
             # Initialize full application
-            await initialize_app()
+            app = await initialize_application()
 
             # Validate real services
             self.ensure_no_mocks_present()

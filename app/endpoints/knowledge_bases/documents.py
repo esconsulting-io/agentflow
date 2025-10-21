@@ -1,6 +1,6 @@
 import mimetypes
 import os
-from pathlib import Path as PathLib
+from pathlib import Path
 
 from fastapi import File, HTTPException, Query, UploadFile  # type: ignore
 
@@ -26,7 +26,7 @@ async def get_document_content(file_path: str = Query(..., description="Path to 
         file_size = file_stat.st_size
         last_modified = file_stat.st_mtime
         mime_type, _ = mimetypes.guess_type(file_path)
-        file_extension = PathLib(file_path).suffix.lower()
+        file_extension = Path(file_path).suffix.lower()
 
         # Handle different file types appropriately
         if file_extension == ".docx":
@@ -97,9 +97,9 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
             raise HTTPException(status_code=400, detail="File is required")
 
         filename = file.filename
-        from pathlib import Path as PathLib
+        from pathlib import Path
 
-        ext = PathLib(filename).suffix.lower()
+        ext = Path(filename).suffix.lower()
 
         content = ""
         encoding = "utf-8"

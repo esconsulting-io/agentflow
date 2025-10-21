@@ -6,19 +6,6 @@ from framework.services import ServiceRegistry
 from framework.utils.file_utils import get_file_metadata
 
 
-class FileInfoModel:  # lightweight schema mirroring FileInfo for response shape
-    filename: str
-    filepath: str
-    size_bytes: int
-    size_mb: float
-    file_type: str
-    chunk_count: int
-    last_modified: str
-    processing_status: str
-    s3_status: str
-    s3_key: str
-
-
 @router.get("/{id}/files")
 async def list_kb_files(id: str = Path(...)):
     try:

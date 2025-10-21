@@ -356,3 +356,64 @@ class DatabaseBackedRegistry:
         """
         self._llm_service = llm_service
         logger.debug("Updated LLM service for registry")
+
+    # ============================================================================
+    # LEGACY COMPATIBILITY METHODS
+    # These provide backward compatibility with the old AgentRegistry API
+    # ============================================================================
+
+    async def list_all(self) -> list[tuple[str, Agent]]:
+        """
+        List all agents as (id, agent) tuples for backward compatibility.
+
+        This loads all agents from the database, which can be expensive.
+        Consider using list_active_agents() for just metadata.
+
+        Returns:
+            List of (agent_id, Agent) tuples
+
+        Raises:
+            RuntimeError: If registry not initialized
+        """
+        if not self._initialized:
+            raise RuntimeError("Registry not initialized. Call initialize() first.")
+
+        agent_configs = await self.list_active_agents()
+        result = []
+
+        for config in agent_configs:
+            try:
+                agent = await self.get_agent_by_id(config.agent_id, use_cache=True)
+                if agent:
+                    result.append((config.agent_id, agent))
+            except Exception as e:
+                logger.error(f"Error loading agent {config.agent_id}: {e}")
+
+        return result
+
+    async def get_by_id(self, agent_id: str) -> Agent | None:
+        """Legacy sync-style method name for get_agent_by_id."""
+        return await self.get_agent_by_id(agent_id)
+
+    async def get_by_name(self, agent_name: str) -> Agent | None:
+        """Legacy sync-style method name for get_agent_by_name."""
+        return await self.get_agent_by_name(agent_name)
+
+    async def get(self, agent_name: str) -> Agent | None:
+        """Legacy alias for get_by_name."""
+        return await self.get_agent_by_name(agent_name)
+
+    def get_id_by_name(self, agent_name: str) -> str | None:
+        """
+        Get agent ID by name (synchronous lookup from cache).
+
+        This only checks the in-memory name cache, so it's fast but may
+        be stale. For guaranteed fresh data, use get_agent_by_name().
+
+        Args:
+            agent_name: Name of the agent
+
+        Returns:
+            Agent ID or None if not in cache
+        """
+        return self._name_to_id_cache.get(agent_name)

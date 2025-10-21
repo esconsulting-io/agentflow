@@ -134,7 +134,7 @@ async def update_kb_files(
                     # Fallback: comma-separated
                     names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
             # Map basenames (with and without random prefix) to full paths in current kb
-            from pathlib import Path as _Path
+            
 
             def _strip_random_prefix(filename: str) -> str:
                 # If filename starts with 8-hex chars + '_' then strip that prefix
@@ -145,7 +145,7 @@ async def update_kb_files(
 
             existing = {}
             for p in kb.source_paths:
-                fname = _Path(p).name
+                fname = Path(p).name
                 existing[fname] = p
                 existing[_strip_random_prefix(fname)] = p
 
@@ -232,7 +232,7 @@ async def update_kb_files_json(
                 parts = [s.strip() for s in raw.split(",") if s.strip()]
                 names = parts if parts else [raw]
 
-            from pathlib import Path as _Path
+            
 
             # Support matching either the stored filename (with random prefix) or the original basename
             def _strip_random_prefix(filename: str) -> str:
@@ -243,7 +243,7 @@ async def update_kb_files_json(
 
             existing = {}
             for p in kb.source_paths:
-                fname = _Path(p).name
+                fname = Path(p).name
                 existing[fname] = p
                 existing[_strip_random_prefix(fname)] = p
             targets: list[str] = []
@@ -266,13 +266,13 @@ async def update_kb_files_json(
                 )
 
             # Sanitize and validate paths; allow only paths under uploads/knowledge_bases
-            from pathlib import Path as _Path
+            
 
             sanitized: list[str] = []
-            kb_root = _Path("uploads/knowledge_bases").resolve(strict=False)
+            kb_root = Path("uploads/knowledge_bases").resolve(strict=False)
             for p in paths_raw:
-                sp = _Path(str(p)).expanduser()
-                sp = (_Path.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
+                sp = Path(str(p)).expanduser()
+                sp = (Path.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
                 # Ensure the resolved path is within kb_root
                 try:
                     # Python 3.11: use is_relative_to for clarity

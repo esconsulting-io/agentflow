@@ -72,7 +72,7 @@ async def upload_attachment(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         logger.debug(f"Upload for agent: {agent.name}")
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e

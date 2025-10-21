@@ -476,11 +476,11 @@ def get_agent_registry():
     )
 
 
-def get_agent_by_id(agent_id: str) -> Agent:
+async def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
-    from main import agent_registry
-
-    agent = agent_registry.get_by_id(agent_id)
+    registry = get_agent_registry()
+    
+    agent = await registry.get_by_id(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
@@ -537,142 +537,3 @@ async def collect_events_to_json(event_generator):
         return events
 
     return await collect()
-
-
-def build_capability_overrides(request: BaseAgentRequest) -> dict[str, Any]:
-    """
-    Build capability overrides from request parameters.
-
-    Extracts capability settings from the request and builds a dictionary
-    of overrides to pass to agent.run() for per-request capability control.
-
-    Args:
-        request: The chat request containing capability overrides
-
-    Returns:
-        dict: Dictionary of capability overrides with non-None values
-    """
-    overrides = {}
-
-    # Extract capability overrides from request if they are not None
-    if request.enable_retrieval is not None:
-        overrides["enable_retrieval"] = request.enable_retrieval
-
-    if request.enable_planning is not None:
-        overrides["enable_planning"] = request.enable_planning
-
-    if request.enable_reasoning is not None:
-        overrides["enable_reasoning"] = request.enable_reasoning
-
-    if request.enable_reflection is not None:
-        overrides["enable_reflection"] = request.enable_reflection
-
-    if request.max_reflection_attempts is not None:
-        overrides["max_reflection_attempts"] = request.max_reflection_attempts
-
-    return overrides
-
-
-def build_execution_kwargs(
-    request: BaseAgentRequest,
-    include_ids: bool = True,
-    include_capabilities: bool = True,
-    additional_overrides: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    Build execution kwargs from request parameters.
-
-    Extracts various execution parameters from the request to pass to agent methods.
-
-    Args:
-        request: The chat request containing execution parameters
-        include_ids: Whether to include conversation/message IDs
-        include_capabilities: Whether to include capability settings
-        additional_overrides: Additional field names to extract from request
-
-    Returns:
-        dict: Dictionary of execution parameters with non-None values
-    """
-    kwargs = {}
-
-    # Basic execution control
-    if hasattr(request, "stream") and request.stream is not None:
-        kwargs["stream"] = request.stream
-
-    if hasattr(request, "verbose") and request.verbose is not None:
-        kwargs["verbose"] = request.verbose
-
-    # LLM overrides
-    if request.model_override is not None:
-        kwargs["model_override"] = request.model_override
-
-    if request.temperature_override is not None:
-        kwargs["temperature_override"] = request.temperature_override
-
-    if request.max_tokens_override is not None:
-        kwargs["max_tokens_override"] = request.max_tokens_override
-
-    if request.top_p_override is not None:
-        kwargs["top_p_override"] = request.top_p_override
-
-    if request.frequency_penalty_override is not None:
-        kwargs["frequency_penalty_override"] = request.frequency_penalty_override
-
-    if request.presence_penalty_override is not None:
-        kwargs["presence_penalty_override"] = request.presence_penalty_override
-
-    # Vision options
-    if request.image_detail is not None:
-        kwargs["image_detail"] = request.image_detail
-
-    # Reasoning parameters
-    if request.reasoning_effort is not None:
-        kwargs["reasoning_effort"] = request.reasoning_effort
-
-    # Include IDs if requested
-    if include_ids:
-        if hasattr(request, "conversation_id") and request.conversation_id is not None:
-            kwargs["conversation_id"] = request.conversation_id
-
-        if hasattr(request, "message_id") and request.message_id is not None:
-            kwargs["message_id"] = request.message_id
-
-        if hasattr(request, "call_id") and request.call_id is not None:
-            kwargs["call_id"] = request.call_id
-
-    # Include capabilities if requested
-    if include_capabilities:
-        capability_overrides = build_capability_overrides(request)
-        kwargs.update(capability_overrides)
-
-    # Include additional overrides if specified
-    if additional_overrides:
-        for field_name in additional_overrides:
-            if hasattr(request, field_name):
-                value = getattr(request, field_name)
-                if value is not None:
-                    kwargs[field_name] = value
-
-    return kwargs
-
-
-def extract_client_ids(request: BaseAgentRequest) -> tuple[str, str]:
-    """
-    Extract client IDs from request.
-
-    Args:
-        request: The request containing conversation_id and message_id
-
-    Returns:
-        tuple: (conversation_id, message_id)
-
-    Raises:
-        ValueError: If required IDs are missing
-    """
-    if not hasattr(request, "conversation_id") or not request.conversation_id:
-        raise ValueError("conversation_id is required")
-
-    if not hasattr(request, "message_id") or not request.message_id:
-        raise ValueError("message_id is required")
-
-    return request.conversation_id, request.message_id

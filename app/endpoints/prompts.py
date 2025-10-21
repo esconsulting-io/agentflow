@@ -146,7 +146,7 @@ def _save_config(config_key: str, agent_name: str, request: PromptConfigurationR
 async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID")):
     """Get available prompt blocks for an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         blocks_metadata = list_prompt_blocks(agent.name)
         get_agent_defaults(agent.name)
 
@@ -170,7 +170,7 @@ async def get_prompt_configuration(
 ):
     """Get current prompt configuration for an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         return _get_saved_config(agent_id, agent.name)
     except Exception as e:
         logger.error(f"Error getting prompt configuration for agent {agent_id}: {e}")
@@ -181,7 +181,7 @@ async def get_prompt_configuration(
 async def save_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
     """Save prompt configuration for an agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         return _save_config(agent_id, agent.name, request)
     except Exception as e:
         logger.error(f"Error saving prompt configuration for agent {agent_id}: {e}")
@@ -200,7 +200,7 @@ async def reset_prompt_configuration(
 ):
     """Reset agent prompt configuration to defaults."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         if agent_id in _saved_configurations:
             del _saved_configurations[agent_id]
         return _get_saved_config(agent_id, agent.name)  # Returns defaults
@@ -213,7 +213,7 @@ async def reset_prompt_configuration(
 async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest):
     """Generate prompt preview."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         return build_prompt_preview(
             agent_name=agent.name,
             selected_blocks=request.selected_blocks,
@@ -249,7 +249,7 @@ async def preview_system_prompt(
     dynamic context from attachments and knowledge bases.
     """
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # --- This logic is adapted from the chat_with_agent endpoint ---
 
@@ -381,7 +381,7 @@ async def preview_system_prompt(
 async def validate_prompt_config(agent_id: str, request: PromptConfigurationRequest):
     """Validate prompt configuration."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         return validate_prompt_configuration(agent.name, {"selected_blocks": request.selected_blocks})
     except Exception as e:
         logger.error(f"Error validating prompt configuration for agent {agent_id}: {e}")
@@ -392,7 +392,7 @@ async def validate_prompt_config(agent_id: str, request: PromptConfigurationRequ
 async def get_prompt_block_details(agent_id: str, block_id: str):
     """Get detailed information about a specific prompt block."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         details = get_block_details(block_id, agent.name)
         if not details:
             raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found")
@@ -406,7 +406,7 @@ async def get_prompt_block_details(agent_id: str, block_id: str):
 async def analyze_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
     """Analyze a prompt configuration to determine dynamic vs static content."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Create a prompt builder with the specified configuration
         from framework.prompts.builder.prompt_builder import PromptBuilder
@@ -505,7 +505,7 @@ async def analyze_prompt_configuration(agent_id: str, request: PromptConfigurati
 async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
     """Get available prompt blocks for a sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -531,7 +531,7 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
 async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, block_id: str):
     """Get detailed information about a specific prompt block for a sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -557,7 +557,7 @@ async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, blo
 async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
     """Get current prompt configuration for a sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -576,7 +576,7 @@ async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
 async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Save prompt configuration for a sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -604,7 +604,7 @@ async def update_subagent_prompt_configuration(agent_id: str, subagent_id: str, 
 async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
     """Reset sub-agent prompt configuration to defaults."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -622,7 +622,7 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
 async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Generate prompt preview for a sub-agent."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")

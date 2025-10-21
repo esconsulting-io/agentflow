@@ -18,7 +18,6 @@ import pytest
 from framework.database.connection import get_database, is_database_configured
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType, MessageRole
-from framework.services.agent_persistence_service import AgentPersistenceService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 
@@ -40,7 +39,9 @@ class TestPostgreSQLIntegration:
 
     @pytest.mark.asyncio
     async def test_agent_persistence_crud(self):
-        """Test complete agent CRUD operations."""
+        """Test complete agent CRUD operations using direct database calls."""
+        db = await get_database()
+        
         # Create test agent
         test_agent = AgentConfig(
             agent_id=f"test-agent-{uuid.uuid4().hex[:8]}",
@@ -56,32 +57,29 @@ class TestPostgreSQLIntegration:
         )
 
         # Test create
-        saved = await AgentPersistenceService.save_agent_to_database(test_agent)
-        assert saved is True
+        saved_agent = await db.create_agent(test_agent)
+        assert saved_agent is not None
+        assert saved_agent.agent_id == test_agent.agent_id
 
         # Test retrieve by ID
-        retrieved = await AgentPersistenceService.get_agent_from_database(test_agent.agent_id)
+        retrieved = await db.get_agent(test_agent.agent_id)
         assert retrieved is not None
         assert retrieved.name == "TestIntegrationAgent"
         assert retrieved.agent_id == test_agent.agent_id
 
         # Test retrieve by name
-        retrieved_by_name = await AgentPersistenceService.get_agent_by_name("TestIntegrationAgent")
+        retrieved_by_name = await db.get_agent_by_name("TestIntegrationAgent")
         assert retrieved_by_name is not None
         assert retrieved_by_name.agent_id == test_agent.agent_id
 
         # Test update
         updates = {"description": "Updated description", "tool_count": 5}
-        updated = await AgentPersistenceService.update_agent_in_database(test_agent.agent_id, updates)
-        assert updated is True
-
-        # Verify update
-        updated_agent = await AgentPersistenceService.get_agent_from_database(test_agent.agent_id)
+        updated_agent = await db.update_agent(test_agent.agent_id, updates)
+        assert updated_agent is not None
         assert updated_agent.description == "Updated description"
         assert updated_agent.tool_count == 5
 
         # Cleanup
-        db = await get_database()
         await db.delete_agent(test_agent.agent_id)
 
     @pytest.mark.asyncio
