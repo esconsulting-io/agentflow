@@ -84,15 +84,7 @@ try:
 except ImportError:
     sys.modules.setdefault("docx", types.SimpleNamespace())
 sys.modules.setdefault("faiss", types.SimpleNamespace())
-# Proper chromadb package stub with utils submodule (must be a module, not a SimpleNamespace)
-import types as _types_pkg_top
-
-_chromadb_pkg = _types_pkg_top.ModuleType("chromadb")
-_chromadb_utils_pkg = _types_pkg_top.ModuleType("chromadb.utils")
-_chromadb_utils_pkg.embedding_functions = _types_pkg_top.SimpleNamespace()
-_chromadb_pkg.utils = _chromadb_utils_pkg
-sys.modules["chromadb"] = _chromadb_pkg
-sys.modules["chromadb.utils"] = _chromadb_utils_pkg
+# ChromaDB removed - using pgvector exclusively
 
 # Suppress noisy DeprecationWarnings from SWIG types seen in CI
 warnings.filterwarnings(
@@ -825,12 +817,4 @@ except Exception:
     aiohttp_stub = sys.modules.setdefault("aiohttp", _types_mod.ModuleType("aiohttp"))
     aiohttp_stub.ClientSession = _StubClientSession
 
-# Proper chromadb package stub with utils submodule
-import types as _types_pkg
-
-chromadb_pkg = _types_pkg.ModuleType("chromadb")
-chromadb_utils_pkg = _types_pkg.ModuleType("chromadb.utils")
-chromadb_utils_pkg.embedding_functions = _types_pkg.SimpleNamespace()
-chromadb_pkg.utils = chromadb_utils_pkg
-sys.modules["chromadb"] = chromadb_pkg
-sys.modules["chromadb.utils"] = chromadb_utils_pkg
+# ChromaDB removed - using pgvector exclusively

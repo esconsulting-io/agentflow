@@ -591,7 +591,7 @@ class TestAdvancedFeaturesEffectiveness:
         # Test each backend type through KB creation and search
         backend_tests = []
 
-        for backend_type in ["chroma", "faiss", "pgvector"]:
+        for backend_type in ["pgvector", "faiss", "pgvector"]:
             try:
                 # Create test content
                 with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:

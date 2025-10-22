@@ -834,7 +834,7 @@ def format_currency(amount):
                 "has_office_files": True,
                 "expected_recommendations": {
                     "enable_reranking": True,  # Large collection benefits
-                    "vector_db_type": "chroma",  # Better for large collections with filtering
+                    "vector_db_type": "pgvector",  # Better for large collections with filtering
                     "enable_llm_enrichment": True,  # Worth the cost for large collections
                     "chunk_size_adjustment": -100,  # Slightly smaller for performance
                 },
@@ -858,7 +858,7 @@ def format_currency(amount):
                 "has_office_files": True,
                 "expected_recommendations": {
                     "enable_reranking": True,  # Worth it for 25 files
-                    "vector_db_type": "chroma",  # AI correctly chooses chroma for office files (better filtering)
+                    "vector_db_type": "pgvector",  # AI correctly chooses chroma for office files (better filtering)
                     "enable_llm_enrichment": True,  # Helpful for quality
                     "chunk_size_adjustment": 0,  # Standard size
                 },
@@ -901,7 +901,7 @@ def format_currency(amount):
         recommendations = {
             "enable_reranking": analysis["file_count"] > 15,  # Worth it for larger collections
             "enable_llm_enrichment": analysis["file_count"] > 8 and analysis["total_size_gb"] > 0.5,
-            "vector_db_type": ("chroma" if analysis["file_count"] > 50 or analysis["has_office_files"] else "faiss"),
+            "vector_db_type": ("pgvector" if analysis["file_count"] > 50 or analysis["has_office_files"] else "faiss"),
             "ml_confidence_threshold": (0.7 if analysis["processing_complexity"] == "high" else 0.5),
         }
 
@@ -990,7 +990,7 @@ def format_currency(amount):
                 corrected["ml_confidence_threshold"] = 1.0
 
         # Vector DB validation
-        valid_dbs = ["faiss", "chroma", "pgvector"]
+        valid_dbs = ["faiss", "pgvector", "pgvector"]
         if "vector_db_type" in corrected and corrected["vector_db_type"] not in valid_dbs:
             corrected["vector_db_type"] = "faiss"
 

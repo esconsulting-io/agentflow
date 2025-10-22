@@ -79,7 +79,7 @@ DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 DEFAULT_PLANNING_MAX_TOKENS = 768
 
 
-# Title Generation Configuration  
+# Title Generation Configuration
 DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_TITLE_LLM_TEMPERATURE = 0.3  # Slightly creative but focused
 DEFAULT_TITLE_MAX_TOKENS = 100  # Short titles only
@@ -143,14 +143,14 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "source_paths": [
             str(_AGENTFLOW_ROOT / "knowledge_bases/customer_success_playbook.txt"),
         ],
-        "vector_db_type": "chroma",
+        "vector_db_type": "pgvector",
         "collection_name": "playbook_collection",
         "search_type": "hybrid",
         "similarity_threshold": 0.1,
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
-        "enable_reranking": True,
+        "enable_reranking": False,  # DISABLED: Re-ranking dependencies removed for lighter image
         "enable_query_rewriting": False,
         "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
@@ -168,14 +168,14 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "source_paths": [
             str(_AGENTFLOW_ROOT / "knowledge_bases/mariana_tek_product_guide.txt"),
         ],
-        "vector_db_type": "chroma",
+        "vector_db_type": "pgvector",
         "collection_name": "mariana_tek_collection",
         "search_type": "hybrid",
         "similarity_threshold": 0.1,
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
-        "enable_reranking": True,
+        "enable_reranking": False,  # DISABLED: Re-ranking dependencies removed for lighter image
         "enable_query_rewriting": False,
         "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
@@ -196,7 +196,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #     "source_paths": [
     #         "https://docs.datarobot.com/en/docs/api/index.html",
     #     ],
-    #     "vector_db_type": "chroma",
+    #     "vector_db_type": "pgvector",
     #     "collection_name": "datarobot_api_collection",
     #     "search_type": "hybrid",
     #     "similarity_threshold": 0.1,
@@ -229,7 +229,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     #             },
     #             {
     #                 "name": "content_category",
-    #                 "type": "category", 
+    #                 "type": "category",
     #                 "categories": ["Getting Started", "User Guide", "API Reference", "Examples", "Troubleshooting"],
     #                 "category_mode": "single",
     #                 "required": True

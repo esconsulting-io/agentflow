@@ -524,7 +524,7 @@ class KnowledgeFrameworkTester:
                 source_paths=[context.test_files["tech"]],
                 search_type="hybrid",
                 top_k=5,
-                vector_db_type="faiss",  # Use FAISS for now (ChromaDB integration needs fixing)
+                vector_db_type="faiss",  # Use FAISS for simpler in-memory testing
                 enable_contextual_retrieval=False,  # Disable for faster baseline tests
             )
 
@@ -679,9 +679,7 @@ class KnowledgeFrameworkTester:
                     and any(key in metadata.custom for key in ["source", "search_source"])
                 )
 
-                assert (
-                    has_search_metadata
-                ), f"Result missing search metadata: {metadata.custom if hasattr(metadata, 'custom') else 'no custom field'}"
+                assert has_search_metadata, f"Result missing search metadata: {metadata.custom if hasattr(metadata, 'custom') else 'no custom field'}"
 
                 # Verify content exists and is reasonable
                 assert len(result.content.strip()) > 10, f"Content too short: '{result.content[:50]}...'"
