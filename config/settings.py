@@ -185,68 +185,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "icon": "building-office",
         "icon_variant": "outline",
         "icon_color": "green",
-    },
-    # TEMPORARILY COMMENTED OUT: DataRobot API docs KB to save startup time during development
-    # Successfully tested - KB builds and enriches correctly with gpt-5-mini
-    # Uncomment when needed for production use
-    # {
-    #     "name": "datarobot_api_docs",
-    #     "description": "DataRobot API documentation with enriched metadata - sentiment, GenAI detection, HTTP methods, content categorization",
-    #     "source_type": "website",
-    #     "source_paths": [
-    #         "https://docs.datarobot.com/en/docs/api/index.html",
-    #     ],
-    #     "vector_db_type": "pgvector",
-    #     "collection_name": "datarobot_api_collection",
-    #     "search_type": "hybrid",
-    #     "similarity_threshold": 0.1,
-    #     "top_k": 10,
-    #     "chunk_size": 1000,
-    #     "chunk_overlap": 200,
-    #     "enable_reranking": True,
-    #     "enable_query_rewriting": False,
-    #     "enable_contextual_retrieval": True,
-    #     "enable_llm_enrichment": True,
-    #     "enrichment_schema": {
-    #         "fields": [
-    #             {
-    #                 "name": "sentiment",
-    #                 "type": "sentiment",
-    #                 "required": True
-    #             },
-    #             {
-    #                 "name": "contains_genai_llm",
-    #                 "type": "boolean",
-    #                 "prompt": "Does this content mention GenAI, LLM, AI, machine learning, or artificial intelligence?",
-    #                 "required": True
-    #             },
-    #             {
-    #                 "name": "http_method_type",
-    #                 "type": "category",
-    #                 "categories": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
-    #                 "category_mode": "multi",
-    #                 "required": True
-    #             },
-    #             {
-    #                 "name": "content_category",
-    #                 "type": "category",
-    #                 "categories": ["Getting Started", "User Guide", "API Reference", "Examples", "Troubleshooting"],
-    #                 "category_mode": "single",
-    #                 "required": True
-    #             }
-    #         ]
-    #     },
-    #     "reranker_model": "ms-marco-TinyBERT-L-2-v2",
-    #     "reranker_top_n": 5,
-    #     "max_crawl_depth": 3,  # Production-grade: crawl up to 3 levels deep
-    #     "max_crawl_pages": 100,  # Production-grade: comprehensive documentation coverage
-    #     "crawl_delay": 1.5,  # Respectful crawl delay to avoid rate limiting
-    #     "tags": ["datarobot", "api", "documentation", "ai", "enriched"],
-    #     "group": "API Documentation",
-    #     "icon": "globe-alt",
-    #     "icon_variant": "outline",
-    #     "icon_color": "purple",
-    # },
+    }
 ]
 
 # ============ CONSOLIDATED LLM CONFIGURATIONS ============

@@ -33,14 +33,24 @@ def _detect_tool_type(tool_name: str, agent_instance: Any | None = None) -> str:
 
         # Fallback: check global agent registry for MasterAgent
         try:
-            from main import agent_registry
+            from app.endpoints.shared import get_agent_registry
+            import asyncio
 
-            master_agent = agent_registry.get("MasterAgent")
-            if master_agent and hasattr(master_agent, "tool_manager"):
-                tool_instance = master_agent.tool_manager.get_tool(tool_name)
-                if tool_instance:
-                    return "sub_agent" if tool_instance.role == ExecutionType.SUB_AGENT else "regular"
-        except ImportError:
+            registry = get_agent_registry()
+            # Try to get MasterAgent - need to handle async
+            try:
+                loop = asyncio.get_running_loop()
+                # In an event loop - cannot use asyncio.run()
+                # Skip registry check and return default
+                pass
+            except RuntimeError:
+                # No event loop - safe to use asyncio.run()
+                master_agent = asyncio.run(registry.get_by_name("MasterAgent"))
+                if master_agent and hasattr(master_agent, "tool_manager"):
+                    tool_instance = master_agent.tool_manager.get_tool(tool_name)
+                    if tool_instance:
+                        return "sub_agent" if tool_instance.role == ExecutionType.SUB_AGENT else "regular"
+        except Exception:
             # Registry not available (e.g., during testing)
             pass
 

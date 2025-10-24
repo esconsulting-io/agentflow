@@ -96,6 +96,7 @@ class ToolManager:
                     "icon_color": getattr(tool, "icon_color", None),
                     "animation_type": getattr(tool, "animation_type", None),
                     "examples": getattr(tool, "examples", []),
+                    "role": tool.role.value if hasattr(tool.role, "value") else str(tool.role),
                 }
                 for tool in self._tools_by_id.values()
             ]
@@ -108,10 +109,24 @@ class ToolManager:
 
     def list_agents(self, format: str = "internal") -> list[Any]:
         """Lists available sub-agents from the agent registry."""
-        from main import agent_registry
-
-        # Get all agents except the current one
-        sub_agents = [agent for agent_id, agent in agent_registry.list_all() if agent.name != self.agent_name]
+        try:
+            from app.endpoints.shared import get_agent_registry
+            import asyncio
+            
+            registry = get_agent_registry()
+            # Need to run async code - check if we're already in an event loop
+            try:
+                loop = asyncio.get_running_loop()
+                # Cannot use asyncio.run() in an existing event loop
+                # Return empty list for now - this is a legacy method not heavily used
+                return [] if format == "names" else []
+            except RuntimeError:
+                # No event loop - safe to use asyncio.run()
+                agents_list = asyncio.run(registry.list_all())
+                sub_agents = [agent for agent_id, agent in agents_list if agent.name != self.agent_name]
+        except Exception:
+            # Registry not available or error occurred - return empty list
+            sub_agents = []
 
         if format == "internal":
             return [

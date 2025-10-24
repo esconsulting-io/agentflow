@@ -16,9 +16,10 @@ async def list_knowledge_bases():
             agents_using = []
             agent_access = []
             try:
-                from main import agent_registry
+                from app.endpoints.shared import get_agent_registry
 
-                for _agent_id, agent in agent_registry.list_all():
+                registry = get_agent_registry()
+                for _agent_id, agent in await registry.list_all():
                     if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                         kb_list = getattr(agent, "knowledge_bases", [])
                         if kb.name in kb_list:
@@ -86,9 +87,10 @@ async def get_knowledge_base(id: str = Path(...)):
         agents_using = []
         agent_access = []
         try:
-            from main import agent_registry
+            from app.endpoints.shared import get_agent_registry
 
-            for _agent_id, agent in agent_registry.list_all():
+            registry = get_agent_registry()
+            for _agent_id, agent in await registry.list_all():
                 if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                     kb_list = getattr(agent, "knowledge_bases", [])
                     if kb.name in kb_list:
