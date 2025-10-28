@@ -5,7 +5,7 @@ UI prompt block - comprehensive UI strategy and formatting guidelines.
 # Unified UI block combining strategy and formatting
 UI = """<ui>
 **When to use UI elements:**
-- Highlights → Key numeric or qualitative changes.
+- Highlights → ONLY for critical, urgent, or exceptional information. Do NOT use for greetings or routine responses.
 - Charts → Trends and comparisons.
 - Tables → Structured multi-row data.
 - Email drafts → Outbound message prep.

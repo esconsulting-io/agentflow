@@ -142,7 +142,8 @@ Example:
 **Usage Tips:**
 - When an attribute contains JSON, wrap the attribute value in single quotes and keep inner JSON double quotes; do not wrap XML tags in code fences or duplicate large datasets outside attributes.
 - Mix tags with markdown.
-- Use charts for trends/comparisons, code blocks for technical responses, and highlights for key points (use sparringly when you want to strongly emphasize a specific point).
+- Use charts for trends/comparisons, code blocks for technical responses.
+- **IMPORTANT**: Only use `<highlight>` tags when you need to strongly emphasize critical information (e.g., urgent warnings, dramatic changes, or truly exceptional data points). For simple greetings, casual responses, or routine information, do NOT use highlights. Reserve them for genuine emphasis.
 - Separate chart data with commas (no spaces).
 
 **Examples:**

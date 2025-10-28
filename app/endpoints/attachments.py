@@ -175,7 +175,7 @@ async def list_attachments(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -229,7 +229,7 @@ async def get_attachment_details(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -282,7 +282,7 @@ async def update_attachment_metadata_endpoint(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -338,7 +338,7 @@ async def delete_attachment_endpoint(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -381,7 +381,7 @@ async def get_attachment_content_endpoint(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -428,7 +428,7 @@ async def download_attachment(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 

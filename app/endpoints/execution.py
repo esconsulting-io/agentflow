@@ -206,7 +206,7 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
 
         # STEP 1: Agent lookup
         agent_lookup_start = time.perf_counter()
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         agent_lookup_ms = (time.perf_counter() - agent_lookup_start) * 1000.0
 
         # DEBUG: Log agent instance and tool count
@@ -797,7 +797,7 @@ async def run_tool_directly(
 ):
     """Run a tool directly with the given arguments."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the tool using either ID or name
         tool = agent.tool_manager.get_tool_by_identifier(tool_id)
@@ -854,7 +854,7 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message."""
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent using either ID or name
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
