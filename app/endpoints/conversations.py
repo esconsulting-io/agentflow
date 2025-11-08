@@ -285,6 +285,126 @@ async def get_conversation_metrics(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/{conversation_id}/llm-format")
+async def get_conversation_llm_format(
+    conversation_id: str = Path(..., description="The conversation ID")
+):
+    """
+    Get conversation history in the exact format passed to the LLM.
+    
+    This endpoint returns the conversation messages exactly as they would be
+    formatted and sent to the LLM, including:
+    - System messages
+    - User messages  
+    - Assistant messages with tool calls
+    - Tool response messages
+    
+    Additionally, it reconstructs the conversation state at each turn to show
+    what context was available when each message was generated.
+    
+    This is useful for debugging and understanding what context the LLM receives.
+    
+    Args:
+        conversation_id: The unique conversation identifier
+        
+    Returns:
+        Complete conversation debug information including:
+        - Final conversation state (all messages)
+        - Per-turn context (what was passed to agent for each message)
+    """
+    try:
+        from framework.llm.openai_utils import convert_to_openai_messages
+        
+        # Get all messages for the conversation
+        messages = await ConversationService.get_conversation_messages(
+            conversation_id, limit=1000, offset=0
+        )
+        
+        if not messages:
+            raise HTTPException(
+                status_code=404, 
+                detail=f"No messages found for conversation {conversation_id}"
+            )
+        
+        # Convert message objects to dict format
+        message_dicts = []
+        for msg in messages:
+            msg_dict = {
+                "role": msg.role.value if hasattr(msg.role, 'value') else msg.role,
+                "content": msg.content,
+                "timestamp": msg.timestamp.isoformat() if msg.timestamp else None,
+                "message_id": msg.message_id,
+            }
+            
+            # Add optional fields if present
+            if msg.tool_calls:
+                msg_dict["tool_calls"] = msg.tool_calls
+            if msg.tool_call_id:
+                msg_dict["tool_call_id"] = msg.tool_call_id
+            if hasattr(msg, 'name') and msg.name:
+                msg_dict["name"] = msg.name
+            if msg.llm_params:
+                msg_dict["llm_params"] = msg.llm_params
+            if msg.metadata:
+                msg_dict["metadata"] = msg.metadata
+                
+            message_dicts.append(msg_dict)
+        
+        # Convert to OpenAI format (this is what the LLM sees)
+        llm_messages = convert_to_openai_messages(message_dicts)
+        
+        # Build per-turn context reconstruction
+        # This shows what conversation history was available at each agent call
+        turn_contexts = []
+        current_history = []
+        
+        for i, msg_dict in enumerate(message_dicts):
+            # Skip tool messages for turn reconstruction (they're part of the same turn)
+            if msg_dict["role"] == "tool":
+                current_history.append(msg_dict)
+                continue
+                
+            # For assistant messages, capture what context was available before this response
+            if msg_dict["role"] == "assistant":
+                # Find the user message that triggered this response
+                user_msg = None
+                for j in range(len(current_history) - 1, -1, -1):
+                    if current_history[j]["role"] == "user":
+                        user_msg = current_history[j]
+                        break
+                
+                turn_context = {
+                    "turn_index": len(turn_contexts),
+                    "assistant_message_id": msg_dict["message_id"],
+                    "user_message": user_msg["content"] if user_msg else None,
+                    "conversation_history_before": convert_to_openai_messages(current_history.copy()),
+                    "llm_params": msg_dict.get("llm_params"),
+                    "metadata": msg_dict.get("metadata"),
+                    "timestamp": msg_dict.get("timestamp"),
+                }
+                turn_contexts.append(turn_context)
+            
+            # Add this message to history for next turn
+            current_history.append(msg_dict)
+        
+        return {
+            "conversation_id": conversation_id,
+            "message_count": len(llm_messages),
+            "turn_count": len(turn_contexts),
+            "final_state": {
+                "messages": llm_messages,
+                "note": "Complete conversation history in LLM format"
+            },
+            "turn_contexts": turn_contexts,
+            "raw_messages": message_dicts,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/{conversation_id}/tree")
 async def get_conversation_execution_tree(
     conversation_id: str = Path(..., description="The conversation ID")

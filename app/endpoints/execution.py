@@ -106,11 +106,11 @@ async def _generate_title_background(conversation_id: str, user_message: str):
         logger.info(f"🏷️ Generating title for new conversation: {conversation_id}")
         title = await title_service.generate_title(user_message, conversation_id, max_length=60)
         if title:
-            logger.info(f"✅ Generated title for {conversation_id}: '{title}'")
+            logger.info(f"Generated title for {conversation_id}: '{title}'")
         else:
-            logger.warning(f"⚠️ Title generation returned None for {conversation_id}")
+            logger.warning(f"Title generation returned None for {conversation_id}")
     except Exception as e:
-        logger.error(f"❌ Failed to generate title for {conversation_id}: {e}", exc_info=True)
+        logger.error(f"Failed to generate title for {conversation_id}: {e}", exc_info=True)
 
 
 @contextmanager
@@ -244,7 +244,7 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
                     agent_config=agent_config_snapshot,
                     metadata={"auto_created": True, "first_message_at": datetime.utcnow().isoformat()}
                 )
-                logger.info(f"📝 Auto-created conversation: {conversation_id}")
+                logger.info(f"Auto-created conversation: {conversation_id}")
         except Exception as e:
             # Log but don't fail - conversation persistence is optional
             logger.warning(f"Failed to ensure conversation exists: {e}")
@@ -646,7 +646,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     extract_text_parts_from_vision_content(vision_message_parts) or "Analyze the provided image"
                 )
 
-                # 🚀 PERFORMANCE SUMMARY: Log preparation timing breakdown
+                # PERFORMANCE SUMMARY: Log preparation timing breakdown
                 prep_total_ms = (time.perf_counter() - handler_start) * 1000.0
                 logger.info(
                     f"⚡ Request prep breakdown: "
@@ -668,7 +668,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     **kwargs,
                 )
             else:
-                # 🚀 PERFORMANCE SUMMARY: Log preparation timing breakdown
+                # PERFORMANCE SUMMARY: Log preparation timing breakdown
                 prep_total_ms = (time.perf_counter() - handler_start) * 1000.0
                 logger.info(
                     f"⚡ Request prep breakdown: "
@@ -767,11 +767,10 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     pass
                 
                 # For non-streaming, run synchronously (user already waiting for full response)
-                # GPT-5-nano is fast (~500ms) so acceptable latency
                 if is_new_conversation:
                     try:
                         await _generate_title_background(conversation_id, request.message)
-                        logger.info(f"✅ Title generated synchronously for non-streaming response")
+                        logger.info(f"Title generated synchronously for non-streaming response")
                     except Exception as title_error:
                         logger.warning(f"Title generation failed: {title_error}")
                 
@@ -856,8 +855,8 @@ async def run_sub_agent_directly(
     try:
         agent = await get_agent_by_id(agent_id)
 
-        # Find the sub-agent using either ID or name
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        # Find the sub-agent by ID
+        sub_agent = await agent.get_sub_agent(subagent_id)
 
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -901,7 +900,7 @@ async def run_sub_agent_directly(
         event_generator = sub_agent.run(
             input=request.message,
             stream=request.stream,
-            verbose=request.verbose,  # Fixed: Pass verbose from request
+            verbose=request.verbose,
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=request.conversation_history or [],
@@ -920,7 +919,6 @@ async def run_sub_agent_directly(
     except Exception as e:
         logger.error(f"Error running sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-    # Note: legacy alias code removed from this endpoint; nothing beyond this line
 
 
 @router.post("/{agent_id}/call_subagent/{subagent_id}")
@@ -1113,10 +1111,125 @@ async def generate_conversation_title(
         if not title:
             raise HTTPException(status_code=500, detail="Title generation failed")
         
-        logger.info(f"✅ Generated title for {conversation_id}: '{title}'")
+        logger.info(f"Generated title for {conversation_id}: '{title}'")
         return {"conversation_id": conversation_id, "title": title}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error generating conversation title for {conversation_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{agent_id}/conversations/{conversation_id}/compress")
+async def compress_conversation_history(
+    agent_id: str = Path(..., description="The agent ID"),
+    conversation_id: str = Path(..., description="The conversation ID"),
+):
+    """
+    Compress (summarize) conversation history on-demand.
+    
+    This endpoint:
+    1. Loads full conversation from database
+    2. Applies memory management (system + summary + recent N messages)
+    3. Streams the compression process as SSE events
+    4. Shows user what the agent will see going forward
+    
+    The summary is generated but NOT saved to database - it only affects
+    future LLM calls. The UI still shows full conversation history.
+    """
+    from framework.models.executable import Event, EventType, EventMetadata
+    from framework.utils.sse import create_sse_response
+    from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+    
+    async def compress_stream():
+        try:
+            # Get agent
+            agent = await get_agent_by_id(agent_id)
+            
+            # Emit start event
+            call_id = f"compress_{conversation_id}"
+            yield Event(
+                type=EventType.START,
+                call_id=call_id,
+                content={"name": "Compress Conversation", "role": "tool", "input": {"conversation_id": conversation_id}},
+                metadata=EventMetadata(
+                    icon="sparkles",
+                    display_name="Summarizing conversation",
+                    description="Compressing older messages while preserving recent context"
+                )
+            )
+            
+            # Load full conversation from database
+            messages = await ConversationService.get_conversation_messages(conversation_id, limit=1000)
+            
+            yield Event.delta(
+                call_id=call_id,
+                content=f"Loaded {len(messages)} messages from database..."
+            )
+            
+            # Convert to dict format
+            message_dicts = [
+                {
+                    "role": msg.role.value,
+                    "content": msg.content,
+                    "tool_calls": msg.tool_calls,
+                    "tool_call_id": msg.tool_call_id,
+                }
+                for msg in messages
+            ]
+            
+            # Apply memory management
+            memory_manager = ConversationMemoryManager(
+                MemoryConfig(
+                    max_total_messages=50,
+                    target_messages=10,
+                    preserve_recent_turns=5,
+                    enable_summarization=True,
+                    summary_max_tokens=10_000,
+                ),
+                llm_service=agent.llm_service
+            )
+            
+            yield Event.delta(
+                call_id=call_id,
+                content="Applying memory management..."
+            )
+            
+            pruned = await memory_manager.manage_conversation_history(message_dicts)
+            
+            # Check if summary was created
+            has_summary = any("[Summary" in m.get("content", "") for m in pruned)
+            summary_msg = None
+            if has_summary:
+                summary_msg = next((m for m in pruned if "[Summary" in m.get("content", "")), None)
+            
+            # Emit success with details
+            result = {
+                "conversation_id": conversation_id,
+                "original_message_count": len(message_dicts),
+                "compressed_message_count": len(pruned),
+                "summary_created": has_summary,
+                "summary_text": summary_msg.get("content") if summary_msg else None,
+                "messages_dropped": len(message_dicts) - len(pruned),
+            }
+            
+            yield Event.delta(
+                call_id=call_id,
+                content=result
+            )
+            
+            # Emit end event
+            yield Event.end(
+                call_id=call_id,
+                result=result
+            )
+            
+        except Exception as e:
+            logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
+            yield Event.error(
+                call_id=call_id or "compress_error",
+                error_message=str(e),
+                error_type=type(e).__name__
+            )
+    
+    return create_sse_response(compress_stream())

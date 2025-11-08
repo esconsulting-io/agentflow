@@ -188,7 +188,6 @@ class Agent(Executable):
         # Knowledge base management
         self._registered_knowledge_bases: list[str] = []
 
-        # NOTE: Conversation history now managed via ExecutionContext for thread safety
 
     @property
     def role(self) -> ExecutionType:
@@ -222,13 +221,12 @@ class Agent(Executable):
         1. Whether capability tools are registered and available for LLM function calling
         2. Whether capabilities run automatically at their designated phases:
            - retrieval & planning: PRE-CONVERSATION (before main chat loop)
-           - reasoning: POST-TOOL (after non-capability tool calls during conversation)
            - reflection: POST-RESPONSE (after LLM generates response)
 
         Uses shared tool instances from the global registry to prevent duplication.
         """
         # Performance optimization: Skip capability tool registration if ALL capabilities are disabled
-        # This is especially important for sub-agents that don't need planning/reasoning/reflection
+        # This is especially important for sub-agents that don't need retrieval/planning/reflection
         has_any_capability = any([
             self.config.enable_retrieval,
             self.config.enable_planning,
@@ -257,7 +255,6 @@ class Agent(Executable):
                     from tools.internal import (
                         plan_update,
                         planning,
-                        reasoning,
                         reflection,
                         retrieval,
                     )
@@ -360,50 +357,18 @@ class Agent(Executable):
     def config(self) -> AgentConfig:
         """Build configuration from decorator + overrides."""
         decorator_config = getattr(self.__class__, "_agent_config", {})
-
-        # Extract only config-related keys (filter out internal keys like agent_class, agent_type, etc.)
-        config_keys = {
-            "description",
-            "icon",
-            "llm_config",
-            "system_prompt",
-            "custom_instructions",
-            "additional_context",
-            "examples",
-            "enable_planning",
-            "enable_reflection",
-            "enable_retrieval",
-            "max_reflection_attempts",
-            "knowledge_bases",
-            "max_turns",  # Added to support max_turns configuration
-            # LLM generation parameters
-            "reasoning_effort",
-            "max_tokens",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            # Memory management parameters
-            "max_conversation_messages",
-            "target_conversation_messages",
-            "preserve_recent_turns",
-            # Capability-specific configurations
-            "planning_config",
-            "reasoning_config",
-            "reflection_config",
-            "retrieval_config",
-        }
         
-        # Filter both decorator config and overrides to only include valid AgentConfig keys
-        filtered_decorator_config = {k: v for k, v in decorator_config.items() if k in config_keys}
         # Only include non-None values from overrides (don't override decorator values with None)
-        config_overrides = {k: v for k, v in self._config_overrides.items() if k in config_keys and v is not None}
+        config_overrides = {k: v for k, v in self._config_overrides.items() if v is not None}
 
         config_data = {
             "name": self.name,
-            **filtered_decorator_config,  # Start with decorator values (filtered)
-            **config_overrides,  # Override with constructor values (filtered, non-None only)
+            **decorator_config,
+            **config_overrides,
         }
 
+        # Pydantic automatically handles extra fields (extra="allow" in AgentConfig)
+        # and validates field types - no manual filtering needed
         return AgentConfig(**config_data)
 
     @cached_property
@@ -437,14 +402,13 @@ class Agent(Executable):
         # Initialize memory manager with configurable limits
         memory_config = MemoryConfig(
             max_total_messages=getattr(self.config, "max_conversation_messages", 50),
-            target_messages=getattr(self.config, "target_conversation_messages", 30),
-            preserve_recent_turns=getattr(self.config, "preserve_recent_turns", 10),
-            preserve_system_messages=True,
-            preserve_tool_call_context=True,
-            max_consecutive_tool_calls=5,
+            target_messages=getattr(self.config, "target_conversation_messages", 10),
+            preserve_recent_turns=getattr(self.config, "preserve_recent_turns", 5),
+            enable_summarization=True,
+            summary_max_tokens=10_000,
         )
 
-        return ConversationMemoryManager(memory_config)
+        return ConversationMemoryManager(memory_config, llm_service=self.llm_service)
 
     def _auto_initialize_llm_service(self) -> "LLMService":
         """Auto-initialize LLM service using configured defaults (supports 100+ providers via LiteLLM)."""
@@ -717,42 +681,6 @@ class Agent(Executable):
     def get_sub_agents(self) -> list:
         """Return all registered sub-agent objects."""
         return list(self._sub_agents.values())
-
-    def get_sub_agent_by_identifier(self, identifier: str) -> Optional["Agent"]:
-        """
-        Get a sub-agent by name or ID.
-
-        WARNING: This is a SYNCHRONOUS method that only returns already-loaded sub-agents.
-        For database-driven architecture, use `await get_sub_agent(agent_id)` instead.
-
-        Args:
-            identifier: Sub-agent name or ID (UUID)
-
-        Returns:
-            Sub-agent instance if found in cache, None otherwise
-        """
-        # Database-driven architecture: check cache first
-        if hasattr(self, "_sub_agents_cache") and identifier in self._sub_agents_cache:
-            return self._sub_agents_cache.get(identifier)
-
-        # Check cache by matching agent IDs
-        if hasattr(self, "_sub_agents_cache"):
-            for sub_agent in self._sub_agents_cache.values():
-                if hasattr(sub_agent, "_db_agent_id") and sub_agent._db_agent_id == identifier:
-                    return sub_agent
-                if hasattr(sub_agent, "name") and sub_agent.name == identifier:
-                    return sub_agent
-
-        # Old architecture: lookup by name (sub-agents are stored by name)
-        if identifier in self._sub_agents:
-            return self._sub_agents.get(identifier)
-
-        # Fallback: lookup by ID across registered sub-agents
-        for sub_agent in self._sub_agents.values():
-            if hasattr(sub_agent, "id") and getattr(sub_agent, "id", None) == identifier:
-                return sub_agent
-
-        return None
 
     def register_sub_agent_id(self, agent_id: str) -> None:
         """
@@ -1476,7 +1404,6 @@ class Agent(Executable):
                     "capabilities": effective_capabilities or {
                         "enable_retrieval": self.config.enable_retrieval,
                         "enable_planning": False,
-                        "enable_reasoning": False,
                         "enable_reflection": self.config.enable_reflection,
                     },
                     "tool_choice": "auto",
@@ -1484,7 +1411,7 @@ class Agent(Executable):
                     "knowledge_bases": self.config.knowledge_bases,
                 }
                 
-                logger.info(f"💾 Saving ASSISTANT message with {len(tool_calls)} tool calls to conversation {context.conversation_id}")
+                logger.info(f"  Saving ASSISTANT message with {len(tool_calls)} tool calls to conversation {context.conversation_id}")
                 logger.debug(f"   Message ID: {assistant_message_id}")
                 logger.debug(f"   Tool calls: {[tc['function']['name'] for tc in tool_calls]}")
                 logger.debug(f"   Content: {content[:100] if content else '(empty)'}...")
@@ -1502,9 +1429,9 @@ class Agent(Executable):
                         "timestamp": datetime.utcnow().isoformat(),
                     }
                 )
-                logger.info(f"✅ Successfully saved ASSISTANT message with tool_calls")
+                logger.info(f" Successfully saved ASSISTANT message with tool_calls")
             except Exception as e:
-                logger.error(f"❌ Failed to save assistant message to database: {e}", exc_info=True)
+                logger.error(f" Failed to save assistant message to database: {e}", exc_info=True)
 
         tool_names = [tc["function"]["name"] for tc in tool_calls]
 
@@ -1567,10 +1494,10 @@ class Agent(Executable):
                         display_metadata=display_metadata,
                     )
                     
-                    logger.info(f"✅ Tool call tracking started successfully for {tool_name}")
+                    logger.info(f" Tool call tracking started successfully for {tool_name}")
                 except Exception as e:
-                    logger.error(f"❌ CRITICAL: Failed to start tracking tool execution for {tool_name}: {e}", exc_info=True)
-                    logger.error(f"❌ Tool call ID: {tool_call_id}, Conversation ID: {context.conversation_id}")
+                    logger.error(f" CRITICAL: Failed to start tracking tool execution for {tool_name}: {e}", exc_info=True) 
+                    logger.error(f" Tool call ID: {tool_call_id}, Conversation ID: {context.conversation_id}")
 
             # Check if it's a regular tool
             tool = self.tool_manager.get_tool(tool_name)
@@ -2289,7 +2216,7 @@ class Agent(Executable):
                         from framework.services.conversation_service import ConversationService
                         from datetime import datetime
                         
-                        logger.info(f"💾 Saving TOOL result message for {result['tool_name']} to conversation {context.conversation_id}")
+                        logger.info(f" Saving TOOL result message for {result['tool_name']} to conversation {context.conversation_id}")
                         logger.debug(f"   Message ID: msg_tool_{tool_call_id}")
                         logger.debug(f"   Tool call ID: {tool_call_id}")
                         logger.debug(f"   Content length: {len(content_for_history)} chars")
@@ -2306,13 +2233,13 @@ class Agent(Executable):
                                 "timestamp": datetime.utcnow().isoformat(),
                             }
                         )
-                        logger.info(f"✅ Successfully saved TOOL result message")
+                        logger.info(f" Successfully saved TOOL result message")
                     except Exception as e:
-                        logger.error(f"❌ Failed to save tool result message to database: {e}", exc_info=True)
+                        logger.error(f" Failed to save tool result message to database: {e}", exc_info=True)
 
         # Store error information in context for final result
         if has_errors:
-            # Simple approach: Emit an ERROR event for the parent container
+            # Emit an ERROR event for the parent container
             # This will automatically trigger the frontend error badge system
             error_summary = f"{len(error_details)} tool(s) failed"
             yield Event.error(
@@ -2416,7 +2343,7 @@ class Agent(Executable):
                 logger.error(f"❌ Failed to save user message to database: {e}", exc_info=True)
 
         # Apply conversation memory management using cached instance
-        context.conversation_history = self.memory_manager.manage_conversation_history(context.conversation_history)
+        context.conversation_history = await self.memory_manager.manage_conversation_history(context.conversation_history)
 
         # Configuration
         max_turns = max_turns or self.config.max_turns
@@ -2429,7 +2356,6 @@ class Agent(Executable):
         # =================================================================
         # The capability flags control AUTOMATIC EXECUTION at specific phases:
         # - retrieval & planning: PRE-CONVERSATION (before main chat loop)
-        # - reasoning: POST-TOOL (after non-capability tool calls during conversation)
         # - reflection: POST-RESPONSE (after LLM generates response)
         #
         # Capability tools are always registered and available for LLM function calling.
@@ -2472,9 +2398,9 @@ class Agent(Executable):
         # =================================================================
         # AUTOMATIC CAPABILITY EXECUTION PHASES
         # =================================================================
+        #
         # Capabilities run automatically at specific phases IF their effective flag is True:
         # - PRE-CONVERSATION: retrieval & planning (before main conversation loop)
-        # - POST-TOOL: reasoning (after non-capability tool calls during conversation)
         # - POST-RESPONSE: reflection (after LLM generates response)
         #
         # The LLM can also call these tools during conversation regardless of these flags.
@@ -2536,15 +2462,12 @@ class Agent(Executable):
                 return
 
         # 2. MAIN CONVERSATION LOOP
-        while turn < max_turns:
+        while turn <= max_turns:
             turn += 1
 
             # Stream LLM response and collect final result
             content_buffer = ""
             tool_calls = []
-            # Capture prompt builder metadata for sidebar (blocks + estimated tokens)
-            blocks_used = None
-            estimated_tokens = None
 
             async for event in self.chat(
                 messages=context.conversation_history.copy(),
@@ -2624,7 +2547,6 @@ class Agent(Executable):
                             "capabilities": effective_capabilities or {
                                 "enable_retrieval": self.config.enable_retrieval,
                                 "enable_planning": False,
-                                "enable_reasoning": False,
                                 "enable_reflection": self.config.enable_reflection,
                             },
                             "tool_choice": "none",  # Final response has no tool calls
@@ -2717,18 +2639,15 @@ class Agent(Executable):
                 break
 
             else:
-                # No content or tool calls - this can happen in test environments
-                # Return a minimal response instead of failing
-                context.conversation_history.append(
-                    {
-                        "role": MessageRole.ASSISTANT,
-                        "content": "I apologize, but I didn't receive a proper response from the LLM. Please try again.",
-                    }
+                # This should never happen - LLM must return content or tool calls
+                raise RuntimeError(
+                    f"LLM returned neither content nor tool calls on turn {turn}. "
+                    f"This indicates an LLM service or configuration issue. "
+                    f"Model: {model_override or self.config.llm_config.get('model', 'unknown')}"
                 )
-                break
 
         # Check termination conditions
-        if turn >= max_turns:
+        if turn > max_turns:
             raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
         
         # Save execution metrics to database at end of agent execution
@@ -2759,7 +2678,7 @@ class Agent(Executable):
                     custom_metrics=context.get_custom_metrics(),
                 )
                 
-                logger.info(f"📊 Metrics to save: {metrics.total_tokens} tokens, ${metrics.total_cost:.4f}")
+                logger.info(f" Metrics to save: {metrics.total_tokens} tokens, ${metrics.total_cost:.4f}")
                 
                 await ExecutionService.log_execution_metrics(
                     call_id=context.call_id,
@@ -2768,10 +2687,10 @@ class Agent(Executable):
                     metrics=metrics,
                 )
                 
-                logger.info(f"✅ Execution metrics saved successfully")
+                logger.info(f" Execution metrics saved successfully")
             except Exception as e:
                 # Log error but don't fail execution
-                logger.error(f"❌ Failed to save execution metrics to database: {e}", exc_info=True)
+                logger.error(f" Failed to save execution metrics to database: {e}", exc_info=True)
 
     def to_dict(self) -> dict[str, Any]:
         """

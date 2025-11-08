@@ -23,7 +23,7 @@ from typing import (
 
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig  # for type hints only
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
     Event,
@@ -416,8 +416,8 @@ class Tool(Executable):
         if provided_schema is not None:
             self.args_schema = provided_schema
         else:
-            # Generate schema from a single source of truth
-            self.args_schema = self._generate_enhanced_schema()
+            # Generate schema from function signature
+            self.args_schema = self._generate_schema()
 
         # Infer content type from return type annotation
         self.inferred_content_type = self._infer_content_type()
@@ -425,12 +425,8 @@ class Tool(Executable):
         # Setup retry configuration
         self._retry_config = self._setup_retry_config()
 
-    def _generate_enhanced_schema(self) -> type | None:
-        """
-        Generate schema using AISuite-style simple validation.
-
-        This uses clean, simple schema generation following AISuite patterns.
-        """
+    def _generate_schema(self) -> type | None:
+        """Generate parameter schema from function signature."""
         if not self.func:
             return None
 
@@ -444,25 +440,6 @@ class Tool(Executable):
             )
         except Exception as e:
             logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
-            # Fallback to basic schema generation
-            return None
-
-    def _generate_basic_schema(self) -> type | None:
-        """
-        Deprecated: Use clean_validation.create_model_from_signature instead to maintain a single source of truth.
-        """
-        if not self.func:
-            return None
-        try:
-            from framework.tools.clean_validation import create_model_from_signature
-
-            return create_model_from_signature(
-                func=self.func,
-                func_name=self.func.__name__,
-                param_descriptions=self.param_descriptions,
-            )
-        except Exception as e:
-            logger.error(f"Failed to generate schema via clean_validation for tool '{self.name}': {e}")
             return None
 
     def _setup_retry_config(self) -> dict[str, Any]:
@@ -857,65 +834,6 @@ class Tool(Executable):
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}")
 
-    async def _handle_approval_requirement(self, validated_args: dict[str, Any], context: ExecutionContext) -> None:
-        """
-        Handle human approval requirement for tool execution using enhanced approval system.
-
-        This method creates an approval request and waits for human response.
-        Uses the new centralized bypass manager and enhanced error handling.
-
-        Args:
-            validated_args: Validated tool arguments
-            context: Execution context
-
-        Raises:
-            ApprovalTimeoutError: If approval request times out
-            ApprovalDeniedError: If approval is denied
-            ApprovalError: For other approval-related errors
-        """
-        from framework.models.approval_models import (
-            ApprovalDeniedError,
-            ApprovalRequest,
-            ApprovalTimeoutError,
-        )
-        from framework.services.approval_manager import get_approval_manager
-
-        # Create enhanced approval request
-        approval_request = ApprovalRequest(
-            tool_id=self.id,
-            tool_name=self.name,
-            arguments=validated_args,
-            description=self.description,
-            risk_level=self._assess_risk_level(validated_args),
-            conversation_id=context.conversation_id,
-            user_id=getattr(context, "user_id", None),
-            agent_name=getattr(context, "agent_name", None),
-            call_id=context.call_id,
-            session_id=getattr(context, "session_id", None),
-            timeout_seconds=self.approval_config.timeout_seconds,
-            allowed_approvers=self.approval_config.allowed_approvers,
-            require_reason=self.approval_config.require_reason_on_denial,
-        )
-
-        # Get approval manager and request approval
-        approval_manager = get_approval_manager()
-
-        logger.info(f"Requesting approval for tool {self.name} with arguments: {validated_args}")
-
-        try:
-            response = await approval_manager.request_approval(approval_request, self.approval_config)
-
-            # Handle successful approval or bypass
-            if response.auto_approved:
-                logger.info(f"Tool {self.name} auto-approved based on success history")
-            else:
-                logger.info(f"Tool {self.name} execution approved by {response.approver}")
-
-        except (ApprovalTimeoutError, ApprovalDeniedError) as e:
-            # Re-raise specific approval errors as-is (they have better error messages)
-            logger.warning(f"Approval failed for tool {self.name}: {e}")
-            raise RuntimeError(str(e)) from e
-
     def _assess_risk_level(self, validated_args: dict[str, Any]) -> "RiskLevel":
         """
         Assess the risk level of tool execution based on arguments.
@@ -1144,13 +1062,13 @@ class Tool(Executable):
             string_chunks = []
             final_object = None
             async for chunk in result:
-                # If the chunk is already an Event, forward it verbatim after re-parenting ids
+                # If the chunk is already an Event, forward it directly
                 if isinstance(chunk, Event):
                     chunk.parent_call_id = context.call_id
                     chunk.root_call_id = context.root_call_id
                     yield chunk
                 else:
-                    # Legacy path – wrap raw content in a delta event
+                    # Otherwise, wrap raw content in Event.delta
                     if isinstance(chunk, (dict, list)):
                         final_object = chunk  # Store the final object
                     else:

@@ -20,7 +20,7 @@ Key Features:
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 if TYPE_CHECKING:
     from framework.services.conversation_store import ConversationStore
@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field, create_model
 
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
+from framework.models.enums import ExecutionType, SupportedModel
 from framework.models.executable import Event, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
@@ -171,66 +171,49 @@ class SubAgent(Agent):
             "provided here and in the message."
         )
 
-        try:
-            # Define fields directly - clean, maintainable approach
-            fields = {
-                "message": (
-                    str,
-                    Field(
-                        ...,
-                        description="The specific task, request, or question to delegate " "to this specialized agent.",
-                    ),
+        # Get all supported model values from enum
+        all_models = tuple(model.value for model in SupportedModel)
+        
+        # Define fields directly - clean, maintainable approach
+        fields = {
+            "message": (
+                str,
+                Field(
+                    ...,
+                    description="The specific task, request, or question to delegate to this specialized agent.",
                 ),
-                "additional_context": (
-                    str,
-                    Field(default="", description=final_context_description),
+            ),
+            "additional_context": (
+                str,
+                Field(default="", description=final_context_description),
+            ),
+            "model": (
+                Optional[Literal[all_models]],  # type: ignore
+                Field(
+                    default=None,
+                    description="Override the default LLM model for this sub-agent call.",
                 ),
-                "model": (
-                    Optional[str],
-                    Field(
-                        default=None,
-                        description="Override the default LLM model for this sub-agent call. Valid values: gpt-4o, gpt-4o-mini, o3, o4-mini, gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-4.5-preview",
-                    ),
+            ),
+            "temperature": (
+                Optional[float],
+                Field(
+                    default=None,
+                    ge=0.0,
+                    le=2.0,
+                    description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
                 ),
-                "temperature": (
-                    Optional[float],
-                    Field(
-                        default=None,
-                        ge=0.0,
-                        le=2.0,
-                        description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
-                    ),
+            ),
+            "reasoning_effort": (
+                Optional[Literal["minimal", "low", "medium", "high"]],
+                Field(
+                    default=None,
+                    description="Override reasoning effort for this sub-agent call. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
                 ),
-                "reasoning_effort": (
-                    Optional[str],
-                    Field(
-                        default=None,
-                        description="Override reasoning effort for this sub-agent call. Valid values: minimal, low, medium, high. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
-                    ),
-                ),
-            }
+            ),
+        }
 
-            # Create the model directly - no mock functions needed
-            schema_model = create_model(schema_model_name, **fields)
-
-            logger.debug(f"Generated clean schema for sub-agent '{self.name}' using direct field definition")
-
-            return schema_model
-
-        except Exception as e:
-            logger.error(f"Failed to create tool schema for sub-agent '{self.name}': {e}")
-            # Return a minimal schema as fallback
-            return create_model(
-                f"{self.name.replace(' ', '_')}ToolInputModel",
-                message=(
-                    str,
-                    Field(..., description="The message to send to this sub-agent"),
-                ),
-                additional_context=(
-                    str,
-                    Field(default="", description="Additional context"),
-                ),
-            )
+        # Create the model directly
+        return create_model(schema_model_name, **fields)
 
     def get_tool_definition(self) -> dict[str, Any]:
         """
@@ -422,7 +405,7 @@ class SubAgent(Agent):
                     context.conversation_history = prior_messages
                     logger.debug(f"Loaded {len(prior_messages)} messages for thread {thread_key}")
 
-                    # Apply memory management BEFORE execution (like main agent's _do start)
+                    # Apply memory management before execution
                     from framework.agents.conversation_memory import (
                         ConversationMemoryManager,
                         MemoryConfig,
@@ -433,8 +416,8 @@ class SubAgent(Agent):
                         target_messages=self.config.target_conversation_messages,
                         preserve_recent_turns=self.config.preserve_recent_turns,
                     )
-                    memory_manager = ConversationMemoryManager(memory_config)
-                    context.conversation_history = memory_manager.manage_conversation_history(
+                    memory_manager = ConversationMemoryManager(memory_config, llm_service=self.llm_service)
+                    context.conversation_history = await memory_manager.manage_conversation_history(
                         context.conversation_history
                     )
             except Exception as e:
@@ -468,8 +451,6 @@ class SubAgent(Agent):
             yield event
 
         # After execution completes, save the updated conversation history to store
-        from framework.services.conversation_store import build_thread_key
-
         thread_key = build_thread_key(context.conversation_id, self.identifier)
         if thread_key:
             try:

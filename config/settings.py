@@ -25,6 +25,11 @@ DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
+# ============ LITELLM BUDGET PROTECTION ============
+# Prevents runaway costs from infinite loops or excessive usage
+LITELLM_MAX_BUDGET = 100.0  # Max $100 per month
+LITELLM_BUDGET_DURATION = "30d"  # 30 day budget window
+
 # ============ TOOL LLM DEFAULTS ============
 # Centralized LLM defaults for tools that need LLM access
 # When tools need to make LLM calls, they should use these defaults

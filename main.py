@@ -2,12 +2,12 @@ import asyncio
 import logging
 import os
 import sys
-import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path as PathLibPath
-from typing import Any
+from datetime import datetime
 
-from pydantic import BaseModel
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 # Set environment variables before any imports that might use OpenMP or tokenizers
 # This prevents OpenMP library conflicts that cause segfaults with FAISS + sentence-transformers
@@ -15,18 +15,11 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-from datetime import datetime
-
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-
 # Add parent directory to Python path for relative imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Import core components
-from config.settings import GLOBAL_KNOWLEDGE_BASES, MASTER_AGENT_NAME
-from framework.agents.agent import Agent
+from config.settings import GLOBAL_KNOWLEDGE_BASES
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Import framework components
@@ -58,14 +51,6 @@ from app.endpoints import (
 from app.endpoints.approval import router as approval_router
 from app.endpoints.conversations import router as conversations_router
 
-# Import enhanced documentation (optional)
-try:
-    from docs.api_docs import add_documentation_routes
-
-    documentation_available = True
-except ImportError:
-    documentation_available = False
-
 # Get the enhanced logger
 logger = get_logger()
 
@@ -80,44 +65,8 @@ except Exception as _litellm_debug_err:
     logger.warning(f"Could not enable LiteLLM debug: {_litellm_debug_err}")
 
 # =============================================================================
-# PYDANTIC MODELS
-# =============================================================================
-
-
-class AgentCreationRequest(BaseModel):
-    """Request model for creating new agents."""
-
-    name: str
-    description: str | None = None
-    icon: str | None = None
-    llm_config: dict[str, Any] | None = None
-    enable_retrieval: bool = True
-    enable_planning: bool = True
-    enable_reasoning: bool = True
-    enable_reflection: bool = True
-
-
-# =============================================================================
-# LEGACY CODE REMOVED
-# =============================================================================
-# The old AgentRegistry class has been removed. The application now uses
-# DatabaseBackedRegistry from framework.agents.database_registry, which loads
-# agents from the database on-demand instead of storing them in memory.
-# 
-# This provides:
-# - Single source of truth (database)
-# - Lazy loading with caching
-# - No UUID file persistence needed
-# - Better scalability
-#
-# The registry is initialized in core/startup.py and made available to endpoints
-# via app.endpoints.shared.set_agent_registry() during lifespan startup.
-
-# =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
-# Agent lookup functions have been moved to app/endpoints/shared.py
-# to centralize endpoint utilities and use the DatabaseBackedRegistry.
 
 
 def _kill_process_on_port(port: int):
@@ -362,89 +311,13 @@ except ValueError as e:
     logger.set_verbosity(logging.INFO)
     logger.warning(f"Invalid LOG_LEVEL '{log_level}': {e}. Defaulting to INFO.")
 
-# Initialize FastAPI app with enhanced documentation
+# Initialize FastAPI app
 app = FastAPI(
     title="AgentFlow API",
-    description="""
-    **AgentFlow** is a comprehensive AI agent framework for building production-ready AI applications.
-
-    ## Features
-
-    * **Agent Management**: Create, configure, and manage AI agents with different capabilities
-    * **Knowledge Bases**: Upload documents and create searchable knowledge bases
-    * **Tool Integration**: Register and use custom tools with agents
-    * **Sub-Agent Support**: Create hierarchical agent structures
-    * **Streaming Support**: Real-time streaming responses for interactive experiences
-    * **Production Ready**: Built-in monitoring, logging, and error handling
-
-    ## Quick Start
-
-    1. **List Agents**: `GET /agents` - See all available agents
-    2. **Create Agent**: `POST /agents` - Create a new agent with specific capabilities
-    3. **Chat**: `POST /chat` - Interact with agents using natural language
-    4. **Knowledge Bases**: `POST /knowledge-bases` - Upload documents for agent knowledge
-
-    ## Authentication
-
-    Currently, the API is open for development. Authentication will be added in future versions.
-
-    ## Rate Limits
-
-    LiteLLM handles rate limiting internally for API providers.
-    """,
+    description="AI agent orchestration framework with knowledge base integration and streaming support.",
     version="1.0.0",
-    contact={
-        "name": "AgentFlow Team",
-        "url": "https://github.com/SynclyUS/agentflow",
-        "email": "support@syncly.us",
-    },
-    license_info={
-        "name": "",
-        "url": "https://github.com/SynclyUS/agentflow/blob/main/LICENSE",
-    },
-    openapi_tags=[
-        {
-            "name": "agents",
-            "description": "Agent management operations - create, list, and configure AI agents",
-        },
-        {
-            "name": "agent-management",
-            "description": "Advanced agent management - tools, sub-agents, and configuration",
-        },
-        {
-            "name": "agent-execution",
-            "description": "Agent execution endpoints - run agents, tools, and sub-agents",
-        },
-        {
-            "name": "agent-capabilities",
-            "description": "Agent capability endpoints - retrieval, planning, reasoning, reflection",
-        },
-        {
-            "name": "agent-knowledge",
-            "description": "Agent knowledge base integration and search",
-        },
-        {
-            "name": "knowledge-bases",
-            "description": "Knowledge base operations - upload, search, and manage documents",
-        },
-        {
-            "name": "knowledge-documents",
-            "description": "Legacy knowledge document endpoints (deprecated)",
-        },
-        {"name": "tools", "description": "Tool management and execution"},
-        {"name": "cache", "description": "Tool cache management and warming for performance optimization"},
-        {
-            "name": "prompt-configuration",
-            "description": "Agent prompt configuration and customization",
-        },
-        {"name": "system", "description": "System information and health checks"},
-    ],
     servers=[
         {"url": "http://localhost:8000", "description": "Development server"},
-        {
-            "url": "https://api.agentflow.dev",
-            "description": "Production server (when available)",
-        },
     ],
     lifespan=lifespan,
 )
@@ -493,15 +366,6 @@ app.include_router(approval_router)
 app.include_router(llm_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
-
-# Registry is set during lifespan startup (see lifespan function above)
-
-# Add enhanced documentation routes
-if documentation_available:
-    add_documentation_routes(app)
-    logger.info("Enhanced documentation routes added successfully")
-else:
-    logger.warning("Enhanced documentation not available - using default FastAPI docs only")
 
 # =============================================================================
 # CORE ENDPOINTS
@@ -664,22 +528,6 @@ async def list_agents():
 
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
     return response_agents
-
-
-@app.post("/agents")
-async def create_agent(
-    agent_request: AgentCreationRequest,
-):
-    """
-    Create a new agent.
-    
-    NOTE: This endpoint needs to be refactored for the new database-first architecture.
-    Agents should be created via database migrations or admin API, not this endpoint.
-    """
-    raise HTTPException(
-        status_code=501,
-        detail="Agent creation endpoint disabled. Use database migrations or admin API to create agents."
-    )
 
 
 def format_model_display_name(model_name: str, provider: str) -> str:

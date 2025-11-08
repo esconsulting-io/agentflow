@@ -6,9 +6,6 @@ Order is CRITICAL: Database → Implementations → Registry → Agents
 """
 
 import os
-from typing import Any
-
-from openai import AsyncOpenAI
 
 # Set tokenizers parallelism before any imports
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -89,9 +86,9 @@ class Application:
         logger.info(f"✅ Registered {len(registered)} agent types: {list(registered.keys())}")
 
         # Step 3: Create LLM service
-        logger.info("🧠 Initializing LLM service...")
-        await self._create_llm_service()
-        logger.info("✅ LLM service initialized")
+        logger.info("Initializing LiteLLM service...")
+        await self._create_litellm_service()
+        logger.info("LiteLLM service initialized")
 
         # Step 4: Initialize registry
         logger.info("🗃️ Initializing database-backed registry...")
@@ -137,28 +134,6 @@ class Application:
         logger.info("✅ AgentFlow startup completed successfully!")
         self._log_startup_summary()
 
-    async def _create_llm_service(self) -> None:
-        """Create and register LLM service."""
-        llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
-
-        if llm_provider == "litellm":
-            await self._create_litellm_service()
-        else:
-            await self._create_openai_service()
-
-    async def _create_openai_service(self) -> None:
-        """Create and register OpenAI service."""
-        from framework.llm.llm_service import OpenAICompletionService
-
-        if not settings or not settings.OPENAI_API_KEY:
-            raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
-
-        openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-        self.llm_service = OpenAICompletionService(client=openai_client)
-
-        ServiceRegistry.register("llm_service", self.llm_service)
-        logger.debug("OpenAI LLM service registered")
-
     async def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service."""
         try:
@@ -170,18 +145,12 @@ class Application:
 
         default_model = DEFAULT_AGENT_LLM_MODEL
         request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
-        enable_response_caching = os.getenv("LITELLM_RESPONSE_CACHING", "true").lower() == "true"
         enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
-        cache_ttl = int(os.getenv("LITELLM_CACHE_TTL", "3600"))
-        cache_max_size = int(os.getenv("LITELLM_CACHE_MAX_SIZE", "1000"))
 
         self.llm_service = LiteLLMService(
             default_model=default_model,
             request_timeout=request_timeout,
-            enable_response_caching=enable_response_caching,
             enable_prompt_caching=enable_prompt_caching,
-            cache_ttl=cache_ttl,
-            cache_max_size=cache_max_size,
         )
 
         ServiceRegistry.register("llm_service", self.llm_service)
@@ -286,23 +255,6 @@ class Application:
         """Check if application is initialized."""
         return self._initialized
 
-    def get_services(self) -> dict[str, Any]:
-        """
-        Get services dictionary for backward compatibility.
-
-        Returns:
-            Dictionary containing core services
-        """
-        if not self._initialized:
-            raise RuntimeError("Application not initialized. Call startup() first.")
-
-        return {
-            "llm_service": self.llm_service,
-            "master_agent": self.master_agent,
-            "db": self.db,
-            "registry": self.registry,
-        }
-
 
 # Global application instance
 _app_instance: Application | None = None
@@ -339,15 +291,3 @@ async def initialize_application() -> Application:
         Initialized Application instance
     """
     return await get_application()
-
-
-# Backward compatibility functions
-async def startup_sequence() -> dict[str, Any]:
-    """
-    Legacy startup sequence for backward compatibility.
-
-    Returns:
-        Services dictionary
-    """
-    app = await get_application()
-    return app.get_services()

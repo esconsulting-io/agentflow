@@ -1,727 +1,213 @@
 """
 Conversation Memory Management
 
-This module provides sophisticated conversation history management for agents,
-including smart pruning, context preservation, summarization, and configurable limits.
+Manages conversation history to optimize LLM context while preserving full history in database.
+
+Key Principle:
+- Database stores FULL conversation (never pruned)
+- UI shows FULL conversation (loads from database)
+- LLM receives PRUNED conversation (system + optional summary + recent N messages)
 """
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.prompts.system_prompts import DEFAULT_CONVERSATION_SUMMARY_PROMPT
 
 logger = get_logger()
 
 
 @dataclass
 class MemoryConfig:
-    """Enhanced configuration for conversation memory management."""
-
-    # Token-based limits (more precise than message count)
-    max_token_limit: int = 4000  # Maximum tokens before pruning
-    target_tokens: int = 2500  # Target tokens after pruning
-
-    # Message-based limits (fallback when no LLM available)
-    max_total_messages: int = 50  # Maximum total messages before pruning
-    target_messages: int = 30  # Target number of messages after pruning
-
-    # Context preservation settings
-    preserve_recent_turns: int = 5  # Always preserve this many recent complete turns
-    preserve_system_messages: bool = True  # Always preserve system messages
-    preserve_tool_call_context: bool = True  # Keep tool calls with their results together
-    max_consecutive_tool_calls: int = 5  # Limit consecutive tool calls to prevent bloat
-
+    """Configuration for conversation memory management."""
+    
+    # When to start pruning
+    max_total_messages: int = 50
+    
+    # How many recent messages to keep after pruning
+    target_messages: int = 10
+    
+    # Preserve recent complete turns (user + assistant pairs)
+    preserve_recent_turns: int = 5
+    
     # Summarization settings
-    enable_summarization: bool = True  # Enable LLM-based summarization
-    summary_max_tokens: int = 500  # Maximum tokens for summary content
-    human_prefix: str = MessageRole.USER.value  # Prefix for human messages in summaries
-    ai_prefix: str = MessageRole.ASSISTANT.value  # Prefix for AI messages in summaries
+    enable_summarization: bool = True
+    summary_max_tokens: int = 10_000
 
 
-class TokenCounter(ABC):
-    """Abstract interface for token counting."""
-
-    @abstractmethod
-    def count_tokens(self, messages: list[dict[str, Any]]) -> int:
-        """Count tokens in a list of messages."""
-        pass
-
-    @abstractmethod
-    async def acount_tokens(self, messages: list[dict[str, Any]]) -> int:
-        """Async version of token counting."""
-        pass
-
-
-class SimpleTokenCounter(TokenCounter):
-    """Simple token counter that estimates tokens based on character count."""
-
-    def __init__(self, chars_per_token: float = 4.0):
-        """Initialize with average characters per token (default: 4 for English)."""
-        self.chars_per_token = chars_per_token
-
-    def count_tokens(self, messages: list[dict[str, Any]]) -> int:
-        """Count tokens by estimating from character count."""
-        total_chars = 0
-        for msg in messages:
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                total_chars += len(content)
-            # Add some overhead for message structure
-            total_chars += 20  # Rough estimate for role, formatting, etc.
-
-        return int(total_chars / self.chars_per_token)
-
-    async def acount_tokens(self, messages: list[dict[str, Any]]) -> int:
-        """Async version - just calls sync version since it's fast."""
-        return self.count_tokens(messages)
-
-
-class SummarizerMixin:
-    """Mixin for LLM-based conversation summarization (inspired by LangChain)."""
-
-    def __init__(self, llm_service=None, config: MemoryConfig | None = None):
-        self.llm_service = llm_service
-        self.config = config or MemoryConfig()
-        self.summary_buffer = ""  # Moving summary of older conversations
-
-    def _normalize_role(self, role: Any) -> MessageRole:
-        """Normalize role to MessageRole enum."""
-        if isinstance(role, MessageRole):
-            return role
-        elif isinstance(role, str):
-            try:
-                return MessageRole(role.lower())
-            except ValueError:
-                # Handle legacy role names
-                role_mapping = {
-                    "user": MessageRole.USER,
-                    "assistant": MessageRole.ASSISTANT,
-                    "system": MessageRole.SYSTEM,
-                    "tool": MessageRole.TOOL,
-                    "function": MessageRole.TOOL,  # Legacy
-                }
-                return role_mapping.get(role.lower(), MessageRole.USER)
-        else:
-            return MessageRole.USER
-
-    def _get_buffer_string(self, messages: list[dict[str, Any]]) -> str:
-        """Convert messages to string format for summarization."""
-        lines = []
-        for msg in messages:
-            role = self._normalize_role(msg.get("role"))
-            content = msg.get("content", "")
-
-            if role == MessageRole.USER:
-                lines.append(f"{self.config.human_prefix}: {content}")
-            elif role == MessageRole.ASSISTANT:
-                lines.append(f"{self.config.ai_prefix}: {content}")
-            elif role == MessageRole.SYSTEM:
-                lines.append(f"System: {content}")
-            elif role == MessageRole.TOOL:
-                lines.append(f"Tool: {content}")
-
-        return "\n".join(lines)
-
-    def _get_summary_prompt(self, existing_summary: str, new_lines: str) -> str:
-        """Generate the summarization prompt (based on LangChain's approach)."""
-        return DEFAULT_CONVERSATION_SUMMARY_PROMPT.format(existing_summary=existing_summary, new_lines=new_lines)
-
-    def predict_new_summary(self, messages: list[dict[str, Any]], existing_summary: str) -> str:
-        """Generate a new summary from messages and existing summary."""
-        if not self.llm_service:
-            return existing_summary
-
-        new_lines = self._get_buffer_string(messages)
-        if not new_lines.strip():
-            return existing_summary
-
-        prompt = self._get_summary_prompt(existing_summary, new_lines)
-
-        try:
-            # Use the LLM service to generate summary
-            response = self.llm_service.generate_response(
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=self.config.summary_max_tokens,
-            )
-            return response.get("content", existing_summary)
-        except Exception as e:
-            logger.error(f"Conversation summary generation failed: {e}")
-            # Don't mask LLM failures - raise so we know when summary generation is broken
-            raise RuntimeError(f"Failed to generate conversation summary: {e}") from e
-
-    async def apredict_new_summary(self, messages: list[dict[str, Any]], existing_summary: str) -> str:
-        """Async version of summary prediction."""
-        if not self.llm_service:
-            return existing_summary
-
-        new_lines = self._get_buffer_string(messages)
-        if not new_lines.strip():
-            return existing_summary
-
-        prompt = self._get_summary_prompt(existing_summary, new_lines)
-
-        try:
-            # Use async LLM service if available
-            if hasattr(self.llm_service, "agenerate_response"):
-                response = await self.llm_service.agenerate_response(
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=self.config.summary_max_tokens,
-                )
-                return response.get("content", existing_summary)
-            else:
-                # LLM service doesn't support async - this is a configuration issue
-                raise RuntimeError(
-                    f"LLM service {type(self.llm_service)} doesn't support async operations. "
-                    "This should be fixed by using a proper async LLM service."
-                )
-        except Exception as e:
-            logger.error(f"Conversation summary generation failed: {e}")
-            # Don't mask LLM failures - raise so we know when summary generation is broken
-            raise RuntimeError(f"Failed to generate conversation summary: {e}") from e
-
-
-class ConversationMemoryManager(SummarizerMixin):
+class ConversationMemoryManager:
     """
-    Enhanced conversation memory management with smart pruning and summarization.
-
-    This class manages conversation history to prevent memory bloat while
-    preserving important context, maintaining conversation coherence, and
-    optionally summarizing older conversations.
+    Simple conversation memory manager for LLM context optimization.
+    
+    Strategy:
+    1. If conversation under limit: send all messages to LLM
+    2. If conversation over limit:
+       - Keep: System messages (always)
+       - Keep: Last N messages (recent context)
+       - Optional: Summarize old messages into one user message
+    
+    The pruned conversation is ONLY used for LLM calls - full history
+    remains in database for UI display.
     """
-
+    
     def __init__(
         self,
         config: MemoryConfig | None = None,
-        llm_service=None,
-        token_counter: TokenCounter | None = None,
+        llm_service = None,
     ):
+        """
+        Initialize conversation memory manager.
+        
+        Args:
+            config: Memory configuration
+            llm_service: LLM service for summarization (optional)
+        """
         self.config = config or MemoryConfig()
-        self.token_counter = token_counter
-        super().__init__(llm_service, self.config)
-
-    def manage_conversation_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        self.llm_service = llm_service
+    
+    async def manage_conversation_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
-        Manage conversation history with smart pruning if needed.
-
+        Manage conversation history for LLM context.
+        
+        This method prepares conversation history for LLM calls by:
+        - Keeping system messages
+        - Keeping recent N messages
+        - Optionally summarizing older messages
+        
+        Note: This does NOT modify the database - pruning is only for LLM efficiency.
+        
         Args:
-            history: Current conversation history
-
+            history: Full conversation history
+            
         Returns:
-            Managed conversation history
-        """
-        # Try token-based management first
-        if self.token_counter:
-            try:
-                token_count = self.token_counter.count_tokens(history)
-                if token_count <= self.config.max_token_limit:
-                    return history
-
-                if self.config.enable_summarization and self.llm_service:
-                    return self._smart_prune_with_summary(history)
-                else:
-                    return self._smart_prune_token_based(history)
-            except Exception as e:
-                logger.error(f"Token-based conversation management failed: {e}")
-                # Don't mask token counting failures - this hides real issues
-                raise RuntimeError(f"Conversation management failed: {e}") from e
-
-        # Simple message-based management when no token counter configured
-        if len(history) <= self.config.max_total_messages:
-            return history
-
-        return self._smart_prune_history(history)
-
-    async def amanage_conversation_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Async version of conversation history management.
-
-        Args:
-            history: Current conversation history
-
-        Returns:
-            Managed conversation history
-        """
-        # Try token-based management first
-        if self.token_counter:
-            try:
-                token_count = await self.token_counter.acount_tokens(history)
-                if token_count <= self.config.max_token_limit:
-                    return history
-
-                if self.config.enable_summarization and self.llm_service:
-                    return await self._asmart_prune_with_summary(history)
-                else:
-                    return await self._asmart_prune_token_based(history)
-            except Exception as e:
-                logger.error(f"Token-based conversation management failed: {e}")
-                # Don't mask token counting failures - this hides real issues
-                raise RuntimeError(f"Conversation management failed: {e}") from e
-
-        # Simple message-based management when no token counter configured
-        if len(history) <= self.config.max_total_messages:
-            return history
-
-        return self._smart_prune_history(history)
-
-    def _smart_prune_with_summary(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Smart pruning with summarization (hybrid approach inspired by LangChain).
-
-        Strategy:
-        1. Preserve system messages and recent turns
-        2. Summarize older messages that exceed token limit
-        3. Keep summary + recent messages within token budget
+            Pruned history optimized for LLM context
         """
         if not history:
             return history
-
-        # Separate system messages and regular conversation
-        system_messages = []
-        conversation_messages = []
-
-        for msg in history:
-            role = self._normalize_role(msg.get("role"))
-            if role == MessageRole.SYSTEM and self.config.preserve_system_messages:
-                system_messages.append(msg)
-            else:
-                conversation_messages.append(msg)
-
-        # Find recent messages to preserve
-        recent_messages = self._get_recent_messages(conversation_messages)
-        older_messages = conversation_messages[: -len(recent_messages)] if recent_messages else conversation_messages
-
-        # Calculate tokens for recent messages + system messages
-        if self.token_counter:
-            recent_tokens = self.token_counter.count_tokens(system_messages + recent_messages)
-
-            # If recent messages alone exceed limit, use aggressive pruning
-            if recent_tokens >= self.config.max_token_limit:
-                return self._smart_prune_token_based(history)
-
-        # Summarize older messages if they exist
-        if older_messages:
-            # Update summary with older messages
-            self.summary_buffer = self.predict_new_summary(older_messages, self.summary_buffer)
-
-            # Create summary message
-            if self.summary_buffer:
+        
+        # Under limit - send everything
+        if len(history) <= self.config.max_total_messages:
+            return history
+        
+        # Separate system messages (always keep)
+        system_msgs = [m for m in history if m.get("role") == "system"]
+        conversation_msgs = [m for m in history if m.get("role") != "system"]
+        
+        # Calculate how many recent messages to keep
+        num_recent = self._calculate_recent_count(conversation_msgs)
+        
+        # Split into old and recent
+        recent_msgs = conversation_msgs[-num_recent:] if num_recent > 0 else []
+        old_msgs = conversation_msgs[:-num_recent] if num_recent < len(conversation_msgs) else []
+        
+        # No old messages - just return system + recent
+        if not old_msgs:
+            return system_msgs + recent_msgs
+        
+        # Handle old messages
+        if self.config.enable_summarization and self.llm_service:
+            try:
+                summary_text = await self._summarize_messages(old_msgs)
                 summary_msg = {
-                    "role": "system",
-                    "content": f"Summary of previous conversation:\n{self.summary_buffer}",
+                    "role": "user",
+                    "content": f"[Summary of earlier conversation: {summary_text}]"
                 }
-                return system_messages + [summary_msg] + recent_messages
-
-        return system_messages + recent_messages
-
-    async def _asmart_prune_with_summary(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Async version of smart pruning with summary."""
-        if not history:
-            return history
-
-        # Separate system messages and regular conversation
-        system_messages = []
-        conversation_messages = []
-
-        for msg in history:
-            role = self._normalize_role(msg.get("role"))
-            if role == MessageRole.SYSTEM and self.config.preserve_system_messages:
-                system_messages.append(msg)
-            else:
-                conversation_messages.append(msg)
-
-        # Find recent messages to preserve
-        recent_messages = self._get_recent_messages(conversation_messages)
-        older_messages = conversation_messages[: -len(recent_messages)] if recent_messages else conversation_messages
-
-        # Calculate tokens for recent messages + system messages
-        if self.token_counter:
-            recent_tokens = await self.token_counter.acount_tokens(system_messages + recent_messages)
-
-            # If recent messages alone exceed limit, use aggressive pruning
-            if recent_tokens >= self.config.max_token_limit:
-                return await self._asmart_prune_token_based(history)
-
-        # Summarize older messages if they exist
-        if older_messages:
-            # Update summary with older messages
-            self.summary_buffer = await self.apredict_new_summary(older_messages, self.summary_buffer)
-
-            # Create summary message
-            if self.summary_buffer:
-                summary_msg = {
-                    "role": "system",
-                    "content": f"Summary of previous conversation:\n{self.summary_buffer}",
-                }
-                return system_messages + [summary_msg] + recent_messages
-
-        return system_messages + recent_messages
-
-    def _smart_prune_token_based(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Token-based pruning without summarization."""
-        if not self.token_counter:
-            return self._smart_prune_history(history)
-
-        # Use similar logic to LangChain's approach
-        current_tokens = self.token_counter.count_tokens(history)
-
-        if current_tokens <= self.config.target_tokens:
-            return history
-
-        # Preserve recent messages and remove older ones
-        result = history[:]
-
-        while len(result) > 1 and self.token_counter.count_tokens(result) > self.config.target_tokens:
-            # Remove oldest non-system message
-            removed = False
-            for i, msg in enumerate(result):
-                role = self._normalize_role(msg.get("role"))
-                if role != MessageRole.SYSTEM:
-                    result.pop(i)
-                    removed = True
-                    break
-
-            if not removed:
-                break
-
-        return result
-
-    async def _asmart_prune_token_based(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Async token-based pruning without summarization."""
-        if not self.token_counter:
-            return self._smart_prune_history(history)
-
-        # Use similar logic to LangChain's approach
-        current_tokens = await self.token_counter.acount_tokens(history)
-
-        if current_tokens <= self.config.target_tokens:
-            return history
-
-        # Preserve recent messages and remove older ones
-        result = history[:]
-
-        while len(result) > 1:
-            current_tokens = await self.token_counter.acount_tokens(result)
-            if current_tokens <= self.config.target_tokens:
-                break
-
-            # Remove oldest non-system message
-            removed = False
-            for i, msg in enumerate(result):
-                role = self._normalize_role(msg.get("role"))
-                if role != MessageRole.SYSTEM:
-                    result.pop(i)
-                    removed = True
-                    break
-
-            if not removed:
-                break
-
-        return result
-
-    def _get_recent_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Get recent complete conversation turns."""
+                logger.info(f"Summarized {len(old_msgs)} old messages")
+                return system_msgs + [summary_msg] + recent_msgs
+            except Exception as e:
+                logger.warning(f"Failed to summarize conversation: {e}")
+                # Fallback: just drop old messages
+                return system_msgs + recent_msgs
+        else:
+            # No summarization - just drop old messages
+            return system_msgs + recent_msgs
+    
+    def _calculate_recent_count(self, messages: list[dict[str, Any]]) -> int:
+        """
+        Calculate how many recent messages to preserve.
+        
+        Preserves complete turns (user + assistant pairs) based on preserve_recent_turns config.
+        
+        Args:
+            messages: Conversation messages (excluding system)
+            
+        Returns:
+            Number of messages to keep
+        """
         if not messages:
-            return []
-
-        # Find recent complete turns (user -> assistant pairs)
-        recent_turn_count = 0
-        recent_start_idx = len(messages)
-
+            return 0
+        
+        # Count backwards to find N complete turns
+        turn_count = 0
+        msg_count = 0
+        
         for i in range(len(messages) - 1, -1, -1):
             msg = messages[i]
-            role = self._normalize_role(msg.get("role"))
-
-            if role == MessageRole.USER:
-                recent_turn_count += 1
-                if recent_turn_count <= self.config.preserve_recent_turns:
-                    recent_start_idx = i
-                else:
+            role = msg.get("role")
+            
+            # Count user messages as turn markers
+            if role == "user":
+                turn_count += 1
+                if turn_count > self.config.preserve_recent_turns:
                     break
-
-        return messages[recent_start_idx:]
-
-    def clear_summary(self):
-        """Clear the summary buffer."""
-        self.summary_buffer = ""
-
-    def get_summary(self) -> str:
-        """Get the current summary buffer."""
-        return self.summary_buffer
-
-    def prune_conversation(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            
+            msg_count += 1
+        
+        # Ensure we keep at least target_messages
+        return max(msg_count, self.config.target_messages)
+    
+    async def _summarize_messages(self, messages: list[dict[str, Any]]) -> str:
         """
-        Prune conversation history - legacy method for backward compatibility.
-
-        This delegates to manage_conversation_history for the actual implementation.
-
+        Summarize messages using LLM.
+        
         Args:
-            history: Current conversation history
-
+            messages: Messages to summarize
+            
         Returns:
-            Managed/pruned conversation history
+            Summary text
         """
-        return self.manage_conversation_history(history)
-
-    def _smart_prune_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Smart pruning that preserves important context.
-
-        Strategy:
-        1. Always preserve system messages (if configured)
-        2. Always preserve recent complete conversation turns
-        3. Preserve tool call/result pairs together
-        4. Remove oldest non-essential messages first
-        5. Prevent excessive consecutive tool calls
-        """
-        if not history:
-            return history
-
-        # Separate messages by type and importance
-        system_messages = []
-        recent_messages = []
-        older_messages = []
-
-        # Find recent complete turns (user -> assistant pairs)
-        recent_turn_count = 0
-        recent_start_idx = len(history)
-
-        for i in range(len(history) - 1, -1, -1):
-            msg = history[i]
-            role = self._normalize_role(msg.get("role"))
-
-            if role == MessageRole.USER:
-                recent_turn_count += 1
-                if recent_turn_count <= self.config.preserve_recent_turns:
-                    recent_start_idx = i
-                else:
-                    break
-
-        # Categorize messages
-        for i, msg in enumerate(history):
-            role = self._normalize_role(msg.get("role"))
-
-            if role == MessageRole.SYSTEM and self.config.preserve_system_messages:
-                system_messages.append(msg)
-            elif i >= recent_start_idx:
-                recent_messages.append(msg)
-            else:
-                older_messages.append(msg)
-
-        # If we still have too many messages, we need to be more aggressive
-        current_total = len(system_messages) + len(recent_messages) + len(older_messages)
-
-        if current_total > self.config.target_messages:
-            # Remove older messages more aggressively
-            messages_to_remove = current_total - self.config.target_messages
-
-            # First, remove excessive tool calls from older messages
-            older_messages = self._reduce_tool_call_bloat(older_messages)
-
-            # If still too many, remove oldest non-system messages
-            if len(older_messages) > messages_to_remove:
-                # Keep tool call/result pairs together when removing
-                older_messages = self._remove_oldest_preserving_context(
-                    older_messages, len(older_messages) - messages_to_remove
-                )
-            else:
-                # Need to remove from recent messages too
-                remaining_to_remove = messages_to_remove - len(older_messages)
-                older_messages = []
-
-                if remaining_to_remove > 0 and len(recent_messages) > remaining_to_remove:
-                    recent_messages = self._remove_oldest_preserving_context(
-                        recent_messages, len(recent_messages) - remaining_to_remove
-                    )
-
-        # Reassemble the conversation
-        managed_history = system_messages + older_messages + recent_messages
-
-        # Final validation - ensure we don't have orphaned tool results
-        managed_history = self._ensure_tool_call_consistency(managed_history)
-
-        return managed_history
-
-    def _reduce_tool_call_bloat(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Reduce excessive consecutive tool calls to prevent memory bloat.
-        """
-        if not messages:
-            return messages
-
-        result = []
-        consecutive_tool_count = 0
-
+        # Format messages as readable text
+        formatted = []
         for msg in messages:
-            role = self._normalize_role(msg.get("role"))
+            role = msg.get("role", "unknown")
+            content = msg.get("content", "")
+            
+            # Skip empty messages
+            if not content:
+                continue
+            
+            # Format based on role
+            if role == "user":
+                formatted.append(f"User: {content}")
+            elif role == "assistant":
+                formatted.append(f"Assistant: {content}")
+            elif role == "tool":
+                # Simplify tool results
+                formatted.append(f"Tool result: {content[:100]}...")
+        
+        conversation_text = "\n".join(formatted)
+        
+        # Call LLM to summarize
+        prompt = f"""Summarize this conversation in a few paragraphs, focusing on key topics and decisions:
 
-            if role == MessageRole.TOOL:
-                consecutive_tool_count += 1
+{conversation_text}
 
-                # Only keep if within limit
-                if consecutive_tool_count <= self.config.max_consecutive_tool_calls:
-                    result.append(msg)
-                # else: skip this tool message
-            else:
-                # Reset counter on non-tool message
-                consecutive_tool_count = 0
-                result.append(msg)
-
-        return result
-
-    def _remove_oldest_preserving_context(
-        self, messages: list[dict[str, Any]], target_count: int
-    ) -> list[dict[str, Any]]:
-        """
-        Remove oldest messages while preserving tool call/result context.
-        """
-        if len(messages) <= target_count:
-            return messages
-
-        # Identify tool call/result pairs that should stay together
-        tool_call_pairs = self._identify_tool_call_pairs(messages)
-
-        # Start from the end and work backwards to preserve context
-        result = messages[:]
-        messages_to_remove = len(messages) - target_count
-
-        i = 0
-        while i < len(result) and messages_to_remove > 0:
-            # Check if this message is part of a tool call pair
-            is_part_of_pair = any(i >= pair_start and i <= pair_end for pair_start, pair_end in tool_call_pairs)
-
-            if not is_part_of_pair:
-                # Safe to remove
-                result.pop(i)
-                messages_to_remove -= 1
-            else:
-                # Skip messages that are part of tool call pairs
-                i += 1
-
-        # If we still need to remove more and only have paired messages left,
-        # remove entire pairs starting from the oldest
-        if messages_to_remove > 0:
-            for pair_start, pair_end in tool_call_pairs:
-                if messages_to_remove <= 0:
-                    break
-
-                # Remove entire pair
-                pair_length = pair_end - pair_start + 1
-                if pair_start < len(result):
-                    # Adjust for already removed messages
-                    adjusted_start = max(0, pair_start)
-                    adjusted_end = min(len(result), adjusted_start + pair_length)
-
-                    for _ in range(adjusted_end - adjusted_start):
-                        if adjusted_start < len(result) and messages_to_remove > 0:
-                            result.pop(adjusted_start)
-                            messages_to_remove -= 1
-
-        return result
-
-    def _identify_tool_call_pairs(self, messages: list[dict[str, Any]]) -> list[tuple[int, int]]:
-        """
-        Identify tool call/result pairs that should be kept together.
-
-        Returns list of (start_index, end_index) tuples for each pair.
-        """
-        pairs = []
-
-        for i, msg in enumerate(messages):
-            role = self._normalize_role(msg.get("role"))
-
-            # Look for assistant messages with tool calls
-            if role == MessageRole.ASSISTANT and msg.get("tool_calls"):
-
-                # Find corresponding tool results
-                tool_call_ids = {tc.get("id") for tc in msg.get("tool_calls", [])}
-                pair_start = i
-                pair_end = i
-
-                # Look forward for tool results
-                for j in range(i + 1, len(messages)):
-                    next_msg = messages[j]
-                    next_role = self._normalize_role(next_msg.get("role"))
-
-                    if next_role == MessageRole.TOOL and next_msg.get("tool_call_id") in tool_call_ids:
-                        pair_end = j
-                    elif next_role in [MessageRole.USER, MessageRole.ASSISTANT]:
-                        # Stop looking when we hit the next conversation turn
-                        break
-
-                if pair_end > pair_start:
-                    pairs.append((pair_start, pair_end))
-
-        return pairs
-
-    def _ensure_tool_call_consistency(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Ensure no orphaned tool calls or tool results remain.
-        """
-        result = []
-        tool_call_ids = set()
-
-        # First pass: collect all tool call IDs and remove orphaned tool results
-        for msg in messages:
-            role = self._normalize_role(msg.get("role"))
-
-            if role == MessageRole.ASSISTANT and msg.get("tool_calls"):
-                # Collect tool call IDs
-                for tc in msg.get("tool_calls", []):
-                    if tc.get("id"):
-                        tool_call_ids.add(tc.get("id"))
-                result.append(msg)
-            elif role == MessageRole.TOOL:
-                # Only keep tool results that have corresponding tool calls
-                tool_call_id = msg.get("tool_call_id")
-                if tool_call_id in tool_call_ids:
-                    result.append(msg)
-                # else: orphaned tool result, skip it
-            else:
-                result.append(msg)
-
-        # Second pass: remove assistant messages with tool calls that have no results
-        # (This is less critical but helps with consistency)
-        final_result = []
-        tool_result_ids = {
-            msg.get("tool_call_id") for msg in result if self._normalize_role(msg.get("role")) == MessageRole.TOOL
-        }
-
-        for msg in result:
-            role = self._normalize_role(msg.get("role"))
-
-            if role == MessageRole.ASSISTANT and msg.get("tool_calls"):
-                # Check if any tool calls have results
-                has_results = any(tc.get("id") in tool_result_ids for tc in msg.get("tool_calls", []))
-
-                if has_results:
-                    final_result.append(msg)
-                else:
-                    # Convert to regular assistant message without tool calls
-                    cleaned_msg = msg.copy()
-                    cleaned_msg.pop("tool_calls", None)
-                    final_result.append(cleaned_msg)
-            else:
-                final_result.append(msg)
-
-        return final_result
-
-    def get_memory_stats(self, history: list[dict[str, Any]]) -> dict[str, Any]:
-        """Get statistics about conversation memory usage."""
-        role_counts = {}
-        for msg in history:
-            role = self._normalize_role(msg.get("role"))
-            role_counts[role.value] = role_counts.get(role.value, 0) + 1
-
-        # Count tool call pairs
-        tool_call_pairs = self._identify_tool_call_pairs(history)
-
-        return {
-            "total_messages": len(history),
-            "role_counts": role_counts,
-            "tool_call_pairs": len(tool_call_pairs),
-            "memory_pressure": len(history) / self.config.max_total_messages,
-            "needs_pruning": len(history) > self.config.max_total_messages,
-        }
+Summary:"""
+        
+        # Use a small, fast model for summarization
+        from config.settings import DEFAULT_AGENT_LLM_MODEL
+        
+        response = await self.llm_service.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            model=DEFAULT_AGENT_LLM_MODEL,
+            temperature=0.0,
+            stream=False,
+            max_tokens=self.config.summary_max_tokens,
+        )
+        
+        # Extract summary from response
+        if hasattr(response, 'choices') and response.choices:
+            return response.choices[0].message.content.strip()
+        else:
+            raise ValueError("Invalid LLM response format")

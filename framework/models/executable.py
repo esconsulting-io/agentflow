@@ -15,6 +15,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -46,24 +47,28 @@ class EventType(str, Enum):
     APPROVAL_ESCALATED = "approval_escalated"
 
 
+@dataclass(frozen=True)
 class EventMetadata:
     """Metadata for events."""
+    icon: str | None = None
+    display_name: str | None = None
+    description: str | None = None
+    content_type: str | None = None
+    icon_color: str | None = None
+    animation_type: str | None = None
 
-    def __init__(
-        self,
-        icon: str | None = None,
-        display_name: str | None = None,
-        description: str | None = None,
-        content_type: str | None = None,
-        icon_color: str | None = None,
-        animation_type: str | None = None,
-    ):
-        self.icon = icon
-        self.display_name = display_name
-        self.description = description
-        self.content_type = content_type
-        self.icon_color = icon_color
-        self.animation_type = animation_type
+
+def _ensure_content_type(metadata: EventMetadata | None, content_type: str) -> EventMetadata:
+    """Ensure metadata has the specified content_type."""
+    if metadata is None:
+        return EventMetadata(content_type=content_type)
+    
+    # Already correct - return as-is (optimization)
+    if metadata.content_type == content_type:
+        return metadata
+    
+    # Create new instance with updated content_type
+    return replace(metadata, content_type=content_type)
 
 
 class ExecutionContext:
@@ -151,6 +156,10 @@ class ExecutionContext:
     def get_custom_metrics(self) -> dict[str, Any]:
         """Get all custom metrics from the execution context."""
         return self.custom_metrics
+    
+    def is_root_call(self) -> bool:
+        """Check if this is the root of the execution tree."""
+        return self.parent_call_id is None
 
 
 class ExecutionMetrics:
@@ -258,27 +267,13 @@ class Event:
         """Create a start event with execution context."""
         role_value = role.value if hasattr(role, "value") else str(role)
 
-        # Ensure START events always have content_type="json" since they always contain a dict
-        if metadata is not None:
-            # Create a copy to avoid modifying the original metadata
-            start_metadata = EventMetadata(
-                icon=metadata.icon,
-                display_name=metadata.display_name,
-                description=metadata.description,
-                content_type="json",  # Always json for START events
-                icon_color=metadata.icon_color,
-                animation_type=metadata.animation_type,
-            )
-        else:
-            start_metadata = EventMetadata(content_type="json")
-
         return cls(
             type=EventType.START,
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             content={"name": name, "role": role_value, "input": input},
-            metadata=start_metadata,
+            metadata=_ensure_content_type(metadata, "json"),
         )
 
     @classmethod
@@ -316,27 +311,13 @@ class Event:
         if metrics:
             content.update(metrics.to_dict())
 
-        # Ensure END events always have content_type="json" since they always contain a dict
-        if metadata is not None:
-            # Create a copy to avoid modifying the original metadata
-            end_metadata = EventMetadata(
-                icon=metadata.icon,
-                display_name=metadata.display_name,
-                description=metadata.description,
-                content_type="json",  # Always json for END events
-                icon_color=metadata.icon_color,
-                animation_type=metadata.animation_type,
-            )
-        else:
-            end_metadata = EventMetadata(content_type="json")
-
         return cls(
             type=EventType.END,
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             content=content,
-            metadata=end_metadata,
+            metadata=_ensure_content_type(metadata, "json"),
         )
 
     @classmethod
@@ -350,28 +331,13 @@ class Event:
         metadata: EventMetadata | None = None,
     ) -> "Event":
         """Create an error event."""
-
-        # Ensure ERROR events always have content_type="json" since they always contain a dict
-        if metadata is not None:
-            # Create a copy to avoid modifying the original metadata
-            error_metadata = EventMetadata(
-                icon=metadata.icon,
-                display_name=metadata.display_name,
-                description=metadata.description,
-                content_type="json",  # Always json for ERROR events
-                icon_color=metadata.icon_color,
-                animation_type=metadata.animation_type,
-            )
-        else:
-            error_metadata = EventMetadata(content_type="json")
-
         return cls(
             type=EventType.ERROR,
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             content={"error_message": error_message, "error_type": error_type},
-            metadata=error_metadata,
+            metadata=_ensure_content_type(metadata, "json"),
         )
 
 
@@ -408,7 +374,7 @@ class Executable(ABC):
             name: Name of the executable
             description: Description of what it does
             icon: Icon for UI display
-            verbose: Enable verbose logging
+            verbose: Default visibility of nested executions
             timeout: Execution timeout in seconds
             enable_metrics: Enable basic metrics collection
             **kwargs: Additional arguments (for backward compatibility)
@@ -434,7 +400,14 @@ class Executable(ABC):
         """
         Return the execution type/role of this executable.
 
-        Subclasses should override this to define their specific role.
+        Role identifies what kind of executable this is (AGENT, SUB_AGENT, TOOL, SUB_TOOL).
+        Used for event tagging, UI rendering, and call hierarchy tracking.
+
+        Returns:
+            ExecutionType: The role of this executable
+
+        Raises:
+            NotImplementedError: If no role is defined
         """
         # Try to get role from class attribute first
         class_role = getattr(self.__class__, "_role", None)
@@ -449,7 +422,7 @@ class Executable(ABC):
         input: str,
         *,
         stream: bool = True,
-        verbose: bool = False,
+        verbose: bool | None = None,
         call_id: str | None = None,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
@@ -467,8 +440,8 @@ class Executable(ABC):
 
         Args:
             input: Input to process
-            stream: Whether to emit DELTA events (incremental updates)
-            verbose: Whether to emit START events (lifecycle info)
+            stream: Controls WHEN to send DELTA events from THIS execution
+            verbose: Controls visibility of NESTED executions (tools, sub-agents)
             call_id: Unique identifier for this execution
             parent_call_id: Parent execution ID for nesting
             root_call_id: Root execution ID for the entire call chain
@@ -484,8 +457,9 @@ class Executable(ABC):
         if call_id is None:
             call_id = str(uuid.uuid4())
 
-        # Use verbose setting (parameter overrides instance setting)
-        verbose = verbose or self.verbose
+        # Use verbose setting (parameter overrides instance default if provided)
+        if verbose is None:
+            verbose = self.verbose
 
         # Register call for cancellation tracking and get cancellation token
         cancellation_token = await register_call(call_id)
@@ -538,53 +512,33 @@ class Executable(ABC):
                 if context.cancellation_token and context.cancellation_token.is_set():
                     raise OperationCancelled(context.call_id)
 
-                # Control event emission based on stream and verbose parameters
-                if event.type == EventType.DELTA:
-                    if stream:
-                        yield event
-                elif event.type == EventType.START:
+                # Filter events based on whether they're from nested calls
+                is_nested_call = event.call_id != call_id
+
+                if is_nested_call:
+                    # Nested call (tool, sub-agent) - controlled by verbose
                     if verbose:
                         yield event
-                elif event.type == EventType.END:
-                    if stream or verbose or event.call_id == call_id:
-                        yield event
-                elif event.type == EventType.ERROR:
-                    yield event
                 else:
-                    # Pass through other event types
-                    yield event
+                    # This execution's events
+                    if event.type == EventType.START:
+                        if verbose:
+                            yield event
+                    elif event.type == EventType.DELTA:
+                        if stream:
+                            yield event
+                    elif event.type == EventType.ERROR:
+                        yield event
+                    else:
+                        yield event
 
-                # Collect delta content from this execution (not nested calls)
+                # Collect delta content from THIS execution only (not nested calls)
                 if event.type == EventType.DELTA and event.content is not None and event.call_id == call_id:
                     full_result.append(event.content)
 
             # Process final result and standardize for consistent END event format
             if full_result:
-                # Determine aggregation strategy based on content types
-                if len(full_result) == 1:
-                    # Single delta - use content directly
-                    raw_result = full_result[0]
-                elif all(isinstance(content, str) and content is not None for content in full_result):
-                    # All strings (non-None) - concatenate and try to parse as JSON
-                    # Double-check by filtering out any None values as additional safety
-                    filtered_result = [content for content in full_result if content is not None]
-                    concatenated = "".join(filtered_result)
-                    from framework.utils.serialization import safe_json_loads
-
-                    raw_result = safe_json_loads(concatenated) or concatenated
-                else:
-                    # Mixed types or multiple non-strings - use last non-string or concatenate strings
-                    # This handles streaming tools that yield strings + final dict
-                    non_string_items = [item for item in full_result if not isinstance(item, str)]
-                    if non_string_items:
-                        # Use the last non-string item (typically the final parsed result)
-                        raw_result = non_string_items[-1]
-                    else:
-                        # Fallback to list if no clear strategy applies
-                        raw_result = full_result
-
-                # Event.end() will wrap this in {"result": ...}, so pass raw result
-                final_result = raw_result
+                final_result = self._aggregate_deltas(full_result)
             else:
                 # No deltas - tool returned a direct value (rare case)
                 final_result = None
@@ -735,6 +689,34 @@ class Executable(ABC):
         """
         raise NotImplementedError("Subclasses must implement _do method")
         yield  # This line will never be reached but satisfies the type checker
+    
+    def _aggregate_deltas(self, full_result: list[Any]) -> Any:
+        """
+        Aggregate delta events into final result.
+        
+        Handles different aggregation strategies based on content types:
+        - Single delta: Return as-is
+        - Multiple strings: Concatenate and try JSON parse
+        - Mixed types: Prefer last non-string value
+        
+        Args:
+            full_result: List of delta event contents
+            
+        Returns:
+            Aggregated result
+        """
+        if len(full_result) == 1:
+            return full_result[0]
+        
+        # All strings - concatenate and try JSON parse
+        if all(isinstance(c, str) and c is not None for c in full_result):
+            from framework.utils.serialization import safe_json_loads
+            concatenated = "".join(c for c in full_result if c is not None)
+            return safe_json_loads(concatenated) or concatenated
+        
+        # Mixed types - prefer last non-string
+        non_strings = [item for item in full_result if not isinstance(item, str)]
+        return non_strings[-1] if non_strings else full_result
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(name={self.name})"

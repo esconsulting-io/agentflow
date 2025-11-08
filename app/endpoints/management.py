@@ -58,13 +58,7 @@ async def get_sub_agent_by_id(agent, subagent_id: str):
         Sub-agent instance or None if not found
     """
     # Database-driven architecture: use async lazy loading
-    if hasattr(agent, "get_sub_agent"):
-        sub_agent = await agent.get_sub_agent(subagent_id)
-        if sub_agent:
-            return sub_agent
-
-    # Fallback to sync method for old architecture or cache lookup
-    return agent.get_sub_agent_by_identifier(subagent_id)
+    return await agent.get_sub_agent(subagent_id)
 
 
 # =============================================================================

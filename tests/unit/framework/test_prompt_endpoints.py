@@ -5,7 +5,7 @@ Tests the endpoint logic for prompt configuration management without requiring
 a running server, focusing on request/response validation and error handling.
 """
 
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -44,9 +44,9 @@ class TestPromptConfigurationEndpoints:
     @pytest.fixture
     def mock_agent(self):
         """Create a mock agent for testing."""
-        agent = Mock()
+        agent = AsyncMock()
         agent.name = "TestAgent"
-        agent.get_sub_agent_by_identifier.return_value = None
+        agent.get_sub_agent.return_value = None
         return agent
 
     @pytest.fixture
@@ -310,7 +310,7 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts._get_default_blocks") as mock_get_defaults,
         ):
             mock_get_agent.return_value = mock_agent
-            mock_agent.get_sub_agent_by_identifier.return_value = mock_sub_agent
+            mock_agent.get_sub_agent.return_value = mock_sub_agent
 
             # Mock the blocks data
             mock_blocks = [Mock() for _ in sample_blocks_data["blocks"]]
@@ -325,14 +325,14 @@ class TestPromptConfigurationEndpoints:
 
             assert isinstance(result, PromptBlocksResponse)
             assert len(result.blocks) == 2
-            mock_agent.get_sub_agent_by_identifier.assert_called_once_with("subagent456")
+            mock_agent.get_sub_agent.assert_called_once_with("subagent456")
 
     @pytest.mark.asyncio
     async def test_subagent_not_found(self, mock_agent):
         """Test sub-agent endpoints when sub-agent is not found."""
         with patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent:
             mock_get_agent.return_value = mock_agent
-            mock_agent.get_sub_agent_by_identifier.return_value = None
+            mock_agent.get_sub_agent.return_value = None
 
             with pytest.raises(HTTPException) as exc_info:
                 await get_subagent_prompt_blocks("agent123", "nonexistent")
