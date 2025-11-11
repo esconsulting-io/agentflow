@@ -35,31 +35,24 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
                 updated_fields.append("animation_type")
             except Exception:
                 pass
-        if (st := request.get("search_type")) is not None:
-            kb.search_type = kb._validate_search_type(st)
-            updated_fields.append("search_type")
-        if (tk := request.get("top_k")) is not None:
-            kb.top_k = tk
-            updated_fields.append("top_k")
-        if (th := request.get("similarity_threshold")) is not None:
-            kb.similarity_threshold = th
-            updated_fields.append("similarity_threshold")
+        # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
+        # They are passed to kb.search() method, not stored on the KB instance
         if (cs := request.get("chunk_size")) is not None:
             try:
                 kb.chunk_size = int(cs)
                 updated_fields.append("chunk_size")
             except Exception:
                 pass
-        if (co := request.get("chunk_overlap")) is not None:
+        if (op := request.get("overlap_percentage")) is not None:
             try:
-                kb.chunk_overlap = int(co)
-                updated_fields.append("chunk_overlap")
+                kb.overlap_percentage = float(op)
+                updated_fields.append("overlap_percentage")
             except Exception:
                 pass
 
         from datetime import datetime, timezone
 
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        kb.updated_at = datetime.now(timezone.utc)
         try:
             from framework.knowledge.registry_persistence import save_kb_manifest_entry
 
@@ -70,7 +63,6 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
                     "group": kb.group,
                     "tags": kb.tags,
                     "vector_db_type": kb.vector_db_type,
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "chunk_size": kb.chunk_size,
                     "chunk_overlap": kb.chunk_overlap,
                     "files": kb.source_paths,
@@ -167,7 +159,7 @@ async def update_kb_files(
 
         from datetime import datetime, timezone
 
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        kb.updated_at = datetime.now(timezone.utc)
         try:
             from framework.knowledge.registry_persistence import save_kb_manifest_entry
 
@@ -178,7 +170,6 @@ async def update_kb_files(
                     "group": kb.group,
                     "tags": kb.tags,
                     "vector_db_type": kb.vector_db_type,
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "chunk_size": kb.chunk_size,
                     "chunk_overlap": kb.chunk_overlap,
                     "files": kb.source_paths,
@@ -186,7 +177,7 @@ async def update_kb_files(
             )
         except Exception:
             pass
-        stats = kb.get_stats()
+        stats = await kb.get_stats()
         return {
             "message": f"KB '{kb.name}' {action} completed",
             "action": action,
@@ -295,7 +286,7 @@ async def update_kb_files_json(
 
         from datetime import datetime, timezone
 
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        kb.updated_at = datetime.now(timezone.utc)
         try:
             from framework.knowledge.registry_persistence import save_kb_manifest_entry
 
@@ -306,7 +297,6 @@ async def update_kb_files_json(
                     "group": kb.group,
                     "tags": kb.tags,
                     "vector_db_type": kb.vector_db_type,
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "chunk_size": kb.chunk_size,
                     "chunk_overlap": kb.chunk_overlap,
                     "files": kb.source_paths,
@@ -315,7 +305,7 @@ async def update_kb_files_json(
         except Exception:
             pass
 
-        stats = kb.get_stats()
+        stats = await kb.get_stats()
         return {
             "message": f"KB '{kb.name}' {action} completed",
             "action": action,

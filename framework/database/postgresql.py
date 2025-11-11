@@ -7,7 +7,7 @@ This module provides the concrete implementation for PostgreSQL database operati
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import and_, desc, func, or_, select, text
+from sqlalchemy import and_, desc, func, or_, select, text, case, cast, Integer
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -582,7 +582,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     func.sum(ExecutionMetric.total_cost).label("total_cost"),
                     func.sum(ExecutionMetric.llm_calls).label("llm_calls"),
                     func.count(ExecutionMetric.metric_id).label("total_executions"),
-                    func.sum(func.case((ExecutionMetric.success == True, 1), else_=0)).label("successful_executions"),
+                    # Use boolean cast to integer to avoid SQLAlchemy case/else_ issues across versions
+                    func.sum(cast(ExecutionMetric.success, Integer)).label("successful_executions"),
                 ).where(ExecutionMetric.conversation_id == conversation_id)
 
                 result = await session.execute(stmt)
@@ -891,11 +892,11 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 stmt = select(
                     func.count(Agent.agent_id).label("total_agents"),
-                    func.sum(func.case((Agent.is_active == True, 1), else_=0)).label("active_agents"),
-                    func.sum(func.case((Agent.enable_planning == True, 1), else_=0)).label("planning_agents"),
-                    func.sum(func.case((Agent.enable_reasoning == True, 1), else_=0)).label("reasoning_agents"),
-                    func.sum(func.case((Agent.enable_reflection == True, 1), else_=0)).label("reflection_agents"),
-                    func.sum(func.case((Agent.enable_retrieval == True, 1), else_=0)).label("retrieval_agents"),
+                    func.sum(cast(Agent.is_active, Integer)).label("active_agents"),
+                    func.sum(cast(Agent.enable_planning, Integer)).label("planning_agents"),
+                    func.sum(cast(Agent.enable_reasoning, Integer)).label("reasoning_agents"),
+                    func.sum(cast(Agent.enable_reflection, Integer)).label("reflection_agents"),
+                    func.sum(cast(Agent.enable_retrieval, Integer)).label("retrieval_agents"),
                     func.avg(Agent.tool_count).label("avg_tool_count"),
                     func.avg(Agent.sub_agent_count).label("avg_sub_agent_count"),
                 )

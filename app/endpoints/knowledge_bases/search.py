@@ -24,7 +24,7 @@ class SearchRequestModel(BaseModel):
         description="Type of search to perform - hybrid combines semantic and keyword search for best results",
     )
 
-    top_k: int = Field(
+    limit: int = Field(
         default=10,
         ge=1,
         le=100,
@@ -77,12 +77,19 @@ class SearchRequestModel(BaseModel):
         description="SQL-style filter string for advanced filtering",
     )
 
-    # Search tuning parameters
+    # Search tuning parameters (Agno-compatible naming)
     alpha: float | None = Field(
         default=None,
         ge=0.0,
         le=1.0,
-        description="Weighting parameter for hybrid search (0=keyword only, 1=semantic only)",
+        description="Hybrid search weight: 0=keyword only, 1=semantic only (default: 0.5)",
+    )
+    
+    vector_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Alias for alpha (Agno-compatible). Hybrid search weight: 0=keyword only, 1=semantic only",
     )
 
     rrf_k: float | None = Field(
@@ -176,10 +183,15 @@ async def search_knowledge_base(
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base with ID '{id}' not found")
 
+    # Support vector_weight as alias for alpha (Agno-compatible)
+    effective_alpha = search_request.alpha
+    if effective_alpha is None and search_request.vector_weight is not None:
+        effective_alpha = search_request.vector_weight
+    
     # Search
     result = await search_knowledge_bases(
         query=search_request.query,
-        top_k=search_request.top_k,
+        limit=search_request.limit,
         search_type=search_request.search_type,
         similarity_threshold=search_request.similarity_threshold,
         enable_query_rewrite=search_request.enable_query_rewrite,
@@ -189,7 +201,7 @@ async def search_knowledge_base(
         neighboring_chunks_count=search_request.neighboring_chunks_count,
         metadata_filters=search_request.metadata_filters,
         filters_sql=search_request.filters_sql,
-        alpha=search_request.alpha,
+        alpha=effective_alpha,
         rrf_k=search_request.rrf_k,
         freshness_boost=search_request.freshness_boost,
         freshness_half_life_days=search_request.freshness_half_life_days,

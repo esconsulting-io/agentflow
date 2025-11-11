@@ -38,7 +38,7 @@ async def list_agent_knowledge_bases(agent_id: str = Path(..., description="The 
                 # Get KB by name and extract full info structure matching frontend expectations
                 kb = KnowledgeBase.get_by_name(kb_name)
                 if kb:
-                    kb_stats = kb.get_stats()
+                    kb_stats = await kb.get_stats()
                     knowledge_bases.append(
                         {
                             "id": kb.id,

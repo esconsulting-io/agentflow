@@ -99,8 +99,8 @@ def _source_type_from_ext(path: str) -> str:
 @router.post("/preview")
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
-    chunk_size: int = Form(500),
-    chunk_overlap: int = Form(50),
+    chunk_size: int = Form(1200),
+    overlap_percentage: float = Form(0.15),
     chunking_strategy: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),
     kb_metadata: str | None = Form(None),
@@ -124,6 +124,9 @@ async def preview_knowledge_base(
         paths = await _materialize_uploads(files)
         if not paths:
             raise HTTPException(status_code=400, detail="No valid files found in upload for preview")
+
+        # Calculate chunk_overlap from percentage
+        chunk_overlap = int(chunk_size * overlap_percentage)
 
         # Parse JSON inputs if provided
         default_metadata: dict[str, Any] | None = None
@@ -307,7 +310,7 @@ async def preview_knowledge_base(
                     header = {
                         "chunking": {
                             "chunk_size": chunk_size,
-                            "chunk_overlap": chunk_overlap,
+                            "overlap_percentage": overlap_percentage,
                             "chunking_strategy": chunking_strategy,
                         },
                         "supported_strategies": supported_strategies,

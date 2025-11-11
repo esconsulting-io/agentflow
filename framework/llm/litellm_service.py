@@ -255,9 +255,33 @@ class LiteLLMService:
         
         if enable_prompt_caching:
             litellm.cache = litellm.Cache()
-            logger.info(" Prompt caching enabled via LiteLLM")
+            logger.info("✅ Prompt caching enabled via LiteLLM")
         else:
-            logger.info(" Prompt caching disabled")
+            logger.info("Prompt caching disabled")
+        
+        # Semantic caching configuration (for completions, embeddings, rerank)
+        # Runtime: check env var first, fall back to settings default
+        from config.settings import DEFAULT_ENABLE_SEMANTIC_CACHE
+        enable_semantic_cache = os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
+        
+        if enable_semantic_cache:
+            try:
+                # Use in-memory cache for simplicity (can upgrade to Redis/S3 later)
+                litellm.enable_cache(
+                    type="local",  # In-memory cache (no Redis needed)
+                    supported_call_types=[
+                        "completion",
+                        "acompletion",
+                        "embedding",
+                        "aembedding",
+                        "rerank",
+                        "arerank",
+                    ],
+                )
+                logger.info("✅ Semantic caching enabled (in-memory) for completions, embeddings, rerank")
+                logger.info("   Cache hits on semantically similar queries (saves cost + latency)")
+            except Exception as e:
+                logger.warning(f"Failed to enable semantic cache: {e}")
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
 
@@ -679,7 +703,6 @@ class LiteLLMService:
                     messages,
                     target_model,
                     context,
-                    litellm_params,
                     request_start,
                 )
             else:

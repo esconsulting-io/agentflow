@@ -10,7 +10,7 @@ async def get_kb_content_summary(id: str = Path(...)):
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
-    stats = kb.get_stats()
+    stats = await kb.get_stats()
     files_data: list[dict] = []
     for file_path in kb.source_paths:
         try:
@@ -34,8 +34,9 @@ async def get_kb_content_summary(id: str = Path(...)):
         "search_capabilities": {
             "search_types": ["semantic", "keyword", "hybrid"],
             "supports_metadata_filtering": True,
-            "supports_reranking": kb.enable_reranking,
-            "supports_query_rewriting": kb.enable_query_rewriting,
+            "supports_reranking": bool(kb.reranker_model),
+            "supports_contextual_retrieval": bool(kb.contextual_model),
+            "supports_multi_vector": bool(kb.multi_vector_fields),
         },
         "last_analyzed": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
     }

@@ -26,7 +26,7 @@ from langchain_text_splitters import (
 
 # Optional imports - gracefully handle missing dependencies
 try:
-    from langchain_experimental.text_splitter import SemanticChunker
+    from langchain_experimental.text_splitter import SemanticChunker as LC_SemanticChunker
 
     SEMANTIC_CHUNKING_AVAILABLE = True
 except ImportError:
@@ -137,14 +137,6 @@ class LengthFunction(str, Enum):
     WORD = "word"
 
 
-class OverlapStrategy(str, Enum):
-    """How to handle overlap between chunks."""
-
-    FIXED = "fixed"  # Fixed number of characters/tokens
-    PERCENTAGE = "percentage"  # Percentage of chunk size
-    SENTENCE = "sentence"  # Complete sentences only
-
-
 class ChunkingConfig(BaseModel):
     """Configuration for document chunking."""
 
@@ -153,14 +145,13 @@ class ChunkingConfig(BaseModel):
     length_function: LengthFunction = LengthFunction.TOKEN
 
     # Size configuration
-    chunk_size: int = Field(default=1000, ge=100, le=8000)
+    chunk_size: int = Field(default=1200, ge=100, le=8000)  # Updated from 1000
     min_chunk_size: int = Field(default=100, ge=50)
     max_chunk_size: int = Field(default=2000, ge=500)
 
-    # Overlap configuration
-    overlap_strategy: OverlapStrategy = OverlapStrategy.PERCENTAGE
-    chunk_overlap: int = Field(default=200, ge=0)
-    overlap_percentage: float = Field(default=0.15, ge=0.0, le=0.5)
+    # Overlap configuration (simplified)
+    overlap: float = Field(default=0.15, ge=0.0)
+    # Auto-detect mode: if < 1.0 = percentage (0.15 = 15%), if >= 1.0 = absolute (180 = 180 chars)
 
     # Token configuration (LiteLLM handles tokenization automatically)
     preserve_sentence_boundaries: bool = True
@@ -379,11 +370,18 @@ class BaseChunker(ABC):
             return len
 
     def _calculate_overlap(self, chunk_size: int) -> int:
-        """Calculate overlap based on strategy."""
-        if self.config.overlap_strategy == OverlapStrategy.PERCENTAGE:
-            return int(chunk_size * self.config.overlap_percentage)
+        """
+        Calculate overlap - auto-detects percentage vs absolute.
+        
+        If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
+        If overlap >= 1.0: Treat as absolute character/token count
+        """
+        if self.config.overlap < 1.0:
+            # Percentage mode (0.15 = 15%)
+            return int(chunk_size * self.config.overlap)
         else:
-            return self.config.chunk_overlap
+            # Absolute mode (180 = 180 chars)
+            return int(self.config.overlap)
 
     def _calculate_quality_metrics(self, text: str) -> ChunkQualityMetrics:
         """Calculate quality metrics for a chunk."""
@@ -513,7 +511,9 @@ class RecursiveChunker(BaseChunker):
 
         for i, chunk in enumerate(chunks):
             if not self._validate_chunk_quality(chunk):
+                logger.debug(f"Chunk {i} failed quality validation (len={len(chunk)}, content={chunk[:50]}...)")
                 if self.config.discard_short_chunks:
+                    logger.debug(f"Discarding short chunk {i}")
                     continue
 
             quality_metrics = self._calculate_quality_metrics(chunk)
@@ -567,7 +567,7 @@ class SemanticChunker(BaseChunker):
             # Try 1: Current API with embeddings parameter
             if not semantic_splitter_created:
                 try:
-                    self.semantic_splitter = SemanticChunker(embeddings=self.embedder)
+                    self.semantic_splitter = LC_SemanticChunker(embeddings=self.embedder)
                     semantic_splitter_created = True
                     logger.debug("SemanticChunker created with embeddings parameter")
                 except TypeError:
@@ -576,7 +576,7 @@ class SemanticChunker(BaseChunker):
             # Try 2: Alternative parameter name
             if not semantic_splitter_created:
                 try:
-                    self.semantic_splitter = SemanticChunker(embedder=self.embedder)
+                    self.semantic_splitter = LC_SemanticChunker(embedder=self.embedder)
                     semantic_splitter_created = True
                     logger.debug("SemanticChunker created with embedder parameter")
                 except TypeError:
@@ -590,7 +590,7 @@ class SemanticChunker(BaseChunker):
                         from langchain_openai import OpenAIEmbeddings
 
                         openai_embeddings = OpenAIEmbeddings()
-                        self.semantic_splitter = SemanticChunker(embeddings=openai_embeddings)
+                        self.semantic_splitter = LC_SemanticChunker(embeddings=openai_embeddings)
                         semantic_splitter_created = True
                         logger.debug("SemanticChunker created with OpenAI embeddings")
                 except (TypeError, ImportError):
@@ -605,10 +605,9 @@ class SemanticChunker(BaseChunker):
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.semantic_splitter:
-            raise RuntimeError(
-                "Semantic chunking is not available. Either langchain-experimental or OpenAI embeddings "
-                "are not installed. Install with: pip install langchain-experimental langchain-openai"
-            )
+            # Graceful fallback to recursive chunking if semantic is unavailable
+            fallback = RecursiveChunker(self.config)
+            return fallback.chunk_text(text, metadata)
 
         try:
             chunks = self.semantic_splitter.split_text(text)
@@ -1021,15 +1020,18 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
                     merged_config["length_function"], LengthFunction.TOKEN
                 )
 
-            # Convert overlap_strategy string to enum
-            if "overlap_strategy" in merged_config:
-                overlap_map = {
-                    "percentage": OverlapStrategy.PERCENTAGE,
-                    "sentence": OverlapStrategy.SENTENCE,
-                }
-                merged_config["overlap_strategy"] = overlap_map.get(
-                    merged_config["overlap_strategy"], OverlapStrategy.PERCENTAGE
-                )
+            # Handle legacy overlap fields for backward compatibility
+            if "overlap_percentage" in merged_config and "overlap" not in merged_config:
+                # Convert old overlap_percentage to new overlap field
+                merged_config["overlap"] = merged_config.pop("overlap_percentage")
+            
+            if "chunk_overlap" in merged_config and "overlap" not in merged_config:
+                # Convert old absolute overlap to new overlap field
+                merged_config["overlap"] = merged_config.pop("chunk_overlap")
+            
+            # Remove obsolete fields
+            merged_config.pop("overlap_strategy", None)
+            merged_config.pop("use_percentage_overlap", None)
 
             configs[doc_type] = ChunkingConfig(**merged_config)
 

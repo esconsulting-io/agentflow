@@ -20,7 +20,7 @@ logger = get_logger()
 
 async def search_knowledge_bases(
     query: str,
-    top_k: int = 5,
+    limit: int = 5,
     search_type: str = "hybrid",
     similarity_threshold: float | None = None,
     enable_query_rewrite: bool = True,
@@ -28,12 +28,13 @@ async def search_knowledge_bases(
     enable_hyde: bool = False,
     enable_surrounding_chunks: bool = False,
     neighboring_chunks_count: int = 0,
+    enable_mmr: bool = True,
+    mmr_lambda: float = 0.5,
     metadata_filters: dict[str, Any] | None = None,
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search
     agent_name: str | None = None,
-    # Advanced options
+    # Advanced options (not exposed to agents, internal use only)
     dynamic_threshold_percentile: float | None = None,  # 0-100; when set, derive threshold per query
-    mmr_lambda: float = 0.5,  # Diversification strength for MMR
     # passthroughs accepted by vector backends/endpoints
     filters_sql: str | None = None,
     alpha: float | None = None,
@@ -55,7 +56,7 @@ async def search_knowledge_bases(
 
     Args:
         query: Search query string
-        top_k: Maximum number of results to return
+        limit: Maximum number of results to return
         search_type: Type of search ("semantic", "keyword", "hybrid")
         similarity_threshold: Minimum similarity score for semantic results
         enable_query_rewrite: Enable LLM-powered query rewriting
@@ -63,11 +64,12 @@ async def search_knowledge_bases(
         enable_hyde: Use HyDE technique
         enable_surrounding_chunks: Include neighboring chunks
         neighboring_chunks_count: Number of neighboring chunks
+        enable_mmr: Enable MMR diversity control (default: True)
+        mmr_lambda: Diversity control parameter (0.0 to 1.0, default: 0.5)
         metadata_filters: Filters for document metadata
         kb_filter: Optional list of KB IDs to limit search to (None = all KBs)
         agent_name: Name of calling agent for context
         dynamic_threshold_percentile: If provided, compute semantic scores' percentile and filter by it (ignores similarity_threshold for semantic part)
-        mmr_lambda: Strength parameter (0..1) for MMR diversification (higher = more relevance, lower = more diversity)
 
     Returns:
         Dictionary with results in KnowledgeBaseSearchResponse format
@@ -113,7 +115,7 @@ async def search_knowledge_bases(
         # Get all available knowledge bases
         all_kbs = KnowledgeBase.list()
 
-        # Default new options from global config if not explicitly set
+        # Default dynamic_threshold_percentile from global config if not explicitly set
         if dynamic_threshold_percentile is None:
             try:
                 from framework.knowledge.search_config import (
@@ -123,13 +125,6 @@ async def search_knowledge_bases(
                 dynamic_threshold_percentile = get_global_dynamic_threshold_percentile(None)
             except Exception:
                 dynamic_threshold_percentile = None
-        if mmr_lambda is None:
-            try:
-                from framework.knowledge.search_config import get_global_mmr_lambda
-
-                mmr_lambda = get_global_mmr_lambda(0.5)  # type: ignore
-            except Exception:
-                mmr_lambda = 0.5  # type: ignore
 
         # Filter to specific KBs if requested (supports both ID and name)
         if kb_filter:
@@ -144,7 +139,7 @@ async def search_knowledge_bases(
                 "search_metadata": {
                     "query": query,
                     "search_type": search_type,
-                    "top_k": top_k,
+                    "limit": limit,
                     "similarity_threshold": similarity_threshold,
                     "threshold_applied_to": {
                         "semantic": "all_results",
@@ -158,6 +153,8 @@ async def search_knowledge_bases(
                         "hyde": enable_hyde,
                         "surrounding_chunks": enable_surrounding_chunks,
                         "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
+                        "enable_mmr": enable_mmr,
+                        "mmr_lambda": mmr_lambda,
                     },
                     "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                     "knowledge_bases_searched": [],
@@ -178,7 +175,7 @@ async def search_knowledge_bases(
                 # Start with basic parameters and gradually add advanced ones
                 search_kwargs = {
                     "query": query,
-                    "top_k": top_k,
+                    "limit": limit,
                     "search_type": search_type,
                 }
 
@@ -186,13 +183,17 @@ async def search_knowledge_bases(
                 if similarity_threshold is not None:
                     search_kwargs["similarity_threshold"] = similarity_threshold
                 if enable_query_rewrite:
-                    search_kwargs["enable_query_rewrite"] = enable_query_rewrite
+                    search_kwargs["enable_query_rewrite"] = True
                 if enable_query_expansion:
-                    search_kwargs["enable_query_expansion"] = enable_query_expansion
+                    search_kwargs["enable_query_expansion"] = True
                 if enable_hyde:
-                    search_kwargs["enable_hyde"] = enable_hyde
+                    search_kwargs["enable_hyde"] = True
+                # Pass MMR and context expansion to kb.search (happens per-KB)
+                if enable_mmr:
+                    search_kwargs["enable_mmr"] = True
+                    search_kwargs["mmr_lambda"] = mmr_lambda
                 if enable_surrounding_chunks:
-                    search_kwargs["enable_surrounding_chunks"] = enable_surrounding_chunks
+                    search_kwargs["enable_surrounding_chunks"] = True
                 if neighboring_chunks_count:
                     search_kwargs["neighboring_chunks_count"] = neighboring_chunks_count
                 if metadata_filters:
@@ -223,12 +224,13 @@ async def search_knowledge_bases(
                 coro = kb.search(**search_kwargs)
                 results = await asyncio.wait_for(coro, timeout=KB_SEARCH_TIMEOUT_SEC)
                 duration_ms = round((time.time() - _t0) * 1000, 2)
+                logger.info(f"KB '{kb.name}' search returned {len(results)} documents")
                 return kb.name, results, duration_ms
             except asyncio.TimeoutError:
                 duration_ms = round((time.time() - _t0) * 1000, 2)
                 per_kb_errors.append(
                     {
-                        "kb": getattr(kb, "id", getattr(kb, "name", "unknown")),
+                        "kb": kb.id,
                         "error": "timeout",
                         "message": f"KB search exceeded {KB_SEARCH_TIMEOUT_SEC}s",
                     }
@@ -239,7 +241,7 @@ async def search_knowledge_bases(
                 duration_ms = round((time.time() - _t0) * 1000, 2)
                 per_kb_errors.append(
                     {
-                        "kb": getattr(kb, "id", getattr(kb, "name", "unknown")),
+                        "kb": kb.id,
                         "error": type(e).__name__,
                         "message": str(e)[:500],  # Truncate to avoid including complex objects
                     }
@@ -314,18 +316,11 @@ async def search_knowledge_bases(
                     vdb = getattr(kb, "vector_db", None)
                     bm25 = bool(getattr(vdb, "bm25_index", None)) if vdb else False
                     bm25_docs = len(getattr(vdb, "doc_content_map", {}) or {}) if vdb else 0
-                    faiss_total = 0
-                    try:
-                        idx = getattr(vdb, "index", None)
-                        faiss_total = int(getattr(idx, "ntotal", 0)) if idx is not None else 0
-                    except Exception:
-                        faiss_total = 0
                     kb_debug.append(
                         {
                             "kb_name": kb.name,
                             "bm25_initialized": bm25,
                             "bm25_docs": bm25_docs,
-                            "faiss_ntotal": faiss_total,
                         }
                     )
             except Exception:
@@ -336,7 +331,7 @@ async def search_knowledge_bases(
                 "search_metadata": {
                     "query": query,
                     "search_type": search_type,
-                    "top_k": top_k,
+                    "limit": limit,
                     "similarity_threshold": similarity_threshold,
                     "threshold_applied_to": {
                         "semantic": "all_results",
@@ -350,6 +345,8 @@ async def search_knowledge_bases(
                         "hyde": enable_hyde,
                         "surrounding_chunks": enable_surrounding_chunks,
                         "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
+                        "enable_mmr": enable_mmr,
+                        "mmr_lambda": mmr_lambda,
                     },
                     "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                     "knowledge_bases_searched": kb_names_searched,
@@ -397,91 +394,15 @@ async def search_knowledge_bases(
 
         filtered_documents = [d for d in all_documents if keep_doc(d)]
 
-        # Cross-KB fusion using RRF over ranks from each KB list is complex here;
-        # instead, sort by available score, then apply MMR diversification.
-        # Score preference order: reranker score (if present) > rrf/weighted/semantic_score > bm25_normalized_score > generic score
+        # Sort by score for consistent ordering
         def score_of(d) -> float:
             m = getattr(d, "metadata", {}) or {}
-            return float(
-                m.get(
-                    "weighted_score",
-                    m.get(
-                        "rrf_score",
-                        m.get(
-                            "semantic_score",
-                            m.get("bm25_normalized_score", m.get("score", 0.0)),
-                        ),
-                    ),
-                )
-            )
+            return float(m.get("score", 0.0))
 
         filtered_documents.sort(key=score_of, reverse=True)
-
-        # Apply simple MMR diversification at chunk level using embedder similarity if available
-        async def mmr_select(docs: list, k: int, lambda_param: float) -> list:
-            if k <= 0 or not docs:
-                return []
-            selected: list = []
-            candidates = docs.copy()
-            # Precompute embeddings lazily for top-N pool to cap cost
-            pool = candidates[: min(len(candidates), max(k * 5, k))]
-            contents = [d.content for d in pool]
-            embeddings = []
-            kb_list = KnowledgeBase.list()
-            if (
-                kb_list
-                and getattr(kb_list[0], "embedder", None)
-                and hasattr(kb_list[0].embedder, "embed_documents")
-            ):
-                # Guard the embedder call with a timeout to prevent hanging
-                try:
-                    embeddings = await asyncio.wait_for(kb_list[0].embedder.embed_documents(contents), timeout=8.0)
-                except asyncio.TimeoutError as e:
-                    raise RuntimeError("Embedding generation timed out after 8 seconds") from e
-                except Exception as e:
-                    raise RuntimeError(f"Embedding generation failed: {e}") from e
-            else:
-                raise RuntimeError("No embedder available for MMR diversification")
-
-            def sim(i: int, j: int) -> float:
-                if not embeddings:
-                    return 0.0
-                try:
-                    import numpy as np
-                except Exception:
-                    return 0.0
-                a = np.array(embeddings[i])
-                b = np.array(embeddings[j])
-                denom = (np.linalg.norm(a) * np.linalg.norm(b)) or 1.0
-                return float(np.dot(a, b) / denom)
-
-            selected_indices: list[int] = []
-            while pool and len(selected) < k:
-                if not selected_indices:
-                    selected.append(pool[0])
-                    selected_indices.append(0)
-                    pool.pop(0)
-                    continue
-                # pick argmax of lambda*relevance - (1-lambda)*max_sim_to_selected
-                best_idx = 0
-                best_score = -1e9
-                for idx, d in enumerate(pool):
-                    rel = score_of(d)
-                    max_sim = 0.0
-                    if embeddings:
-                        for si in selected_indices:
-                            max_sim = max(max_sim, sim(idx, si))
-                    mmr_score = lambda_param * rel - (1.0 - lambda_param) * max_sim
-                    if mmr_score > best_score:
-                        best_score = mmr_score
-                        best_idx = idx
-                selected.append(pool[best_idx])
-                # maintain indices: shift by removing element
-                pool.pop(best_idx)
-            return selected
-
-        diversified = await mmr_select(filtered_documents, top_k, mmr_lambda)
-        final_documents = diversified if diversified else filtered_documents[:top_k]
+        
+        # Limit results (MMR and context expansion already done per-KB in kb.search)
+        final_documents = filtered_documents[:limit]
 
         # Prepare results in KnowledgeBaseSearchResponse format
         formatted_results = []
@@ -502,86 +423,13 @@ async def search_knowledge_bases(
             if "source" in metadata and "search_source" not in metadata:
                 metadata = {**metadata, "search_source": metadata.get("source")}
             
-            # source_file is required - fail if missing
-            source_file = metadata.get("source_file")
-            if not source_file:
-                raise ValueError(f"Document missing 'source_file' in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+            source_file = metadata.get("source_file") or metadata.get("filename") or "unknown"
             
             # For user-facing display, prefer original search scores over fusion scores
             # Fusion scores (RRF) are mathematically sound but not intuitive (e.g., 1.6%)
             
-            # Get source field from metadata (check both top-level and custom for enriched documents)
-            source = metadata.get("source")
-            if not source:
-                custom = metadata.get("custom", {})
-                source = custom.get("source") if isinstance(custom, dict) else None
-            if not source:
-                raise ValueError(f"Document missing 'source' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
-            
-            # Helper function to get field from metadata (check both top-level and custom)
-            def get_metadata_field(field_name: str):
-                # Check top level first
-                value = metadata.get(field_name)
-                if value is not None:
-                    return value
-                # Check custom metadata
-                custom = metadata.get("custom", {})
-                if isinstance(custom, dict):
-                    return custom.get(field_name)
-                return None
-
-            if source == "semantic":
-                # Pure semantic result - MUST have semantic_score (check both locations)
-                semantic_score = metadata.get("semantic_score")
-                if semantic_score is None:
-                    custom = metadata.get("custom", {})
-                    semantic_score = custom.get("semantic_score") if isinstance(custom, dict) else None
-                
-                # DEBUG: Log what we found
-                logger.info(f"DEBUG: Doc {getattr(doc, 'id', 'unknown')[:50]}, semantic_score={semantic_score}, has_custom={bool(metadata.get('custom'))}")
-                
-                if semantic_score is None:
-                    raise ValueError(f"Semantic result missing 'semantic_score'. Doc ID: {getattr(doc, 'id', 'unknown')}")
-                score = semantic_score
-                
-            elif source == "keyword":
-                # Pure keyword result - MUST have bm25_normalized_score (check both locations)
-                bm25_score = metadata.get("bm25_normalized_score")
-                if bm25_score is None:
-                    custom = metadata.get("custom", {})
-                    bm25_score = custom.get("bm25_normalized_score") if isinstance(custom, dict) else None
-                if bm25_score is None:
-                    raise ValueError(f"Keyword result missing 'bm25_normalized_score'. Doc ID: {getattr(doc, 'id', 'unknown')}")
-                score = bm25_score
-                
-            elif source == "both":
-                # Hybrid result - MUST have both scores (check both locations for each)
-                semantic_score = metadata.get("semantic_score")
-                if semantic_score is None:
-                    custom = metadata.get("custom", {})
-                    semantic_score = custom.get("semantic_score") if isinstance(custom, dict) else None
-                
-                bm25_score = metadata.get("bm25_normalized_score")
-                if bm25_score is None:
-                    custom = metadata.get("custom", {})
-                    bm25_score = custom.get("bm25_normalized_score") if isinstance(custom, dict) else None
-                
-                if semantic_score is None or bm25_score is None:
-                    raise ValueError(
-                        f"Hybrid result missing required scores. Has semantic: {semantic_score is not None}, "
-                        f"Has bm25: {bm25_score is not None}. Doc ID: {getattr(doc, 'id', 'unknown')}"
-                    )
-                score = max(semantic_score, bm25_score)
-                
-            else:
-                raise ValueError(f"Unknown source type: '{source}'. Expected 'semantic', 'keyword', or 'both'")
-            
-            # Update metadata.score to match the display score
-            # Set at both levels for compatibility
-            metadata["score"] = score
-            custom = metadata.get("custom", {})
-            if isinstance(custom, dict):
-                custom["score"] = score
+            # Get score from metadata (should already be set by kb.search())
+            score = metadata.get("score", 0.0)
             content = doc.content
             word_count = len(content.split())
             char_count = len(content)
@@ -607,22 +455,23 @@ async def search_knowledge_bases(
             "search_metadata": {
                 "query": query,
                 "search_type": search_type,
-                "top_k": top_k,
+                "limit": limit,
                 "similarity_threshold": effective_threshold,
                 "threshold_applied_to": {
                     "semantic": "all_results",
                     "keyword": "not_applicable",
                     "hybrid": "semantic_only",
                 }.get(search_type, "all_results"),
-                "explanation": f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search, ranked with diversification",
+                "explanation": f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search with MMR diversity control",
                 "advanced_features": {
                     "query_rewrite": enable_query_rewrite,
                     "query_expansion": enable_query_expansion,
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
                     "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
-                    "dynamic_threshold_percentile": dynamic_threshold_percentile,
+                    "enable_mmr": enable_mmr,
                     "mmr_lambda": mmr_lambda,
+                    "dynamic_threshold_percentile": dynamic_threshold_percentile,
                 },
                 "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                 "knowledge_bases_searched": kb_names_searched,
@@ -639,7 +488,7 @@ async def search_knowledge_bases(
             "search_metadata": {
                 "query": query,
                 "search_type": search_type,
-                "top_k": top_k,
+                "limit": limit,
                 "similarity_threshold": similarity_threshold,
                 "threshold_applied_to": {
                     "semantic": "all_results",
@@ -653,83 +502,13 @@ async def search_knowledge_bases(
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
                     "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
+                    "enable_mmr": enable_mmr,
+                    "mmr_lambda": mmr_lambda,
                 },
                 "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                 "knowledge_bases_searched": [],
             },
         }
-
-
-async def describe_kb_metadata(kb_ids: list[str]) -> "pd.DataFrame":
-    """
-    Summarize metadata fields for the specified knowledge bases.
-
-    Returns a pandas DataFrame with columns:
-    - kb_id, kb_name, field, types, coverage_pct, example
-    """
-    try:
-        import pandas as pd  # Local import to keep tool light if pandas unused
-    except Exception as e:
-        raise RuntimeError(f"pandas is required for describe_kb_metadata: {e}") from e
-
-    rows: list[dict[str, Any]] = []
-
-    for kb_id in kb_ids or []:
-        kb = KnowledgeBase.get(kb_id)
-        if kb is None:
-            continue
-
-        # Collect documents from vector DB (supports FAISS test path)
-        docs: list[Any] = []
-        try:
-            if hasattr(kb, "vector_db") and hasattr(kb.vector_db, "doc_map"):
-                docs = list(getattr(kb.vector_db, "doc_map", {}).values())
-        except Exception:
-            docs = []
-
-        total = max(len(docs), 1)  # avoid div-by-zero for empty KBs
-
-        # Aggregate field stats
-        field_presence: dict[str, int] = {}
-        field_types: dict[str, set] = {}
-        field_example: dict[str, Any] = {}
-
-        for d in docs:
-            md_obj = getattr(d, "metadata", {})
-            if hasattr(md_obj, "model_dump"):
-                md = md_obj.model_dump()
-            elif isinstance(md_obj, dict):
-                md = md_obj
-            else:
-                md = {}
-
-            # If DocumentMetadata nests custom fields under 'custom', merge shallowly
-            if isinstance(md.get("custom"), dict):
-                md = {**md, **md.get("custom", {})}
-
-            for k, v in md.items():
-                if v is None:
-                    continue
-                field_presence[k] = field_presence.get(k, 0) + 1
-                field_types.setdefault(k, set()).add(type(v).__name__)
-                if k not in field_example:
-                    field_example[k] = v
-
-        for field_name, present_count in field_presence.items():
-            rows.append(
-                {
-                    "kb_id": kb.id,
-                    "kb_name": kb.name,
-                    "field": field_name,
-                    "types": ",".join(sorted(field_types.get(field_name, set()))),
-                    "coverage_pct": round((present_count / total) * 100.0, 2),
-                    "example": field_example.get(field_name),
-                }
-            )
-
-    # Ensure DataFrame has expected columns even if empty
-    df = pd.DataFrame(rows, columns=["kb_id", "kb_name", "field", "types", "coverage_pct", "example"])
-    return df
 
 
 @tool(
@@ -744,14 +523,16 @@ async def retrieval(
     conversation_history: list[dict[str, Any]] | None = None,
     agent_name: str | None = None,
     knowledge_bases: list[str] | None = None,  # Optional list of KB IDs to search (None = search all)
-    top_k: int = 5,
+    limit: int = 5,
     search_type: str = "hybrid",  # Default to hybrid for best results
     similarity_threshold: float | None = None,
     enable_query_rewrite: bool = False,  # Enable LLM query enhancement (opt-in to avoid timeouts)
-    enable_query_expansion: bool = False,  # Enable query expansion by default
-    enable_hyde: bool = False,  # Enable HyDE by default
+    enable_query_expansion: bool = False,  # Enable query expansion
+    enable_hyde: bool = False,  # Enable HyDE
     enable_surrounding_chunks: bool = False,  # Keep disabled to avoid overwhelming results
     neighboring_chunks_count: int = 0,
+    enable_mmr: bool = True,  # Enable diversity control (default: True for better results)
+    mmr_lambda: float = 0.5,  # Diversity control (0=max diversity, 1=max relevance)
     metadata_filters: dict[str, Any] | None = None,
     **kwargs,  # Framework-injected context
 ) -> AsyncGenerator[RetrievalResult, None]:
@@ -777,7 +558,7 @@ async def retrieval(
             List of knowledge base IDs to search. If None, searches all
             available knowledge bases. Use list_knowledge_bases tool to
             discover available KBs and their IDs. Defaults to None.
-        top_k (int, optional):
+        limit (int, optional):
             Maximum number of results to return across selected knowledge bases.
             Results are ranked by relevance score. Defaults to 5.
         search_type (str, optional):
@@ -802,6 +583,15 @@ async def retrieval(
         neighboring_chunks_count (int, optional):
             Number of neighboring chunks to include around each match.
             Only used when enable_surrounding_chunks=True. Defaults to 0.
+        enable_mmr (bool, optional):
+            Enable Maximal Marginal Relevance for result diversification.
+            Reduces redundant results by balancing relevance vs diversity.
+            Defaults to True for better result variety.
+        mmr_lambda (float, optional):
+            Diversity control parameter for Maximal Marginal Relevance (0.0 to 1.0).
+            Higher values (e.g., 0.9) prioritize relevance, lower values (e.g., 0.3) 
+            prioritize diversity to avoid redundant results. Defaults to 0.5 (balanced).
+            Only used when enable_mmr=True.
         metadata_filters (Optional[Dict[str, Any]], optional):
             Filters for document metadata to narrow search scope.
             Defaults to None for no filtering.
@@ -818,7 +608,7 @@ async def retrieval(
 
     # Log the start of retrieval execution with key parameters
     logger.info(
-        f"[Retrieval] Starting retrieval tool execution: query='{query}', top_k={top_k}, search_type='{search_type}', kb_filter={knowledge_bases}"
+        f"[Retrieval] Starting retrieval tool execution: query='{query}', limit={limit}, search_type='{search_type}', kb_filter={knowledge_bases}"
     )
     start_time = time.time()
 
@@ -838,7 +628,7 @@ async def retrieval(
             operation="retrieval_tool_search",
             batch_size=len(knowledge_bases) if knowledge_bases else None,
             query=query,
-            top_k=top_k,
+            limit=limit,
             search_type=search_type,
             similarity_threshold=similarity_threshold,
             enable_query_rewrite=enable_query_rewrite,
@@ -846,11 +636,12 @@ async def retrieval(
             enable_hyde=enable_hyde,
             enable_surrounding_chunks=enable_surrounding_chunks,
             neighboring_chunks_count=neighboring_chunks_count,
+            enable_mmr=enable_mmr,
+            mmr_lambda=mmr_lambda,
             metadata_filters=metadata_filters,
             kb_filter=knowledge_bases,  # Search specified KBs or all if None
             agent_name=agent_name,
             dynamic_threshold_percentile=kwargs.get("dynamic_threshold_percentile"),
-            mmr_lambda=kwargs.get("mmr_lambda", 0.5),
             rerank=kwargs.get("rerank"),
         )
 
@@ -888,7 +679,7 @@ async def retrieval(
             "search_metadata": {
                 "query": query,
                 "search_type": search_type,
-                "top_k": top_k,
+                "limit": limit,
                 "similarity_threshold": similarity_threshold,
                 "threshold_applied_to": "all_results",
                 "explanation": f"Retrieval tool timed out after {timeout_limit} seconds",
@@ -898,6 +689,8 @@ async def retrieval(
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
                     "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
+                    "enable_mmr": enable_mmr,
+                    "mmr_lambda": mmr_lambda,
                 },
                 "processing_time_ms": round(execution_time * 1000, 2),
                 "knowledge_bases_searched": [],
@@ -972,27 +765,24 @@ async def list_knowledge_bases(
                 kb.to_dict()
 
                 # Get statistics
-                kb_stats = kb.get_stats()
+                kb_stats = await kb.get_stats()
 
                 # Build comprehensive metadata
                 kb_metadata = {
                     "id": kb.id,
                     "name": kb.name,
-                    "description": getattr(kb, "description", ""),
-                    "file_count": len(getattr(kb, "source_paths", [])),
+                    "description": kb.description,
+                    "file_count": len(kb.source_paths),
                     "chunk_count": kb_stats.get("total_chunks", 0),
-                    "created_at": kb_stats.get("created_at", ""),
                     "updated_at": kb_stats.get("updated_at", ""),
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else str(kb.search_type)),
-                    "enable_reranking": getattr(kb, "enable_reranking", False),
-                    "enable_query_rewrite": getattr(kb, "enable_query_rewriting", False),
+                    "vector_db_type": kb.vector_db_type,
+                    "enable_reranking": bool(kb.reranker_model),
+                    "enable_contextual_retrieval": bool(kb.contextual_model),
                 }
 
-                # Add optional fields if they exist
-                if hasattr(kb, "group") and kb.group:
-                    kb_metadata["group"] = kb.group
-                if hasattr(kb, "tags") and kb.tags:
-                    kb_metadata["tags"] = kb.tags
+                # Add optional fields
+                kb_metadata["group"] = kb.group
+                kb_metadata["tags"] = kb.tags
 
                 kb_list.append(kb_metadata)
 
@@ -1003,7 +793,7 @@ async def list_knowledge_bases(
                     {
                         "id": kb.id,
                         "name": kb.name,
-                        "description": getattr(kb, "description", ""),
+                        "description": kb.description,
                         "error": f"Could not retrieve full metadata: {str(e)}",
                     }
                 )

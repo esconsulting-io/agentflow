@@ -106,8 +106,9 @@ class HybridSearchMixin(MetadataFilterMixin):
         new_tokenized_docs = []
 
         for doc in documents:
-            # Store document content mapping
-            self.doc_content_map[doc.id] = doc.content
+            # Store FULL document (not just content) for context expansion
+            # This avoids DB roundtrips during search while preserving metadata
+            self.doc_content_map[doc.id] = doc  # Changed: store Document object, not just content
 
             # Tokenize and add to corpus
             tokenized_content = self.tokenizer.tokenize(doc.content)
@@ -115,11 +116,16 @@ class HybridSearchMixin(MetadataFilterMixin):
             self.corpus_to_doc_map.append(doc.id)
 
             # Update source document mapping for context expansion
-            source_file = doc.metadata.get("source_file")
-            if source_file:
-                if source_file not in self.source_doc_map:
-                    self.source_doc_map[source_file] = []
-                self.source_doc_map[source_file].append(doc)
+            # Skip synthetic overview chunks so neighbor expansion uses only real chunk neighbors
+            if not doc.metadata.get("is_overview"):
+                source_file = doc.metadata.get("source_file")
+                if source_file:
+                    if source_file not in self.source_doc_map:
+                        self.source_doc_map[source_file] = []
+                    self.source_doc_map[source_file].append(doc)
+                    logger.info(f"[BM25] Added doc {doc.id[:50]} to source_doc_map[{source_file}] (map now has {len(self.source_doc_map[source_file])} docs for this file)")
+                else:
+                    logger.warning(f"[BM25] Document {doc.id[:50]} missing source_file - context expansion won't work")
 
         # Update BM25 index
         if self.bm25_index is None:
@@ -133,7 +139,9 @@ class HybridSearchMixin(MetadataFilterMixin):
 
         # Sort source documents by chunk number for context expansion
         for source_file in self.source_doc_map:
-            self.source_doc_map[source_file].sort(key=lambda d: d.metadata.get("chunk_number", 0))
+            self.source_doc_map[source_file].sort(
+                key=lambda d: d.metadata.get("chunk_index", d.metadata.get("chunk_number", 0))
+            )
 
     async def _keyword_search(
         self, query: str, top_k: int, metadata_filters: dict | None = None
@@ -175,18 +183,19 @@ class HybridSearchMixin(MetadataFilterMixin):
             # Convert to document objects and apply metadata filtering
             results = []
             for doc_id, score in candidates:
+                # Retrieve full document from cache (now stores Document objects, not just content)
                 if doc_id in self.doc_content_map:
-                    # Create document object (implementation-specific)
-                    doc = await self._create_document_from_id(doc_id)
-
+                    doc = self.doc_content_map[doc_id]  # Get full Document with metadata
+                    
                     # Apply metadata filtering
-                    if not metadata_filters or self.matches_metadata_filters(doc.metadata, metadata_filters):
+                    doc_metadata = getattr(doc, "metadata", {})
+                    if not metadata_filters or self.matches_metadata_filters(doc_metadata, metadata_filters):
                         # Normalize BM25 score to 0-1 range using centralized function
                         normalized_score = normalize_bm25_score(score)
 
                         # Add keyword search metadata using efficient lazy copying
                         doc.metadata = enrich_metadata_efficiently(
-                            doc.metadata,
+                            doc_metadata,
                             {},
                             {
                                 "source": "keyword",
@@ -206,18 +215,18 @@ class HybridSearchMixin(MetadataFilterMixin):
             return []
 
     @abstractmethod
-    async def _create_document_from_id(self, doc_id: str) -> Document:
+    async def fetch_document_by_id(self, doc_id: str) -> Document:
         """
-        Create a Document object from document ID.
+        Fetch a Document object from the database by ID.
 
-        This method must be implemented by the specific vector database
-        to retrieve the full document with metadata.
+        Retrieves the full document with all metadata from storage.
+        This method must be implemented by the specific vector database.
 
         Args:
             doc_id: Document identifier
 
         Returns:
-            Document object
+            Document object with full metadata
         """
         pass
 
@@ -263,6 +272,9 @@ class HybridSearchMixin(MetadataFilterMixin):
                 metadata_filters,
                 filters_sql=filters_sql,
             )
+            # Fallback: if semantic returns nothing (e.g., small corpus/strict threshold), use keyword
+            if not results:
+                results = await self._keyword_search(query, top_k * 2, metadata_filters)
         elif search_type == "keyword":
             results = await self._keyword_search(query, top_k * 2, metadata_filters)
         else:  # hybrid
@@ -368,7 +380,53 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 fs = field_scores.get(doc.id, 0.0)
                                 semantic_results[i] = (doc, (1.0 - af) * s + af * fs)
                     except Exception:
-                        pass
+                        # Fallback 3: Derive neighbors from ID pattern and in-memory map (prefix + numeric suffix)
+                        try:
+                            pid = getattr(doc, "id", "")
+                            if pid and "_" in pid and hasattr(self, "doc_content_map"):
+                                prefix = pid.rsplit("_", 1)[0] + "_"
+                                try:
+                                    center = int(pid.split("_")[-1])
+                                except Exception:
+                                    center = int(center_index) if isinstance(center_index, int) else 0
+                                # Collect candidates from in-memory map
+                                candidates = []
+                                for did, d in getattr(self, "doc_content_map", {}).items():  # type: ignore
+                                    if isinstance(did, str) and did.startswith(prefix):
+                                        try:
+                                            idx = int(did[len(prefix) :])
+                                        except Exception:
+                                            continue
+                                        candidates.append((idx, d))
+                                if candidates:
+                                    candidates.sort(key=lambda t: t[0])
+                                    # Build window
+                                    start_i = max(0, center - context_window)
+                                    end_i = center + context_window
+                                    for idx, ch in candidates:
+                                        if idx < start_i or idx > end_i:
+                                            continue
+                                        if getattr(ch, "id", None) in expanded_docs:
+                                            continue
+                                        # Prepare metadata
+                                        if hasattr(ch.metadata, "model_dump"):
+                                            md = ch.metadata.model_dump()
+                                        elif isinstance(ch.metadata, dict):
+                                            md = dict(ch.metadata)
+                                        else:
+                                            md = dict(ch.metadata) if ch.metadata else {}
+                                        dist = abs(idx - center)
+                                        md["is_context_chunk"] = (dist != 0)
+                                        md["context_distance"] = dist
+                                        # Preserve source marker from primary
+                                        src_val = doc.metadata.get("source") if hasattr(doc.metadata, "get") else getattr(doc.metadata, "source", None)
+                                        if src_val:
+                                            md["source"] = src_val
+                                            md["search_source"] = src_val
+                                        expanded_results.append((Document(id=ch.id, content=ch.content, metadata=md), get_context_score(score, dist) if dist else score))
+                                        expanded_docs.add(ch.id)
+                        except Exception:
+                            pass
                 # PGVector per-field columns path via helper method
                 elif hasattr(self, "get_field_scores") and callable(self.get_field_scores):
                     try:
@@ -419,11 +477,17 @@ class HybridSearchMixin(MetadataFilterMixin):
                         md_copy = md.model_copy() if hasattr(md, "model_copy") else dict(md)
                     else:
                         md_copy = {}
-                    source_val = (
-                        "both"
-                        if len(srcs) > 1
-                        else (srcs[0] if srcs else (md.get("source") if hasattr(md, "get") else "unknown"))
-                    )
+                    # Determine source - MUST be semantic, keyword, or both (no fallbacks!)
+                    if len(srcs) > 1:
+                        source_val = "both"
+                    elif len(srcs) == 1:
+                        source_val = srcs[0]
+                    else:
+                        # Document not in either semantic or keyword results - this is a bug!
+                        raise ValueError(
+                            f"Document {did} not found in semantic or keyword results. "
+                            f"This indicates a fusion bug. sem_ids={len(sem_ids)}, kw_ids={len(kw_ids)}"
+                        )
                     # Always put source field and search scores at top level for retrieval tool compatibility
                     if hasattr(md_copy, "custom"):
                         # For DocumentMetadata objects, set source and scores at top level
@@ -452,65 +516,12 @@ class HybridSearchMixin(MetadataFilterMixin):
                     doc.metadata = md_copy
                     enriched.append((doc, score))
                 results = enriched
-            except Exception:
-                pass
+            except Exception as e:
+                # Don't swallow exceptions - we need to know what's broken!
+                logger.error(f"Error enriching search results with source metadata: {e}", exc_info=True)
+                raise  # Re-raise so we can fix the bug
 
-        # Apply context window expansion if requested
-        if context_window > 0:
-            results = await self._expand_context_window(results, context_window)
-            
-            # Re-apply source metadata to all results (including context chunks)
-            # The context expansion creates new Documents that need source fields
-            enriched_results = []
-            for doc, score in results:
-                # Ensure source field exists (critical for retrieval tool)
-                metadata = getattr(doc, "metadata")
-                if metadata:
-                    # Check if source field already exists
-                    source_val = None
-                    if hasattr(metadata, "source") and metadata.source:
-                        source_val = metadata.source
-                    elif hasattr(metadata, "get") and metadata.get("source"):
-                        source_val = metadata.get("source")
-                    elif hasattr(metadata, "custom"):
-                        custom = getattr(metadata, "custom", {})
-                        source_val = custom.get("source") if isinstance(custom, dict) else None
-                    
-                    # If no source field, this is a context chunk - inherit from search type
-                    if not source_val:
-                        # For context chunks, determine source from available search scores
-                        has_semantic = (
-                            (hasattr(metadata, "semantic_score") and metadata.semantic_score is not None) or
-                            (hasattr(metadata, "get") and metadata.get("semantic_score") is not None) or
-                            (hasattr(metadata, "custom") and 
-                             isinstance(getattr(metadata, "custom", {}), dict) and
-                             getattr(metadata, "custom", {}).get("semantic_score") is not None)
-                        )
-                        has_keyword = (
-                            (hasattr(metadata, "bm25_normalized_score") and metadata.bm25_normalized_score is not None) or
-                            (hasattr(metadata, "get") and metadata.get("bm25_normalized_score") is not None) or
-                            (hasattr(metadata, "custom") and 
-                             isinstance(getattr(metadata, "custom", {}), dict) and
-                             getattr(metadata, "custom", {}).get("bm25_normalized_score") is not None)
-                        )
-                        
-                        if has_semantic and has_keyword:
-                            source_val = "both"
-                        elif has_semantic:
-                            source_val = "semantic"
-                        elif has_keyword:
-                            source_val = "keyword"
-                        else:
-                            source_val = "semantic"  # Default for context chunks
-                        
-                        # Set source field at top level
-                        if hasattr(metadata, "source"):
-                            metadata.source = source_val
-                        elif hasattr(metadata, "__setitem__"):
-                            metadata["source"] = source_val
-                
-                enriched_results.append((doc, score))
-            results = enriched_results
+        # (Moved) context window expansion happens after freshness/boosting for all search types
 
         # Optional freshness/time-decay boosting
         if freshness_boost:
@@ -538,8 +549,68 @@ class HybridSearchMixin(MetadataFilterMixin):
                 boosted.append((doc, score))
             results = boosted
 
-        # Sort and limit results
+        # Unified context window expansion (applies to semantic, keyword, and hybrid)
+        if context_window > 0:
+            logger.info(f"[CONTEXT WINDOW] Expanding with window={context_window}")
+            logger.info(f"[CONTEXT WINDOW] Input results: {len(results)}")
+            logger.info(f"[CONTEXT WINDOW] source_doc_map size: {len(self.source_doc_map)}")
+            logger.info(f"[CONTEXT WINDOW] source_doc_map keys: {list(self.source_doc_map.keys())[:5]}")
+            results = await self._expand_context_window(results, context_window)
+            logger.info(f"[CONTEXT WINDOW] Output results: {len(results)}")
+            
+            # Re-apply source metadata to all results (including context chunks)
+            # The context expansion creates new Documents that need source fields
+            enriched_results = []
+            for doc, score in results:
+                # Ensure source field exists (critical for retrieval tool)
+                metadata = getattr(doc, "metadata")
+                if metadata:
+                    # Check if source field already exists
+                    source_val = None
+                    if hasattr(metadata, "source") and metadata.source:
+                        source_val = metadata.source
+                    elif hasattr(metadata, "get") and metadata.get("source"):
+                        source_val = metadata.get("source")
+                    elif hasattr(metadata, "custom"):
+                        custom = getattr(metadata, "custom", {})
+                        source_val = custom.get("source") if isinstance(custom, dict) else None
+                    
+                    # If no source field, this is a context chunk - infer from available scores
+                    if not source_val:
+                        has_semantic = (
+                            (hasattr(metadata, "semantic_score") and metadata.semantic_score is not None) or
+                            (hasattr(metadata, "get") and metadata.get("semantic_score") is not None) or
+                            (hasattr(metadata, "custom") and 
+                             isinstance(getattr(metadata, "custom", {}), dict) and
+                             getattr(metadata, "custom", {}).get("semantic_score") is not None)
+                        )
+                        has_keyword = (
+                            (hasattr(metadata, "bm25_normalized_score") and metadata.bm25_normalized_score is not None) or
+                            (hasattr(metadata, "get") and metadata.get("bm25_normalized_score") is not None) or
+                            (hasattr(metadata, "custom") and 
+                             isinstance(getattr(metadata, "custom", {}), dict) and
+                             getattr(metadata, "custom", {}).get("bm25_normalized_score") is not None)
+                        )
+                        if has_semantic and has_keyword:
+                            source_val = "both"
+                        elif has_semantic:
+                            source_val = "semantic"
+                        elif has_keyword:
+                            source_val = "keyword"
+                        else:
+                            source_val = "semantic"
+                        # Set source field at top level
+                        if hasattr(metadata, "source"):
+                            metadata.source = source_val
+                        elif hasattr(metadata, "__setitem__"):
+                            metadata["source"] = source_val
+                enriched_results.append((doc, score))
+            results = enriched_results
+
+        # Sort results; apply top_k only when not using context expansion
         results.sort(key=lambda x: x[1], reverse=True)
+        if context_window > 0:
+            return results
         return results[:top_k]
 
     async def _expand_context_window(
@@ -560,8 +631,27 @@ class HybridSearchMixin(MetadataFilterMixin):
 
         for doc, score in results:
             source_file = doc.metadata.get("source_file")
+            source_chunks: list[Document] | None = None
+
             if source_file and source_file in self.source_doc_map:
                 source_chunks = self.source_doc_map[source_file]
+            else:
+                # Fallback: fetch from backend using document_id when BM25 map is empty or missing
+                document_id = doc.metadata.get("document_id")
+                if document_id:
+                    try:
+                        if hasattr(self, "fetch_document_chunks"):
+                            source_chunks = await self.fetch_document_chunks(document_id)  # type: ignore[attr-defined]
+                        elif hasattr(self, "fetch_neighbor_chunks"):
+                            # As a last resort, fetch a big window around current index
+                            center = int(doc.metadata.get("chunk_index", 0) or 0)
+                            source_chunks = await self.fetch_neighbor_chunks(document_id, center, max(5, context_window))  # type: ignore[attr-defined]
+                        else:
+                            source_chunks = None
+                    except Exception:
+                        source_chunks = None
+
+            if source_chunks:
 
                 # Find the primary document in source chunks
                 primary_index = next(
@@ -589,48 +679,43 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 enrich_metadata_efficiently,
                             )
 
-                            chunk_metadata = enrich_metadata_efficiently(
-                                chunk.metadata,
-                                {},
-                                {
-                                    "is_context_chunk": (i != primary_index),
-                                    "context_distance": abs(i - primary_index),
-                                },
-                            ).materialized
+                            # Create mutable metadata dict for context chunk
+                            if hasattr(chunk.metadata, "model_dump"):
+                                chunk_metadata = chunk.metadata.model_dump()
+                            elif isinstance(chunk.metadata, dict):
+                                chunk_metadata = dict(chunk.metadata)
+                            else:
+                                chunk_metadata = dict(chunk.metadata) if chunk.metadata else {}
+                            
+                            # Add context markers
+                            chunk_metadata["is_context_chunk"] = (i != primary_index)
+                            chunk_metadata["context_distance"] = abs(i - primary_index)
 
                             # Copy search metadata from primary result to context chunk
-                            # Context chunks need same search fields as primary result for retrieval tool compatibility
-                            primary_metadata = doc.metadata  # The search result that triggered this context expansion
+                            primary_metadata = doc.metadata
                             
-                            # Essential search fields that must be copied
-                            required_search_fields = ["source", "semantic_score", "bm25_normalized_score"]
-                            optional_search_fields = ["bm25_score", "semantic_normalized_score", "score", "search_source"]
+                            # Get source from primary (with proper type handling)
+                            if hasattr(primary_metadata, "get"):
+                                source = primary_metadata.get("source")
+                            else:
+                                source = getattr(primary_metadata, "source", None)
                             
-                            def copy_field_to_chunk(field_name: str, required: bool = False):
-                                value = None
+                            if not source:
+                                raise ValueError(f"Primary result missing 'source' for context expansion. Doc ID: {doc.id}")
+                            
+                            # Copy essential fields
+                            chunk_metadata["source"] = source
+                            chunk_metadata["search_source"] = source
+                            
+                            # Copy scores if available
+                            for score_field in ["semantic_score", "bm25_score", "bm25_normalized_score", "score"]:
+                                if hasattr(primary_metadata, "get"):
+                                    val = primary_metadata.get(score_field)
+                                else:
+                                    val = getattr(primary_metadata, score_field, None)
                                 
-                                # Get from primary result (search processed)
-                                if hasattr(primary_metadata, field_name):
-                                    value = getattr(primary_metadata, field_name)
-                                elif hasattr(primary_metadata, "get"):
-                                    value = primary_metadata.get(field_name)
-                                
-                                # Set on chunk metadata at top level (required by retrieval tool)
-                                if value is not None:
-                                    if hasattr(chunk_metadata, "__setitem__"):
-                                        chunk_metadata[field_name] = value
-                                    elif hasattr(chunk_metadata, field_name):
-                                        setattr(chunk_metadata, field_name, value)
-                                elif required:
-                                    raise ValueError(f"Primary result missing required field '{field_name}' for context expansion. Doc ID: {getattr(doc, 'id', 'unknown')}")
-                            
-                            # Copy all required fields
-                            for field in required_search_fields:
-                                copy_field_to_chunk(field, required=True)
-                            
-                            # Copy optional fields  
-                            for field in optional_search_fields:
-                                copy_field_to_chunk(field, required=False)
+                                if val is not None:
+                                    chunk_metadata[score_field] = val
 
                             context_doc = Document(
                                 id=chunk.id,
@@ -640,6 +725,42 @@ class HybridSearchMixin(MetadataFilterMixin):
 
                             expanded_results.append((context_doc, chunk_score))
                             expanded_docs.add(chunk.id)
+                else:
+                    # Fallback 2: Try DB neighbor fetch using document_id and chunk_index from metadata
+                    try:
+                        document_id = doc.metadata.get("document_id")
+                        center_index = doc.metadata.get("chunk_index", 0)
+                        if document_id and hasattr(self, "fetch_neighbor_chunks"):
+                            neighbor_chunks = await self.fetch_neighbor_chunks(document_id, int(center_index), context_window)  # type: ignore[attr-defined]
+                            # Recompute primary within returned neighbors
+                            p_idx = next((i for i, c in enumerate(neighbor_chunks) if c.id == doc.id), 0)
+                            for i, chunk in enumerate(neighbor_chunks):
+                                if chunk.id in expanded_docs:
+                                    continue
+                                if i == p_idx:
+                                    cscore = score
+                                else:
+                                    cscore = get_context_score(score, abs(i - p_idx))
+                                # Mark metadata flags
+                                if hasattr(chunk.metadata, "model_dump"):
+                                    md = chunk.metadata.model_dump()
+                                elif isinstance(chunk.metadata, dict):
+                                    md = dict(chunk.metadata)
+                                else:
+                                    md = dict(chunk.metadata) if chunk.metadata else {}
+                                md["is_context_chunk"] = (i != p_idx)
+                                md["context_distance"] = abs(i - p_idx)
+                                # Preserve source field from primary if present
+                                pmeta = doc.metadata
+                                src_val = pmeta.get("source") if hasattr(pmeta, "get") else getattr(pmeta, "source", None)
+                                if src_val:
+                                    md["source"] = src_val
+                                    md["search_source"] = src_val
+                                context_doc = Document(id=chunk.id, content=chunk.content, metadata=md)  # type: ignore
+                                expanded_results.append((context_doc, cscore))
+                                expanded_docs.add(chunk.id)
+                    except Exception:
+                        pass
             else:
                 # No context available, include original document
                 if doc.id not in expanded_docs:

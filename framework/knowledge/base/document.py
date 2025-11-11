@@ -111,50 +111,30 @@ class DocumentMetadata(BaseModel):
     next_chunk_id: str | None = Field(None, description="ID of the next chunk in the document")
     neighbor_distance: int | None = Field(1, description="How many chunks away neighbors are for context expansion")
 
-    # Custom metadata
+    # Context window expansion fields
+    is_context_chunk: bool | None = Field(None, description="Whether this is a context chunk (neighbor) vs primary match")
+    context_distance: int | None = Field(None, description="Distance from primary chunk (0 for primary)")
+    
+    # Canonical identity fields for deterministic neighbor expansion
+    document_uuid: str | None = Field(None, description="Canonical document UUID for neighbor grouping")
+    chunk_index: int | None = Field(None, description="Chunk index within document (0-based)")
+    document_id: str | None = Field(None, description="Document ID (file stem) for display")
+
+    # Search result fields (added during retrieval)
+    score: float | None = Field(None, description="Overall relevance score")
+    semantic_score: float | None = Field(None, description="Semantic similarity score (0-1)")
+    bm25_score: float | None = Field(None, description="BM25 keyword score")
+    bm25_normalized_score: float | None = Field(None, description="Normalized BM25 score (0-1)")
+    source: str | None = Field(None, description="Result source: semantic, keyword, both, or fused")
+    source_type: str | None = Field(None, description="Search type that produced this result")
+    search_source: str | None = Field(None, description="Alias for source")
+
+    # Custom metadata (for any additional fields not covered above)
     custom: dict[str, Any] = Field(default_factory=dict, description="Custom metadata fields")
 
-    @model_validator(mode="before")
-    @classmethod
-    def _capture_extras_into_custom(cls, data: Any) -> Any:
-        """Capture any extra keys into the custom dict before model parsing.
-        Supports constructing from a dict with arbitrary keys (e.g., chunk metadata).
-        """
-        if isinstance(data, dict):
-            known_fields = {
-                "source_file",
-                "source_url",
-                "file_size",
-                "file_hash",
-                "mime_type",
-                "title",
-                "author",
-                "creation_date",
-                "modification_date",
-                "language",
-                "page_count",
-                "word_count",
-                "character_count",
-                "document_type",
-                "quality_score",
-                "chunk_position",
-                "chunk_end_position",
-                "chunk_length",
-                "page_number",
-                "prev_chunk_id",
-                "next_chunk_id",
-                "neighbor_distance",
-                "custom",
-            }
-            extras = {k: v for k, v in data.items() if k not in known_fields}
-            if extras:
-                custom = dict(data.get("custom", {}))
-                custom.update(extras)
-                # Remove extras from top-level and place into custom
-                for k in extras:
-                    data.pop(k, None)
-                data["custom"] = custom
-        return data
+    # Removed _capture_extras_into_custom validator
+    # With extra="allow", all fields stay at top level (simpler, like Agno)
+    # No more custom dict complexity - all metadata fields are first-class
 
     # Mapping-like helpers to interoperate with legacy dict usages
     def _to_mapping(self) -> dict[str, Any]:
@@ -264,8 +244,9 @@ class Document(BaseModel):
     # Primary content - always present
     content: str = Field(description="Primary text content of the document")
 
-    # Enhanced metadata and processing info
-    metadata: DocumentMetadata = Field(default_factory=DocumentMetadata)
+    # Enhanced metadata - use dict for simplicity (Agno-style)
+    # All metadata fields at top level, no Pydantic complexity
+    metadata: dict[str, Any] = Field(default_factory=dict)
     processing_info: ProcessingInfo = Field(default_factory=ProcessingInfo)
 
     # Multi-modal content

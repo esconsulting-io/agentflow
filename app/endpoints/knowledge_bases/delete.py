@@ -11,11 +11,40 @@ async def delete_knowledge_base(id: str = Path(...)):
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
+    # Remove from in-memory registry
     if kb.id in KnowledgeBase._knowledge_bases:
         del KnowledgeBase._knowledge_bases[kb.id]
     if kb.name in KnowledgeBase._name_to_id:
         del KnowledgeBase._name_to_id[kb.name]
 
+    # Delete from database (PostgreSQL + vector chunks)
+    try:
+        from framework.database.connection import get_database
+        from framework.database.migration_models import KnowledgeBaseModel
+        import sqlalchemy as sa
+        
+        db = await get_database()
+        
+        # Delete chunks first (FK constraint)
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"),
+                {"kb_id": kb.id}
+            )
+            await session.commit()
+        
+        # Delete KB record
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id)
+            )
+            await session.commit()
+        
+        logger.info(f"Deleted KB '{kb.name}' (ID: {kb.id}) from database")
+    except Exception as e:
+        logger.warning(f"Could not delete KB from database: {e}")
+
+    # Cleanup local files
     await cleanup_kb_data(kb.name)
     logger.info(f"Deleted knowledge base '{id}'")
     return {"message": f"Knowledge base '{id}' deleted successfully"}

@@ -10,6 +10,7 @@ DO NOT use these models for runtime database operations.
 
 import uuid
 
+import sqlalchemy as sa
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -23,6 +24,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -292,4 +294,93 @@ class Attachment(Base):
         Index("idx_attachments_message_id", "message_id"),
         Index("idx_attachments_file_type", "file_type"),
         Index("idx_attachments_uploaded_at", "uploaded_at"),
+    )
+
+
+class KnowledgeBaseModel(Base):
+    """Knowledge base metadata table. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "knowledge_bases"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name = Column(String(255), unique=True, nullable=False)
+    description = Column(Text)
+    config = Column(postgresql.JSONB, nullable=False)
+    s3_bucket = Column(String(255))
+    s3_prefix = Column(String(500))
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    extra_metadata = Column(postgresql.JSONB)
+
+    # Relationship
+    documents = relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
+
+    # Indexes
+    __table_args__ = (
+        Index("idx_knowledge_bases_name", "name", unique=True),
+        Index("idx_knowledge_bases_is_active", "is_active"),
+        Index("idx_knowledge_bases_created_at", "created_at"),
+    )
+
+
+class KBDocumentModel(Base):
+    """Knowledge base document chunks with vector embeddings. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "kb_documents"
+
+    id = Column(String(255), primary_key=True)
+    kb_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False)
+    document_id = Column(String(255), nullable=False)
+    chunk_index = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    chunk_metadata = Column(postgresql.JSONB)
+    
+    # File tracking for incremental updates
+    source_file = Column(String(500), nullable=False)
+    s3_key = Column(String(1000))
+    file_hash = Column(String(64))
+    file_modified_at = Column(DateTime)
+    s3_etag = Column(String(255))
+    
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    # Relationship
+    knowledge_base = relationship("KnowledgeBaseModel", back_populates="documents")
+
+    # Constraints and indexes
+    __table_args__ = (
+        sa.UniqueConstraint('kb_id', 'document_id', 'chunk_index', name='uq_kb_document_chunk'),
+        Index("idx_kb_documents_kb_id", "kb_id"),
+        Index("idx_kb_documents_document_id", "document_id"),
+        Index("idx_kb_documents_kb_chunk", "kb_id", "chunk_index"),
+        Index("idx_kb_documents_file_hash", "file_hash"),
+        Index("idx_kb_documents_s3_key", "s3_key"),
+    )
+    
+    # Note: Vector column embedding VECTOR(1536) will be added dynamically by PGVectorDB
+    # when it knows the embedding dimension from the embedder model
+
+
+class EnrichmentCacheModel(Base):
+    """Enrichment cache for LLM enrichment results. FOR MIGRATIONS ONLY."""
+    
+    __tablename__ = "enrichment_cache"
+    
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    cache_key = Column(Text, nullable=False, unique=True, index=True)
+    content_hash = Column(Text, nullable=False, index=True)
+    schema_hash = Column(Text, nullable=False)
+    enriched_metadata = Column(postgresql.JSONB, nullable=False)
+    model_used = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    accessed_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    access_count = Column(Integer, default=0, nullable=False)
+    
+    # Indexes
+    __table_args__ = (
+        Index("idx_enrichment_cache_content_schema", "content_hash", "schema_hash"),
+        Index("idx_enrichment_cache_expires", "expires_at"),
     )

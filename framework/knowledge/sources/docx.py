@@ -23,12 +23,10 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
         self,
         paths: list[str],
         chunking_config: ChunkingConfig,
-        enable_llm_enrichment: bool = False,
         enrichment_schema=None,
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -174,7 +172,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                     file_data["content"],
                     file_data["path"],
                     file_data["metadata"],
-                    enable_llm_enrichment=self.enable_llm_enrichment,
+                    enable_llm_enrichment=bool(self.enrichment_schema),
                 )
 
                 for enhanced_doc in enhanced_chunks:

@@ -234,7 +234,7 @@ async def get_kb_metadata_schema(
             return {
                 "fields": [],
                 "total_documents_analyzed": 0,
-                "enrichment_enabled": kb.enable_llm_enrichment
+                "enrichment_enabled": bool(kb.enrichment_schema)
             }
         
         # Analyze metadata to discover fields and values
@@ -339,7 +339,7 @@ async def get_kb_metadata_schema(
         return {
             "fields": fields,
             "total_documents_analyzed": len(sample_docs),
-            "enrichment_enabled": kb.enable_llm_enrichment,
+            "enrichment_enabled": bool(kb.enrichment_schema),
             "analysis_metadata": {
                 "timestamp": datetime.now().isoformat(),
                 "kb_id": id,

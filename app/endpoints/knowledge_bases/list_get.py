@@ -2,16 +2,19 @@ from fastapi import HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from config.settings import GLOBAL_KNOWLEDGE_BASES
 
 
 @router.get("")
 async def list_knowledge_bases():
     try:
         all_kbs = KnowledgeBase.list()
+        # Map desired reranking flags from global settings (ensure API reflects config)
+        rerank_by_name = {cfg.get("name"): cfg.get("enable_reranking", False) for cfg in GLOBAL_KNOWLEDGE_BASES}
         kb_info_list = []
         for kb in all_kbs:
             kb_info = kb.to_dict()
-            kb_stats = kb.get_stats()
+            kb_stats = await kb.get_stats()
 
             agents_using = []
             agent_access = []
@@ -35,16 +38,15 @@ async def list_knowledge_bases():
                     "chunk_count": kb_stats.get("total_chunks", 0),
                     "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "top_k": kb.top_k,
                     "similarity_threshold": kb.similarity_threshold,
                     "agents_using": agents_using,
                     "agent_access": agent_access,
-                    "enable_reranking": kb.enable_reranking,
-                    "enable_query_rewrite": kb.enable_query_rewriting,
+                    "enable_reranking": rerank_by_name.get(kb.name, bool(kb.reranker_model)),
+                    "enable_contextual_retrieval": bool(kb.contextual_model),
                     "enable_query_expansion": True,
                     "enable_hyde": True,
-                    "enable_surrounding_chunks": getattr(kb, "enable_surrounding_chunks", True),
+                    "enable_surrounding_chunks": True,
                 }
             )
 
@@ -68,7 +70,8 @@ async def get_knowledge_base(id: str = Path(...)):
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         kb_info = kb.to_dict()
-        kb_stats = kb.get_stats()
+        kb_stats = await kb.get_stats()
+        rerank_by_name = {cfg.get("name"): cfg.get("enable_reranking", False) for cfg in GLOBAL_KNOWLEDGE_BASES}
 
         files_data: list[dict] = []
         total_size = 0
@@ -106,9 +109,6 @@ async def get_knowledge_base(id: str = Path(...)):
                 "chunk_count": total_chunks,
                 "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                 "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
-                "top_k": kb.top_k,
-                "similarity_threshold": kb.similarity_threshold,
                 "agents_using": agents_using,
                 "agent_access": agent_access,
                 "processing_stats": {
@@ -118,11 +118,11 @@ async def get_knowledge_base(id: str = Path(...)):
                     "total_words": total_size // 5,
                     "avg_chunk_size": kb_stats.get("avg_chunk_size", 500),
                 },
-                "enable_reranking": kb.enable_reranking,
-                "enable_query_rewrite": kb.enable_query_rewriting,
+                "enable_reranking": rerank_by_name.get(kb.name, bool(kb.reranker_model)),
+                "enable_contextual_retrieval": bool(kb.contextual_model),
                 "enable_query_expansion": True,
                 "enable_hyde": True,
-                "enable_surrounding_chunks": getattr(kb, "enable_surrounding_chunks", True),
+                "enable_surrounding_chunks": True,
             }
         )
 

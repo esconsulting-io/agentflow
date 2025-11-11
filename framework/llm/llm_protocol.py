@@ -15,7 +15,6 @@ from typing import (
 )
 
 
-
 @runtime_checkable
 class LLMService(Protocol):
     """Protocol defining the interface for interacting with an LLM."""
@@ -37,7 +36,6 @@ class LLMService(Protocol):
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
-        # OpenAI reasoning parameters for o1 models
         reasoning_effort: str | None = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""

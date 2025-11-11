@@ -299,20 +299,16 @@ async def vector_db_connection(vector_db_type: str, **kwargs):
     Context manager for vector database connections with automatic cleanup.
 
     Usage:
-        async with vector_db_connection("faiss"):
-            vdb = FaissVectorDB()
+        async with vector_db_connection("pgvector"):
+            vdb = PGVectorDB()
             # Use vdb
     """
-    if vector_db_type == "faiss":
-        from framework.knowledge.vectordb.faiss_db import FaissVectorDB
-
-        vdb_class = FaissVectorDB
-    elif vector_db_type == "pgvector":
+    if vector_db_type == "pgvector":
         from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
         vdb_class = PGVectorDB
     else:
-        raise ValueError(f"Unsupported vector database type: {vector_db_type} (supported: faiss, pgvector)")
+        raise ValueError(f"Unsupported vector database type: {vector_db_type}. Only 'pgvector' is supported.")
 
     async with managed_connection(
         f"vectordb_{vector_db_type}",

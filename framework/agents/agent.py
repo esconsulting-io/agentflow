@@ -2252,7 +2252,7 @@ class Agent(Executable):
             )
 
         # Use sophisticated memory management instead of simple slicing
-        context.conversation_history = self.memory_manager.manage_conversation_history(context.conversation_history)
+        context.conversation_history = await self.memory_manager.manage_conversation_history(context.conversation_history)
 
     async def _do(
         self,

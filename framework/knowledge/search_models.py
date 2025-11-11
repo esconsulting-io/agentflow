@@ -52,26 +52,42 @@ class SearchRequest:
 
     # Metadata filtering
     metadata_filters: dict[str, Any] | None = None
-    filter_by_document_type: str | None = None
-    filter_by_author: str | None = None
-    filter_by_date_range: tuple[str, str] | None = None
-    filter_by_language: str | None = None
-    filter_by_file_size_range: tuple[int, int] | None = None
 
-    # Fusion parameters
-    fusion_alpha: float | None = None  # RRF semantic/keyword weight (0.0-1.0)
-    fusion_rrf_k: int | None = None  # RRF k parameter for rank fusion
-    fusion_title_alpha: float | None = None  # Title embedding weight
-    fusion_field_alphas: dict[str, float] | None = None  # Field-specific weights
+    # Fusion parameters (Agno-style naming for better DX)
+    alpha: float | None = None  # Hybrid search weight: 0=keyword only, 1=semantic only (default: 0.5)
+    vector_weight: float | None = None  # Alias for alpha (Agno-compatible naming)
+    rrf_k: int | None = None  # RRF k parameter for rank fusion
+    title_alpha: float | None = None  # Title embedding weight
+    field_alphas: dict[str, float] | None = None  # Field-specific weights
 
     # Additional parameters
     additional_params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         """Validate and normalize parameters after initialization."""
+        # Normalize search_type to SearchType enum
+        if isinstance(self.search_type, str):
+            try:
+                self.search_type = SearchType(self.search_type.lower())
+            except ValueError:
+                valid_types = [t.value for t in SearchType]
+                raise ValueError(
+                    f"Invalid search_type '{self.search_type}'. Valid types: {valid_types}"
+                )
+        elif not isinstance(self.search_type, SearchType):
+            raise TypeError(
+                f"search_type must be str or SearchType enum, got {type(self.search_type).__name__}"
+            )
+        
         # Auto-enable surrounding chunks if count is specified
         if self.neighboring_chunks_count > 0:
             self.enable_surrounding_chunks = True
+
+        # Support vector_weight as alias for alpha (Agno-compatible)
+        if self.vector_weight is not None and self.alpha is None:
+            self.alpha = self.vector_weight
+        elif self.alpha is not None and self.vector_weight is None:
+            self.vector_weight = self.alpha
 
         # Validate search configuration
         config = {
@@ -86,16 +102,17 @@ class SearchRequest:
         self.neighboring_chunks_count = validated["context_window"]
 
         # Set fusion parameter defaults if not provided
-        if self.fusion_alpha is None:
-            self.fusion_alpha = 0.5
-        if self.fusion_rrf_k is None:
-            self.fusion_rrf_k = 60
+        # Set defaults for fusion parameters (using new names)
+        if self.alpha is None:
+            self.alpha = 0.5
+        if self.rrf_k is None:
+            self.rrf_k = 60
 
         # Validate fusion parameters
-        if not (0.0 <= self.fusion_alpha <= 1.0):
-            raise ValueError("fusion_alpha must be between 0.0 and 1.0")
-        if self.fusion_rrf_k <= 0:
-            raise ValueError("fusion_rrf_k must be positive")
+        if not (0.0 <= self.alpha <= 1.0):
+            raise ValueError("alpha must be between 0.0 and 1.0")
+        if self.rrf_k <= 0:
+            raise ValueError("rrf_k must be positive")
 
         # Validate query
         if not self.query or not self.query.strip():
@@ -103,40 +120,12 @@ class SearchRequest:
 
     def get_enhanced_filters(self) -> dict[str, Any] | None:
         """
-        Build enhanced metadata filters from all filter parameters.
+        Get metadata filters for the search.
 
         Returns:
-            Combined metadata filters or None if no filters specified
+            Metadata filters or None if no filters specified
         """
-        enhanced_filters = {}
-
-        # Base metadata filters
-        if self.metadata_filters:
-            enhanced_filters.update(self.metadata_filters)
-
-        # Enhanced filtering options
-        if self.filter_by_document_type:
-            enhanced_filters["document_type"] = self.filter_by_document_type
-        if self.filter_by_author:
-            enhanced_filters["author"] = self.filter_by_author
-        if self.filter_by_language:
-            enhanced_filters["language"] = self.filter_by_language
-
-        # Range filters
-        if self.filter_by_date_range:
-            start, end = self.filter_by_date_range
-            # Map to created_date and modified_date via boolean OR
-            enhanced_filters["$or"] = [
-                {"created_date": {"$gte": start, "$lte": end}},
-                {"modified_date": {"$gte": start, "$lte": end}},
-            ]
-        if self.filter_by_file_size_range:
-            enhanced_filters["file_size"] = {
-                "$gte": self.filter_by_file_size_range[0],
-                "$lte": self.filter_by_file_size_range[1],
-            }
-
-        return enhanced_filters if enhanced_filters else None
+        return self.metadata_filters
 
     def get_expanded_top_k(self, expansion_factor: int = None) -> int:
         """Get top_k with expansion factor for processing."""
@@ -195,44 +184,21 @@ class SearchResult:
 
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
-        # Pydantic v2: copy via model_copy to avoid deprecation
-        # Create a shallow copy of the pydantic model then update fields via attribute assignment
-        base = (
-            self.document.metadata.model_copy()
-            if hasattr(self.document.metadata, "model_copy")
-            else self.document.metadata.copy()
-        )
-        # Ensure we don't mutate the original metadata by creating a new instance
-        from framework.knowledge.base.document import DocumentMetadata as PydanticDocumentMetadata
+        # Simplified: metadata is now just a dict (Agno-style)
+        metadata_dict = dict(self.document.metadata) if isinstance(self.document.metadata, dict) else {}
+        
+        # Add search metadata fields directly at top level
+        metadata_dict.update({
+            "score": float(self.score),
+            "knowledge_base": kb_name,
+            "source_query": self.source_query,
+            "source_type": self.source_type,
+            "source": self.source_type,  # For context expansion and score routing
+            "neighboring_chunks_applied": enable_surrounding_chunks,
+            **self.processing_metadata,
+        })
 
-        if isinstance(base, PydanticDocumentMetadata):
-            metadata = base.model_copy()
-            metadata.custom = dict(getattr(metadata, "custom", {}) or {})
-            metadata.custom.update(
-                {
-                    "score": float(self.score),
-                    "knowledge_base": kb_name,
-                    "source_query": self.source_query,
-                    "source_type": self.source_type,
-                    "neighboring_chunks_applied": enable_surrounding_chunks,
-                    **self.processing_metadata,
-                }
-            )
-        else:
-            # Fallback for dict-like metadata
-            metadata = base.copy() if hasattr(base, "copy") else dict(base or {})
-            metadata.update(
-                {
-                    "score": float(self.score),
-                    "knowledge_base": kb_name,
-                    "source_query": self.source_query,
-                    "source_type": self.source_type,
-                    "neighboring_chunks_applied": enable_surrounding_chunks,
-                    **self.processing_metadata,
-                }
-            )
-
-        return Document(id=self.document.id, content=self.document.content, metadata=metadata)
+        return Document(id=self.document.id, content=self.document.content, metadata=metadata_dict)
 
 
 @dataclass

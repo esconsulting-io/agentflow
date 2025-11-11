@@ -4,8 +4,8 @@
 document_types:
   pdf:
     strategy: "recursive"
-    chunk_size: 800
-    overlap_percentage: 0.2
+    chunk_size: 1400
+    overlap: 0.125  # 12.5% overlap (simplified)
     preserve_paragraph_boundaries: true
     min_tokens_per_chunk: 1
     length_function: "token"
@@ -14,8 +14,8 @@ document_types:
     
   docx:
     strategy: "recursive"
-    chunk_size: 1000
-    overlap_percentage: 0.15
+    chunk_size: 1400
+    overlap: 0.125  # 12.5% overlap
     preserve_headers: true
     min_tokens_per_chunk: 1
     length_function: "token"
@@ -24,8 +24,8 @@ document_types:
     
   markdown:
     strategy: "markdown"
-    chunk_size: 1200
-    overlap_percentage: 0.1
+    chunk_size: 1000
+    overlap: 0.15  # 15% overlap
     preserve_headers: true
     preserve_code_blocks: true
     length_function: "token"
@@ -35,7 +35,7 @@ document_types:
   code:
     strategy: "code"
     chunk_size: 1500
-    overlap_percentage: 0.05
+    overlap: 0.10  # 10% overlap
     preserve_code_blocks: true
     min_tokens_per_chunk: 1
     length_function: "token"
@@ -44,8 +44,8 @@ document_types:
     
   html:
     strategy: "html"
-    chunk_size: 1000
-    overlap_percentage: 0.15
+    chunk_size: 1200
+    overlap: 0.125  # 12.5% overlap
     preserve_headers: true
     length_function: "token"
     min_tokens_per_chunk: 1
@@ -54,8 +54,8 @@ document_types:
     
   text:
     strategy: "recursive"
-    chunk_size: 1000
-    overlap_percentage: 0.15
+    chunk_size: 1200
+    overlap: 0.15  # 15% overlap
     preserve_sentence_boundaries: true
     length_function: "token"
     min_tokens_per_chunk: 1
@@ -65,18 +65,26 @@ document_types:
   json:
     strategy: "json"
     chunk_size: 800
-    overlap_percentage: 0.1
+    overlap: 0.10  # 10% overlap
+    length_function: "character"
+    min_tokens_per_chunk: 1
+    add_document_context: true
+  
+  csv:
+    strategy: "character"
+    chunk_size: 800
+    overlap: 0.10  # 10% overlap
     length_function: "character"
     min_tokens_per_chunk: 1
     add_document_context: true
 
 # Global defaults (applied if not specified in document type config)
 global_defaults:
+  chunk_size: 1200
+  overlap: 0.15  # Auto-detect: < 1.0 = percentage, >= 1.0 = absolute
   min_chunk_size: 100
   max_chunk_size: 2000
   max_tokens_per_chunk: 1500
-  overlap_strategy: "percentage"
-  chunk_overlap: 200
   discard_short_chunks: false
   merge_small_chunks: true
   semantic_similarity_threshold: 0.76

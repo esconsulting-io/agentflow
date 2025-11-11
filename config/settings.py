@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-# Fix OpenMP library conflict that can cause segfaults with FAISS + sentence-transformers
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
@@ -15,7 +14,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Using LiteLLM format for multi-provider support
 DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
-DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default that works with most models
+DEFAULT_AGENT_MAX_TOKENS = 20480
 
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
@@ -36,7 +35,7 @@ LITELLM_BUDGET_DURATION = "30d"  # 30 day budget window
 # This allows changing models/providers globally without updating individual tools
 DEFAULT_TOOL_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_TOOL_LLM_TEMPERATURE = 0.0  # Deterministic by default for consistent tool behavior
-DEFAULT_TOOL_MAX_TOKENS = 2048  # Reasonable limit for tool responses
+DEFAULT_TOOL_MAX_TOKENS = 20480
 
 # Export as config dict for easy import in tools
 DEFAULT_TOOL_LLM_CONFIG: dict[str, Any] = {
@@ -57,6 +56,49 @@ DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
     "temperature": DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
     "max_tokens": DEFAULT_ENRICHMENT_MAX_TOKENS,
 }
+
+# ============ KNOWLEDGE BASE / RAG DEFAULTS ============
+
+# ============ API KEYS FOR RAG FEATURES ============
+# Optional API keys for enhanced RAG capabilities via LiteLLM
+# All are optional - system works without them using local models
+#
+# API Keys Note:
+# API keys are read from .env file via load_dotenv() at the end of this file
+# Required environment variables for RAG providers:
+#   - COHERE_API_KEY: For Cohere reranking and embeddings
+#   - OPENAI_API_KEY: Already defined globally, also used for OpenAI embeddings
+
+# Embedding provider configuration (via LiteLLM for multi-provider support)
+# Options:
+#   - "local" (default): SentenceTransformers, no API key, 384 dims, symmetric
+#   - "openai": text-embedding-3-small, requires OPENAI_API_KEY, 1536 dims, symmetric
+#   - "cohere": embed-english-v3.0, requires COHERE_API_KEY, 1024 dims, asymmetric
+
+# Override with EMBEDDING_PROVIDER env var
+DEFAULT_EMBEDDING_PROVIDER = "local"
+DEFAULT_EMBEDDING_MODEL = None
+
+# Reranker provider configuration (via LiteLLM)
+# Options:
+#   - None (default): Reranking disabled
+#   - "cohere": rerank-english-v3.0, requires COHERE_API_KEY, +20-30% relevance
+
+# Override with RERANKER_PROVIDER env var
+DEFAULT_RERANKER_PROVIDER = None
+DEFAULT_RERANKER_MODEL = None
+
+# Chunk context generation (Anthropic-style contextual retrieval)
+# Generates short context for each chunk to improve retrieval accuracy
+# Options:
+#   - None (default): No chunk context generation
+#   - "gpt-4o-mini": Fast, cost-effective context generation
+#   - "gpt-5-mini": Higher quality context generation
+DEFAULT_CHUNK_CONTEXT_MODEL = None  # Disabled by default (costs API calls)
+
+# Semantic caching configuration
+# Enable to cache similar queries/embeddings/rerank calls (reduces cost + latency)
+DEFAULT_ENABLE_SEMANTIC_CACHE = True
 
 # ============ CHAT REASONING DEFAULTS ============
 # Backend defaults for reasoning-related chat parameters
@@ -155,7 +197,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
-        "enable_reranking": False,  # DISABLED: Re-ranking dependencies removed for lighter image
+        "enable_reranking": False,
         "enable_query_rewriting": False,
         "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
@@ -180,7 +222,7 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
-        "enable_reranking": False,  # DISABLED: Re-ranking dependencies removed for lighter image
+        "enable_reranking": False,
         "enable_query_rewriting": False,
         "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
@@ -193,8 +235,8 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
     }
 ]
 
-# ============ CONSOLIDATED LLM CONFIGURATIONS ============
-# Export these for backward compatibility & direct use
+# ============ LLM CONFIGURATIONS ============
+# Export these for direct use
 DEFAULT_AGENT_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_AGENT_LLM_MODEL,
     "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -250,6 +292,7 @@ class Settings(BaseSettings):
     # API Keys
     OPENAI_API_KEY: str | None = None
     OPENWEATHER_API_KEY: str | None = None
+    COHERE_API_KEY: str | None = None
 
     # Logging
     LOG_LEVEL: str = "INFO"

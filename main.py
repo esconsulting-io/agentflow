@@ -9,8 +9,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+import sqlalchemy as sa
+
 # Set environment variables before any imports that might use OpenMP or tokenizers
-# This prevents OpenMP library conflicts that cause segfaults with FAISS + sentence-transformers
+# This prevents OpenMP library conflicts with sentence-transformers
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -121,45 +123,104 @@ async def lifespan(app: FastAPI):
 
         for i, kb_config in enumerate(GLOBAL_KNOWLEDGE_BASES):
             kb_name = kb_config.get("name", f"unknown_{i}")
-            logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name}")
+            vector_db_type = kb_config.get("vector_db_type", "pgvector")
+            logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name} (type: {vector_db_type})")
 
             try:
-                # Check if file paths exist
-                source_paths = kb_config.get("source_paths", [])
-                for path in source_paths:
-                    import os
-
-                    if os.path.exists(path):
-                        logger.debug(f"File exists: {path}")
+                # For PGVector KBs: Check if already in database
+                if vector_db_type == "pgvector":
+                    from framework.database.connection import get_database
+                    from framework.database.migration_models import KnowledgeBaseModel
+                    
+                    db = await get_database()
+                    async with db.async_session_factory() as session:
+                        result = await session.execute(
+                            sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == kb_name)
+                        )
+                        existing_record = result.scalar_one_or_none()
+                    
+                    if existing_record:
+                        # Load from database
+                        logger.info(f"Loading PGVector KB '{kb_name}' from database")
+                        kb = await KnowledgeBase.load_from_database(str(existing_record.id))
+                        if kb:
+                            # Check if KB has chunks - if not, it needs to be built
+                            chunk_count = await kb.vector_db.document_count() if hasattr(kb, 'vector_db') and kb.vector_db else 0
+                            
+                            if chunk_count == 0:
+                                # KB exists but was never processed - process now
+                                logger.info(f"KB '{kb_name}' has no chunks - processing from source files")
+                                source_paths = kb_config.get("source_paths", [])
+                                kb.source_paths = source_paths
+                                
+                                # Process files
+                                await kb.initialize()
+                                await kb.build_or_load()
+                            
+                            await KnowledgeBase.register(kb, auto_initialize=(chunk_count > 0))
+                            kb_success_count += 1
+                            logger.info(f"Loaded PGVector KB '{kb_name}' with {chunk_count} chunks")
+                            continue
                     else:
-                        logger.error(f"File missing: {path}")
-                        raise FileNotFoundError(f"Knowledge base source file not found: {path}")
-
-                logger.debug("Creating KnowledgeBase instance...")
-                kb = KnowledgeBase(**kb_config)
-                logger.debug(f"KnowledgeBase created: {kb.name} (ID: {kb.id})")
-
-                await asyncio.wait_for(kb.initialize(), timeout=60.0)
-
-                await KnowledgeBase.register(kb)
-                logger.info(f"KnowledgeBase {kb.name} registered in global registry")
-
-                # Verify registration
-                registered_kb = KnowledgeBase.get(kb_name)
-                if registered_kb:
-                    logger.debug(f"Registration verified: {kb_name}")
-                    kb_success_count += 1
+                        # New PGVector KB - upload to S3 and create in database
+                        logger.info(f"Creating new PGVector KB '{kb_name}'")
+                        
+                        # Verify files exist
+                        source_paths = kb_config.get("source_paths", [])
+                        for path in source_paths:
+                            if not os.path.exists(path):
+                                raise FileNotFoundError(f"Source file not found: {path}")
+                        
+                        # Create KB instance and save metadata
+                        kb = KnowledgeBase(**kb_config)
+                        await kb.save_to_database()
+                        
+                        # Upload files to S3 (sync operations during startup)
+                        from framework.services import ServiceRegistry
+                        s3_service = ServiceRegistry.get("s3_service")
+                        
+                        if s3_service:
+                            # Upload files synchronously
+                            for file_path in source_paths:
+                                filename = os.path.basename(file_path)
+                                s3_key = f"knowledge_bases/{kb.id}/{filename}"
+                                
+                                with open(file_path, "rb") as file_obj:
+                                    s3_service.s3_client.upload_fileobj(
+                                        file_obj,
+                                        s3_service.bucket_name,
+                                        s3_key,
+                                        ExtraArgs={
+                                            "ContentType": "text/plain",
+                                            "Metadata": {"kb_id": kb.id, "original_filename": filename}
+                                        }
+                                    )
+                                
+                                logger.info(f"Uploaded {filename} to S3")
+                            
+                            # Initialize and process
+                            await kb.initialize()
+                            kb.source_paths = source_paths
+                            await kb.build_or_load()
+                            
+                            await KnowledgeBase.register(kb, auto_initialize=False)
+                            kb_success_count += 1
+                            logger.info(f"Created PGVector KB '{kb_name}' ({len(source_paths)} files)")
+                        else:
+                            logger.error(f"S3 service not available - cannot create PGVector KB '{kb_name}'")
+                            kb_failure_count += 1
+                            continue
                 else:
-                    logger.error(f"Registration verification failed: {kb_name}")
+                    # Only PGVector is supported
+                    logger.error(f"Unsupported vector_db_type '{vector_db_type}' for KB '{kb_name}' - only 'pgvector' is supported")
                     kb_failure_count += 1
-
-                logger.debug(f"Successfully loaded knowledge base: {kb.name}")
+                    continue
 
             except asyncio.TimeoutError:
                 logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
                 kb_failure_count += 1
             except Exception as e:
-                logger.error(f"Failed to initialize knowledge base '{kb_name}': {e}")
+                logger.error(f"Failed to initialize knowledge base '{kb_name}': {e}", exc_info=True)
                 kb_failure_count += 1
 
         # Verify final registry state
@@ -206,10 +267,9 @@ async def lifespan(app: FastAPI):
                                 manifest.get(kb_name, {}).get("description") or f"Auto-discovered KB '{kb_name}'"
                             ),
                             source_paths=source_paths,
-                            search_type=manifest.get(kb_name, {}).get("search_type", "semantic"),
-                            vector_db_type=manifest.get(kb_name, {}).get("vector_db_type", "faiss"),
-                            chunk_size=int(manifest.get(kb_name, {}).get("chunk_size", 500)),
-                            chunk_overlap=int(manifest.get(kb_name, {}).get("chunk_overlap", 50)),
+                            vector_db_type=manifest.get(kb_name, {}).get("vector_db_type", "pgvector"),
+                            chunk_size=int(manifest.get(kb_name, {}).get("chunk_size", 1200)),
+                            overlap_percentage=float(manifest.get(kb_name, {}).get("overlap_percentage", 0.15)),
                         )
                         await KnowledgeBase.register(kb, auto_initialize=True)
                         discovered += 1

@@ -74,9 +74,10 @@ class QueryProcessor:
 
     async def _should_use_query_rewrite(self, request: SearchRequest) -> bool:
         """Determine if query rewriting should be used."""
-        if request.enable_query_rewrite is not None:
-            return request.enable_query_rewrite and bool(self.kb.query_rewriter)
-        return bool(self.kb.query_rewriter)
+        # If explicitly requested, check if available
+        if request.enable_query_rewrite:
+            return bool(self.kb.query_rewriter)
+        return False
 
     async def _apply_query_rewrite(self, query: str, processed: ProcessedQuery) -> str:
         """Apply query rewriting if available."""
@@ -305,19 +306,12 @@ class SearchExecutor:
             except Exception as e:
                 logger.warning(f"DuckDB prefilter failed; falling back to standard path: {e}")
 
-        # Apply hybrid presets and multi-vector defaults when explicit params are absent
-        add = dict(request.additional_params or {})
-        if search_type.value == "hybrid":
-            # Use fusion parameters from request, fallback to defaults
-            if "alpha" not in add:
-                add["alpha"] = request.fusion_alpha
-            if "rrf_k" not in add:
-                add["rrf_k"] = request.fusion_rrf_k
-        # Multi-vector weights defaults from KB when not provided
-        if "title_alpha" not in add and getattr(self.kb, "default_title_alpha", None) is not None:
-            add["title_alpha"] = self.kb.default_title_alpha
-        if "field_alphas" not in add and getattr(self.kb, "default_field_alphas", None):
-            add["field_alphas"] = self.kb.default_field_alphas
+        # Prepare search parameters
+        add = request.additional_params
+        
+        # Apply KB-level multi-vector defaults if not provided in request
+        title_alpha = add.get("title_alpha") or self.kb.default_title_alpha
+        field_alphas = add.get("field_alphas") or self.kb.default_field_alphas
 
         import asyncio as _asyncio
 
@@ -331,16 +325,16 @@ class SearchExecutor:
                 context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
                 metadata_filters=enhanced_filters,
                 filters_sql=filters_sql,
-                alpha=add.get("alpha"),
-                rrf_k=add.get("rrf_k"),
+                alpha=request.alpha,
+                rrf_k=request.rrf_k,
                 freshness_boost=add.get("freshness_boost"),
                 freshness_half_life_days=add.get("freshness_half_life_days"),
-                title_alpha=add.get("title_alpha"),
+                title_alpha=title_alpha,
                 query_title_embedding=add.get("query_title_embedding"),
-                field_alphas=add.get("field_alphas"),
+                field_alphas=field_alphas,
                 query_field_embeddings=add.get("query_field_embeddings"),
             ),
-            timeout=30.0,  # Increased from 8.0 to allow for slower operations
+            timeout=30.0,
         )
 
 
@@ -376,47 +370,31 @@ class ResultProcessor:
         # Step 2: Sort and limit results
         ranked_results = self._rank_and_limit_results(fused_results, request)
 
-        # Step 3: Convert to Document format
+        # Step 3: Convert to Document format (baseline)
         documents = self._convert_to_documents(ranked_results, request)
 
-        # Step 4: Apply reranking if enabled or explicitly requested
-        # COMMENTED OUT: Re-ranking dependencies removed for lighter image
-        # try:
-        #     should_rerank = bool(self.kb.reranker)
-        #     if request.additional_params and "rerank" in request.additional_params:
-        #         should_rerank = bool(request.additional_params.get("rerank"))
-        #
-        #     if should_rerank and documents:
-        #         # Optionally create a reranker on the fly if requested and not present
-        #         if self.kb.reranker is None and request.additional_params.get("rerank"):
-        #             try:
-        #                 from framework.knowledge.rerankers.sentence_transformer import (
-        #                     SentenceTransformerReranker,
-        #                 )
-        #
-        #                 model_name = request.additional_params.get("reranker_model") or self.kb.reranker_model
-        #                 self.kb._reranker = SentenceTransformerReranker(model_name=model_name)
-        #             except Exception as e:
-        #                 logger.warning(f"Failed to initialize reranker dynamically: {e}")
-        #         # Apply reranking with timeout guard
-        #         try:
-        #             # Properly await async reranking with asyncio timeout
-        #             import asyncio as _asyncio
-        #
-        #             from framework.utils.timeout_utils import get_timeout
-        #
-        #             documents = await _asyncio.wait_for(
-        #                 self._apply_reranking(documents, processed_query.processed_query),
-        #                 timeout=get_timeout("knowledge_reranking"),
-        #             )
-        #         except Exception:
-        #             logger.warning(
-        #                 f"Reranking timed out after {get_timeout('knowledge_reranking')}s; proceeding without rerank"
-        #             )
-        # except Exception as e:
-        #     logger.warning(f"Reranking step failed: {e}")
+        # Context expansion handled in retrieval tool after MMR
+        # (This simplifies orchestrator and avoids metadata complexity)
 
-        # Step 5: Final trimming
+        # Step 4: Apply reranking if configured
+        if self.kb.reranker and documents:
+            try:
+                import asyncio as _asyncio
+                from framework.utils.timeout_utils import get_timeout
+
+                documents = await _asyncio.wait_for(
+                    self._apply_reranking(documents, processed_query.processed_query),
+                    timeout=get_timeout("knowledge_reranking"),
+                )
+                logger.info(f"Reranked {len(documents)} documents")
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"Reranking timed out after {get_timeout('knowledge_reranking')}s; proceeding without rerank"
+                )
+            except Exception as e:
+                logger.warning(f"Reranking failed: {e}")
+
+        # Step 5: Return limited results
         return documents[: request.top_k]
 
     async def _apply_result_fusion(self, results: list[SearchResult]) -> list[SearchResult]:
@@ -447,12 +425,9 @@ class ResultProcessor:
         # Sort by score (descending)
         results.sort(key=lambda x: x.score, reverse=True)
 
-        # Keep extra results for potential reranking
-        # COMMENTED OUT: Re-ranking disabled
-        # expansion_factor = 3 if self.kb.reranker else 1  # From YAML: reranking expansion
-        expansion_factor = 1  # No reranking
+        # Keep extra results for potential reranking (3x if reranker configured)
+        expansion_factor = 3 if self.kb.reranker else 1
         limit = request.top_k * expansion_factor
-
         return results[:limit]
 
     def _convert_to_documents(self, results: list[SearchResult], request: SearchRequest) -> list[Document]:
@@ -468,17 +443,16 @@ class ResultProcessor:
 
         return documents
 
-    # COMMENTED OUT: Re-ranking dependencies removed for lighter image
-    # async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
-    #     """Apply reranking if reranker is available."""
-    #     try:
-    #         reranked = await self.kb.reranker.rerank(query, documents)
-    #         limited = reranked[: self.kb.reranker_top_n]
-    #         logger.debug(f"Reranked {len(documents)} documents to top {len(limited)}")
-    #         return limited
-    #     except Exception as e:
-    #         logger.warning(f"Reranking failed: {e}")
-    #         return documents
+    async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
+        """Apply reranking if reranker is available."""
+        try:
+            reranked = await self.kb.reranker.rerank(query, documents)
+            limited = reranked[: self.kb.reranker_top_n]
+            logger.debug(f"Reranked {len(documents)} documents to top {len(limited)}")
+            return limited
+        except Exception as e:
+            logger.warning(f"Reranking failed: {e}")
+            return documents
 
 
 class SearchOrchestrator:

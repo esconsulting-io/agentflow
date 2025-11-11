@@ -41,7 +41,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Content filtering
         exclude_patterns: list[str] | None = None,
         include_patterns: list[str] | None = None,
-        enable_llm_enrichment: bool = False,
         enrichment_schema=None,
         kb_metadata: dict | None = None,
         timeout: int = 30,
@@ -56,7 +55,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.include_patterns = include_patterns or []
         self.timeout = timeout
         self.user_agent = user_agent
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -364,7 +362,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 content,
                 None,  # Don't try to extract file metadata from URLs
                 chunking_metadata,  # This contains URL information
-                enable_llm_enrichment=self.enable_llm_enrichment,
+                enable_llm_enrichment=bool(self.enrichment_schema),
             )
 
             for enhanced_doc in enhanced_chunks:

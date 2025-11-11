@@ -417,6 +417,96 @@ class S3Service:
             logger.error(f"Error getting file metadata: {e}")
             raise
 
+    # Knowledge Base specific convenience methods
+    
+    async def upload_kb_file(
+        self,
+        kb_id: str,
+        local_file_path: str,
+        original_filename: str | None = None
+    ) -> tuple[str, str]:
+        """
+        Upload a file for a knowledge base.
+        
+        Args:
+            kb_id: Knowledge base UUID
+            local_file_path: Local path to file
+            original_filename: Original filename (if different from local path)
+            
+        Returns:
+            Tuple of (s3_key, etag)
+        """
+        from pathlib import Path
+        
+        filename = original_filename or Path(local_file_path).name
+        
+        s3_key = await self.upload_file(
+            local_file_path,
+            "knowledge_bases",
+            kb_id,
+            filename,
+            metadata={"kb_id": kb_id, "original_filename": filename}
+        )
+        
+        # Get etag from S3 metadata
+        try:
+            file_meta = await self.get_file_metadata(s3_key)
+            etag = file_meta.get("etag", "")
+        except:
+            etag = ""
+        
+        return (s3_key, etag)
+    
+    async def download_kb_file(self, s3_key: str, local_dir: str | None = None) -> str:
+        """
+        Download a KB file from S3 to temporary location.
+        
+        Args:
+            s3_key: S3 key of the file
+            local_dir: Optional local directory (defaults to temp)
+            
+        Returns:
+            Local file path
+        """
+        return await self.download_file(s3_key, local_dir)
+    
+    async def delete_kb_file(self, s3_key: str) -> bool:
+        """
+        Delete a KB file from S3.
+        
+        Args:
+            s3_key: S3 key of the file
+            
+        Returns:
+            True if deleted successfully
+        """
+        return await self.delete_file(s3_key)
+    
+    async def list_kb_files(self, kb_id: str) -> list[dict[str, Any]]:
+        """
+        List all files for a knowledge base.
+        
+        Args:
+            kb_id: Knowledge base UUID
+            
+        Returns:
+            List of file metadata dicts
+        """
+        prefix = self._get_s3_key("knowledge_bases", kb_id, "")
+        return await self.list_files(prefix)
+    
+    async def get_kb_file_metadata(self, s3_key: str) -> dict[str, Any]:
+        """
+        Get metadata for a KB file.
+        
+        Args:
+            s3_key: S3 key of the file
+            
+        Returns:
+            File metadata including etag, size, last_modified
+        """
+        return await self.get_file_metadata(s3_key)
+
 
 # Singleton instance - will be registered in service registry
 s3_service = None

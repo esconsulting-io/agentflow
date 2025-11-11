@@ -27,12 +27,10 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         self,
         paths: list[str],
         chunking_config: ChunkingConfig,
-        enable_llm_enrichment: bool = False,
         enrichment_schema: Any | None = None,
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -204,12 +202,14 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     file_data["content"],
                     file_data["path"],
                     file_data["metadata"],
-                    enable_llm_enrichment=self.enable_llm_enrichment
+                    enable_llm_enrichment=bool(self.enrichment_schema)
                 )
+                
+                logger.info(f"Chunker returned {len(chunks)} chunks for {file_data['path']}")
 
                 for chunk in chunks:
                     yield Document(id=chunk.id, content=chunk.content, metadata=chunk.metadata)
 
             except Exception as e:
-                logger.error(f"Error processing file {file_data['path']}: {e}")
+                logger.error(f"Error processing file {file_data['path']}: {e}", exc_info=True)
                 continue

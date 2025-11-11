@@ -175,6 +175,20 @@ class Application:
             logger.debug("S3Service registered")
         except Exception as e:
             logger.debug(f"S3Service not available: {e}")
+        
+        # Initialize Enrichment service for metadata extraction (PostgreSQL caching)
+        try:
+            from framework.services.enrichment_service import get_enrichment_service
+            
+            enrichment_service = get_enrichment_service(
+                db=self.db,
+                cache_ttl_days=30,
+            )
+            ServiceRegistry.register("enrichment_service", enrichment_service)
+            logger.info("✅ EnrichmentService registered with PostgreSQL caching")
+        except Exception as e:
+            logger.warning(f"EnrichmentService not available: {e}")
+            # Non-critical - enrichment is optional
 
     async def _load_application_tools(self) -> None:
         """Load application tools."""

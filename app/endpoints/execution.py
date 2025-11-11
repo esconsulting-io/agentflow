@@ -357,7 +357,7 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
                     try:
                         kb = KnowledgeBase.get_by_id(kb_id)
                         if kb:
-                            kb_stats = kb.get_stats()
+                            kb_stats = await kb.get_stats()
                             kb_info = {
                                 "id": kb.id,
                                 "name": kb.name,
