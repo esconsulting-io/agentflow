@@ -28,7 +28,7 @@ async def search_knowledge_bases(
     enable_hyde: bool = False,
     enable_surrounding_chunks: bool = False,
     neighboring_chunks_count: int = 0,
-    enable_mmr: bool = True,
+    enable_mmr: bool = True,  # Enable diversity control by default
     mmr_lambda: float = 0.5,
     metadata_filters: dict[str, Any] | None = None,
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search

@@ -191,14 +191,14 @@ class Application:
             # Non-critical - enrichment is optional
 
     async def _load_application_tools(self) -> None:
-        """Load application tools."""
+        """Load application tools (both code-based and database-persisted)."""
         try:
             import importlib
             import pkgutil
 
-            logger.info("🔨 Loading application tools...")
+            logger.info("🔨 Loading code-based tools...")
 
-            # Load tools package
+            # Load code-based tools from tools/ directory
             tools_package = importlib.import_module("tools")
             if hasattr(tools_package, "__path__"):
                 package_path = tools_package.__path__[0]
@@ -223,10 +223,73 @@ class Application:
                     except Exception as e:
                         logger.debug(f"Could not load tool module {name}: {e}")
 
-                logger.info(f"✅ Loaded {count} tool modules")
+                logger.info(f"✅ Loaded {count} code-based tool modules")
 
         except Exception as e:
-            logger.warning(f"Error loading tools: {e}")
+            logger.warning(f"Error loading code-based tools: {e}")
+        
+        # Load user-created persistent tools from database
+        try:
+            from framework.services.tool_service import ToolService
+            from framework.tools.tool import Tool
+            from framework.models.approval_models import ApprovalConfig
+            
+            logger.info("🔨 Loading user-created tools from database...")
+            
+            # Get all active user tools
+            user_tools = await ToolService.list_tools(include_system=False)
+            
+            if user_tools:
+                logger.info(f"Found {len(user_tools)} user-created tools in database")
+                
+                # Load each tool and register with its agent
+                loaded_count = 0
+                for tool_data in user_tools:
+                    try:
+                        # Get agent
+                        agent = await self.registry.get_agent_by_id(tool_data.agent_id, use_cache=False)
+                        if not agent:
+                            logger.warning(f"Agent {tool_data.agent_id} not found for tool {tool_data.name}, skipping")
+                            continue
+                        
+                        # Create Tool instance from persisted data
+                        config = tool_data.configuration or {}
+                        approval_cfg = ApprovalConfig(enabled=True) if config.get('require_approval') else None
+                        
+                        tool = Tool(
+                            name=tool_data.name,
+                            description=tool_data.description,
+                            function_code=tool_data.function_code,
+                            tags=config.get('tags', []),
+                            group=config.get('group'),
+                            icon=config.get('icon'),
+                            icon_color=config.get('icon_color'),
+                            icon_variant=config.get('icon_variant'),
+                            animation_type=config.get('animation_type'),
+                            secure_execution=config.get('secure_execution', True),
+                            execution_timeout=config.get('execution_timeout'),
+                            llm_usage=config.get('llm_usage'),
+                            credentials=config.get('credentials'),
+                            approval_config=approval_cfg,
+                            args_schema=config.get('args_schema'),
+                            param_descriptions=config.get('param_descriptions'),
+                            examples=config.get('examples'),
+                        )
+                        
+                        # Register tool with agent
+                        agent.register_tool(tool)
+                        loaded_count += 1
+                        
+                    except Exception as e:
+                        logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
+                        continue
+                
+                logger.info(f"✅ Loaded {loaded_count} user-created tools from database")
+            else:
+                logger.info("No user-created tools found in database")
+                
+        except Exception as e:
+            logger.warning(f"Error loading user tools from database: {e}")
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""

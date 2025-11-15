@@ -23,18 +23,22 @@ class ConversationService:
 
     @staticmethod
     async def create_conversation(
+        tenant_id: str,
+        user_id: str | None = None,
         conversation_id: str | None = None,
         title: str | None = None,
         agent_id: str | None = None,
         agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> ConversationData | None:
-        """Create a new conversation."""
+        """Create a new conversation with tenant and user context."""
         if not conversation_id:
             conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
 
         conversation = ConversationData(
             conversation_id=conversation_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
             title=title or "New Conversation",
             agent_id=agent_id,
             agent_config=agent_config,
@@ -97,11 +101,21 @@ class ConversationService:
 
     @staticmethod
     async def list_conversations(
-        limit: int = 50, offset: int = 0, agent_id: str | None = None
+        tenant_id: str,
+        user_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination."""
+        """List conversations with pagination, filtered by tenant and optionally by user."""
         db = await get_database()
-        return await db.list_conversations(limit=limit, offset=offset, agent_id=agent_id)
+        return await db.list_conversations(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            limit=limit,
+            offset=offset,
+            agent_id=agent_id
+        )
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:

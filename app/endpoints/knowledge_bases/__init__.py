@@ -16,6 +16,7 @@ from app.endpoints.knowledge_bases import (
     create_from_files,
     create_from_url,
     delete,
+    document_viewer,
     documents,
     files,
     filter,

@@ -111,9 +111,10 @@ async def get_system_info():
             except Exception as e:
                 logger.warning(f"Error getting info for agent {agent_id}: {e}")
         try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
+            from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-            kb_count = len(KnowledgeBase.list())
+            kbs = await list_kbs_from_database()
+            kb_count = len(kbs)
         except Exception as e:
             logger.warning(f"Error getting KB count: {e}")
             kb_count = 0
@@ -187,9 +188,10 @@ async def health_check():
             }
             health_status["status"] = "unhealthy"
         try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
+            from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-            kb_count = len(KnowledgeBase.list())
+            kbs = await list_kbs_from_database()
+            kb_count = len(kbs)
             health_status["checks"]["knowledge_bases"] = {
                 "status": "healthy",
                 "kb_count": kb_count,

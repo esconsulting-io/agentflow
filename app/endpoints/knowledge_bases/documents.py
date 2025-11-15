@@ -4,6 +4,7 @@ from fastapi import HTTPException, Path
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.get("/{id}/documents")
@@ -14,7 +15,7 @@ async def list_kb_documents(id: str = Path(..., description="Knowledge base ID")
     For PGVector KBs, shows document_id, chunk count, file hash, S3 key, etc.
     For FAISS KBs, returns empty list with warning.
     """
-    kb = KnowledgeBase.get(id)
+    kb = await get_kb_from_database(id)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
     
@@ -54,7 +55,7 @@ async def delete_kb_document(
     Removes all chunks for the document. For PGVector KBs, also deletes
     from S3 if possible.
     """
-    kb = KnowledgeBase.get(id)
+    kb = await get_kb_from_database(id)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
     

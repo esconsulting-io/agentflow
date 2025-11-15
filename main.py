@@ -52,6 +52,8 @@ from app.endpoints import (
 )
 from app.endpoints.approval import router as approval_router
 from app.endpoints.conversations import router as conversations_router
+from app.endpoints.settings import router as settings_router
+from app.endpoints.subagents import router as subagents_router
 
 # Get the enhanced logger
 logger = get_logger()
@@ -170,6 +172,14 @@ async def lifespan(app: FastAPI):
                         for path in source_paths:
                             if not os.path.exists(path):
                                 raise FileNotFoundError(f"Source file not found: {path}")
+                        
+                        # Get default tenant ID for global KBs
+                        async with db.async_session_factory() as session:
+                            result = await session.execute(sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1"))
+                            row = result.fetchone()
+                            if row:
+                                kb_config["tenant_id"] = str(row[0])
+                                kb_config["is_public"] = True
                         
                         # Create KB instance and save metadata
                         kb = KnowledgeBase(**kb_config)
@@ -426,6 +436,8 @@ app.include_router(approval_router)
 app.include_router(llm_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
+app.include_router(settings_router)
+app.include_router(subagents_router)
 
 # =============================================================================
 # CORE ENDPOINTS

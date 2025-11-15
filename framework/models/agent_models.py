@@ -153,6 +153,12 @@ class AgentConfig(BaseAgentInfo):
     # Database fields (optional for backward compatibility)
     agent_id: str | None = None  # UUID, optional for creation, required for persistence
     agent_type: str | None = None  # Agent type (master, salesforce, meetings, etc.)
+    
+    # Multi-tenancy fields (new in migration 011)
+    tenant_id: str | None = None  # Tenant UUID (NULL for system agents)
+    created_by_user_id: str | None = None  # User UUID who created this agent
+    is_system_agent: bool = False  # True for code-based system agents
+    implementation_type: str = 'code'  # 'code' (has Python class) or 'dynamic' (UI-created)
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True

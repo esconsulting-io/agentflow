@@ -2,13 +2,12 @@ from fastapi import HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.post("/{id}/refresh")
 async def refresh_knowledge_base(id: str = Path(...)):
-    kb = KnowledgeBase.get(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+    kb = await get_kb_from_database(id)
 
     # Refresh from S3 incrementally
     if not (hasattr(kb, '_db_backed') and kb._db_backed):
@@ -48,7 +47,7 @@ async def refresh_single_document(
     Only works for PGVector KBs with S3 storage. Downloads the file,
     checks if it changed, and re-processes only if needed.
     """
-    kb = KnowledgeBase.get(id)
+    kb = await get_kb_from_database(id)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
     

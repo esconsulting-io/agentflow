@@ -3,16 +3,20 @@ Conversation Retrieval Endpoints
 
 Comprehensive API endpoints for retrieving conversation data including messages,
 tool calls, execution metrics, and full conversation reconstruction.
+
+Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query, Depends
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.conversation_service import ConversationService
+from framework.services.access_control_service import require_conversation_access
 
 logger = get_logger()
 
@@ -21,18 +25,25 @@ router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
 @router.get("")
 async def list_all_conversations(
+    current_user: Auth0User = Depends(get_current_user),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
 ):
     """
-    List all conversations with pagination.
+    List all conversations with pagination (tenant-scoped).
     
-    Returns conversation summaries for sidebar display.
+    Returns conversation summaries for sidebar display filtered by authenticated user's tenant.
+    
+    Requires authentication.
     """
     try:
         conversations = await ConversationService.list_conversations(
-            limit=limit, offset=offset, agent_id=agent_id
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            limit=limit,
+            offset=offset,
+            agent_id=agent_id
         )
         
         return {
@@ -41,6 +52,7 @@ async def list_all_conversations(
                     "conversation_id": conv.conversation_id,
                     "title": conv.title or "New Conversation",
                     "agent_id": conv.agent_id,
+                    "user_id": conv.user_id,
                     "created_at": conv.created_at.isoformat(),
                     "updated_at": conv.updated_at.isoformat(),
                     "is_active": conv.is_active,
@@ -57,9 +69,12 @@ async def list_all_conversations(
 
 
 @router.get("/{conversation_id}/full")
-async def get_full_conversation(conversation_id: str = Path(..., description="The conversation ID")):
+async def get_full_conversation(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user)
+):
     """
-    Get complete conversation with messages, tool calls, and metrics.
+    Get complete conversation with messages, tool calls, and metrics (tenant-scoped).
     
     Returns all data needed to recreate the UI exactly as it appeared during execution,
     including:
@@ -68,13 +83,23 @@ async def get_full_conversation(conversation_id: str = Path(..., description="Th
     - Tool calls with inputs/outputs and hierarchy
     - Execution metrics with token usage, cost, and context window utilization
     
+    Requires authentication and verifies tenant access.
+    
     Args:
         conversation_id: The unique conversation identifier
+        current_user: Authenticated user from JWT token
         
     Returns:
         Complete conversation object with nested messages, tool_calls, and metrics
     """
     try:
+        # Verify access to conversation
+        await require_conversation_access(
+            conversation_id, 
+            current_user.tenant_id, 
+            current_user.user_id
+        )
+        
         # Get conversation metadata
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
@@ -373,12 +398,20 @@ async def get_conversation_llm_format(
                         user_msg = current_history[j]
                         break
                 
+                # Extract the actual messages sent to LLM from llm_params if available
+                llm_params = msg_dict.get("llm_params", {})
+                messages_sent_to_llm = llm_params.get("messages_sent_to_llm")
+                
+                # If we don't have captured messages, fall back to reconstruction
+                if not messages_sent_to_llm:
+                    messages_sent_to_llm = convert_to_openai_messages(current_history.copy())
+                
                 turn_context = {
                     "turn_index": len(turn_contexts),
                     "assistant_message_id": msg_dict["message_id"],
                     "user_message": user_msg["content"] if user_msg else None,
-                    "conversation_history_before": convert_to_openai_messages(current_history.copy()),
-                    "llm_params": msg_dict.get("llm_params"),
+                    "conversation_history_before": messages_sent_to_llm,
+                    "llm_params": llm_params,
                     "metadata": msg_dict.get("metadata"),
                     "timestamp": msg_dict.get("timestamp"),
                 }

@@ -27,8 +27,12 @@ from app.endpoints.shared import (
     ToolRegistrationRequest,
     get_agent_by_id,
     get_agent_registry,
+    get_sub_agent_by_id,
     logger,
 )
+from fastapi import Depends
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.database.connection import get_database
 from framework.agents.sub_agent import SubAgent
 from framework.models.agent_models import (
     AgentInfo,
@@ -46,19 +50,6 @@ router = APIRouter(prefix="/agent", tags=["agent-management"])
 # =============================================================================
 
 
-async def get_sub_agent_by_id(agent, subagent_id: str):
-    """
-    Get sub-agent by ID, supporting both database-driven and in-memory architectures.
-
-    Args:
-        agent: Parent agent instance
-        subagent_id: Sub-agent ID (UUID) or name
-
-    Returns:
-        Sub-agent instance or None if not found
-    """
-    # Database-driven architecture: use async lazy loading
-    return await agent.get_sub_agent(subagent_id)
 
 
 # =============================================================================
@@ -135,21 +126,60 @@ async def list_agents():
 
 @router.delete("/{agent_id}")
 async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
-    """Remove an agent from the registry."""
+    """
+    Delete an agent from the database.
+    
+    This will permanently remove the agent and invalidate any cached instances.
+    System agents (MainAgent, MeetingsAgent, SalesforceAgent, etc.) are protected
+    and cannot be deleted.
+    """
     try:
         from app.endpoints.shared import get_agent_registry
+        from framework.database.connection import get_database
 
-        registry = get_agent_registry()
-
-        if not registry.get_by_id(agent_id):
+        # System agent UUIDs (from migration 002) - protected from deletion
+        SYSTEM_AGENT_IDS = [
+            '314c9222-262c-4110-822f-f81e34b7859f',  # MainAgent
+            '038f1be6-fe25-4fc2-af2b-6c9666705ec1',  # MeetingsAgent
+            '7fa82919-7a1f-4a8e-ab07-7ab97498d2ed',  # SalesforceAgent
+            'a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c',  # EmailsAgent
+            'd7908fea-8020-4832-be39-7e329947662e',  # WordOfTheDayAgent
+        ]
+        
+        # Prevent deletion of system agents
+        if agent_id in SYSTEM_AGENT_IDS:
+            raise HTTPException(
+                status_code=403, 
+                detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
+            )
+        
+        # Get database connection
+        db = await get_database()
+        
+        # Check if agent exists
+        agent = await db.get_agent(agent_id)
+        if not agent:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-
-        registry.remove(agent_id)
-        return {"message": f"Agent '{agent_id}' removed successfully"}
+        
+        # Delete from database
+        success = await db.delete_agent(agent_id)
+        
+        if not success:
+            raise HTTPException(status_code=500, detail=f"Failed to delete agent '{agent_id}'")
+        
+        # Invalidate cache in registry
+        registry = get_agent_registry()
+        if hasattr(registry, 'invalidate_cache'):
+            await registry.invalidate_cache(agent_id)
+        
+        logger.info(f"Deleted agent: {agent.name} ({agent_id})")
+        
+        return {"message": f"Agent '{agent.name}' deleted successfully", "agent_id": agent_id}
+        
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error removing agent: {e}")
+        logger.error(f"Error deleting agent: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
@@ -192,12 +222,177 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
     )
 
 
+@router.patch("/{agent_id}/config", response_model=AgentConfigResponse)
+async def patch_agent_config(
+    config_update: AgentConfigUpdate,
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> AgentConfigResponse:
+    """
+    Update main agent configuration (partial update, authenticated).
+    
+    Allows updating system prompt, capabilities, LLM settings.
+    Requires authentication.
+    """
+    try:
+        db = await get_database()
+        
+        # Build updates dict (only non-None fields)
+        updates = {}
+        update_dict = config_update.model_dump(exclude_none=True)
+        
+        for key, value in update_dict.items():
+            updates[key] = value
+        
+        # Add timestamp
+        updates['updated_at'] = __import__('datetime').datetime.utcnow()
+        
+        # Update in database
+        updated = await db.update_agent(agent_id, updates)
+        
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+        
+        # Invalidate cache
+        registry = get_agent_registry()
+        await registry.invalidate_cache(agent_id)
+        
+        # Return updated config
+        agent = await get_agent_by_id(agent_id)
+        
+        def config_to_dict(config_obj):
+            if isinstance(config_obj, dict):
+                return config_obj
+            elif hasattr(config_obj, "__dict__"):
+                return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
+            else:
+                return {}
+        
+        return AgentConfigResponse(
+            name=agent.name,
+            description=getattr(agent, "description", None),
+            icon=getattr(agent, "icon", None),
+            llm_config=config_to_dict(getattr(agent, "llm_config", {})),
+            system_prompt=getattr(agent, "system_prompt", ""),
+            custom_instructions=getattr(agent, "custom_instructions", None),
+            additional_context=getattr(agent, "additional_context", None),
+            examples=getattr(agent, "examples", None),
+            max_turns=getattr(agent, "max_turns", 10),
+            enable_planning=getattr(agent, "enable_planning", False),
+            enable_reasoning=getattr(agent, "enable_reasoning", False),
+            enable_reflection=getattr(agent, "enable_reflection", False),
+            enable_retrieval=getattr(agent, "enable_retrieval", False),
+            max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
+            planning_config=config_to_dict(getattr(agent, "planning_config", {})),
+            reasoning_config=config_to_dict(getattr(agent, "reasoning_config", {})),
+            reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
+            retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
+            knowledge_bases=getattr(agent, "knowledge_bases", None),
+            tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
+            sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating agent config: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
 @router.put("/{agent_id}/config", response_model=AgentConfigResponse)
 async def update_agent_config(
     config_update: AgentConfigUpdate,
     agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ) -> AgentConfigResponse:
-    """Update agent configuration at runtime."""
+    """
+    Update agent configuration (full update, authenticated).
+    
+    This endpoint now persists changes to the database, matching PATCH behavior.
+    Requires authentication. All provided fields will be updated.
+    
+    Note: This is now equivalent to PATCH but kept for backward compatibility.
+    Consider using PATCH for partial updates.
+    """
+    try:
+        from framework.database.connection import get_database
+        
+        db = await get_database()
+        
+        # Build updates dict (only non-None fields)
+        updates = {}
+        update_dict = config_update.model_dump(exclude_none=True)
+        
+        for key, value in update_dict.items():
+            updates[key] = value
+        
+        # Add timestamp
+        updates['updated_at'] = __import__('datetime').datetime.utcnow()
+        
+        # Update in database
+        updated = await db.update_agent(agent_id, updates)
+        
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+        
+        # Invalidate cache
+        registry = get_agent_registry()
+        if hasattr(registry, 'invalidate_cache'):
+            await registry.invalidate_cache(agent_id)
+        
+        # Return updated config
+        agent = await get_agent_by_id(agent_id)
+
+        def config_to_dict(config_obj):
+            """Convert config object to dict, handling both dict and object types."""
+            if isinstance(config_obj, dict):
+                return config_obj
+            elif hasattr(config_obj, "__dict__"):
+                return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
+            else:
+                return {}
+
+        return AgentConfigResponse(
+            name=agent.name,
+            description=getattr(agent, "description", None),
+            icon=getattr(agent, "icon", None),
+            llm_config=config_to_dict(getattr(agent, "llm_config", {})),
+            system_prompt=getattr(agent, "system_prompt", ""),
+            custom_instructions=getattr(agent, "custom_instructions", None),
+            additional_context=getattr(agent, "additional_context", None),
+            examples=getattr(agent, "examples", None),
+            max_turns=getattr(agent, "max_turns", 10),
+            enable_planning=getattr(agent, "enable_planning", False),
+            enable_reasoning=getattr(agent, "enable_reasoning", False),
+            enable_reflection=getattr(agent, "enable_reflection", False),
+            enable_retrieval=getattr(agent, "enable_retrieval", False),
+            max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
+            planning_config=config_to_dict(getattr(agent, "planning_config", {})),
+            reasoning_config=config_to_dict(getattr(agent, "reasoning_config", {})),
+            reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
+            retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
+            knowledge_bases=getattr(agent, "knowledge_bases", None),
+            tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
+            sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating agent config: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@router.put("/{agent_id}/config/runtime", response_model=AgentConfigResponse)
+async def update_agent_config_runtime(
+    config_update: AgentConfigUpdate,
+    agent_id: str = Path(..., description="The agent ID"),
+) -> AgentConfigResponse:
+    """
+    Update agent configuration at runtime only (does NOT persist to database).
+    
+    DEPRECATED: This endpoint modifies runtime state without persisting.
+    Use PATCH /agent/{agent_id}/config for persistent updates.
+    This endpoint is kept for backward compatibility with runtime-only updates.
+    """
     agent = await get_agent_by_id(agent_id)
 
     def config_to_dict(config_obj):
@@ -408,115 +603,8 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
 
 
 # =============================================================================
-# SUB-AGENT MANAGEMENT
+# NOTE: Sub-agent management moved to app/endpoints/subagents.py
 # =============================================================================
-
-
-@router.get("/{agent_id}/subagents", response_model=list[SubAgentInfo])
-async def list_sub_agents(agent_id: str = Path(..., description="The agent ID")):
-    """List all sub-agents available to an agent."""
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        sub_agents = []
-
-        # Database-driven architecture: load sub-agents from _sub_agent_ids
-        if hasattr(agent, "_sub_agent_ids") and agent._sub_agent_ids:
-            for sub_agent_id in agent._sub_agent_ids:
-                try:
-                    sub_agent = await agent.get_sub_agent(sub_agent_id)
-                    if not sub_agent:
-                        continue
-
-                    # Get tool schema from sub-agent if available
-                    tool_schema = {}
-                    if hasattr(sub_agent, "get_tool_definition"):
-                        try:
-                            tool_definition = sub_agent.get_tool_definition()
-                            tool_schema = tool_definition.get("function", {}).get("parameters", {})
-                        except Exception:
-                            tool_schema = {}
-
-                    sub_agents.append(
-                        SubAgentInfo(
-                            id=getattr(sub_agent, "_db_agent_id", sub_agent_id),
-                            name=sub_agent.name,
-                            description=getattr(sub_agent, "description", None),
-                            icon=getattr(sub_agent, "icon", None),
-                            tool_schema=tool_schema,
-                        )
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to load sub-agent {sub_agent_id}: {e}")
-                    continue
-        else:
-            # Fallback to old in-memory architecture
-            agent_sub_agents = agent.get_sub_agents()
-            for sub_agent in agent_sub_agents:
-                # Get tool schema from sub-agent if available
-                tool_schema = {}
-                if hasattr(sub_agent, "get_tool_definition"):
-                    try:
-                        tool_definition = sub_agent.get_tool_definition()
-                        tool_schema = tool_definition.get("function", {}).get("parameters", {})
-                    except Exception:
-                        tool_schema = {}
-
-                sub_agents.append(
-                    SubAgentInfo(
-                        id=getattr(sub_agent, "id", sub_agent.name),  # Fallback to name for backward compatibility
-                        name=sub_agent.name,
-                        description=getattr(sub_agent, "description", None),
-                        icon=getattr(sub_agent, "icon", None),
-                        tool_schema=tool_schema,
-                    )
-                )
-
-        return sub_agents
-    except HTTPException:
-        # Re-raise HTTPExceptions (like 404) without wrapping
-        raise
-    except Exception as e:
-        logger.error(f"Error listing sub-agents: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.get("/{agent_id}/subagents/{subagent_id}")
-async def get_sub_agent_info(
-    agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
-):
-    """Get detailed information about a specific sub-agent."""
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        # Find the sub-agent using ID
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-        # Get tool schema from sub-agent if available
-        tool_schema = {}
-        if hasattr(sub_agent, "get_tool_definition"):
-            try:
-                tool_definition = sub_agent.get_tool_definition()
-                tool_schema = tool_definition.get("function", {}).get("parameters", {})
-            except Exception:
-                tool_schema = {}
-
-        return SubAgentInfoResponse(
-            id=getattr(sub_agent, "id", sub_agent.name),  # Fallback to name for backward compatibility
-            name=sub_agent.name,
-            description=getattr(sub_agent, "description", None),
-            icon=getattr(sub_agent, "icon", None),
-            tool_schema=tool_schema,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting sub-agent info: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -528,16 +616,43 @@ async def get_sub_agent_info(
 async def register_tool(
     request: ToolRegistrationRequest,
     agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
-    """Register a new tool with an agent."""
+    """
+    Create and register a new tool with an agent (persistent, tenant-scoped).
+    
+    Tool will be saved to database and survive server restarts.
+    """
     try:
-        agent = await get_agent_by_id(agent_id)
-
-        # Import Tool class
+        from framework.services.tool_service import ToolService
         from framework.models.approval_models import ApprovalConfig
         from framework.tools.tool import Tool
 
-        # Create tool instance
+        # Create tool in database first (with persistence)
+        tool_data = await ToolService.create_tool(
+            agent_id=agent_id,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            name=request.name,
+            description=request.description,
+            function_code=request.function_code,
+            tags=request.tags,
+            group=request.group,
+            icon=request.icon,
+            icon_color=request.icon_color,
+            args_schema=request.args_schema,
+            param_descriptions=request.param_descriptions,
+            examples=request.examples,
+            secure_execution=request.secure_execution,
+            execution_timeout=request.execution_timeout,
+            llm_usage=request.llm_usage,
+            credentials=request.credentials,
+            require_approval=request.require_approval,
+        )
+        
+        # Now register tool instance with agent for runtime use
+        agent = await get_agent_by_id(agent_id)
+        
         approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
         tool_kwargs = {}
         if request.args_schema is not None:
@@ -548,6 +663,7 @@ async def register_tool(
             tool_kwargs["examples"] = request.examples
         if request.execution_timeout is not None:
             tool_kwargs["execution_timeout"] = request.execution_timeout
+            
         tool = Tool(
             name=request.name,
             description=request.description,
@@ -563,7 +679,7 @@ async def register_tool(
             **tool_kwargs,
         )
 
-        # Register with agent
+        # Register with agent (runtime)
         agent.register_tool(tool)
 
         # Optionally register with additional targets
@@ -583,9 +699,16 @@ async def register_tool(
             if sub_agent:
                 sub_agent.register_tool(tool)
 
-        return {"message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"}
+        logger.info(f"Registered tool '{request.name}' with agent '{agent_id}' (persisted to DB)")
+        return {
+            "message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'",
+            "tool_id": tool_data.tool_id,
+            "persisted": True,
+        }
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error registering tool: {e}")
+        logger.error(f"Error registering tool: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
@@ -875,424 +998,7 @@ async def unregister_tool(
 
 
 # =============================================================================
-# SUB-AGENT DYNAMIC CREATION
+# NOTE: Sub-agent endpoints removed - use dedicated subagents.py router
+# All sub-agent CRUD operations are now handled by app/endpoints/subagents.py
+# This includes: create, list, get, update, delete sub-agents and their tools
 # =============================================================================
-
-
-def create_dynamic_sub_agent(request: SubAgentRegistrationRequest) -> SubAgent:
-    """
-    Create a SubAgent instance from frontend configuration.
-
-    This function creates a sub-agent on-the-fly based on the configuration
-    provided by the frontend, mimicking what the @sub_agent decorator does.
-
-    Args:
-        request: SubAgentRegistrationRequest with configuration
-
-    Returns:
-        SubAgent instance ready for registration
-    """
-
-    # Create dynamic class (mimics @sub_agent decorator behavior)
-    class DynamicSubAgent(SubAgent):
-        pass
-
-    # Instantiate with all the configuration from frontend
-    return DynamicSubAgent(
-        name=request.name,
-        description=request.description,
-        icon=request.icon,
-        system_prompt=request.system_prompt,
-        llm_config=request.llm_config,
-        enable_retrieval=request.enable_retrieval,
-        enable_planning=request.enable_planning,
-        enable_reasoning=request.enable_reasoning,
-        enable_reflection=request.enable_reflection,
-    )
-
-
-# =============================================================================
-# SUB-AGENT REGISTRATION
-# =============================================================================
-
-
-@router.post("/{agent_id}/subagents")
-async def register_sub_agent(
-    request: SubAgentRegistrationRequest,
-    agent_id: str = Path(..., description="The agent ID"),
-):
-    """Register a sub-agent with an agent (registry-based or dynamic creation)."""
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        # DETECTION LOGIC: llm_config presence indicates dynamic creation
-        if request.llm_config:
-            # Dynamic creation mode - create sub-agent from frontend config
-            sub_agent = create_dynamic_sub_agent(request)
-            logger.info(f"Created dynamic sub-agent '{request.name}' with config: {request.llm_config}")
-        else:
-            # Registry lookup mode - existing behavior
-            registry = get_agent_registry()
-            sub_agent = registry.get_by_name(request.name)
-            if not sub_agent:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Sub-agent '{request.name}' not found in registry",
-                )
-            logger.info(f"Retrieved sub-agent '{request.name}' from registry")
-
-        # Common registration path (unchanged)
-        agent.register_sub_agent(sub_agent)
-
-        return {"message": f"Sub-agent '{request.name}' registered successfully with agent '{agent_id}'"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error registering sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.delete("/{agent_id}/subagents/{subagent_id}")
-async def unregister_sub_agent(
-    agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
-):
-    """Unregister a sub-agent from an agent."""
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        # Find the sub-agent first
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-        # Remove sub-agent from agent using its name (internal storage key)
-        if sub_agent.name in agent._sub_agents:
-            del agent._sub_agents[sub_agent.name]
-            return {"message": f"Sub-agent '{sub_agent.name}' unregistered successfully from agent '{agent_id}'"}
-        else:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error unregistering sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.get("/{agent_id}/subagents/{subagent_id}/tools", response_model=list[ToolInfo])
-async def get_subagent_tools(agent_id: str, subagent_id: str) -> list[ToolInfo]:
-    """List only the tools directly registered to a specific sub-agent.
-
-    This excludes any tools registered to the master agent. Use this when you
-    need the sub-agent's own toolset.
-    """
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-        tool_dicts = []
-        if hasattr(sub_agent, "tool_manager") and sub_agent.tool_manager:
-            tool_dicts = sub_agent.tool_manager.list_tools(format="api")
-        return [ToolInfo(**td) for td in tool_dicts]
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting tools for sub-agent {subagent_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-# Note: The sub-agent tools endpoint returns only the sub-agent's registered tools.
-
-
-@router.post("/{agent_id}/subagents/{subagent_id}/tools")
-async def register_subagent_tool(
-    request: SubAgentToolRegistrationRequest,
-    agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
-):
-    """Register an existing tool with a sub-agent.
-
-    This endpoint registers existing tools (from the master agent) to sub-agents.
-    For creating new tools for sub-agents, use the separate tool creation endpoint.
-    """
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        # Find the sub-agent using ID
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-        # Look up the existing tool from the master agent
-        tool = agent.tool_manager.get_tool_by_identifier(request.tool_identifier)
-
-        if not tool:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Tool '{request.tool_identifier}' not found on master agent",
-            )
-
-        # Check if tool is already registered to sub-agent
-        if sub_agent.tool_manager.has_tool_id(tool.id):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Tool '{tool.name}' is already registered to sub-agent '{subagent_id}'",
-            )
-
-        # Register the existing tool instance with sub-agent
-        sub_agent.register_tool(tool)
-
-        return {"message": f"Tool '{tool.name}' registered successfully with sub-agent '{subagent_id}'"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error registering tool to sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.post("/{agent_id}/subagents/{subagent_id}/tools/create")
-async def create_subagent_tool(
-    request: ToolRegistrationRequest,
-    agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
-):
-    """Create a new tool and register it with a sub-agent.
-
-    This endpoint creates brand new tools specifically for sub-agents.
-    For registering existing tools to sub-agents, use the main tools endpoint.
-    """
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        # Find the sub-agent using ID
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-        # Import Tool class
-        from framework.tools.tool import Tool
-
-        # Create tool instance
-        tool = Tool(
-            name=request.name,
-            description=request.description,
-            function_code=request.function_code,
-            tags=request.tags,
-            group=request.group,
-        )
-
-        # Register with sub-agent (SubAgent inherits register_tool from Agent)
-        sub_agent.register_tool(tool)
-
-        return {"message": f"Tool '{request.name}' created and registered successfully with sub-agent '{subagent_id}'"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error creating tool for sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.delete("/{agent_id}/subagents/{subagent_id}/tools/{tool_identifier}")
-async def unregister_subagent_tool(
-    agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name"),
-):
-    """Unregister a tool from a sub-agent."""
-    try:
-        agent = await get_agent_by_id(agent_id)
-
-        # Find the sub-agent using ID
-        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-        # Get the tool first to find its name for removal
-        tool = sub_agent.tool_manager.get_tool_by_identifier(tool_identifier)
-        if not tool:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Tool '{tool_identifier}' not found on sub-agent '{subagent_id}'",
-            )
-
-        # Remove tool from sub-agent using its name (internal storage key)
-        success = sub_agent.tool_manager.remove_tool(tool.name)
-
-        if success:
-            return {"message": f"Tool '{tool.name}' unregistered successfully from sub-agent '{subagent_id}'"}
-        else:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Tool '{tool_identifier}' not found on sub-agent '{subagent_id}'",
-            )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error unregistering tool from sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.get("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
-async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfigResponse:
-    """Get complete sub-agent configuration."""
-    agent = await get_agent_by_id(agent_id)
-
-    def config_to_dict(config_obj):
-        """Convert config object to dict, handling both dict and object types."""
-        if isinstance(config_obj, dict):
-            return config_obj
-        elif hasattr(config_obj, "__dict__"):
-            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-        else:
-            return {}
-
-    # Find the sub-agent using either ID or name
-    sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-
-    if not sub_agent:
-        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-    return SubAgentConfigResponse(
-        name=sub_agent.name,
-        description=getattr(sub_agent, "description", None),
-        icon=getattr(sub_agent, "icon", None),
-        llm_config=config_to_dict(getattr(sub_agent, "llm_config", {})),
-        system_prompt=getattr(sub_agent, "system_prompt", ""),
-        custom_instructions=getattr(sub_agent, "custom_instructions", None),
-        additional_context=getattr(sub_agent, "additional_context", None),
-        examples=getattr(sub_agent, "examples", None),
-        max_turns=getattr(sub_agent, "max_turns", 10),
-        enable_planning=getattr(sub_agent, "enable_planning", False),
-        enable_reasoning=getattr(sub_agent, "enable_reasoning", False),
-        enable_reflection=getattr(sub_agent, "enable_reflection", False),
-        enable_retrieval=getattr(sub_agent, "enable_retrieval", False),
-        max_reflection_attempts=getattr(sub_agent, "max_reflection_attempts", 3),
-        planning_config=config_to_dict(getattr(sub_agent, "planning_config", {})),
-        reasoning_config=config_to_dict(getattr(sub_agent, "reasoning_config", {})),
-        reflection_config=config_to_dict(getattr(sub_agent, "reflection_config", {})),
-        retrieval_config=config_to_dict(getattr(sub_agent, "retrieval_config", {})),
-        knowledge_bases=getattr(sub_agent, "knowledge_bases", None),
-        tool_count=(len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, "tool_manager") else 0),
-        sub_agent_count=0,  # Sub-agents don't have nested sub-agents
-    )
-
-
-@router.put("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
-async def update_subagent_config(
-    config_update: SubAgentConfigUpdate,
-    agent_id: str = Path(..., description="The parent agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
-) -> SubAgentConfigResponse:
-    """Update sub-agent configuration at runtime."""
-    agent = await get_agent_by_id(agent_id)
-
-    def config_to_dict(config_obj):
-        """Convert config object to dict, handling both dict and object types."""
-        if isinstance(config_obj, dict):
-            return config_obj
-        elif hasattr(config_obj, "__dict__"):
-            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-        else:
-            return {}
-
-    # Find the sub-agent
-    sub_agent = await get_sub_agent_by_id(agent, subagent_id)
-    if not sub_agent:
-        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
-
-    # Update sub-agent configuration dynamically
-    try:
-        # Update LLM config if provided
-        if config_update.llm_config is not None:
-            if hasattr(sub_agent, "config") and hasattr(sub_agent.config, "llm_config"):
-                # Merge with existing config to preserve other settings
-                existing_llm_config = config_to_dict(sub_agent.config.llm_config)
-                existing_llm_config.update(config_update.llm_config)
-                sub_agent.config.llm_config = existing_llm_config
-                logger.info(f"Updated LLM config for sub-agent '{sub_agent.name}': {config_update.llm_config}")
-
-        # Update other config fields if provided
-        if config_update.system_prompt is not None:
-            sub_agent.config.system_prompt = config_update.system_prompt
-
-        if config_update.custom_instructions is not None:
-            sub_agent.config.custom_instructions = config_update.custom_instructions
-
-        if config_update.additional_context is not None:
-            sub_agent.config.additional_context = config_update.additional_context
-
-        if config_update.examples is not None:
-            sub_agent.config.examples = config_update.examples
-
-        if config_update.max_turns is not None:
-            sub_agent.config.max_turns = config_update.max_turns
-
-        if config_update.enable_planning is not None:
-            sub_agent.config.enable_planning = config_update.enable_planning
-
-        if config_update.enable_reasoning is not None:
-            sub_agent.config.enable_reasoning = config_update.enable_reasoning
-
-        if config_update.enable_reflection is not None:
-            sub_agent.config.enable_reflection = config_update.enable_reflection
-
-        if config_update.enable_retrieval is not None:
-            sub_agent.config.enable_retrieval = config_update.enable_retrieval
-
-        if config_update.max_reflection_attempts is not None:
-            sub_agent.config.max_reflection_attempts = config_update.max_reflection_attempts
-
-        if config_update.planning_config is not None:
-            sub_agent.config.planning_config = config_update.planning_config
-
-        if config_update.reasoning_config is not None:
-            sub_agent.config.reasoning_config = config_update.reasoning_config
-
-        if config_update.reflection_config is not None:
-            sub_agent.config.reflection_config = config_update.reflection_config
-
-        if config_update.retrieval_config is not None:
-            sub_agent.config.retrieval_config = config_update.retrieval_config
-
-        if config_update.knowledge_bases is not None:
-            sub_agent.config.knowledge_bases = config_update.knowledge_bases
-
-        logger.info(f"Successfully updated configuration for sub-agent '{sub_agent.name}'")
-
-    except Exception as e:
-        logger.error(f"Failed to update sub-agent configuration: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to update sub-agent configuration: {str(e)}",
-        )
-
-    # Return updated configuration
-    return SubAgentConfigResponse(
-        name=sub_agent.name,
-        description=getattr(sub_agent, "description", None),
-        icon=getattr(sub_agent, "icon", None),
-        llm_config=config_to_dict(getattr(sub_agent, "llm_config", {})),
-        system_prompt=getattr(sub_agent, "system_prompt", ""),
-        custom_instructions=getattr(sub_agent, "custom_instructions", None),
-        additional_context=getattr(sub_agent, "additional_context", None),
-        examples=getattr(sub_agent, "examples", None),
-        max_turns=getattr(sub_agent, "max_turns", 10),
-        enable_planning=getattr(sub_agent, "enable_planning", False),
-        enable_reasoning=getattr(sub_agent, "enable_reasoning", False),
-        enable_reflection=getattr(sub_agent, "enable_reflection", False),
-        enable_retrieval=getattr(sub_agent, "enable_retrieval", False),
-        max_reflection_attempts=getattr(sub_agent, "max_reflection_attempts", 3),
-        planning_config=config_to_dict(getattr(sub_agent, "planning_config", {})),
-        reasoning_config=config_to_dict(getattr(sub_agent, "reasoning_config", {})),
-        reflection_config=config_to_dict(getattr(sub_agent, "reflection_config", {})),
-        retrieval_config=config_to_dict(getattr(sub_agent, "retrieval_config", {})),
-        knowledge_bases=getattr(sub_agent, "knowledge_bases", None),
-        tool_count=(len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, "tool_manager") else 0),
-        sub_agent_count=0,  # Sub-agents don't have nested sub-agents
-    )

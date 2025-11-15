@@ -16,7 +16,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 
 
-def validate_kb_config(
+async def validate_kb_config(
     name: str,
     description: str | None,
     chunk_size: int,
@@ -48,7 +48,10 @@ def validate_kb_config(
         raise HTTPException(status_code=400, detail="Description must be less than 1000 characters")
     
     # Check for duplicate
-    if KnowledgeBase.get(name):
+    from app.endpoints.knowledge_bases.helpers import get_kb_by_name_from_database
+    
+    existing_kb = await get_kb_by_name_from_database(name)
+    if existing_kb:
         raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
     
     # Chunk size validation

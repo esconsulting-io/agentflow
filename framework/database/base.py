@@ -33,6 +33,8 @@ class ConversationData(BaseModel):
     """Data structure for conversation records."""
 
     conversation_id: str
+    tenant_id: str  # Required for multi-tenant isolation
+    user_id: str | None = None  # Optional - NULL for system conversations
     title: str | None = None
     agent_id: str | None = None
     agent_config: dict[str, Any] | None = None
@@ -119,6 +121,52 @@ class AttachmentData(BaseModel):
 # This provides a single source of truth for agent configuration and persistence
 
 
+class TenantData(BaseModel):
+    """Data structure for tenant records."""
+
+    id: str
+    name: str
+    auth0_tenant_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    is_active: bool = True
+    metadata: dict[str, Any] | None = None
+
+
+class UserData(BaseModel):
+    """Data structure for user records."""
+
+    id: str
+    tenant_id: str
+    auth0_user_id: str
+    email: str
+    created_at: datetime
+    updated_at: datetime
+    is_active: bool = True
+    metadata: dict[str, Any] | None = None
+
+
+class TenantSettingsData(BaseModel):
+    """Data structure for tenant settings records."""
+
+    id: str
+    tenant_id: str
+    settings: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserSettingsData(BaseModel):
+    """Data structure for user settings records."""
+
+    id: str
+    user_id: str
+    tenant_id: str
+    settings: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+
 class DatabaseInterface(ABC):
     """Abstract interface for database operations."""
 
@@ -158,9 +206,14 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def list_conversations(
-        self, limit: int = 50, offset: int = 0, agent_id: str | None = None
+        self, 
+        tenant_id: str,
+        user_id: str | None = None,
+        limit: int = 50, 
+        offset: int = 0, 
+        agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination."""
+        """List conversations with pagination, filtered by tenant and optionally by user."""
         pass
 
     @abstractmethod
@@ -337,4 +390,92 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def get_agent_stats(self) -> dict[str, Any]:
         """Get aggregated statistics about agents."""
+        pass
+
+    # Tenant operations
+    @abstractmethod
+    async def create_tenant(self, tenant: TenantData) -> TenantData:
+        """Create a new tenant."""
+        pass
+
+    @abstractmethod
+    async def get_tenant(self, tenant_id: str) -> TenantData | None:
+        """Get a tenant by ID."""
+        pass
+
+    @abstractmethod
+    async def get_tenant_by_name(self, name: str) -> TenantData | None:
+        """Get a tenant by name."""
+        pass
+
+    @abstractmethod
+    async def get_tenant_by_auth0_id(self, auth0_tenant_id: str) -> TenantData | None:
+        """Get a tenant by Auth0 tenant ID."""
+        pass
+
+    @abstractmethod
+    async def update_tenant(self, tenant_id: str, updates: dict[str, Any]) -> TenantData | None:
+        """Update a tenant."""
+        pass
+
+    # User operations
+    @abstractmethod
+    async def create_user(self, user: UserData) -> UserData:
+        """Create a new user."""
+        pass
+
+    @abstractmethod
+    async def get_user(self, user_id: str) -> UserData | None:
+        """Get a user by ID."""
+        pass
+
+    @abstractmethod
+    async def get_user_by_auth0_id(self, auth0_user_id: str) -> UserData | None:
+        """Get a user by Auth0 user ID."""
+        pass
+
+    @abstractmethod
+    async def update_user(self, user_id: str, updates: dict[str, Any]) -> UserData | None:
+        """Update a user."""
+        pass
+
+    # Tenant settings operations
+    @abstractmethod
+    async def get_tenant_settings(self, tenant_id: str) -> TenantSettingsData | None:
+        """Get tenant settings by tenant ID."""
+        pass
+
+    @abstractmethod
+    async def upsert_tenant_settings(self, tenant_id: str, settings: dict[str, Any]) -> TenantSettingsData:
+        """Create or update tenant settings."""
+        pass
+
+    # User settings operations
+    @abstractmethod
+    async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
+        """Get user settings by user ID."""
+        pass
+
+    @abstractmethod
+    async def upsert_user_settings(self, user_id: str, tenant_id: str, settings: dict[str, Any]) -> UserSettingsData:
+        """Create or update user settings."""
+        pass
+
+    # Merged settings
+    @abstractmethod
+    async def get_merged_settings(self, user_id: str, tenant_id: str) -> dict[str, Any]:
+        """Get merged settings (tenant defaults + user overrides)."""
+        pass
+
+    # Access control operations
+    @abstractmethod
+    async def verify_conversation_access(
+        self, conversation_id: str, tenant_id: str, user_id: str | None = None
+    ) -> bool:
+        """Verify user/tenant has access to conversation."""
+        pass
+
+    @abstractmethod
+    async def verify_kb_access(self, kb_id: str, tenant_id: str) -> bool:
+        """Verify tenant has access to knowledge base (public or owned)."""
         pass

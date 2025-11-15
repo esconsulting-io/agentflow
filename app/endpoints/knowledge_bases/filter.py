@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 class DocumentFilterRequest(BaseModel):
@@ -146,7 +147,7 @@ async def filter_kb_documents(
     ```
     """
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(
                 status_code=404, detail=f"Knowledge base '{id}' not found"
@@ -221,7 +222,7 @@ async def get_kb_metadata_schema(
     Perfect for building dynamic filter UIs that only show relevant options.
     """
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(
                 status_code=404, detail=f"Knowledge base '{id}' not found"

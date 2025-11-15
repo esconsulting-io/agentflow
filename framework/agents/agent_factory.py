@@ -91,6 +91,56 @@ class AgentFactory:
         if not agent_data:
             raise ValueError(f"Agent {agent_id} not found in database")
 
+        # Check implementation type (new in migration 011)
+        implementation_type = getattr(agent_data, 'implementation_type', 'code')
+        
+        if implementation_type == 'dynamic':
+            # Dynamic agent: No Python class, use base SubAgent
+            from framework.agents.sub_agent import SubAgent
+            
+            logger.info(f"Creating dynamic agent '{agent_data.name}' without Python class")
+            
+            agent = SubAgent(
+                name=agent_data.name,
+                description=agent_data.description,
+                icon=agent_data.icon,
+                llm_service=llm_service,
+                llm_config=agent_data.llm_config,
+                system_prompt=agent_data.system_prompt,
+                custom_instructions=agent_data.custom_instructions,
+                enable_retrieval=agent_data.enable_retrieval,
+                enable_planning=agent_data.enable_planning,
+                enable_reasoning=agent_data.enable_reasoning,
+                enable_reflection=agent_data.enable_reflection,
+                max_reflection_attempts=agent_data.max_reflection_attempts,
+                max_turns=agent_data.max_turns,
+                max_conversation_messages=agent_data.max_conversation_messages,
+                target_conversation_messages=agent_data.target_conversation_messages,
+                preserve_recent_turns=agent_data.preserve_recent_turns,
+            )
+            
+            # Store database agent_id
+            agent._db_agent_id = agent_id
+            
+            # Initialize to register capability tools
+            agent._ensure_initialized()
+            
+            # Load tool assignments from metadata
+            tool_assignments = agent_data.metadata.get('tool_assignments', []) if agent_data.metadata else []
+            if tool_assignments:
+                from framework.registry import global_tool_registry
+                for tool_name in tool_assignments:
+                    tool = global_tool_registry.get_tool(tool_name)
+                    if tool:
+                        agent.register_tool(tool)
+                        logger.debug(f"Loaded tool '{tool_name}' for dynamic agent '{agent.name}'")
+                    else:
+                        logger.warning(f"Tool '{tool_name}' not found in registry for dynamic agent '{agent.name}'")
+            
+            logger.info(f"Created dynamic agent '{agent.name}' with {len(tool_assignments)} assigned tools")
+            return agent
+        
+        # Code-based agent: Has Python class
         # Determine agent type (from metadata or name mapping)
         agent_type = cls._get_agent_type(agent_data)
 
@@ -129,11 +179,8 @@ class AgentFactory:
         # This will call _register_capability_tools and _register_agent_specific_tools
         agent._ensure_initialized()
 
-        # Reload tools from global registry to ensure we get all tools
-        # This is important because tools may have been loaded after agent creation
-        new_tools = agent.reload_tools_from_registry()
-        if new_tools > 0:
-            logger.debug(f"Loaded {new_tools} additional tools from registry for agent '{agent.name}'")
+        # Note: No need to reload_tools_from_registry() here since tools are loaded
+        # before agents during startup. _ensure_initialized() already registered all tools.
 
         # Load additional tools from database (if agent_tools table exists)
         # This is for future use when we have an agent_tools table

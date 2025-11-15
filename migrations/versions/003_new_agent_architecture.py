@@ -63,6 +63,7 @@ def upgrade() -> None:
             WHEN name = 'MainAgent' THEN 'master'
             WHEN name = 'SalesforceAgent' THEN 'salesforce'
             WHEN name = 'MeetingsAgent' THEN 'meetings'
+            WHEN name = 'EmailsAgent' THEN 'emails'
             WHEN name = 'WordOfTheDayAgent' THEN 'secret'
             ELSE 'generic'
         END
@@ -78,7 +79,7 @@ def upgrade() -> None:
             agent_id,
             'sub_agent'
         FROM agents
-        WHERE name IN ('SalesforceAgent', 'MeetingsAgent', 'WordOfTheDayAgent')
+        WHERE name IN ('SalesforceAgent', 'MeetingsAgent', 'EmailsAgent', 'WordOfTheDayAgent')
         AND EXISTS (SELECT 1 FROM agents WHERE name = 'MainAgent')
     """)
 

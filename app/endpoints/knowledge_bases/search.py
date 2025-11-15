@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 class SearchRequestModel(BaseModel):
@@ -64,6 +65,18 @@ class SearchRequestModel(BaseModel):
         ge=0,
         le=10,
         description="Number of neighboring chunks to include (0-10)",
+    )
+
+    enable_mmr: bool = Field(
+        default=True,
+        description="Enable Maximal Marginal Relevance for diversity control (reduces redundant results)",
+    )
+
+    mmr_lambda: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="MMR balance: 1.0=max relevance, 0.0=max diversity (default: 0.5)",
     )
 
     # Filtering options
@@ -178,10 +191,8 @@ async def search_knowledge_base(
     """
     from tools.internal.retrieval import search_knowledge_bases
 
-    # Get KB
-    kb = KnowledgeBase.get(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base with ID '{id}' not found")
+    # Get KB from database
+    kb = await get_kb_from_database(id)
 
     # Support vector_weight as alias for alpha (Agno-compatible)
     effective_alpha = search_request.alpha
@@ -199,6 +210,8 @@ async def search_knowledge_base(
         enable_hyde=search_request.enable_hyde,
         enable_surrounding_chunks=search_request.enable_surrounding_chunks,
         neighboring_chunks_count=search_request.neighboring_chunks_count,
+        enable_mmr=search_request.enable_mmr,
+        mmr_lambda=search_request.mmr_lambda,
         metadata_filters=search_request.metadata_filters,
         filters_sql=search_request.filters_sql,
         alpha=effective_alpha,
@@ -212,5 +225,5 @@ async def search_knowledge_base(
         kb_filter=[kb.id],
         agent_name=None,
     )
-
+    
     return result

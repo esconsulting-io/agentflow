@@ -47,11 +47,9 @@ class ToolManager:
             # This maintains backward compatibility for name-based lookups
             self._tools_by_name[tool_name] = tool_instance
 
-            logger.info(
-                f"✅ Registered tool '{tool_name}' for agent '{self.agent_name}'. Total tools now: {len(self._tools_by_id)}"
-            )
+            # Only log at debug level - batch summary logged elsewhere
             self.logger.debug(
-                f"Tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
+                f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
                 agent=self.agent_name,
                 tool=tool_name,
             )
@@ -176,12 +174,9 @@ class ToolManager:
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API."""
-        logger.info(
-            f"📋 get_openai_tools called for '{self.agent_name}': _tools_by_id has {len(self._tools_by_id)} tools"
+        logger.debug(
+            f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available"
         )
-        if self._tools_by_id:
-            logger.info(f"   First 5 tool IDs: {list(self._tools_by_id.keys())[:5]}")
-            logger.info(f"   First 5 tool names: {[t.name for t in list(self._tools_by_id.values())[:5]]}")
         return [tool.get_tool_definition() for tool in self._tools_by_id.values()]
 
     def get_tool_definitions(self) -> list[dict[str, Any]]:

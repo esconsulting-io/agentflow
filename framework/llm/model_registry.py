@@ -60,6 +60,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     # OpenAI GPT-5 series
     "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
     "openai/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
+    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities"),
+    "openai/gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities"),
     "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
     "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
     "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),

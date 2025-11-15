@@ -13,6 +13,7 @@ from agents.master_agent import MasterAgent
 from agents.meetings_agent import MeetingsAgent
 from agents.salesforce_agent import SalesforceAgent
 from agents.secret_agent import SecretAgent
+from agents.tasks_agent import TasksAgent
 from framework.agents.agent_factory import AgentFactory
 
 
@@ -31,6 +32,7 @@ def register_agent_implementations() -> None:
         - 'salesforce' -> SalesforceAgent
         - 'meetings' -> MeetingsAgent
         - 'emails' -> EmailsAgent
+        - 'tasks' -> TasksAgent
         - 'secret' -> SecretAgent (WordOfTheDayAgent in database)
     """
     # Register master agent
@@ -40,6 +42,7 @@ def register_agent_implementations() -> None:
     AgentFactory.register_implementation("salesforce", SalesforceAgent)
     AgentFactory.register_implementation("meetings", MeetingsAgent)
     AgentFactory.register_implementation("emails", EmailsAgent)
+    AgentFactory.register_implementation("tasks", TasksAgent)
     AgentFactory.register_implementation("secret", SecretAgent)
 
 
@@ -53,6 +56,7 @@ __all__ = [
     "SalesforceAgent",
     "MeetingsAgent",
     "EmailsAgent",
+    "TasksAgent",
     "SecretAgent",
     "register_agent_implementations",
 ]

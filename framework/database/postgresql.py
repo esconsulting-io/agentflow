@@ -19,15 +19,24 @@ from framework.database.base import (
     DatabaseInterface,
     ExecutionMetricData,
     MessageData,
+    TenantData,
+    TenantSettingsData,
     ToolCallData,
+    UserData,
+    UserSettingsData,
 )
 from framework.database.migration_models import (
     Agent,
     Attachment,
     Conversation,
     ExecutionMetric,
+    KnowledgeBaseModel,
     Message,
+    Tenant,
+    TenantSettings,
     ToolCall,
+    User,
+    UserSettings,
 )
 from framework.logging.enhanced_logger import get_logger
 
@@ -90,6 +99,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_conversation = Conversation(
                     conversation_id=conversation.conversation_id,
+                    tenant_id=conversation.tenant_id,
+                    user_id=conversation.user_id,
                     title=conversation.title,
                     agent_id=conversation.agent_id,
                     agent_config=conversation.agent_config,
@@ -165,12 +176,18 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def list_conversations(
-        self, limit: int = 50, offset: int = 0, agent_id: str | None = None
+        self, tenant_id: str, user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination."""
+        """List conversations with pagination, filtered by tenant and optionally by user."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation).where(Conversation.is_active == True)
+                stmt = select(Conversation).where(
+                    Conversation.is_active == True,
+                    Conversation.tenant_id == tenant_id
+                )
+
+                if user_id:
+                    stmt = stmt.where(Conversation.user_id == user_id)
 
                 if agent_id:
                     stmt = stmt.where(Conversation.agent_id == agent_id)
@@ -690,6 +707,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                     description=agent.description,
                     icon=agent.icon,
                     agent_type=agent_type,
+                    tenant_id=getattr(agent, 'tenant_id', None),
+                    created_by_user_id=getattr(agent, 'created_by_user_id', None),
+                    is_system_agent=getattr(agent, 'is_system_agent', False),
+                    implementation_type=getattr(agent, 'implementation_type', 'code'),
                     tool_count=agent.tool_count,
                     sub_agent_count=agent.sub_agent_count,
                     llm_config=agent.llm_config,
@@ -1122,11 +1143,304 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get usage stats: {e}")
             raise
 
+    # Tenant operations
+    async def create_tenant(self, tenant: TenantData) -> TenantData:
+        """Create a new tenant."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tenant = Tenant(
+                    id=tenant.id,
+                    name=tenant.name,
+                    auth0_tenant_id=tenant.auth0_tenant_id,
+                    is_active=tenant.is_active,
+                    extra_metadata=tenant.metadata,
+                )
+                session.add(db_tenant)
+                await session.commit()
+                await session.refresh(db_tenant)
+                return self._tenant_to_data(db_tenant)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create tenant {tenant.name}: {e}")
+            raise
+
+    async def get_tenant(self, tenant_id: str) -> TenantData | None:
+        """Get a tenant by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tenant = await session.get(Tenant, tenant_id)
+                return self._tenant_to_data(db_tenant) if db_tenant else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tenant {tenant_id}: {e}")
+            raise
+
+    async def get_tenant_by_name(self, name: str) -> TenantData | None:
+        """Get a tenant by name."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Tenant).where(Tenant.name == name)
+                result = await session.execute(stmt)
+                db_tenant = result.scalar_one_or_none()
+                return self._tenant_to_data(db_tenant) if db_tenant else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tenant by name {name}: {e}")
+            raise
+
+    async def get_tenant_by_auth0_id(self, auth0_tenant_id: str) -> TenantData | None:
+        """Get a tenant by Auth0 tenant ID."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Tenant).where(Tenant.auth0_tenant_id == auth0_tenant_id)
+                result = await session.execute(stmt)
+                db_tenant = result.scalar_one_or_none()
+                return self._tenant_to_data(db_tenant) if db_tenant else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tenant by Auth0 ID {auth0_tenant_id}: {e}")
+            raise
+
+    async def update_tenant(self, tenant_id: str, updates: dict[str, Any]) -> TenantData | None:
+        """Update a tenant."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tenant = await session.get(Tenant, tenant_id)
+                if not db_tenant:
+                    return None
+
+                for key, value in updates.items():
+                    if hasattr(db_tenant, key):
+                        setattr(db_tenant, key, value)
+
+                db_tenant.updated_at = datetime.utcnow()
+                await session.commit()
+                await session.refresh(db_tenant)
+                return self._tenant_to_data(db_tenant)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update tenant {tenant_id}: {e}")
+            raise
+
+    # User operations
+    async def create_user(self, user: UserData) -> UserData:
+        """Create a new user."""
+        try:
+            async with self.async_session_factory() as session:
+                db_user = User(
+                    id=user.id,
+                    tenant_id=user.tenant_id,
+                    auth0_user_id=user.auth0_user_id,
+                    email=user.email,
+                    is_active=user.is_active,
+                    extra_metadata=user.metadata,
+                )
+                session.add(db_user)
+                await session.commit()
+                await session.refresh(db_user)
+                return self._user_to_data(db_user)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create user {user.email}: {e}")
+            raise
+
+    async def get_user(self, user_id: str) -> UserData | None:
+        """Get a user by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_user = await session.get(User, user_id)
+                return self._user_to_data(db_user) if db_user else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get user {user_id}: {e}")
+            raise
+
+    async def get_user_by_auth0_id(self, auth0_user_id: str) -> UserData | None:
+        """Get a user by Auth0 user ID."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(User).where(User.auth0_user_id == auth0_user_id)
+                result = await session.execute(stmt)
+                db_user = result.scalar_one_or_none()
+                return self._user_to_data(db_user) if db_user else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get user by Auth0 ID {auth0_user_id}: {e}")
+            raise
+
+    async def update_user(self, user_id: str, updates: dict[str, Any]) -> UserData | None:
+        """Update a user."""
+        try:
+            async with self.async_session_factory() as session:
+                db_user = await session.get(User, user_id)
+                if not db_user:
+                    return None
+
+                for key, value in updates.items():
+                    if hasattr(db_user, key):
+                        setattr(db_user, key, value)
+
+                db_user.updated_at = datetime.utcnow()
+                await session.commit()
+                await session.refresh(db_user)
+                return self._user_to_data(db_user)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update user {user_id}: {e}")
+            raise
+
+    # Tenant settings operations
+    async def get_tenant_settings(self, tenant_id: str) -> TenantSettingsData | None:
+        """Get tenant settings by tenant ID."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(TenantSettings).where(TenantSettings.tenant_id == tenant_id)
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+                return self._tenant_settings_to_data(db_settings) if db_settings else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tenant settings for {tenant_id}: {e}")
+            raise
+
+    async def upsert_tenant_settings(self, tenant_id: str, settings: dict[str, Any]) -> TenantSettingsData:
+        """Create or update tenant settings."""
+        try:
+            async with self.async_session_factory() as session:
+                # Try to get existing settings
+                stmt = select(TenantSettings).where(TenantSettings.tenant_id == tenant_id)
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+
+                if db_settings:
+                    # Update existing
+                    db_settings.settings = settings
+                    db_settings.updated_at = datetime.utcnow()
+                else:
+                    # Create new
+                    db_settings = TenantSettings(
+                        tenant_id=tenant_id,
+                        settings=settings,
+                    )
+                    session.add(db_settings)
+
+                await session.commit()
+                await session.refresh(db_settings)
+                return self._tenant_settings_to_data(db_settings)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert tenant settings for {tenant_id}: {e}")
+            raise
+
+    # User settings operations
+    async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
+        """Get user settings by user ID."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(UserSettings).where(UserSettings.user_id == user_id)
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+                return self._user_settings_to_data(db_settings) if db_settings else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get user settings for {user_id}: {e}")
+            raise
+
+    async def upsert_user_settings(self, user_id: str, tenant_id: str, settings: dict[str, Any]) -> UserSettingsData:
+        """Create or update user settings."""
+        try:
+            async with self.async_session_factory() as session:
+                # Try to get existing settings
+                stmt = select(UserSettings).where(UserSettings.user_id == user_id)
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+
+                if db_settings:
+                    # Update existing
+                    db_settings.settings = settings
+                    db_settings.updated_at = datetime.utcnow()
+                else:
+                    # Create new
+                    db_settings = UserSettings(
+                        user_id=user_id,
+                        tenant_id=tenant_id,
+                        settings=settings,
+                    )
+                    session.add(db_settings)
+
+                await session.commit()
+                await session.refresh(db_settings)
+                return self._user_settings_to_data(db_settings)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert user settings for {user_id}: {e}")
+            raise
+
+    # Merged settings
+    async def get_merged_settings(self, user_id: str, tenant_id: str) -> dict[str, Any]:
+        """Get merged settings (tenant defaults + user overrides)."""
+        try:
+            # Get tenant settings
+            tenant_settings = await self.get_tenant_settings(tenant_id)
+            tenant_dict = tenant_settings.settings if tenant_settings else {}
+
+            # Get user settings
+            user_settings = await self.get_user_settings(user_id)
+            user_dict = user_settings.settings if user_settings else {}
+
+            # Deep merge: user overrides tenant
+            return self._deep_merge_settings(tenant_dict, user_dict)
+        except Exception as e:
+            logger.error(f"Failed to get merged settings for user {user_id}: {e}")
+            raise
+
+    def _deep_merge_settings(self, base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+        """Deep merge two dictionaries, with override taking precedence."""
+        result = base.copy()
+        
+        for key, value in override.items():
+            if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+                # Recursively merge nested dictionaries
+                result[key] = self._deep_merge_settings(result[key], value)
+            else:
+                # Override value
+                result[key] = value
+        
+        return result
+
+    # Access control operations
+    async def verify_conversation_access(
+        self, conversation_id: str, tenant_id: str, user_id: str | None = None
+    ) -> bool:
+        """Verify user/tenant has access to conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Conversation).where(
+                    Conversation.conversation_id == conversation_id,
+                    Conversation.tenant_id == tenant_id
+                )
+                
+                if user_id:
+                    stmt = stmt.where(Conversation.user_id == user_id)
+                
+                result = await session.execute(stmt)
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to verify conversation access: {e}")
+            return False
+
+    async def verify_kb_access(self, kb_id: str, tenant_id: str) -> bool:
+        """Verify tenant has access to knowledge base (public or owned)."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(KnowledgeBaseModel).where(
+                    KnowledgeBaseModel.id == kb_id,
+                    or_(
+                        KnowledgeBaseModel.is_public == True,
+                        KnowledgeBaseModel.tenant_id == tenant_id
+                    )
+                )
+                
+                result = await session.execute(stmt)
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to verify KB access: {e}")
+            return False
+
     # Helper methods to convert SQLAlchemy models to data classes
     def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:
         """Convert SQLAlchemy Conversation to ConversationData."""
         return ConversationData(
             conversation_id=db_conversation.conversation_id,
+            tenant_id=str(db_conversation.tenant_id),
+            user_id=str(db_conversation.user_id) if db_conversation.user_id else None,
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
             agent_config=db_conversation.agent_config,
@@ -1233,6 +1547,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             description=db_agent.description,
             icon=db_agent.icon,
             agent_type=agent_type,
+            tenant_id=str(db_agent.tenant_id) if db_agent.tenant_id else None,
+            created_by_user_id=str(db_agent.created_by_user_id) if db_agent.created_by_user_id else None,
+            is_system_agent=getattr(db_agent, 'is_system_agent', False),
+            implementation_type=getattr(db_agent, 'implementation_type', 'code'),
             tool_count=db_agent.tool_count,
             sub_agent_count=db_agent.sub_agent_count,
             llm_config=db_agent.llm_config,
@@ -1258,4 +1576,50 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=db_agent.created_at,
             updated_at=db_agent.updated_at,
             is_active=db_agent.is_active,
+        )
+
+    def _tenant_to_data(self, db_tenant: Tenant) -> TenantData:
+        """Convert SQLAlchemy Tenant to TenantData."""
+        return TenantData(
+            id=str(db_tenant.id),
+            name=db_tenant.name,
+            auth0_tenant_id=db_tenant.auth0_tenant_id,
+            created_at=db_tenant.created_at,
+            updated_at=db_tenant.updated_at,
+            is_active=db_tenant.is_active,
+            metadata=db_tenant.extra_metadata,
+        )
+
+    def _user_to_data(self, db_user: User) -> UserData:
+        """Convert SQLAlchemy User to UserData."""
+        return UserData(
+            id=str(db_user.id),
+            tenant_id=str(db_user.tenant_id),
+            auth0_user_id=db_user.auth0_user_id,
+            email=db_user.email,
+            created_at=db_user.created_at,
+            updated_at=db_user.updated_at,
+            is_active=db_user.is_active,
+            metadata=db_user.extra_metadata,
+        )
+
+    def _tenant_settings_to_data(self, db_settings: TenantSettings) -> TenantSettingsData:
+        """Convert SQLAlchemy TenantSettings to TenantSettingsData."""
+        return TenantSettingsData(
+            id=str(db_settings.id),
+            tenant_id=str(db_settings.tenant_id),
+            settings=db_settings.settings,
+            created_at=db_settings.created_at,
+            updated_at=db_settings.updated_at,
+        )
+
+    def _user_settings_to_data(self, db_settings: UserSettings) -> UserSettingsData:
+        """Convert SQLAlchemy UserSettings to UserSettingsData."""
+        return UserSettingsData(
+            id=str(db_settings.id),
+            user_id=str(db_settings.user_id),
+            tenant_id=str(db_settings.tenant_id),
+            settings=db_settings.settings,
+            created_at=db_settings.created_at,
+            updated_at=db_settings.updated_at,
         )

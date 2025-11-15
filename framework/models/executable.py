@@ -86,6 +86,9 @@ class ExecutionContext:
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
         cancellation_token: asyncio.Event | None = None,
+        bearer_token: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
     ):
         self.call_id = call_id
         self.parent_call_id = parent_call_id
@@ -97,6 +100,9 @@ class ExecutionContext:
         self.message_id = message_id
         self.conversation_history = conversation_history or []
         self.cancellation_token = cancellation_token
+        self.bearer_token = bearer_token
+        self.tenant_id = tenant_id
+        self.user_id = user_id
 
         # Metrics collector for the entire execution tree
         self.metrics_collector = {

@@ -35,8 +35,10 @@ async def list_agent_knowledge_bases(agent_id: str = Path(..., description="The 
 
         for kb_name in kb_names:
             try:
-                # Get KB by name and extract full info structure matching frontend expectations
-                kb = KnowledgeBase.get_by_name(kb_name)
+                # Get KB by name from database
+                from app.endpoints.knowledge_bases.helpers import get_kb_by_name_from_database
+                
+                kb = await get_kb_by_name_from_database(kb_name)
                 if kb:
                     kb_stats = await kb.get_stats()
                     knowledge_bases.append(
@@ -116,9 +118,9 @@ async def search_agent_knowledge_base(
     # Get the knowledge base
     from framework.knowledge.knowledge_base import KnowledgeBase
 
-    kb = KnowledgeBase.get_by_id(kb_id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+    
+    kb = await get_kb_from_database(kb_id)
 
     # Perform the search
     results = await kb.search(

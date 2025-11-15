@@ -298,6 +298,7 @@ class Agent(Executable):
             agent_tools = global_tool_registry.get_tools_for_agent(self.name)
 
             # Register each tool with this agent
+            tools_registered = 0
             for tool in agent_tools:
                 # Check if tool is already registered to avoid duplicate registration warnings
                 if not self.tool_manager.has_tool_id(tool.id):
@@ -305,8 +306,14 @@ class Agent(Executable):
                     logger.debug(
                         f"Registered agent-specific tool '{tool.name}' (ID: {tool.id}) for agent '{self.name}'"
                     )
+                    tools_registered += 1
                 else:
                     logger.debug(f"Agent-specific tool '{tool.name}' already registered for agent '{self.name}'")
+            
+            # Log batch summary
+            if tools_registered > 0:
+                total_tools = len(self.tool_manager.list_tools())
+                logger.info(f"✅ Registered {tools_registered} tools for agent '{self.name}' (total: {total_tools})")
 
         except Exception as e:
             logger.warning(f"Error registering agent-specific tools for agent '{self.name}': {e}")
@@ -318,8 +325,8 @@ class Agent(Executable):
         This is useful when tools are registered after agent initialization.
         Returns the number of new tools registered.
         """
-        logger.info(
-            f"🔄 Reloading tools for agent '{self.name}' - current tools: {len(self.tool_manager.list_tools())}"
+        logger.debug(
+            f"Reloading tools for agent '{self.name}' - current: {len(self.tool_manager.list_tools())} tools"
         )
         try:
             # Import the global registry
@@ -338,14 +345,11 @@ class Agent(Executable):
                     self.tool_manager.register_tool(tool)
                     logger.debug(f"Reloaded agent-specific tool '{tool.name}' (ID: {tool.id}) for agent '{self.name}'")
                     new_tools_count += 1
-                else:
-                    logger.debug(f"Agent-specific tool '{tool.name}' already registered for agent '{self.name}'")
 
+            # Only log if new tools were actually added
             if new_tools_count > 0:
-                logger.info(f"Reloaded {new_tools_count} new tools for agent '{self.name}'")
-
-            final_tool_count = len(self.tool_manager.list_tools())
-            logger.info(f"✅ Agent '{self.name}' now has {final_tool_count} total tools after reload")
+                final_tool_count = len(self.tool_manager.list_tools())
+                logger.info(f"✅ Reloaded {new_tools_count} new tools for agent '{self.name}' (total: {final_tool_count})")
 
             return new_tools_count
 
@@ -728,7 +732,7 @@ class Agent(Executable):
         except Exception as e:
             from framework.logging.enhanced_logger import get_logger
 
-            logger = get_logger(__name__)
+            logger = get_logger()
             logger.error(f"Failed to load sub-agent {agent_id}: {e}")
             return None
 
@@ -1392,7 +1396,7 @@ class Agent(Executable):
                 from framework.services.conversation_service import ConversationService
                 from datetime import datetime
                 
-                # Build LLM params snapshot
+                # Build LLM params snapshot with actual messages sent to LLM
                 llm_params_snapshot = {
                     "model": model_override or self.config.llm_config.get("model", "unknown"),
                     "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
@@ -1409,6 +1413,7 @@ class Agent(Executable):
                     "tool_choice": "auto",
                     "context_window_size": context.metrics_collector.get("context_window_size"),
                     "knowledge_bases": self.config.knowledge_bases,
+                    "messages_sent_to_llm": messages,  # Capture actual messages passed to LiteLLM
                 }
                 
                 logger.info(f"  Saving ASSISTANT message with {len(tool_calls)} tool calls to conversation {context.conversation_id}")
@@ -2535,7 +2540,13 @@ class Agent(Executable):
                         from framework.services.conversation_service import ConversationService
                         from datetime import datetime
                         
-                        # Build LLM params snapshot for final response
+                        # Build LLM params snapshot for final response with actual messages sent to LLM
+                        # Note: We capture the conversation history at this point (what was sent to LLM)
+                        # Add system prompt if not already present
+                        final_messages = context.conversation_history.copy()
+                        if not final_messages or final_messages[0].get("role") != MessageRole.SYSTEM:
+                            final_messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
+                        
                         llm_params_snapshot = {
                             "model": model_override or self.config.llm_config.get("model", "unknown"),
                             "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
@@ -2552,6 +2563,7 @@ class Agent(Executable):
                             "tool_choice": "none",  # Final response has no tool calls
                             "context_window_size": context.metrics_collector.get("context_window_size"),
                             "knowledge_bases": self.config.knowledge_bases,
+                            "messages_sent_to_llm": final_messages,  # Capture actual messages passed to LiteLLM
                         }
                         
                         logger.info(f"💾 Saving FINAL ASSISTANT message (turn {turn}) to conversation {context.conversation_id}")

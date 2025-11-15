@@ -5,6 +5,7 @@ Stores sub-agent conversation threads in the messages table using thread_key
 in the extra_metadata field for efficient querying.
 """
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -177,7 +178,7 @@ class PostgreSQLConversationStore(ConversationStore):
                                 "tool_calls": msg.get("tool_calls"),
                                 "tool_call_id": msg.get("tool_call_id"),
                                 "timestamp": datetime.utcnow(),
-                                "extra_metadata": {"thread_key": thread_key},
+                                "extra_metadata": json.dumps({"thread_key": thread_key}),
                             },
                         )
 

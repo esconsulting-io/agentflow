@@ -20,17 +20,8 @@ from framework.models.agent_models import (
 from framework.models.enums import SupportedModel
 from framework.models.executable import Event
 
-# Import kwargs building utilities
-from framework.utils.kwargs_utils import (
-    build_capability_overrides,
-    build_execution_kwargs,
-    extract_client_ids,
-)
-
 # Import centralized SSE utilities
 from framework.utils.sse import safe_json_serialize
-
-# Removed sys.path manipulation; rely on package-relative imports
 
 logger = get_logger()
 
@@ -56,8 +47,6 @@ class ToolInfo(BaseModel):
     # Agent context (for agent-scoped tool listings)
     agent_id: str | None = None
     agent_name: str | None = None
-
-    # SubAgentInfo centralized in framework.models.agent_models
 
 
 class BaseAgentRequest(BaseModel):
@@ -129,8 +118,8 @@ class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
 
     arguments: dict[str, Any]
-    conversation_id: str  # Required for conversation tracking
-    message_id: str  # Required for message tracking
+    conversation_id: str
+    message_id: str
     conversation_history: list[dict[str, Any]] | None = None
     stream: bool = True
 
@@ -140,9 +129,6 @@ class SubAgentCallRequest(BaseAgentRequest):
 
     additional_context: str = ""
     reset_conversation_history: bool | None = None
-    # Note: Inherits all common fields from BaseAgentRequest including stream/verbose
-    # Only overrides max_reflection_attempts since sub-agents don't support max_turns
-    max_turns: int | None = None  # Not used for sub-agents
 
 
 class CapabilityRequest(BaseModel):
@@ -256,7 +242,7 @@ class SubAgentRegistrationRequest(BaseModel):
 class SubAgentToolRegistrationRequest(BaseModel):
     """Request model for registering existing tools to sub-agents."""
 
-    tool_identifier: str  # Tool ID or name to lookup from master agent
+    tool_identifier: str
 
 
 class KnowledgeBaseSearchRequest(BaseModel):
@@ -268,8 +254,6 @@ class KnowledgeBaseSearchRequest(BaseModel):
 
 
 # Response Models
-# AgentInfoResponse centralized in framework.models.agent_models
-
 
 class ToolInfoResponse(BaseModel):
     """Response model for tool information."""
@@ -286,8 +270,6 @@ class ToolInfoResponse(BaseModel):
     animation_type: str | None = None
     examples: list[dict[str, Any]] | None = Field(default_factory=list)
     requires_approval: bool | None = None
-
-    # SubAgentInfoResponse centralized in framework.models.agent_models
 
 
 class AgentConfigResponse(BaseModel):
@@ -484,6 +466,23 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
+
+
+async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
+    """
+    Get sub-agent by ID from parent agent.
+    
+    Supports both database-driven and in-memory architectures.
+    
+    Args:
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+        
+    Returns:
+        Sub-agent instance or None if not found
+    """
+    # Database-driven architecture: use async lazy loading
+    return await agent.get_sub_agent(subagent_id)
 
 
 async def collect_events_to_json(event_generator):

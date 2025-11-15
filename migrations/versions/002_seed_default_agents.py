@@ -68,6 +68,18 @@ DEFAULT_AGENTS = [
         'enable_retrieval': False,
         'llm_config': '{}',
     },
+    {
+        'agent_id': 'a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c',
+        'name': 'EmailsAgent',
+        'description': 'A specialized AI assistant for email operations. Call this agent when you need to search emails, analyze email threads, manage inbox data, or interact with Gmail and other email providers.',
+        'icon': 'envelope',
+        'custom_instructions': 'When working with emails: Search and filter emails efficiently. Analyze thread context and relationships. Provide concise summaries of email content. Handle email metadata (from, to, subject, date) accurately. Respect user privacy and email sensitivity.',
+        'enable_planning': False,
+        'enable_reasoning': False,
+        'enable_reflection': False,
+        'enable_retrieval': False,
+        'llm_config': '{}',
+    },
 ]
 
 

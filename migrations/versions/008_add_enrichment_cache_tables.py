@@ -12,7 +12,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision = "008_enrichment_cache"
-down_revision = "007_add_knowledge_base_tables"
+down_revision = "7a8b9c0d1e2f"
 branch_labels = None
 depends_on = None
 

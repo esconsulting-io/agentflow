@@ -12,7 +12,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5.1"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
 DEFAULT_AGENT_MAX_TOKENS = 20480
 
@@ -191,22 +191,15 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
             str(_AGENTFLOW_ROOT / "knowledge_bases/customer_success_playbook.txt"),
         ],
         "vector_db_type": "pgvector",
-        "collection_name": "playbook_collection",
-        "search_type": "hybrid",
-        "similarity_threshold": 0.1,
-        "top_k": 10,
-        "chunk_size": 500,
-        "chunk_overlap": 50,
-        "enable_reranking": False,
-        "enable_query_rewriting": False,
-        "enable_contextual_retrieval": False,
-        "reranker_model": "ms-marco-TinyBERT-L-2-v2",
-        "reranker_top_n": 5,
+        "chunk_size": 512,
+        "overlap_percentage": 10,
+        "chunking_strategy": "semantic",
         "tags": ["playbook", "procedures"],
         "group": "Knowledge Bases",
         "icon": "book-open",
         "icon_variant": "outline",
         "icon_color": "blue",
+        "animation_type": "none",
     },
     {
         "name": "mariana_tek",
@@ -216,22 +209,15 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
             str(_AGENTFLOW_ROOT / "knowledge_bases/mariana_tek_product_guide.txt"),
         ],
         "vector_db_type": "pgvector",
-        "collection_name": "mariana_tek_collection",
-        "search_type": "hybrid",
-        "similarity_threshold": 0.1,
-        "top_k": 10,
-        "chunk_size": 500,
-        "chunk_overlap": 50,
-        "enable_reranking": False,
-        "enable_query_rewriting": False,
-        "enable_contextual_retrieval": False,
-        "reranker_model": "ms-marco-TinyBERT-L-2-v2",
-        "reranker_top_n": 5,
+        "chunk_size": 512,
+        "overlap_percentage": 10,
+        "chunking_strategy": "semantic",
         "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],
         "group": "Product Knowledge",
         "icon": "building-office",
         "icon_variant": "outline",
         "icon_color": "green",
+        "animation_type": "none",
     }
 ]
 
@@ -293,6 +279,12 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str | None = None
     OPENWEATHER_API_KEY: str | None = None
     COHERE_API_KEY: str | None = None
+
+    # Auth0 Configuration (for multi-tenant settings)
+    AUTH0_DOMAIN: str | None = None
+    AUTH0_AUDIENCE: str | None = None
+    AUTH0_ISSUER: str | None = None
+    AUTH0_ALGORITHMS: list[str] = ["RS256"]
 
     # Logging
     LOG_LEVEL: str = "INFO"

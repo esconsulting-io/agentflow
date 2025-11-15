@@ -11,24 +11,30 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints.shared import (
     BaseAgentRequest,
     SubAgentCallRequest,
     ToolCallRequest,
-    build_capability_overrides,
-    build_execution_kwargs,
     collect_events_to_json,
-    extract_client_ids,
     get_agent_by_id,
     logger,
+)
+
+# Import execution utilities directly (only used by this module)
+from framework.utils.kwargs_utils import (
+    build_capability_overrides,
+    build_execution_kwargs,
+    extract_client_ids,
 )
 from framework.attachments import get_attachment_content
 import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.models.enums import FileType
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.utils.sse import create_sse_response
@@ -37,9 +43,11 @@ from framework.vision import (
     get_default_vision_model,
     supports_vision_model,
 )
+from framework.llm.tool_context import set_full_context
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-execution"])
+security = HTTPBearer()
 
 # Initialize title service - will get LLM service from registry when needed
 title_service = ConversationTitleService()
@@ -198,11 +206,29 @@ def transform_kb_mentions_in_message(message: str, kb_metadata: list[dict[str, A
 
 
 @router.post("/{agent_id}/chat")
-async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., description="The agent ID")):
-    """Execute an agent with the given message. Stream/verbose behavior controlled by request parameters."""
+async def chat_with_agent(
+    request: BaseAgentRequest, 
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+    """
+    Execute an agent with the given message (tenant-scoped with bearer token).
+    
+    Requires authentication. Bearer token is propagated to tools that need user context.
+    """
     try:
         # 🚀 PERFORMANCE PROFILER: Track execution timing for optimization
         handler_start = time.perf_counter()
+
+        # STEP 0: Extract bearer token for tool propagation and set in context
+        bearer_token = credentials.credentials
+        set_full_context(
+            bearer_token=bearer_token,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id
+        )
+        logger.debug(f"🔑 Bearer token and context set for user {current_user.user_id}, tenant {current_user.tenant_id}")
 
         # STEP 1: Agent lookup
         agent_lookup_start = time.perf_counter()
@@ -218,13 +244,13 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
         conversation_id, message_id = extract_client_ids(request)
         ids_ms = (time.perf_counter() - ids_start) * 1000.0
         
-        # STEP 2.5: Ensure conversation exists in database
+        # STEP 2.5: Ensure conversation exists in database (tenant-scoped)
         is_new_conversation = False
         try:
             existing_conv = await ConversationService.get_conversation(conversation_id)
             if not existing_conv:
                 is_new_conversation = True
-                # Auto-create conversation on first message
+                # Auto-create conversation on first message with tenant/user context
                 # Capture agent config snapshot for reference
                 agent_config_snapshot = None
                 if hasattr(agent, 'config'):
@@ -238,13 +264,23 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
                         logger.debug(f"Could not serialize agent config: {e}")
                 
                 await ConversationService.create_conversation(
+                    tenant_id=current_user.tenant_id,
+                    user_id=current_user.user_id,
                     conversation_id=conversation_id,
                     title="New Conversation",
                     agent_id=agent_id,
                     agent_config=agent_config_snapshot,
                     metadata={"auto_created": True, "first_message_at": datetime.utcnow().isoformat()}
                 )
-                logger.info(f"Auto-created conversation: {conversation_id}")
+                logger.info(f"Auto-created conversation: {conversation_id} for tenant {current_user.tenant_id}")
+            else:
+                # Verify access to existing conversation
+                from framework.services.access_control_service import require_conversation_access
+                await require_conversation_access(
+                    conversation_id,
+                    current_user.tenant_id,
+                    current_user.user_id
+                )
         except Exception as e:
             # Log but don't fail - conversation persistence is optional
             logger.warning(f"Failed to ensure conversation exists: {e}")
@@ -355,7 +391,8 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
                 kb_metadata_info = []
                 for kb_id in request.knowledge_base_ids:
                     try:
-                        kb = KnowledgeBase.get_by_id(kb_id)
+                        # Load KB from database
+                        kb = await KnowledgeBase.load_from_database(kb_id)
                         if kb:
                             kb_stats = await kb.get_stats()
                             kb_info = {
@@ -793,9 +830,20 @@ async def run_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    """Run a tool directly with the given arguments."""
+    """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
     try:
+        # Set bearer token and tenant context for tool execution
+        bearer_token = credentials.credentials
+        set_full_context(
+            bearer_token=bearer_token,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id
+        )
+        logger.debug(f"🔑 Bearer token and context set for tool execution by user {current_user.user_id}")
+        
         agent = await get_agent_by_id(agent_id)
 
         # Find the tool using either ID or name
@@ -850,9 +898,20 @@ async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    """Run a sub-agent directly with the given message."""
+    """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     try:
+        # Set bearer token and tenant context for sub-agent execution
+        bearer_token = credentials.credentials
+        set_full_context(
+            bearer_token=bearer_token,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id
+        )
+        logger.debug(f"🔑 Bearer token and context set for sub-agent execution by user {current_user.user_id}")
+        
         agent = await get_agent_by_id(agent_id)
 
         # Find the sub-agent by ID

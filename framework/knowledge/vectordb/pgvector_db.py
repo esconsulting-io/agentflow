@@ -151,16 +151,30 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         index_name_hnsw = f"idx_{self.table_name}_emb_hnsw"
         index_name_ivf = f"idx_{self.table_name}_emb_ivf"
         
+        # Check if HNSW index already exists
+        index_exists = await conn.fetchval(f"""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_indexes 
+                WHERE indexname = '{index_name_hnsw}'
+            );
+        """)
+        
         # Try HNSW first (better recall and performance)
         try:
-            logger.info(f"Creating HNSW index for {self.table_name}...")
+            if not index_exists:
+                logger.info(f"Creating HNSW index for {self.table_name}...")
+            
             await conn.execute(f"""
                 CREATE INDEX IF NOT EXISTS {index_name_hnsw}
                 ON {self.table_name} 
                 USING hnsw (embedding vector_cosine_ops) 
                 WITH (m = 16, ef_construction = 64);
             """)
-            logger.info(f"HNSW index created successfully")
+            
+            if not index_exists:
+                logger.info(f"HNSW index created successfully")
+            else:
+                logger.debug(f"HNSW index already exists for {self.table_name}")
             return
         except Exception as e:
             logger.warning(f"HNSW index creation failed (may not be supported): {e}")
@@ -518,6 +532,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             md["document_id"] = normalized_document_id or document_id
             md["chunk_index"] = i
             
+            # Extract source_file from metadata (chunking process sets this correctly)
+            chunk_source_file = md.get("source_file") or normalized_source_file or normalized_document_id or document_id
+            
             emb_vec = "[" + ", ".join(str(float(x)) for x in emb) + "]"
             # Canonical chunk ID: {kb_id}:{document_uuid}:{chunk_index}
             canonical_id = f"{self.kb_id}:{document_uuid}:{i}"
@@ -529,7 +546,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 i,  # chunk_index
                 chunk.content,
                 json.dumps(md),
-                (normalized_source_file or normalized_document_id or document_id),
+                chunk_source_file,  # Use source_file from metadata, not parameter
                 s3_key,
                 file_hash,
                 emb_vec,

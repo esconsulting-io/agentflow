@@ -1,14 +1,13 @@
 from fastapi import HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 @router.get("/{id}/summary")
 async def get_kb_content_summary(id: str = Path(...)):
-    kb = KnowledgeBase.get(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+    kb = await get_kb_from_database(id)
 
     stats = await kb.get_stats()
     files_data: list[dict] = []

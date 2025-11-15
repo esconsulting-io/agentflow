@@ -178,12 +178,16 @@ class DatabaseBackedRegistry:
             logger.error(f"Error listing agents: {e}")
             return []
 
-    async def list_active_agents(self) -> list[AgentConfig]:
+    async def list_active_agents(self, tenant_id: str | None = None, include_system_agents: bool = True) -> list[AgentConfig]:
         """
-        List only active agents from database.
+        List only active agents from database (tenant-aware).
+
+        Args:
+            tenant_id: Optional tenant ID for filtering (returns system + tenant agents)
+            include_system_agents: Whether to include system agents in results (default True)
 
         Returns:
-            List of active agent configurations
+            List of active agent configurations accessible to tenant
 
         Raises:
             RuntimeError: If registry not initialized
@@ -192,7 +196,23 @@ class DatabaseBackedRegistry:
             raise RuntimeError("Registry not initialized. Call initialize() first.")
 
         try:
-            return await self._db.list_agents(active_only=True)
+            all_agents = await self._db.list_agents(active_only=True)
+            
+            if not tenant_id:
+                # No tenant filtering - return all (admin view)
+                return all_agents
+            
+            # Filter for tenant access
+            accessible_agents = []
+            for agent in all_agents:
+                is_system = getattr(agent, 'is_system_agent', False)
+                agent_tenant_id = getattr(agent, 'tenant_id', None)
+                
+                # Include if: system agent OR belongs to tenant
+                if (include_system_agents and is_system) or (agent_tenant_id == tenant_id):
+                    accessible_agents.append(agent)
+            
+            return accessible_agents
         except Exception as e:
             logger.error(f"Error listing active agents: {e}")
             return []
@@ -362,15 +382,19 @@ class DatabaseBackedRegistry:
     # These provide backward compatibility with the old AgentRegistry API
     # ============================================================================
 
-    async def list_all(self) -> list[tuple[str, Agent]]:
+    async def list_all(self, tenant_id: str | None = None, include_system_agents: bool = True) -> list[tuple[str, Agent]]:
         """
-        List all agents as (id, agent) tuples for backward compatibility.
+        List all agents as (id, agent) tuples for backward compatibility (tenant-aware).
 
         This loads all agents from the database, which can be expensive.
         Consider using list_active_agents() for just metadata.
 
+        Args:
+            tenant_id: Optional tenant ID for filtering
+            include_system_agents: Whether to include system agents (default True)
+
         Returns:
-            List of (agent_id, Agent) tuples
+            List of (agent_id, Agent) tuples accessible to tenant
 
         Raises:
             RuntimeError: If registry not initialized
@@ -378,7 +402,7 @@ class DatabaseBackedRegistry:
         if not self._initialized:
             raise RuntimeError("Registry not initialized. Call initialize() first.")
 
-        agent_configs = await self.list_active_agents()
+        agent_configs = await self.list_active_agents(tenant_id=tenant_id, include_system_agents=include_system_agents)
         result = []
 
         for config in agent_configs:

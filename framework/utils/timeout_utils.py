@@ -51,11 +51,22 @@ async def run_with_timeout(
         timeout = DEFAULT_TIMEOUTS.get(timeout_type, DEFAULT_TIMEOUTS["general"])
 
     try:
-        loop = asyncio.get_event_loop()
-        result = await asyncio.wait_for(
-            loop.run_in_executor(None, functools.partial(func, *args, **kwargs)),
-            timeout=timeout,
-        )
+        # Check if func is async (coroutine function) or sync
+        import inspect
+        
+        if inspect.iscoroutinefunction(func):
+            # Async function - call directly with wait_for
+            result = await asyncio.wait_for(
+                func(*args, **kwargs),
+                timeout=timeout,
+            )
+        else:
+            # Sync function - use run_in_executor
+            loop = asyncio.get_event_loop()
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, functools.partial(func, *args, **kwargs)),
+                timeout=timeout,
+            )
         return result
     except asyncio.TimeoutError as e:
         raise ToolError(

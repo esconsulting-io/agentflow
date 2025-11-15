@@ -1,0 +1,590 @@
+"""
+Sub-Agent Management Endpoints
+
+Provides CRUD operations for tenant-scoped dynamic sub-agents.
+System sub-agents (code-based) are read-only.
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Path, status
+from pydantic import BaseModel, Field
+
+from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.subagent_service import SubAgentService
+from framework.database.connection import get_database
+
+logger = get_logger()
+
+router = APIRouter(prefix="/agent/{agent_id}/subagents", tags=["Sub-Agents"])
+
+
+class SubAgentCreateRequest(BaseModel):
+    """Request model for creating a sub-agent."""
+    
+    name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
+    description: str = Field(..., min_length=1, description="Sub-agent description")
+    system_prompt: str | None = Field(None, description="Custom system prompt")
+    llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
+    icon: str | None = Field(default="users", description="UI icon name")
+    enable_planning: bool = Field(default=False, description="Enable planning capability")
+    enable_retrieval: bool = Field(default=False, description="Enable retrieval capability")
+    enable_reflection: bool = Field(default=False, description="Enable reflection capability")
+    enable_reasoning: bool = Field(default=False, description="Enable reasoning capability")
+    custom_instructions: str | None = Field(None, description="Custom instructions")
+    tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
+    knowledge_bases: list[str] | None = Field(default=None, description="List of KB names for retrieval")
+
+
+class SubAgentUpdateRequest(BaseModel):
+    """Request model for updating a sub-agent."""
+    
+    name: str | None = None
+    description: str | None = None
+    system_prompt: str | None = None
+    llm_config: dict[str, Any] | None = None
+    icon: str | None = None
+    enable_planning: bool | None = None
+    enable_retrieval: bool | None = None
+    enable_reflection: bool | None = None
+    enable_reasoning: bool | None = None
+    custom_instructions: str | None = None
+    tool_assignments: list[str] | None = None
+    knowledge_bases: list[str] | None = None
+
+
+class SubAgentResponse(BaseModel):
+    """Response model for sub-agent operations."""
+    
+    id: str  # Sub-agent UUID (cleaner API - maps from agent_id in database)
+    name: str
+    description: str
+    icon: str | None
+    agent_type: str
+    is_system_agent: bool
+    implementation_type: str
+    tenant_id: str | None
+    created_by_user_id: str | None
+    tool_count: int
+    enable_planning: bool
+    enable_retrieval: bool
+    enable_reflection: bool
+    enable_reasoning: bool
+    tool_assignments: list[str] | None
+    knowledge_bases: list[str]
+    created_at: str
+    updated_at: str
+
+
+@router.get("", response_model=list[SubAgentResponse])
+async def list_sub_agents(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    List all sub-agents for a parent agent (tenant-aware).
+    
+    Returns system sub-agents + tenant's custom sub-agents.
+    System sub-agents are marked with is_system_agent=true.
+    """
+    try:
+        sub_agents = await SubAgentService.list_sub_agents(
+            parent_agent_id=agent_id,
+            tenant_id=current_user.tenant_id,
+            include_system_agents=True,
+        )
+        
+        return [
+            SubAgentResponse(
+                id=agent.agent_id,  # Map agent_id to id for cleaner API
+                name=agent.name,
+                description=agent.description or "",
+                icon=agent.icon,
+                agent_type=agent.agent_type,
+                is_system_agent=getattr(agent, 'is_system_agent', False),
+                implementation_type=getattr(agent, 'implementation_type', 'code'),
+                tenant_id=getattr(agent, 'tenant_id', None),
+                created_by_user_id=getattr(agent, 'created_by_user_id', None),
+                tool_count=agent.tool_count,
+                enable_planning=agent.enable_planning,
+                enable_retrieval=agent.enable_retrieval,
+                enable_reflection=agent.enable_reflection,
+                enable_reasoning=agent.enable_reasoning,
+                tool_assignments=agent.metadata.get('tool_assignments', []) if agent.metadata else [],
+                knowledge_bases=agent.knowledge_bases or [],
+                created_at=agent.created_at.isoformat(),
+                updated_at=agent.updated_at.isoformat(),
+            )
+            for agent in sub_agents
+        ]
+    except Exception as e:
+        logger.error(f"Error listing sub-agents: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list sub-agents: {str(e)}"
+        )
+
+
+@router.post("", response_model=SubAgentResponse, status_code=status.HTTP_201_CREATED)
+async def create_sub_agent(
+    request: SubAgentCreateRequest,
+    agent_id: str = Path(..., description="Parent agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Create a new user sub-agent (tenant-scoped).
+    
+    Creates a dynamic sub-agent without requiring Python code.
+    Only accessible to the creating tenant.
+    """
+    try:
+        created = await SubAgentService.create_sub_agent(
+            parent_agent_id=agent_id,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            name=request.name,
+            description=request.description,
+            system_prompt=request.system_prompt,
+            llm_config=request.llm_config,
+            icon=request.icon,
+            enable_planning=request.enable_planning,
+            enable_retrieval=request.enable_retrieval,
+            enable_reflection=request.enable_reflection,
+            enable_reasoning=request.enable_reasoning,
+            custom_instructions=request.custom_instructions,
+            tool_assignments=request.tool_assignments,
+            knowledge_bases=request.knowledge_bases,
+        )
+        
+        # Invalidate agent cache so new sub-agent is loaded
+        from app.endpoints.shared import get_agent_registry
+        registry = get_agent_registry()
+        await registry.invalidate_cache(agent_id)
+        
+        return SubAgentResponse(
+            id=created.agent_id,  # Map agent_id to id for cleaner API
+            name=created.name,
+            description=created.description or "",
+            icon=created.icon,
+            agent_type=created.agent_type,
+            is_system_agent=getattr(created, 'is_system_agent', False),
+            implementation_type=getattr(created, 'implementation_type', 'dynamic'),
+            tenant_id=getattr(created, 'tenant_id', None),
+            created_by_user_id=getattr(created, 'created_by_user_id', None),
+            tool_count=created.tool_count,
+            enable_planning=created.enable_planning,
+            enable_retrieval=created.enable_retrieval,
+            enable_reflection=created.enable_reflection,
+            enable_reasoning=created.enable_reasoning,
+            tool_assignments=created.metadata.get('tool_assignments', []) if created.metadata else [],
+            knowledge_bases=created.knowledge_bases or [],
+            created_at=created.created_at.isoformat(),
+            updated_at=created.updated_at.isoformat(),
+        )
+    except Exception as e:
+        logger.error(f"Error creating sub-agent: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create sub-agent: {str(e)}"
+        )
+
+
+@router.get("/{subagent_id}", response_model=SubAgentResponse)
+async def get_sub_agent(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Get sub-agent details (tenant-aware).
+    
+    System sub-agents are always accessible.
+    User sub-agents require tenant ownership.
+    """
+    try:
+        db = await get_database()
+        agent = await db.get_agent(subagent_id)
+        
+        if not agent:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sub-agent not found"
+            )
+        
+        # Check access
+        is_system = getattr(agent, 'is_system_agent', False)
+        agent_tenant_id = getattr(agent, 'tenant_id', None)
+        
+        if not is_system and agent_tenant_id != current_user.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sub-agent not found"
+            )
+        
+        return SubAgentResponse(
+            id=agent.agent_id,  # Map agent_id to id for cleaner API
+            name=agent.name,
+            description=agent.description or "",
+            icon=agent.icon,
+            agent_type=agent.agent_type,
+            is_system_agent=is_system,
+            implementation_type=getattr(agent, 'implementation_type', 'code'),
+            tenant_id=agent_tenant_id,
+            created_by_user_id=getattr(agent, 'created_by_user_id', None),
+            tool_count=agent.tool_count,
+            enable_planning=agent.enable_planning,
+            enable_retrieval=agent.enable_retrieval,
+            enable_reflection=agent.enable_reflection,
+            enable_reasoning=agent.enable_reasoning,
+            tool_assignments=agent.metadata.get('tool_assignments', []) if agent.metadata else [],
+            knowledge_bases=agent.knowledge_bases or [],
+            created_at=agent.created_at.isoformat(),
+            updated_at=agent.updated_at.isoformat(),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting sub-agent: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get sub-agent: {str(e)}"
+        )
+
+
+@router.patch("/{subagent_id}", response_model=SubAgentResponse)
+async def update_sub_agent(
+    request: SubAgentUpdateRequest,
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Update a sub-agent (tenant ownership required).
+    
+    Can only update user sub-agents (not system sub-agents).
+    """
+    try:
+        # Build updates dict (only include non-None fields)
+        updates = {}
+        for key, value in request.model_dump(exclude_none=True).items():
+            updates[key] = value
+        
+        updated = await SubAgentService.update_sub_agent(
+            agent_id=subagent_id,
+            tenant_id=current_user.tenant_id,
+            updates=updates,
+        )
+        
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sub-agent not found"
+            )
+        
+        # Invalidate cache
+        from app.endpoints.shared import get_agent_registry
+        registry = get_agent_registry()
+        await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(subagent_id)
+        
+        return SubAgentResponse(
+            id=updated.agent_id,  # Map agent_id to id for cleaner API
+            name=updated.name,
+            description=updated.description or "",
+            icon=updated.icon,
+            agent_type=updated.agent_type,
+            is_system_agent=getattr(updated, 'is_system_agent', False),
+            implementation_type=getattr(updated, 'implementation_type', 'dynamic'),
+            tenant_id=getattr(updated, 'tenant_id', None),
+            created_by_user_id=getattr(updated, 'created_by_user_id', None),
+            tool_count=updated.tool_count,
+            enable_planning=updated.enable_planning,
+            enable_retrieval=updated.enable_retrieval,
+            enable_reflection=updated.enable_reflection,
+            enable_reasoning=updated.enable_reasoning,
+            tool_assignments=updated.metadata.get('tool_assignments', []) if updated.metadata else [],
+            knowledge_bases=updated.knowledge_bases or [],
+            created_at=updated.created_at.isoformat(),
+            updated_at=updated.updated_at.isoformat(),
+        )
+    except PermissionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(e)
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating sub-agent: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update sub-agent: {str(e)}"
+        )
+
+
+@router.delete("/{subagent_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_sub_agent(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Delete a sub-agent (tenant ownership required).
+    
+    Can only delete user sub-agents (not system sub-agents).
+    """
+    try:
+        success = await SubAgentService.delete_sub_agent(
+            agent_id=subagent_id,
+            tenant_id=current_user.tenant_id,
+        )
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sub-agent not found"
+            )
+        
+        # Invalidate cache
+        from app.endpoints.shared import get_agent_registry
+        registry = get_agent_registry()
+        await registry.invalidate_cache(agent_id)
+        await registry.invalidate_cache(subagent_id)
+        
+        return None
+    except PermissionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(e)
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting sub-agent: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete sub-agent: {str(e)}"
+        )
+
+
+@router.get("/{subagent_id}/tools")
+async def list_subagent_tools(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    List tools assigned to a sub-agent.
+    
+    Returns only the tools directly assigned to this sub-agent.
+    """
+    try:
+        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
+        
+        # Get parent agent
+        agent = await get_agent_by_id(agent_id)
+        
+        # Get sub-agent
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
+        if not sub_agent:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sub-agent {subagent_id} not found"
+            )
+        
+        # Get tools from sub-agent's tool manager
+        tools = []
+        if hasattr(sub_agent, "tool_manager") and sub_agent.tool_manager:
+            tool_dicts = sub_agent.tool_manager.list_tools(format="api")
+            tools = tool_dicts
+        
+        return tools
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error listing sub-agent tools: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list sub-agent tools: {str(e)}"
+        )
+
+
+class ToolAssignmentRequest(BaseModel):
+    """Request to assign a tool to a sub-agent."""
+    tool_identifier: str = Field(..., description="Tool name or ID to assign")
+
+
+@router.post("/{subagent_id}/tools")
+async def assign_tool_to_subagent(
+    request: ToolAssignmentRequest,
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Assign an existing tool to a sub-agent.
+    
+    The tool must exist on the parent agent (MainAgent).
+    """
+    try:
+        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
+        
+        # Get parent agent
+        agent = await get_agent_by_id(agent_id)
+        
+        # Get sub-agent
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
+        if not sub_agent:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sub-agent {subagent_id} not found"
+            )
+        
+        # Look up tool from parent agent
+        tool = agent.tool_manager.get_tool_by_identifier(request.tool_identifier)
+        if not tool:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tool '{request.tool_identifier}' not found on parent agent"
+            )
+        
+        # Check if already assigned
+        if sub_agent.tool_manager.has_tool_id(tool.id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Tool '{tool.name}' already assigned to sub-agent"
+            )
+        
+        # Assign tool to sub-agent
+        sub_agent.register_tool(tool)
+        
+        # Update tool_assignments in database metadata
+        db = await get_database()
+        sub_agent_config = await db.get_agent(subagent_id)
+        if sub_agent_config:
+            metadata = sub_agent_config.metadata or {}
+            tool_assignments = metadata.get('tool_assignments', [])
+            if tool.name not in tool_assignments:
+                tool_assignments.append(tool.name)
+                metadata['tool_assignments'] = tool_assignments
+                await db.update_agent(subagent_id, {'metadata': metadata, 'tool_count': len(tool_assignments)})
+        
+        logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
+        return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error assigning tool to sub-agent: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to assign tool: {str(e)}"
+        )
+
+
+@router.delete("/{subagent_id}/tools/{tool_identifier}")
+async def remove_tool_from_subagent(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    tool_identifier: str = Path(..., description="Tool name or ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Remove a tool assignment from a sub-agent.
+    
+    This doesn't delete the tool, just removes it from the sub-agent.
+    """
+    try:
+        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
+        
+        # Get parent agent
+        agent = await get_agent_by_id(agent_id)
+        
+        # Get sub-agent
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
+        if not sub_agent:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sub-agent {subagent_id} not found"
+            )
+        
+        # Get the tool
+        tool = sub_agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        if not tool:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tool '{tool_identifier}' not found on sub-agent"
+            )
+        
+        # Remove tool from sub-agent
+        success = sub_agent.tool_manager.remove_tool(tool.name)
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tool '{tool_identifier}' not assigned to sub-agent"
+            )
+        
+        # Update tool_assignments in database metadata
+        db = await get_database()
+        sub_agent_config = await db.get_agent(subagent_id)
+        if sub_agent_config:
+            metadata = sub_agent_config.metadata or {}
+            tool_assignments = metadata.get('tool_assignments', [])
+            if tool.name in tool_assignments:
+                tool_assignments.remove(tool.name)
+                metadata['tool_assignments'] = tool_assignments
+                await db.update_agent(subagent_id, {'metadata': metadata, 'tool_count': len(tool_assignments)})
+        
+        logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
+        return None
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error removing tool from sub-agent: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to remove tool: {str(e)}"
+        )
+
+
+@router.get("/{subagent_id}/available-tools")
+async def get_available_tools(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Get catalog of available tools for assignment to sub-agent.
+    
+    Returns all tools from global registry with metadata.
+    """
+    try:
+        tools = await SubAgentService.get_available_tools()
+        
+        # Get current tool assignments for this sub-agent
+        db = await get_database()
+        agent = await db.get_agent(subagent_id)
+        
+        current_assignments = []
+        if agent and agent.metadata:
+            current_assignments = agent.metadata.get('tool_assignments', [])
+        
+        # Mark which tools are currently assigned
+        for tool in tools:
+            tool['is_assigned'] = tool['name'] in current_assignments
+        
+        return {
+            "tools": tools,
+            "total": len(tools),
+            "assigned_count": len(current_assignments),
+        }
+    except Exception as e:
+        logger.error(f"Error getting available tools: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get available tools: {str(e)}"
+        )
+

@@ -70,6 +70,7 @@ async def apply_maximal_marginal_relevance(
     query_embedding: list[float],
     lambda_param: float = 0.5,
     top_k: int = None,
+    embedder = None,  # Pass the KB's embedder to avoid hardcoding OpenAI
 ) -> list[tuple[Document, float]]:
     """
     Apply Maximal Marginal Relevance (MMR) to reduce near-duplicate results.
@@ -82,6 +83,7 @@ async def apply_maximal_marginal_relevance(
         query_embedding: Query vector for similarity calculations
         lambda_param: Balance between relevance (1.0) and diversity (0.0)
         top_k: Maximum number of results to return (None = all)
+        embedder: Embedder to use for document embedding (should match KB embedder)
 
     Returns:
         MMR-selected results with updated scores
@@ -89,13 +91,13 @@ async def apply_maximal_marginal_relevance(
     if not results or len(results) <= 1:
         return results[:top_k] if top_k else results
 
+    # If no embedder provided, skip MMR (don't hardcode OpenAI)
+    if embedder is None:
+        logger.warning("No embedder provided for MMR, returning results without diversity filtering")
+        return results[:top_k] if top_k else results
+
     try:
         import numpy as np
-
-        from framework.knowledge.embedders.openai_embedder import OpenAIEmbedder
-
-        # Get embedder for document similarity calculations
-        embedder = OpenAIEmbedder()
 
         # Extract documents and prepare embeddings
         docs = [doc for doc, _ in results]
@@ -103,30 +105,21 @@ async def apply_maximal_marginal_relevance(
         remaining_indices = list(range(len(results)))
         mmr_scores = []
 
-        # Validate embedder configuration without making API calls
-        try:
-            # Check if OpenAI API key is available
-            import os
-
-            if not os.getenv("OPENAI_API_KEY"):
-                logger.warning("OpenAI API key not found, skipping MMR diversity control")
-                return results[:top_k] if top_k else results
-        except Exception as e:
-            logger.warning(f"Embedder configuration check failed for MMR, skipping diversity control: {e}")
-            return results[:top_k] if top_k else results
+        # Get embedding dimension from query embedding
+        embedding_dim = len(query_embedding)
 
         # Get embeddings for all documents (batch operation for efficiency)
         doc_embeddings = []
 
         for doc in docs:
             try:
-                # Get document embedding (use first 1000 chars for efficiency)
+                # Get document embedding (use first 10000 chars for efficiency)
                 doc_emb = await embedder.embed_documents([doc.content[:10000]])
-                doc_embeddings.append(doc_emb[0] if doc_emb else [0.0] * 1536)  # fallback
+                doc_embeddings.append(doc_emb[0] if doc_emb else [0.0] * embedding_dim)  # fallback
             except Exception as e:
                 logger.warning(f"Failed to embed document {doc.id} for MMR: {e}")
-                # Use zero vector as fallback
-                doc_embeddings.append([0.0] * 1536)
+                # Use zero vector as fallback with correct dimensions
+                doc_embeddings.append([0.0] * embedding_dim)
 
         query_emb = np.array(query_embedding)
 

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from framework.decorators import tool
 from framework.base_client import depends_on_client
+from framework.llm.tool_context import get_bearer_token
 from config.error_handling import ToolError
 from tools.graphql.client_singleton import get_graphql_client
 
@@ -21,26 +22,35 @@ logger = logging.getLogger(__name__)
 
 # GraphQL Queries
 FETCH_EMAILS_QUERY = """
-query FetchEmails {
-  fetchEmails {
+query FetchEmails($input: FetchEmailsInput) {
+  fetchEmails(input: $input) {
     id
     threadId
     from {
       id
       email
+      closestRecordUuid
     }
     to {
       id
       email
+      closestRecordUuid
     }
     cc {
       id
       email
+      closestRecordUuid
     }
     subject
     messageId
+    hashedEmailId
     direction
+    sourceRecordId
     messageTimestamp
+    snippet
+    body
+    createdByUserId
+    updatedByUserId
   }
 }
 """
@@ -57,19 +67,28 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
       from {
         id
         email
+        closestRecordUuid
       }
       to {
         id
         email
+        closestRecordUuid
       }
       cc {
         id
         email
+        closestRecordUuid
       }
       subject
       messageId
+      hashedEmailId
       direction
+      sourceRecordId
       messageTimestamp
+      snippet
+      body
+      createdByUserId
+      updatedByUserId
     }
   }
 }
@@ -255,11 +274,13 @@ async def emails(
         }
         
         logger.info(f"Fetching email threads for record {record_id}")
+        bearer_token = get_bearer_token()
         data = await client.execute(
             "FetchRecordThreads",
             FETCH_RECORD_THREADS_QUERY,
             variables=variables,
-            profile="default"
+            profile="default",
+            bearer_token_override=bearer_token
         )
         
         # Extract emails from threads for consistent response format
@@ -277,12 +298,25 @@ async def emails(
             emails_list = []
             
     else:
-        # Fetch all emails
+        # Fetch emails from database (user-wide or record-specific)
+        bearer_token = get_bearer_token()
+        
+        # Build input for fetchEmails query
+        fetch_input = {
+            "days": days_back or 7,
+            "limit": limit or 50
+        }
+        
+        # Optional filters
+        if direction:
+            fetch_input["direction"] = direction
+        
         data = await client.execute(
             "FetchEmails",
             FETCH_EMAILS_QUERY,
-            variables={},
-            profile="default"
+            variables={"input": fetch_input},
+            profile="default",
+            bearer_token_override=bearer_token
         )
     
     # Handle both wrapped and unwrapped GraphQL responses
@@ -363,12 +397,13 @@ async def email_threads(
         }
     }
     
-    
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "FetchRecordThreads",
         FETCH_RECORD_THREADS_QUERY,
         variables=variables,
-        profile="default"
+        profile="default",
+        bearer_token_override=bearer_token
     )
     return data
 
@@ -439,11 +474,13 @@ async def draft_email(
     logger.info(f"Creating Gmail draft for {to} with subject: {subject}")
     
     try:
+        bearer_token = get_bearer_token()
         data = await client.execute(
             "CreateEmailDraft",
             CREATE_EMAIL_DRAFT_MUTATION,
             variables=variables,
-            profile="default"
+            profile="default",
+            bearer_token_override=bearer_token
         )
         
         # Handle both wrapped and unwrapped GraphQL responses
@@ -538,11 +575,13 @@ async def send_email(
     logger.info(f"Sending email to {to} with subject: {subject}")
     
     try:
+        bearer_token = get_bearer_token()
         data = await client.execute(
             "SendEmail",
             SEND_EMAIL_MUTATION,
             variables=variables,
-            profile="default"
+            profile="default",
+            bearer_token_override=bearer_token
         )
         
         # Check the result

@@ -48,6 +48,7 @@ class SupportedModel(str, Enum):
     OPENAI_GPT_3_5_TURBO_INSTRUCT = "openai/gpt-3.5-turbo-instruct"
     # OpenAI GPT-5 series
     OPENAI_GPT_5 = "openai/gpt-5"
+    OPENAI_GPT_5_1 = "openai/gpt-5.1"
     OPENAI_GPT_5_MINI = "openai/gpt-5-mini"
     OPENAI_GPT_5_NANO = "openai/gpt-5-nano"
 
@@ -119,6 +120,7 @@ class SupportedModel(str, Enum):
             cls.OPENAI_GPT_4_1_MINI.value,
             cls.OPENAI_GPT_4_5_PREVIEW.value,
             cls.OPENAI_GPT_5.value,
+            cls.OPENAI_GPT_5_1.value,
             cls.OPENAI_GPT_5_MINI.value,
             cls.OPENAI_GPT_5_NANO.value,
             # XAI Grok vision models

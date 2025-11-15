@@ -37,6 +37,7 @@ Usage:
 
 import asyncio
 import hashlib
+import json
 import os
 import uuid
 from datetime import datetime, timezone
@@ -98,6 +99,10 @@ class KnowledgeBase:
         description: str,
         source_paths: list[str] | None = None,
         source_type: str = "file",
+        # Multi-tenancy
+        tenant_id: str | None = None,
+        is_public: bool = False,
+        created_by_user_id: str | None = None,
         # Basic configuration
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -179,6 +184,11 @@ class KnowledgeBase:
         self._id = str(uuid.uuid4())
         self.name = name
         self.description = description
+        
+        # Multi-tenancy properties
+        self._tenant_id = tenant_id
+        self._is_public = is_public
+        self._created_by_user_id = created_by_user_id
         self.tags = tags or []
         self.group = group
         self.icon = icon
@@ -435,7 +445,7 @@ class KnowledgeBase:
             if embedding_provider == "local" and not embedding_model:
                 # Default: SentenceTransformers (fully local, no API keys)
                 self._embedder = SentenceTransformerEmbedder()
-                logger.info("Using SentenceTransformers (local, no API key required)")
+                logger.debug("Using SentenceTransformers embedder (local, no API key required)")
             
             else:
                 # Use LiteLLM for cloud providers or Ollama
@@ -634,10 +644,12 @@ class KnowledgeBase:
                     )
                     raise RuntimeError(f"Embedder initialization failed for KB '{self.name}': {e}") from e
                 # Ensure KB row exists in PostgreSQL (FK on kb_documents.kb_id)
-                try:
-                    await self.save_to_database()
-                except Exception as e:
-                    logger.warning(f"Could not persist KB '{self.name}' before build: {e}")
+                # Skip save if KB was loaded from database (already persisted)
+                if not self._db_backed:
+                    try:
+                        await self.save_to_database()
+                    except Exception as e:
+                        logger.warning(f"Could not persist KB '{self.name}' before build: {e}")
 
                 # If no sources are provided, skip build/load but still initialize orchestrator
                 if self.source_paths:
@@ -1901,6 +1913,8 @@ class KnowledgeBase:
             enable_hyde=enable_hyde,
             enable_surrounding_chunks=final_enable_surrounding_chunks,
             neighboring_chunks_count=final_neighboring_chunks_count,
+            enable_mmr=enable_mmr,
+            mmr_lambda=mmr_lambda,
             enable_query_processors=enable_query_processors,
             query_processor_config=query_processor_config,
             metadata_filters=effective_filters,
@@ -1970,6 +1984,7 @@ class KnowledgeBase:
                         query_embedding,
                         top_k=len(final_documents),
                         lambda_param=mmr_lambda,
+                        embedder=self.embedder,  # Pass KB's embedder (SentenceTransformers, OpenAI, etc.)
                     )
                     # Unpack tuples - MMR returns list[tuple[Document, float]]
                     return [doc for doc, _ in mmr_results]
@@ -2286,6 +2301,7 @@ class KnowledgeBase:
         async with db.async_session_factory() as session:
             # Check if exists
             from framework.database.migration_models import KnowledgeBaseModel
+            import uuid
             
             result = await session.execute(
                 sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id)
@@ -2295,6 +2311,9 @@ class KnowledgeBase:
             if existing:
                 # Update
                 existing.name = self.name
+                existing.tenant_id = uuid.UUID(self.tenant_id) if self.tenant_id else existing.tenant_id
+                existing.is_public = self.is_public
+                existing.created_by_user_id = uuid.UUID(self.created_by_user_id) if self.created_by_user_id else existing.created_by_user_id
                 existing.description = self.description
                 existing.config = config
                 existing.s3_bucket = s3_bucket
@@ -2303,12 +2322,12 @@ class KnowledgeBase:
                 # Let database onupdate=func.now() handle updated_at to avoid tz issues
             else:
                 # Insert
-                from sqlalchemy.dialects.postgresql import UUID
-                import uuid
-                
                 kb_record = KnowledgeBaseModel(
                     id=uuid.UUID(self._id),
                     name=self.name,
+                    tenant_id=uuid.UUID(self.tenant_id) if self.tenant_id else None,
+                    is_public=self.is_public,
+                    created_by_user_id=uuid.UUID(self.created_by_user_id) if self.created_by_user_id else None,
                     description=self.description,
                     config=config,
                     s3_bucket=s3_bucket,
@@ -2354,17 +2373,17 @@ class KnowledgeBase:
             config = record.config
             
             kb = cls(
-                name=record.name,
-                description=record.description or "",
-                source_paths=[],  # Files are in S3, will be loaded on demand
-                source_type=config["source_type"],
-                # UI configuration
-                tags=config["tags"],
-                group=config["group"],
-                icon=config["icon"],
-                icon_variant=config["icon_variant"],
-                icon_color=config["icon_color"],
-                animation_type=config["animation_type"],
+            name=record.name,
+            description=record.description or "",
+            source_paths=[],  # Files are in S3, will be loaded on demand
+            source_type=config["source_type"],
+            # UI configuration
+            tags=config["tags"],
+            group=config["group"],
+            icon=config["icon"],
+            icon_variant=config["icon_variant"],
+            icon_color=config["icon_color"],
+            animation_type=config["animation_type"],
                 # Chunking configuration
                 chunk_size=config["chunk_size"],
                 overlap_percentage=config["overlap_percentage"],
@@ -2565,14 +2584,24 @@ class KnowledgeBase:
 
         if hasattr(vdb, "_pool"):
             try:
+                # Ensure pool is initialized before querying
+                await vdb._ensure_pool()
+                
                 async with vdb._pool.acquire() as conn:
                     rows = await conn.fetch(
-                        f"SELECT id, content, metadata FROM {vdb.table_name} WHERE kb_id = $1", self.id
+                        f"SELECT id, content, chunk_metadata FROM {vdb.table_name} WHERE kb_id = $1::uuid", self.id
                     )
                     for row in rows:
-                        all_docs.append(Document(id=row["id"], content=row["content"], metadata=row["metadata"] or {}))
+                        # Parse chunk_metadata if it's a string (JSONB can be returned as string by asyncpg)
+                        metadata = row["chunk_metadata"] or {}
+                        if isinstance(metadata, str):
+                            try:
+                                metadata = json.loads(metadata)
+                            except Exception:
+                                metadata = {}
+                        all_docs.append(Document(id=row["id"], content=row["content"], metadata=metadata))
             except Exception as e:
-                logger.warning(f"Error getting documents from PGVector: {e}")
+                logger.warning(f"Error getting documents from PGVector: {e}", exc_info=True)
 
         # Apply metadata filtering using the mixin
         if metadata_filters and hasattr(vdb, "filter_documents_by_metadata"):
@@ -2592,13 +2621,72 @@ class KnowledgeBase:
         return all_docs
 
     # ===================================================================
+    # Multi-Tenancy and Access Control
+    # ===================================================================
+    
+    def is_accessible_by_tenant(self, tenant_id: str) -> bool:
+        """
+        Check if this KB is accessible by the given tenant.
+        
+        Args:
+            tenant_id: Tenant UUID to check access for
+            
+        Returns:
+            True if KB is public or owned by tenant, False otherwise
+        """
+        # Public KBs are accessible to everyone
+        if self._is_public:
+            return True
+        
+        # Tenant-owned KBs are accessible only to that tenant
+        if self._tenant_id and self._tenant_id == tenant_id:
+            return True
+        
+        # No tenant_id set (legacy/system KB) - treat as public
+        if not self._tenant_id:
+            return True
+        
+        return False
+    
+    @classmethod
+    def list_for_tenant(cls, tenant_id: str) -> list["KnowledgeBase"]:
+        """
+        List all KBs accessible to a tenant (public + tenant-owned).
+        
+        Args:
+            tenant_id: Tenant UUID
+            
+        Returns:
+            List of accessible KnowledgeBase instances
+        """
+        return [
+            kb for kb in cls._knowledge_bases.values()
+            if kb.is_accessible_by_tenant(tenant_id)
+        ]
+    
+    @property
+    def tenant_id(self) -> str | None:
+        """Get tenant ID for this KB."""
+        return self._tenant_id
+    
+    @property
+    def is_public(self) -> bool:
+        """Check if this KB is public."""
+        return self._is_public
+    
+    @property
+    def created_by_user_id(self) -> str | None:
+        """Get user ID that created this KB."""
+        return self._created_by_user_id
+
+    # ===================================================================
     # Discovery API
     # ===================================================================
 
     @classmethod
-    def list(cls, search_params: dict[str, str] | None = None) -> list["KnowledgeBase"]:
+    def list(cls, search_params: dict[str, str] | None = None, tenant_id: str | None = None) -> list["KnowledgeBase"]:
         """
-        List all knowledge bases with optional filtering.
+        List all knowledge bases with optional filtering (tenant-aware).
 
         Args:
             search_params: Optional filtering parameters:
@@ -2606,28 +2694,27 @@ class KnowledgeBase:
                 - 'description': Filter by description (substring match)
                 - 'tags': Filter by tags (comma-separated list)
                 - 'group': Filter by group (exact match)
+            tenant_id: Optional tenant ID for filtering (returns public + tenant-owned KBs)
 
         Returns:
-            List of KnowledgeBase instances
+            List of KnowledgeBase instances accessible to tenant
 
         Examples:
-            # Get all knowledge bases
-            all_kbs = KnowledgeBase.list()
+            # Get all knowledge bases for tenant
+            all_kbs = KnowledgeBase.list(tenant_id=tenant_id)
 
             # Filter by name
-            docs_kbs = KnowledgeBase.list(search_params={'name': 'documentation'})
+            docs_kbs = KnowledgeBase.list(search_params={'name': 'documentation'}, tenant_id=tenant_id)
 
-            # Filter by tags
-            ai_kbs = KnowledgeBase.list(search_params={'tags': 'ai,machine-learning'})
-
-            # Multiple filters
-            filtered = KnowledgeBase.list(search_params={
-                'name': 'docs',
-                'group': 'Internal Knowledge'
-            })
+            # Get all KBs (admin/system)
+            all_kbs = KnowledgeBase.list()
         """
         # Start with all knowledge bases from class storage
         all_kbs = cls.get_all()
+        
+        # Apply tenant filtering if provided
+        if tenant_id:
+            all_kbs = [kb for kb in all_kbs if kb.is_accessible_by_tenant(tenant_id)]
 
         if not search_params:
             return all_kbs

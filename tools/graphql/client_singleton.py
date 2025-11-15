@@ -74,6 +74,7 @@ class GraphQLClient:
         variables: dict[str, Any] | None = None,
         *,
         profile: str | None = None,
+        bearer_token_override: str | None = None,
         extra_headers: dict[str, str] | None = None,
         timeout: float = 30.0,
     ) -> dict[str, Any]:
@@ -88,9 +89,12 @@ class GraphQLClient:
         if variables:
             payload["variables"] = variables
 
+        # Use override token if provided (from Auth0), else fall back to profile token (from .env)
+        token = bearer_token_override or prof.bearer_token
+        
         auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
         headers = {
-            "Authorization": f"{auth_scheme} {prof.bearer_token}".strip(),
+            "Authorization": f"{auth_scheme} {token}".strip(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
@@ -209,9 +213,12 @@ class GraphQLClient:
                 )
             else:
                 logger.error(f"GraphQL responded with errors: {errors}")
+                # Log full error details for debugging
+                for i, error in enumerate(errors):
+                    logger.error(f"  Error {i+1}: {json.dumps(error, indent=2)}")
 
             raise ToolError(
-                message="GraphQL responded with errors",
+                message=f"GraphQL responded with errors: {errors[0].get('message', 'Unknown error') if errors else 'Unknown'}",
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,

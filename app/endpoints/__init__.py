@@ -13,6 +13,8 @@ from app.endpoints.llm import router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.s3_management import router as s3_management_router
+from app.endpoints.settings import router as settings_router
+from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tool_cache import router as tool_cache_router
 
 # Export all routers
@@ -29,6 +31,8 @@ __all__ = [
     "enrichment_router",
     "prompts_router",
     "s3_management_router",
+    "settings_router",
+    "subagents_router",
     "tool_cache_router",
     "llm_router",
 ]

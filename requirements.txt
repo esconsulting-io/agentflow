@@ -3,6 +3,8 @@ fastapi>=0.109.0
 uvicorn[standard]>=0.27.0
 python-dotenv>=1.0.0
 pydantic>=2.6.0
+PyJWT>=2.8.0  # JWT decoding for Auth0 token parsing (local decode without verification)
+# python-jose removed - using Auth0 /userinfo endpoint for validation (matches Syncly API pattern)
 simple-salesforce==1.12.5
 snowflake-connector-python>=3.13.0
 beautifulsoup4>=4.0.0
@@ -46,6 +48,9 @@ alembic>=1.13.0  # Database migration tool for SQLAlchemy
 
 # FAISS backend - high-performance in-memory fallback (CPU-only)
 faiss-cpu>=1.7.0  # CPU-only FAISS for in-memory testing/fallback (avoids CUDA dependencies)
+
+# AWS SDK for S3 storage and DynamoDB caching (matches Syncly API pattern)
+boto3>=1.28.0
 
 # Google Drive API client
 google-api-python-client>=2.126.0

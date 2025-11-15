@@ -4,14 +4,13 @@ from fastapi import Body, File, Form, HTTPException, Path, UploadFile  # type: i
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.put("/{id}")
 async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
     try:
-        kb = KnowledgeBase.get(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        kb = await get_kb_from_database(id)
 
         updated_fields: list[str] = []
         if (desc := request.get("description")) is not None:
@@ -94,7 +93,7 @@ async def update_kb_files(
     remove_filenames: str | None = Form(None),  # JSON array of basenames
 ):
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
@@ -208,7 +207,7 @@ async def update_kb_files_json(
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 

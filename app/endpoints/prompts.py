@@ -17,6 +17,7 @@ from app.endpoints.shared import (
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
     get_agent_by_id,
+    get_sub_agent_by_id,
     logger,
 )
 
@@ -38,21 +39,6 @@ _saved_configurations: dict[str, dict[str, Any]] = {}
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
-
-
-async def get_sub_agent_by_id(agent, subagent_id: str):
-    """
-    Get sub-agent by ID, supporting both database-driven and in-memory architectures.
-
-    Args:
-        agent: Parent agent instance
-        subagent_id: Sub-agent ID (UUID) or name
-
-    Returns:
-        Sub-agent instance or None if not found
-    """
-    # Database-driven architecture: use async lazy loading
-    return await agent.get_sub_agent(subagent_id)
 
 
 def _get_default_blocks(agent_name: str) -> list[str]:

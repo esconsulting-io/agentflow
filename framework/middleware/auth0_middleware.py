@@ -1,0 +1,467 @@
+"""
+Auth0 JWT authentication middleware for FastAPI.
+
+This middleware validates Auth0 tokens with DynamoDB caching to avoid rate limits.
+Matches the EXACT pattern used in the main Syncly API (user/index.ts):
+- Decode JWT locally to extract user ID
+- Check DynamoDB cache (30 minute TTL)
+- Only call Auth0 /userinfo if cache miss or expired
+- Cache result in DynamoDB for future requests
+
+Uses the same 'user-tenants' DynamoDB table as the main Syncly API.
+"""
+
+from typing import Optional
+from datetime import datetime, timedelta, timezone
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel
+import requests
+import jwt
+import os
+
+from config.settings import settings
+from framework.services.settings_service import get_settings_service
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+# Lazy import boto3 to avoid dependency issues
+_dynamodb = None
+
+def get_dynamodb():
+    """
+    Get or create DynamoDB Document client.
+    
+    Uses DynamoDBDocument (document client) for automatic serialization/deserialization,
+    matching the exact pattern in Syncly API (user/index.ts).
+    """
+    global _dynamodb
+    if _dynamodb is None:
+        try:
+            import boto3
+            
+            # Use same AWS credentials as S3 service
+            aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
+            aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
+            aws_region = os.getenv("AWS_REGION", "us-east-1")
+            
+            if aws_access_key_id and aws_secret_access_key:
+                dynamodb_resource = boto3.resource(
+                    'dynamodb',
+                    region_name=aws_region,
+                    aws_access_key_id=aws_access_key_id,
+                    aws_secret_access_key=aws_secret_access_key
+                )
+            else:
+                # Fallback to default credentials (IAM role, etc.)
+                dynamodb_resource = boto3.resource('dynamodb', region_name=aws_region)
+            
+            # Get table reference (document client interface)
+            _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
+            
+            logger.info(f"DynamoDB document client initialized for table: {USER_TENANTS_TABLE}")
+        except Exception as e:
+            logger.warning(f"Failed to initialize DynamoDB client: {e}")
+            _dynamodb = None
+    
+    return _dynamodb
+
+
+class Auth0User(BaseModel):
+    """Auth0 user information extracted from token."""
+    
+    user_id: str  # Internal database user ID
+    tenant_id: str  # Internal database tenant ID
+    auth0_user_id: str  # Auth0 user ID (e.g., "auth0|...")
+    email: str
+    tenant_name: str  # Tenant name from Auth0 app_metadata
+    auth0_tenant_id: str | None = None  # Auth0 tenant ID if available
+
+
+# HTTP Bearer token security scheme
+security = HTTPBearer(auto_error=False)
+
+# Auth0 custom claims prefix (matches Syncly API)
+AUTH0_KEY_PREFIX = 'https://syncly.us/'
+
+# Cache TTL: 30 minutes (matches Syncly API pattern)
+CACHE_TTL_MINUTES = 30
+
+# DynamoDB table name (same as Syncly API)
+USER_TENANTS_TABLE = 'user-tenants'
+
+
+async def read_user_cache(auth0_user_id: str) -> dict | None:
+    """
+    Read cached user info from DynamoDB.
+    
+    EXACT match to Syncly API (user/index.ts readUserData + getUser):
+    - Uses document client for automatic deserialization
+    - Validates 30-minute TTL on lastUpdated field
+    - Returns userInfo if cache valid, None otherwise
+    
+    Args:
+        auth0_user_id: Auth0 user ID (e.g., "auth0|...")
+        
+    Returns:
+        Cached user info if found and not expired, None otherwise
+    """
+    table = get_dynamodb()
+    if not table:
+        logger.debug("DynamoDB not available, skipping cache")
+        return None
+    
+    try:
+        import asyncio
+        from datetime import datetime
+        
+        def read_from_dynamo():
+            # Matches: const params = { TableName: USER_TENANTS_TABLE, Key: { userId: this.userId } }
+            response = table.get_item(Key={'userId': auth0_user_id})
+            return response.get('Item')
+        
+        # Run DynamoDB call in thread pool (document client already deserializes)
+        item = await asyncio.to_thread(read_from_dynamo)
+        
+        if not item:
+            logger.debug(f"DynamoDB cache miss for {auth0_user_id[:16]}...")
+            return None
+        
+        # Matches Syncly API lines 66-73:
+        # const thirtyMinutes = 60000 * 30;
+        # const now = new Date();
+        # const threshold = Math.floor(now.getTime()) + now.getTimezoneOffset() * 60;
+        thirty_minutes_ms = 60000 * 30
+        now = datetime.now()
+        # Convert to milliseconds and add timezone offset (matches Syncly exactly)
+        threshold = int(now.timestamp() * 1000) + (now.utcoffset().total_seconds() * 1000 if now.utcoffset() else 0)
+        
+        last_updated = item.get('lastUpdated')
+        if not last_updated:
+            logger.debug(f"DynamoDB cache has no lastUpdated for {auth0_user_id[:16]}...")
+            return None
+        
+        # Check if cache is expired (matches: existing.Item.lastUpdated + thirtyMinutes < threshold)
+        if last_updated + thirty_minutes_ms < threshold:
+            logger.debug(f"DynamoDB cache expired for {auth0_user_id[:16]}...")
+            return None
+        
+        # Extract userInfo (document client already deserialized it)
+        user_info = item.get('userInfo')
+        if not user_info:
+            logger.debug(f"DynamoDB cache has no userInfo for {auth0_user_id[:16]}...")
+            return None
+        
+        cache_age_ms = threshold - last_updated
+        logger.debug(f"DynamoDB cache hit for {auth0_user_id[:16]}... (age: {cache_age_ms/1000:.0f}s)")
+        return user_info
+        
+    except Exception as e:
+        logger.warning(f"Failed to read DynamoDB cache: {e}")
+        return None
+
+
+async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
+    """
+    Write user info to DynamoDB cache.
+    
+    EXACT match to Syncly API (user/index.ts writeUserData):
+    - Uses document client for automatic serialization
+    - Writes userInfo, tenant, userId, and lastUpdated fields
+    - Timestamp calculation matches Syncly exactly
+    
+    Args:
+        auth0_user_id: Auth0 user ID (e.g., "auth0|...")
+        user_info: User info from Auth0 to cache (already has 'sub' and 'syncly.tenant')
+    """
+    table = get_dynamodb()
+    if not table:
+        logger.debug("DynamoDB not available, skipping cache write")
+        return
+    
+    try:
+        import asyncio
+        from datetime import datetime
+        
+        # Matches Syncly API lines 252-254:
+        # const now = new Date();
+        # const lastUpdated = Math.floor(now.getTime()) + now.getTimezoneOffset() * 60;
+        now = datetime.now()
+        # Convert to milliseconds and add timezone offset (matches Syncly exactly)
+        last_updated = int(now.timestamp() * 1000) + int((now.utcoffset().total_seconds() * 1000 if now.utcoffset() else 0) / 60)
+        
+        # Extract tenant from syncly claims (matches: tenant: userInfo.syncly.tenant)
+        tenant = user_info.get('syncly', {}).get('tenant', 'default')
+        
+        def write_to_dynamo():
+            # Matches Syncly API lines 256-266:
+            # const params = {
+            #   TableName: USER_TENANTS_TABLE,
+            #   Item: {
+            #     userInfo,
+            #     tenant: userInfo.syncly.tenant,
+            #     userId: userInfo.sub,
+            #     lastUpdated,
+            #   },
+            # };
+            # return await dynamodb.put(params);
+            table.put_item(
+                Item={
+                    'userInfo': user_info,
+                    'tenant': tenant,
+                    'userId': user_info.get('sub', auth0_user_id),  # Use 'sub' from userInfo
+                    'lastUpdated': last_updated
+                }
+            )
+        
+        # Run DynamoDB call in thread pool (document client handles serialization)
+        await asyncio.to_thread(write_to_dynamo)
+        logger.debug(f"Updated DynamoDB cache for {auth0_user_id[:16]}...")
+        
+    except Exception as e:
+        logger.warning(f"Failed to write DynamoDB cache: {e}")
+
+
+async def get_user_info_from_auth0(access_token: str) -> dict:
+    """
+    Get user info from Auth0 by calling /userinfo endpoint.
+    
+    EXACT match to Syncly API (user/index.ts getUserInfo):
+    - Calls Auth0's /userinfo endpoint with access token
+    - Handles 401 silently (doesn't log), other errors get logged
+    - Throws error on failure
+    
+    Args:
+        access_token: Bearer token from request (with or without "Bearer " prefix)
+        
+    Returns:
+        User info dict from Auth0
+        
+    Raises:
+        HTTPException: If token is invalid or Auth0 call fails
+    """
+    if not settings.AUTH0_DOMAIN:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="Auth0 not configured. Set AUTH0_DOMAIN in environment."
+        )
+    
+    # Build auth0 base URL
+    auth0_base = f"https://{settings.AUTH0_DOMAIN}"
+    
+    try:
+        # Matches Syncly API lines 122-128:
+        # const response = await axios.get(`${AUTH0_BASE}/userinfo`, {
+        #   headers: {
+        #     Authorization: this.accessToken,
+        #     Accept: 'application/json',
+        #     'User-Agent': 'Syncly.us',
+        #   },
+        # });
+        response = requests.get(
+            f"{auth0_base}/userinfo",
+            headers={
+                "Authorization": access_token if access_token.startswith("Bearer") else f"Bearer {access_token}",
+                "Accept": "application/json",
+                "User-Agent": "AgentFlow",
+            },
+            timeout=10
+        )
+        
+        # Matches Syncly API lines 131-143:
+        # catch (e: any) {
+        #   if (e?.response?.status === 401) {
+        #     // Don't log 401s
+        #   } else {
+        #     logger.error('[Auth0] Issue getting /userinfo', { ... });
+        #   }
+        #   throw e;
+        # }
+        if response.status_code == 401:
+            # Don't log 401s (matches Syncly pattern)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired token"
+            )
+        
+        if response.status_code != 200:
+            # Log other errors
+            logger.error(f"[Auth0] Issue getting /userinfo: {response.status_code} - {response.text}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Failed to validate token with Auth0"
+            )
+        
+        return response.json()
+        
+    except HTTPException:
+        # Re-raise HTTPExceptions as-is
+        raise
+    except requests.RequestException as e:
+        # Log network errors
+        logger.error(f"[Auth0] Failed to call /userinfo: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate token with Auth0"
+        )
+
+
+def parse_special_keys(payload: dict) -> dict:
+    """
+    Parse Auth0 custom claims with syncly.us prefix.
+    
+    Converts claims like 'https://syncly.us/tenant' to 'syncly.tenant'.
+    Matches Syncly API pattern.
+    """
+    payload['syncly'] = {}
+    
+    for key in list(payload.keys()):
+        if key.startswith(AUTH0_KEY_PREFIX):
+            parsed_key = key.replace(AUTH0_KEY_PREFIX, '')
+            payload['syncly'][parsed_key] = payload[key]
+            del payload[key]
+    
+    return payload
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
+) -> Auth0User:
+    """
+    FastAPI dependency to get current authenticated user.
+    
+    Implements Syncly API caching pattern to avoid Auth0 rate limits:
+    1. Decode JWT locally to get user ID (no Auth0 call)
+    2. Check database cache (30 minute TTL)
+    3. Only call Auth0 /userinfo if cache miss or expired
+    4. Cache result for future requests
+    
+    Args:
+        credentials: HTTP Bearer token credentials
+        
+    Returns:
+        Auth0User with user and tenant information
+        
+    Raises:
+        HTTPException: If authentication fails
+    """
+    if not credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Step 1: Decode JWT locally to extract user ID (no Auth0 call needed)
+    # Matches Syncly API lines 45-54:
+    # const token = this.accessToken.replace('Bearer ', '');
+    # const decoded = jwt.decode(token, { complete: true });
+    # const userId = decoded?.payload?.sub ?? null;
+    access_token = credentials.credentials
+    token = access_token.replace('Bearer ', '') if access_token.startswith('Bearer ') else access_token
+    
+    try:
+        decoded = jwt.decode(token, options={"verify_signature": False})
+        auth0_user_id = decoded.get("sub")
+        
+        if not auth0_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token: missing user ID"
+            )
+    except (jwt.DecodeError, jwt.InvalidTokenError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token format"
+        )
+    
+    # Step 2: Check database cache (30 minute TTL)
+    cached_user_info = await read_user_cache(auth0_user_id)
+    
+    # Step 3: Only call Auth0 if cache miss or expired
+    if cached_user_info:
+        user_info = cached_user_info
+        logger.debug(f"Using cached user info for {auth0_user_id[:16]}...")
+    else:
+        # Cache miss - call Auth0 to validate and get user info
+        logger.debug(f"Cache miss - calling Auth0 for {auth0_user_id[:16]}...")
+        
+        # Pass full access_token with "Bearer " prefix (matches Syncly API)
+        user_info = await get_user_info_from_auth0(access_token)
+        
+        # Parse special keys (https://syncly.us/tenant -> syncly.tenant)
+        # Matches Syncly API lines 76: const userInfo: any = this.parseSpecialKeys(userInfoResponse);
+        user_info = parse_special_keys(user_info)
+        
+        # Step 4: Cache the result for future requests
+        # Matches Syncly API lines 79-80: if (userInfo?.syncly?.tenant) { await this.writeUserData(userInfo); }
+        if user_info.get('syncly', {}).get('tenant'):
+            await write_user_cache(auth0_user_id, user_info)
+        else:
+            logger.warning(f"User {auth0_user_id[:16]}... has no tenant - not caching")
+    
+    # Extract user information
+    email = user_info.get("email") or user_info.get("name") or auth0_user_id
+    
+    # Extract tenant from syncly custom claims (matches Syncly API)
+    syncly_data = user_info.get("syncly", {})
+    tenant_name = syncly_data.get("tenant") or "default"
+    auth0_tenant_id = syncly_data.get("tenant_id")
+    
+    # Get or create tenant and user in database
+    settings_service = await get_settings_service()
+    
+    try:
+        # Get or create tenant
+        tenant = await settings_service.get_or_create_tenant(
+            name=tenant_name,
+            auth0_tenant_id=auth0_tenant_id
+        )
+        
+        # Get or create user
+        user = await settings_service.get_or_create_user(
+            tenant_id=tenant.id,
+            auth0_user_id=auth0_user_id,
+            email=email
+        )
+        
+        return Auth0User(
+            user_id=user.id,
+            tenant_id=tenant.id,
+            auth0_user_id=auth0_user_id,
+            email=email,
+            tenant_name=tenant.name,
+            auth0_tenant_id=auth0_tenant_id
+        )
+        
+    except Exception as e:
+        logger.error(f"Failed to get/create user {auth0_user_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to process user authentication"
+        )
+
+
+async def get_optional_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
+) -> Auth0User | None:
+    """
+    FastAPI dependency to get current user, or None if not authenticated.
+    
+    This is useful for endpoints that work both with and without authentication.
+    
+    Args:
+        credentials: HTTP Bearer token credentials
+        
+    Returns:
+        Auth0User if authenticated, None otherwise
+    """
+    if not credentials:
+        return None
+    
+    try:
+        return await get_current_user(credentials)
+    except HTTPException:
+        return None
+

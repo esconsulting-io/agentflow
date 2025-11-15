@@ -1,15 +1,14 @@
 from fastapi import HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import cleanup_kb_data
 
 
 @router.delete("/{id}")
 async def delete_knowledge_base(id: str = Path(...)):
-    kb = KnowledgeBase.get(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+    kb = await get_kb_from_database(id)
 
     # Remove from in-memory registry
     if kb.id in KnowledgeBase._knowledge_bases:

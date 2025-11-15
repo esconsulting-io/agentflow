@@ -45,6 +45,8 @@ class SearchRequest:
     enable_hyde: bool = False
     enable_surrounding_chunks: bool = False
     neighboring_chunks_count: int = 0  # Will be overridden by YAML config
+    enable_mmr: bool = False  # Enable Maximal Marginal Relevance for diversity
+    mmr_lambda: float = 0.5  # MMR balance: 1.0=relevance, 0.0=diversity
 
     # Query processing
     enable_query_processors: bool | None = None

@@ -84,7 +84,7 @@ async def create_kb_from_url(
             )
         
         # Validate configuration
-        validate_kb_config(
+        await validate_kb_config(
             name=name,
             description=description,
             chunk_size=chunk_size,

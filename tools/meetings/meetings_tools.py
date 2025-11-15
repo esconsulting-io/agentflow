@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from config.error_handling import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
+from framework.llm.tool_context import get_bearer_token
 from framework.logging.enhanced_logger import get_logger
 from tools.graphql.client_singleton import get_graphql_client
 
@@ -765,7 +766,8 @@ async def meetings(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="meetings")
-    data = await client.execute("Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default")
+    bearer_token = get_bearer_token()
+    data = await client.execute("Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default", bearer_token_override=bearer_token)
     return data
 
 
@@ -813,11 +815,13 @@ async def calendar_search(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="calendar_search")
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "CalendarSearch",
         CALENDAR_SEARCH_QUERY,
         {"query": query_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -906,11 +910,13 @@ async def meetings_cadence(recordId: str, purposeUuid: str) -> dict[str, Any]:
         raise ToolError("GraphQL client not available", tool_name="meetings_cadence")
 
     input_payload = {"recordId": recordId, "purposeUuid": purposeUuid}
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "MeetingsCadence",
         MEETINGS_CADENCE_QUERY,
         {"input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -971,7 +977,8 @@ async def create_meeting(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="create_meeting")
-    data = await client.execute("NewMeeting", NEW_MEETING_MUTATION, {"input": input_payload}, profile="default")
+    bearer_token = get_bearer_token()
+    data = await client.execute("NewMeeting", NEW_MEETING_MUTATION, {"input": input_payload}, profile="default", bearer_token_override=bearer_token)
     return data
 
 
@@ -1043,11 +1050,13 @@ async def update_meeting(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="update_meeting")
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "UpdateMeeting",
         UPDATE_MEETING_MUTATION,
         {"uuid": uuid, "input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -1068,11 +1077,13 @@ async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
         raise ToolError("GraphQL client not available", tool_name="edit_meeting_next_steps")
 
     input_payload = {"uuid": uuid, "nextSteps": nextSteps}
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "EditMeetingNextSteps",
         EDIT_MEETING_NEXT_STEPS_MUTATION,
         {"input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -1115,11 +1126,13 @@ async def link_meeting_to_record(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="link_meeting_to_record")
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "LinkMeetingToRecord",
         LINK_MEETING_TO_RECORD_MUTATION,
         {"input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -1140,11 +1153,13 @@ async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
         raise ToolError("GraphQL client not available", tool_name="unlink_meeting_to_record")
 
     input_payload = {"uuid": uuid}
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "UnlinkMeetingToRecord",
         UNLINK_MEETING_TO_RECORD_MUTATION,
         {"input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -1165,11 +1180,13 @@ async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
         raise ToolError("GraphQL client not available", tool_name="link_meeting_to_closest_record")
 
     input_payload = {"uuid": uuid}
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "LinkMeetingToClosestRecord",
         LINK_MEETING_TO_CLOSEST_RECORD_MUTATION,
         {"input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -1190,11 +1207,13 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
         raise ToolError("GraphQL client not available", tool_name="edit_meeting_purpose")
 
     input_payload = {"uuid": uuid, "purposeUuid": purposeUuid}
+    bearer_token = get_bearer_token()
     data = await client.execute(
         "EditMeetingPurpose",
         EDIT_MEETING_PURPOSE_MUTATION,
         {"input": input_payload},
         profile="default",
+        bearer_token_override=bearer_token,
     )
     return data
 
@@ -1213,5 +1232,6 @@ async def delete_meeting(uuid: str) -> dict[str, Any]:
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="delete_meeting")
-    data = await client.execute("DeleteMeeting", DELETE_MEETING_MUTATION, {"uuid": uuid}, profile="default")
+    bearer_token = get_bearer_token()
+    data = await client.execute("DeleteMeeting", DELETE_MEETING_MUTATION, {"uuid": uuid}, profile="default", bearer_token_override=bearer_token)
     return data
