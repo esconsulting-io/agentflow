@@ -38,6 +38,11 @@ DEFAULT_SETTINGS = {
     },
     "tools": {
         "selectedTools": []
+    },
+    "autocomplete": {
+        "enabled": False,
+        "triggerThreshold": 30,
+        "debounceDelay": 1000
     }
 }
 

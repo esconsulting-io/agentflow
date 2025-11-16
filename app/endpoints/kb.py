@@ -6,10 +6,11 @@ This module contains endpoints for agent knowledge base operations:
 - POST /kb/{kb_id}/search - Search agent knowledge base
 """
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Depends
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 from app.endpoints.shared import KnowledgeBaseSearchRequest, get_agent_by_id, logger
+from framework.middleware.auth0_middleware import get_current_user, Auth0User
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-knowledge"])
@@ -20,7 +21,10 @@ router = APIRouter(prefix="/agent", tags=["agent-knowledge"])
 
 
 @router.get("/{agent_id}/kb")
-async def list_agent_knowledge_bases(agent_id: str = Path(..., description="The agent ID")):
+async def list_agent_knowledge_bases(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user)
+):
     """List all knowledge bases available to an agent."""
     agent = await get_agent_by_id(agent_id)
 
@@ -102,6 +106,7 @@ async def search_agent_knowledge_base(
     request: KnowledgeBaseSearchRequest,
     agent_id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
+    current_user: Auth0User = Depends(get_current_user)
 ):
     """Search a specific knowledge base available to an agent."""
     agent = await get_agent_by_id(agent_id)

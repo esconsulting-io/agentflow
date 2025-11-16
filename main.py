@@ -402,12 +402,10 @@ app.add_middleware(
 )
 
 # Mount static files for custom SVG icons
-# Serves assets at /assets/* (e.g., /assets/icons/tools/salesforce.svg)
 try:
     assets_path = os.path.join(os.path.dirname(__file__), "assets")
     if os.path.exists(assets_path):
         app.mount("/assets", StaticFiles(directory=assets_path), name="assets")
-        logger.info(f"Mounted static assets directory at /assets")
     else:
         logger.warning(f"Assets directory not found at {assets_path}")
 except Exception as e:
@@ -703,27 +701,27 @@ async def list_available_models():
         available_models = []
 
         # Get all supported models, but only include those with SVG assets
-        for model in SupportedModel:
+        for model_str in SupportedModel.get_supported_models():
             # Parse provider from model name (e.g., "openai/gpt-4o" -> "openai")
-            provider = model.value.split("/")[0] if "/" in model.value else "unknown"
+            provider = model_str.split("/")[0] if "/" in model_str else "unknown"
 
             # Skip models from providers without SVG assets
             if provider not in providers_with_svgs:
                 continue
 
             # Extract display name from model value
-            model_name = model.value.split("/")[-1] if "/" in model.value else model.value
+            model_name = model_str.split("/")[-1] if "/" in model_str else model_str
             display_name = format_model_display_name(model_name, provider)
 
             model_info = {
-                "id": model.value,
+                "id": model_str,
                 "name": display_name,
                 "provider": provider,
                 "available": True,  # For now, assume all are available
             }
 
             # Only add models that have proper LiteLLM format
-            if "/" in model.value:
+            if "/" in model_str:
                 available_models.append(model_info)
 
         logger.info(f"Returning {len(available_models)} available models")

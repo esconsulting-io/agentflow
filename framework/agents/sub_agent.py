@@ -87,7 +87,7 @@ class SubAgent(Agent):
             "more effectively. This agent has no memory of prior turns beyond what's "
             "provided here and in the message."
         )
-        all_models = tuple(model.value for model in SupportedModel)
+        all_models = tuple(SupportedModel.get_supported_models())
         fields = {
             "message": (
                 str,

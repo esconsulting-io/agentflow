@@ -2,14 +2,19 @@ import contextlib
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from framework.middleware.auth0_middleware import get_current_user, Auth0User
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
+    DEFAULT_AUTOCOMPLETE_LLM_MODEL,
+    DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
+    DEFAULT_AUTOCOMPLETE_MAX_TOKENS,
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
@@ -53,6 +58,17 @@ class LLMChatResponse(BaseModel):
     content: str | None
     model: str
     usage: dict[str, Any] | None = None
+
+
+class AutocompleteRequest(BaseModel):
+    partial_prompt: str = Field(..., description="Current input text to complete")
+    model: str | None = Field(default=None, description="Model to use (defaults to user's selected model)")
+    max_tokens: int = Field(default=20, ge=1, le=100, description="Max tokens for completion")
+
+
+class AutocompleteResponse(BaseModel):
+    completion: str = Field(..., description="The suggested completion text")
+    model: str = Field(..., description="Model used for completion")
 
 
 def _build_messages(req: LLMChatRequest) -> list[dict[str, Any]]:
@@ -102,7 +118,10 @@ def _extract_finish_reason(obj: Any) -> str | None:
 
 
 @router.post("/chat")
-async def llm_chat(request: LLMChatRequest):
+async def llm_chat(
+    request: LLMChatRequest,
+    current_user: Auth0User = Depends(get_current_user)
+):
     handler_start = time.perf_counter()
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -272,7 +291,10 @@ class LLMRecommendResponse(BaseModel):
 
 
 @router.post("/recommend")
-async def llm_recommend(request: LLMRecommendRequest):
+async def llm_recommend(
+    request: LLMRecommendRequest,
+    current_user: Auth0User = Depends(get_current_user)
+):
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
 
@@ -379,7 +401,9 @@ async def llm_recommend(request: LLMRecommendRequest):
 
 
 @router.get("/cache/stats")
-async def get_cache_stats():
+async def get_cache_stats(
+    current_user: Auth0User = Depends(get_current_user)
+):
     """Get comprehensive cache statistics for monitoring performance."""
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -395,7 +419,9 @@ async def get_cache_stats():
 
 
 @router.post("/cache/clear")
-async def clear_cache():
+async def clear_cache(
+    current_user: Auth0User = Depends(get_current_user)
+):
     """Clear all cached responses to free memory and reset cache state."""
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -408,3 +434,97 @@ async def clear_cache():
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to clear cache: {e}")
+
+
+@router.post("/autocomplete", response_model=AutocompleteResponse)
+async def autocomplete_prompt(
+    request: AutocompleteRequest,
+    current_user: Auth0User = Depends(get_current_user)
+):
+    """
+    Generate AI-powered autocomplete suggestions for chat input.
+    
+    Provides inline completion suggestions as users type, optimized for low latency
+    and concise responses. Uses a fast model (gpt-5-nano by default) with short
+    max_tokens for quick suggestions.
+    
+    Args:
+        request: Autocomplete request with partial prompt text
+        
+    Returns:
+        AutocompleteResponse with completion suggestion
+        
+    Raises:
+        HTTPException: If LLM service is unavailable or request fails
+    """
+    handler_start = time.perf_counter()
+    
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
+
+    # Use user's selected model or fall back to fast autocomplete model
+    model = request.model or DEFAULT_AUTOCOMPLETE_LLM_MODEL
+    max_tokens = request.max_tokens
+    temperature = DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE
+
+    # Optimized system prompt for inline completions
+    system_prompt = """You are an AI assistant helping to complete user prompts. Your task is to provide a natural, concise continuation of the text the user is typing.
+
+Rules:
+- Provide ONLY the completion text, do not repeat the input
+- Keep it concise (1-2 phrases maximum)
+- Make it feel natural and helpful
+- Do not add explanations or meta-commentary
+- Complete thoughts, sentences, or questions naturally"""
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"Complete this prompt: {request.partial_prompt}"}
+    ]
+
+    try:
+        llm_start = time.perf_counter()
+        result = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=False,
+            max_tokens=max_tokens,
+            reasoning_effort="none",  # Disable reasoning for fast autocomplete
+        )
+        llm_ms = (time.perf_counter() - llm_start) * 1000.0
+
+        # Extract content
+        completion: str = ""
+        try:
+            if hasattr(result, "choices"):
+                choice0 = result.choices[0]
+                if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
+                    completion = choice0.message.content or ""
+            elif isinstance(result, dict):
+                choices = result.get("choices", [])
+                if choices:
+                    message = choices[0].get("message", {})
+                    completion = message.get("content", "")
+        except Exception as e:
+            logger.error(f"Failed to extract completion content: {e}")
+            raise HTTPException(status_code=500, detail="Failed to parse completion response")
+
+        # Clean up the completion (remove leading/trailing whitespace)
+        completion = completion.strip()
+
+        handler_ms = (time.perf_counter() - handler_start) * 1000.0
+        logger.debug(
+            f"Autocomplete: model={model}, llm={llm_ms:.1f}ms, total={handler_ms:.1f}ms, "
+            f"input_len={len(request.partial_prompt)}, completion_len={len(completion)}"
+        )
+
+        return AutocompleteResponse(completion=completion, model=model)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Autocomplete error: {e}")
+        raise HTTPException(status_code=500, detail=f"Autocomplete failed: {e}")

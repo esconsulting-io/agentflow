@@ -2,28 +2,23 @@
 LiteLLM Service Implementation
 
 Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
-while maintaining the exact same interface and features. Includes:
-- Prompt caching for system prompts and tool definitions (via LiteLLM)
-- Token counting and cost tracking
-- Performance monitoring with overhead tracking
 """
 
 from __future__ import annotations
 
 import json
 import os
-import time
 from dataclasses import dataclass
 from typing import Any, Dict
 
 import litellm
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
     LITELLM_BUDGET_DURATION,
     LITELLM_MAX_BUDGET,
 )
 from framework.logging.enhanced_logger import get_logger
+from types import SimpleNamespace
 
 logger = get_logger()
 
@@ -33,15 +28,16 @@ logger = get_logger()
 # ============================================================================
 
 def _create_usage_object(input_tokens: int, output_tokens: int, model: str) -> Any:
-    """Create a minimal response object for LiteLLM cost calculation."""
-    return type("obj", (object,), {
-        "usage": type("usage", (object,), {
-            "prompt_tokens": input_tokens,
-            "completion_tokens": output_tokens,
-            "total_tokens": input_tokens + output_tokens,
-        })(),
-        "model": model,
-    })()
+    """
+    Create a minimal response object for LiteLLM cost calculation.
+    """
+    usage = SimpleNamespace(
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens
+    )
+    
+    return SimpleNamespace(usage=usage)
 
 
 def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
@@ -56,12 +52,12 @@ def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
     for i, message in enumerate(messages):
         enhanced_msg = message.copy()
 
-        # Mark system messages as cacheable (they rarely change)
+        # Mark system messages as cacheable
         if message.get("role") == "system":
             enhanced_msg["cache_control"] = {"type": "ephemeral"}
             logger.debug("Marked system message as cacheable for prompt caching")
 
-        # Mark tool definitions as cacheable (they're stable per agent)
+        # Mark tool definitions as cacheable
         elif message.get("role") == "user" and i == 0 and "tools" in str(message.get("content", "")).lower():
             enhanced_msg["cache_control"] = {"type": "ephemeral"}
             logger.debug("Marked tool definition message as cacheable")
@@ -234,7 +230,7 @@ class LiteLLMService:
         # Set budget limits to prevent runaway costs
         litellm.max_budget = LITELLM_MAX_BUDGET
         litellm.budget_duration = LITELLM_BUDGET_DURATION
-        logger.info(f" Budget limit: ${litellm.max_budget} per {litellm.budget_duration}")
+        logger.info(f"Budget limit: ${litellm.max_budget} per {litellm.budget_duration}")
         
         # Only enable verbose logging if explicitly requested
         if os.getenv("LITELLM_DEBUG", "0") == "1":
@@ -260,7 +256,6 @@ class LiteLLMService:
             logger.info("Prompt caching disabled")
         
         # Semantic caching configuration (for completions, embeddings, rerank)
-        # Runtime: check env var first, fall back to settings default
         from config.settings import DEFAULT_ENABLE_SEMANTIC_CACHE
         enable_semantic_cache = os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         
@@ -278,8 +273,6 @@ class LiteLLMService:
                         "arerank",
                     ],
                 )
-                logger.info("Semantic caching enabled (in-memory) for completions, embeddings, rerank")
-                logger.info("   Cache hits on semantically similar queries (saves cost + latency)")
             except Exception as e:
                 logger.warning(f"Failed to enable semantic cache: {e}")
 
@@ -301,13 +294,9 @@ class LiteLLMService:
 
         # Use LiteLLM's cost calculation - fail fast if this doesn't work
         cost = 0.0
-        if self.enable_cost_tracking and response:
-            # Ensure response has model field for cost calculation
-            if not hasattr(response, "model") or not response.model:
-                response.model = model
-
+        if self.enable_cost_tracking and response and model:
             try:
-                cost = litellm.completion_cost(completion_response=response)
+                cost = litellm.completion_cost(completion_response=response, model=model)
             except Exception as e:
                 logger.error(f"LiteLLM cost calculation failed for model '{model}': {e}")
                 # Don't mask the issue - if cost calculation fails, we need to know why
@@ -402,26 +391,11 @@ class LiteLLMService:
                     context_window_size = context_window
                     context_usage_percentage = base_usage_percentage
 
-                    if self.enable_cost_tracking:
+                    if self.enable_cost_tracking and model:
                         # Use LiteLLM's cost calculation for input tokens
                         # Create a temporary response object for input cost calculation
-                        temp_response = type(
-                            "obj",
-                            (object,),
-                            {
-                                "usage": type(
-                                    "usage",
-                                    (object,),
-                                    {
-                                        "prompt_tokens": input_tokens,
-                                        "completion_tokens": 0,
-                                        "total_tokens": input_tokens,
-                                    },
-                                )(),
-                                "model": model,
-                            },
-                        )()
-                        input_cost = litellm.completion_cost(completion_response=temp_response)
+                        temp_response = _create_usage_object(input_tokens, 0, model)
+                        input_cost = litellm.completion_cost(completion_response=temp_response, model=model)
                         context.add_llm_metrics(
                             input_tokens,
                             0,
@@ -467,9 +441,6 @@ class LiteLLMService:
         except Exception as stream_error:
             # Streaming failed
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
-
-            # Re-raise the error to surface the real issue instead of masking it
-            # This helps identify actual problems like network issues, API failures, etc.
             raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
 
         # After streaming completes, calculate total cost and finalize metrics
@@ -478,10 +449,10 @@ class LiteLLMService:
             
             # Calculate total cost using LiteLLM
             total_cost = 0.0
-            if self.enable_cost_tracking and total_tokens_used > 0:
+            if self.enable_cost_tracking and total_tokens_used > 0 and model:
                 try:
                     response_obj = _create_usage_object(input_tokens, output_tokens, model)
-                    total_cost = litellm.completion_cost(completion_response=response_obj)
+                    total_cost = litellm.completion_cost(completion_response=response_obj, model=model)
                 except Exception as e:
                     logger.warning(f"Failed to calculate cost for streaming request: {e}")
             
@@ -545,6 +516,10 @@ class LiteLLMService:
         """
         # Use provided model or fall back to default
         target_model = model or self.default_model
+        
+        # Validate model is provided
+        if not target_model:
+            raise ValueError("Model must be specified either as parameter or as default_model in LiteLLMCompletionService")
 
         # Apply prompt caching to messages (mark system prompts as cacheable)
         if self.enable_prompt_caching:

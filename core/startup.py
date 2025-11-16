@@ -88,7 +88,6 @@ class Application:
         # Step 3: Create LLM service
         logger.info("Initializing LiteLLM service...")
         await self._create_litellm_service()
-        logger.info("LiteLLM service initialized")
 
         # Step 4: Initialize registry
         logger.info("Initializing database-backed registry...")

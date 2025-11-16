@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Depends, status
 from pydantic import BaseModel
 
-from framework.middleware.auth0_middleware import get_current_user, get_optional_user, Auth0User
+from framework.middleware.auth0_middleware import get_current_user, Auth0User
 from framework.services.settings_service import get_settings_service
 from framework.logging.enhanced_logger import get_logger
 
@@ -43,13 +43,16 @@ class MessageResponse(BaseModel):
 
 @router.get("", response_model=SettingsResponse)
 async def get_settings(
-    current_user: Auth0User | None = Depends(get_optional_user)
+    current_user: Auth0User = Depends(get_current_user)
 ) -> SettingsResponse:
     """
-    Get merged settings for the current user.
+    Get merged settings for the authenticated user.
     
-    If authenticated, returns tenant defaults + user overrides.
-    If not authenticated, returns application defaults.
+    Returns tenant defaults + user overrides.
+    Requires authentication.
+    
+    Args:
+        current_user: Authenticated user from JWT token
     
     Returns:
         SettingsResponse with merged settings
@@ -57,21 +60,15 @@ async def get_settings(
     settings_service = await get_settings_service()
     
     try:
-        if current_user:
-            # Authenticated: return merged settings
-            settings = await settings_service.get_settings(
-                user_id=current_user.user_id,
-                tenant_id=current_user.tenant_id
-            )
-            return SettingsResponse(
-                settings=settings,
-                user_id=current_user.user_id,
-                tenant_id=current_user.tenant_id
-            )
-        else:
-            # Not authenticated: return default settings
-            settings = settings_service.get_default_settings()
-            return SettingsResponse(settings=settings)
+        settings = await settings_service.get_settings(
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_id
+        )
+        return SettingsResponse(
+            settings=settings,
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_id
+        )
             
     except Exception as e:
         logger.error(f"Error getting settings: {e}")
