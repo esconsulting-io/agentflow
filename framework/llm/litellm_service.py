@@ -255,7 +255,7 @@ class LiteLLMService:
         
         if enable_prompt_caching:
             litellm.cache = litellm.Cache()
-            logger.info("✅ Prompt caching enabled via LiteLLM")
+            logger.info("Prompt caching enabled via LiteLLM")
         else:
             logger.info("Prompt caching disabled")
         
@@ -278,7 +278,7 @@ class LiteLLMService:
                         "arerank",
                     ],
                 )
-                logger.info("✅ Semantic caching enabled (in-memory) for completions, embeddings, rerank")
+                logger.info("Semantic caching enabled (in-memory) for completions, embeddings, rerank")
                 logger.info("   Cache hits on semantically similar queries (saves cost + latency)")
             except Exception as e:
                 logger.warning(f"Failed to enable semantic cache: {e}")
@@ -385,14 +385,7 @@ class LiteLLMService:
                 if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
                     first_token_time = time.perf_counter()
                     ttft = first_token_time - stream_start
-                    logger.info(f"⚡ First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
-
-                # DEBUG: Log tool calls in chunks
-                if chunk and hasattr(chunk, "choices") and chunk.choices:
-                    choice = chunk.choices[0]
-                    delta = getattr(choice, "delta", None)
-                    if delta and hasattr(delta, "tool_calls") and delta.tool_calls:
-                        logger.info(f"🔧 Tool call chunk detected: {delta.tool_calls}")
+                    logger.info(f"First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
 
                 # Always yield the raw chunk through
                 yield chunk
@@ -411,28 +404,24 @@ class LiteLLMService:
 
                     if self.enable_cost_tracking:
                         # Use LiteLLM's cost calculation for input tokens
-                        try:
-                            # Create a temporary response object for input cost calculation
-                            temp_response = type(
-                                "obj",
-                                (object,),
-                                {
-                                    "usage": type(
-                                        "usage",
-                                        (object,),
-                                        {
-                                            "prompt_tokens": input_tokens,
-                                            "completion_tokens": 0,
-                                            "total_tokens": input_tokens,
-                                        },
-                                    )(),
-                                    "model": model,
-                                },
-                            )()
-                            input_cost = litellm.completion_cost(completion_response=temp_response)
-                        except Exception:
-                            # Fallback to our cost calculator if LiteLLM fails
-                            input_cost = 0.0
+                        # Create a temporary response object for input cost calculation
+                        temp_response = type(
+                            "obj",
+                            (object,),
+                            {
+                                "usage": type(
+                                    "usage",
+                                    (object,),
+                                    {
+                                        "prompt_tokens": input_tokens,
+                                        "completion_tokens": 0,
+                                        "total_tokens": input_tokens,
+                                    },
+                                )(),
+                                "model": model,
+                            },
+                        )()
+                        input_cost = litellm.completion_cost(completion_response=temp_response)
                         context.add_llm_metrics(
                             input_tokens,
                             0,

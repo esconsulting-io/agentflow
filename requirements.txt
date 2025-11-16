@@ -68,15 +68,9 @@ typing_extensions>=4.0.0  # Backport typing features for Python < 3.10
 psutil>=5.9.0  # System and process monitoring for health checks
 
 
-# Enhanced PDF Processing with Aryn Integration (Optional - conflicts with Snowflake pyarrow requirements)
-# NOTE: To enable enhanced PDF processing, install these optional dependencies:
-# pip install 'sycamore-ai>=0.1.33' 'ray>=2.8.0' 'pyarrow>=20.0.0'
-# WARNING: This will conflict with Snowflake connector which requires pyarrow<19.0.0
-# The application gracefully falls back to basic PDF parsing when sycamore-ai is not available
-pdf2image>=1.17.0  # PDF to image conversion for Vision API
-pytesseract>=0.3.10  # OCR engine Python wrapper
+# PDF and Image Processing
 pillow>=9.0.0  # Image processing
-PyMuPDF>=1.23.0  # Enhanced PDF processing (already installed as fitz)
+PyMuPDF>=1.23.0  # PDF text extraction
 
 # =============================================================================
 # LIGHTWEIGHT ML DOCUMENT PROCESSING

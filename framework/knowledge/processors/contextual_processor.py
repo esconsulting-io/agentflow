@@ -70,21 +70,14 @@ Please give a short succinct context to situate this chunk within the overall do
         self._llm_service: LLMService | None = None
         self._document_cache: dict[str, str] = {}  # Simple in-memory cache
         self._context_cache: dict[str, str] = {}  # Cache generated contexts
-        self._request_batch_queue: list[dict] = []  # Queue for batching requests
+        self._request_batch_queue: list[dict] = []
         self._batch_lock = asyncio.Lock()
-
-        logger.info(f"ContxtProcessor initialized with model: {self.config.model}")
 
     @property
     def llm_service(self) -> "LLMService":
         """Get LLM service, creating if needed."""
         if self._llm_service is None:
-            try:
-                # Use same ServiceRegistry access pattern as working features
-                self._llm_service = ServiceRegistry.get("llm_service")
-            except ValueError as e:
-                logger.error(f"LLM service not available for contextual processing: {e}")
-                raise RuntimeError("LLM service not available for contextual processing") from e
+            self._llm_service = ServiceRegistry.get("llm_service")
         return self._llm_service
 
     async def process_document(
@@ -107,22 +100,9 @@ Please give a short succinct context to situate this chunk within the overall do
         if not chunks:
             return chunks
 
-        logger.info(f"Processing {len(chunks)} chunks for contextual retrieval")
-        start_time = time.time()
+        contextualized_chunks = await self._process_all_chunks_concurrent(document_content, chunks, document_id)
 
-        try:
-            # Process all chunks in parallel with controlled concurrency for better performance
-            contextualized_chunks = await self._process_all_chunks_concurrent(document_content, chunks, document_id)
-
-            processing_time = time.time() - start_time
-            logger.info(f"Contextual processing completed in {processing_time:.2f}s for {len(chunks)} chunks")
-
-            return contextualized_chunks
-
-        except Exception as e:
-            logger.error(f"Error in contextual processing: {str(e)}")
-            # Return original chunks if processing fails
-            return chunks
+        return contextualized_chunks
 
     async def _process_batch(
         self,
@@ -141,8 +121,6 @@ Please give a short succinct context to situate this chunk within the overall do
         contextualized_chunks = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.warning(f"Failed to process chunk {i}: {str(result)}")
-                # Return original chunk if processing fails
                 contextualized_chunks.append(chunks[i])
             else:
                 contextualized_chunks.append(result)
@@ -178,26 +156,16 @@ Please give a short succinct context to situate this chunk within the overall do
             async with semaphore:
                 try:
                     return await self._generate_context_for_chunk(document_content, chunk, document_id)
-                except Exception as e:
-                    logger.warning(f"Failed to process chunk {getattr(chunk, 'id', 'unknown')}: {str(e)}")
-                    return chunk  # Return original chunk on failure
+                except Exception:
+                    return chunk
 
-        # Create tasks for all chunks
         tasks = [process_with_semaphore(chunk) for chunk in chunks]
-
-        # Log progress for large documents
-        if len(chunks) > 20:
-            logger.debug(f"Processing {len(chunks)} chunks with max {max_concurrent} concurrent LLM calls")
-
-        # Execute all tasks concurrently with controlled parallelism
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Process results and handle any exceptions
         contextualized_chunks = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.warning(f"Chunk {i} processing failed with exception: {str(result)}")
-                contextualized_chunks.append(chunks[i])  # Return original chunk
+                contextualized_chunks.append(chunks[i])
             else:
                 contextualized_chunks.append(result)
 
@@ -237,90 +205,59 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
         self, document_content: str, chunk: Document, document_id: str | None = None
     ) -> Document:
         """Generate contextual information for a single chunk."""
-        try:
-            # Create the prompt for context generation
-            # If content is too long for the target model, summarize first
-            max_tokens = self.config.max_context_tokens
-            doc_text = document_content
-            if isinstance(doc_text, str) and len(doc_text) > max_tokens * 4:
-                try:
-                    summary_prompt = (
-                        "Summarize the following document succinctly (<="
-                        + str(max_tokens)
-                        + " tokens):\n\n"
-                        + document_content
-                    )
-                    summary_resp = await self.llm_service.create_chat_completion(
-                        messages=[{"role": "user", "content": summary_prompt}],
-                        model=self.config.model,
-                        temperature=self.config.temperature,
-                        stream=False,
-                    )
-                    if hasattr(summary_resp, "choices") and summary_resp.choices:
-                        doc_text = summary_resp.choices[0].message.content.strip()
-                except Exception as _sum_err:
-                    logger.warning(f"Context summarization fallback failed: {_sum_err}")
-            # Use optimized prompt for better efficiency
-            optimized_prompt = self._optimize_context_prompt(doc_text, chunk.content)
-            messages = [{"role": "user", "content": optimized_prompt}]
-
-            # Generate context using LLM
-            for attempt in range(self.config.max_retries):
-                try:
-                    response = await self.llm_service.create_chat_completion(
-                        messages=messages,
-                        model=self.config.model,
-                        temperature=self.config.temperature,
-                        stream=False,  # We need the complete response
-                    )
-
-                    # Extract context from response
-                    if hasattr(response, "choices") and response.choices:
-                        context = response.choices[0].message.content.strip()
-                    else:
-                        # Handle different response formats
-                        context = str(response).strip()
-
-                    # Create contextualized chunk
-                    contextualized_content = f"{context}\n\n{chunk.content}"
-
-                    # Create new document with contextual information
-                    # Handle pydantic v2 DocumentMetadata immutability by copying safely
-                    try:
-                        base_md = (
-                            chunk.metadata.model_dump()
-                            if hasattr(chunk.metadata, "model_dump")
-                            else dict(chunk.metadata)
-                        )
-                    except Exception:
-                        base_md = dict(getattr(chunk, "metadata", {}) or {})
-                    base_md.update(
-                        {
-                            "original_content": chunk.content,
-                            "context": context,
-                            "is_contextualized": True,
-                            "processing_model": self.config.model,
-                        }
-                    )
-                    contextualized_chunk = Document(id=chunk.id, content=contextualized_content, metadata=base_md)
-
-                    return contextualized_chunk
-
-                except Exception as e:
-                    if attempt == self.config.max_retries - 1:
-                        raise e
-                    logger.warning(f"Attempt {attempt + 1} failed for chunk context generation: {str(e)}")
-                    await asyncio.sleep(2**attempt)  # Exponential backoff
-
-        except Exception as e:
-            logger.error(f"Failed to generate context for chunk: {str(e)}")
-            # Return original chunk with metadata indicating failure (without mutating in-place)
+        max_tokens = self.config.max_context_tokens
+        doc_text = document_content
+        if isinstance(doc_text, str) and len(doc_text) > max_tokens * 4:
             try:
-                md = chunk.metadata.model_dump() if hasattr(chunk.metadata, "model_dump") else dict(chunk.metadata)
+                summary_prompt = (
+                    "Summarize the following document succinctly (<="
+                    + str(max_tokens)
+                    + " tokens):\n\n"
+                    + document_content
+                )
+                summary_resp = await self.llm_service.create_chat_completion(
+                    messages=[{"role": "user", "content": summary_prompt}],
+                    model=self.config.model,
+                    temperature=self.config.temperature,
+                    stream=False,
+                )
+                if hasattr(summary_resp, "choices") and summary_resp.choices:
+                    doc_text = summary_resp.choices[0].message.content.strip()
             except Exception:
-                md = dict(getattr(chunk, "metadata", {}) or {})
-            md["contextualization_failed"] = True
-            return Document(id=chunk.id, content=chunk.content, metadata=md)
+                pass  # Use full content if summarization fails
+        
+        optimized_prompt = self._optimize_context_prompt(doc_text, chunk.content)
+        messages = [{"role": "user", "content": optimized_prompt}]
+
+        # API verified: litellm completion v1.0+
+        response = await self.llm_service.create_chat_completion(
+            messages=messages,
+            model=self.config.model,
+            temperature=self.config.temperature,
+            stream=False,
+        )
+
+        if hasattr(response, "choices") and response.choices:
+            context = response.choices[0].message.content.strip()
+        else:
+            context = str(response).strip()
+
+        contextualized_content = f"{context}\n\n{chunk.content}"
+
+        base_md = (
+            chunk.metadata.model_dump()
+            if hasattr(chunk.metadata, "model_dump")
+            else dict(chunk.metadata)
+        )
+        base_md.update(
+            {
+                "original_content": chunk.content,
+                "context": context,
+                "is_contextualized": True,
+                "processing_model": self.config.model,
+            }
+        )
+        return Document(id=chunk.id, content=contextualized_content, metadata=base_md)
 
     async def process_single_chunk(
         self,

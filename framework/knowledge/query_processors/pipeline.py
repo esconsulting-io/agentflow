@@ -37,8 +37,6 @@ class QueryPipeline:
         self.max_parallel_processors = max_parallel_processors
         self._processor_names: set[str] = set()
 
-        logger.info(f"Initialized QueryPipeline with max_parallel={max_parallel_processors}")
-
     def add_processor(self, processor: BaseQueryProcessor) -> None:
         """
         Add a query processor to the pipeline.
@@ -57,8 +55,6 @@ class QueryPipeline:
         self.processors.append(processor)
         self._processor_names.add(processor_name)
 
-        logger.info(f"Added processor: {processor}")
-
     def remove_processor(self, processor_type: str) -> bool:
         """
         Remove a processor by type name.
@@ -71,12 +67,10 @@ class QueryPipeline:
         """
         for i, processor in enumerate(self.processors):
             if processor.__class__.__name__ == processor_type:
-                removed_processor = self.processors.pop(i)
+                self.processors.pop(i)
                 self._processor_names.remove(processor_type)
-                logger.info(f"Removed processor: {removed_processor}")
                 return True
 
-        logger.warning(f"Processor {processor_type} not found in pipeline")
         return False
 
     def get_enabled_processors(self) -> list[BaseQueryProcessor]:
@@ -118,44 +112,27 @@ class QueryPipeline:
 
         processor_config = processor_config or {}
 
-        # Get enabled processors
         parallel_processors = self.get_parallel_processors()
         sequential_processors = self.get_sequential_processors()
 
         if not parallel_processors and not sequential_processors:
-            logger.warning("No enabled processors in pipeline")
             return []
-
-        logger.debug(
-            f"Processing query with {len(parallel_processors)} parallel and {len(sequential_processors)} sequential processors"
-        )
 
         results: list[QueryProcessorResult] = []
 
-        try:
-            # Run parallel processors
-            if parallel_processors:
-                parallel_results = await self._run_parallel_processors(
-                    parallel_processors, query, processor_config, **kwargs
-                )
-                results.extend(parallel_results)
+        if parallel_processors:
+            parallel_results = await self._run_parallel_processors(
+                parallel_processors, query, processor_config, **kwargs
+            )
+            results.extend(parallel_results)
 
-            # Run sequential processors
-            if sequential_processors:
-                sequential_results = await self._run_sequential_processors(
-                    sequential_processors, query, processor_config, **kwargs
-                )
-                results.extend(sequential_results)
+        if sequential_processors:
+            sequential_results = await self._run_sequential_processors(
+                sequential_processors, query, processor_config, **kwargs
+            )
+            results.extend(sequential_results)
 
-            processing_time = (time.time() - start_time) * 1000
-            logger.debug(f"Pipeline processed query in {processing_time:.1f}ms with {len(results)} results")
-
-            return results
-
-        except Exception as e:
-            processing_time = (time.time() - start_time) * 1000
-            logger.error(f"Pipeline processing failed after {processing_time:.1f}ms: {str(e)}")
-            raise
+        return results
 
     async def _run_parallel_processors(
         self,
@@ -172,14 +149,8 @@ class QueryPipeline:
             processor_name = processor.__class__.__name__
             config_overrides = processor_config.get(processor_name, {})
             merged_kwargs = {**kwargs, **config_overrides}
+            return await processor.process_query(query, **merged_kwargs)
 
-            try:
-                return await processor.process_query(query, **merged_kwargs)
-            except Exception as e:
-                logger.error(f"Processor {processor_name} failed: {str(e)}")
-                return None
-
-        # Limit concurrent processors
         semaphore = asyncio.Semaphore(self.max_parallel_processors)
 
         async def limited_process(
@@ -188,16 +159,12 @@ class QueryPipeline:
             async with semaphore:
                 return await process_with_config(processor)
 
-        # Run all parallel processors
         tasks = [limited_process(processor) for processor in processors]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Filter out None results and exceptions
         valid_results = []
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(f"Parallel processor {processors[i].__class__.__name__} raised exception: {result}")
-            elif result is not None:
+        for result in results:
+            if not isinstance(result, Exception) and result is not None:
                 valid_results.append(result)
 
         return valid_results
@@ -217,14 +184,9 @@ class QueryPipeline:
             config_overrides = processor_config.get(processor_name, {})
             merged_kwargs = {**kwargs, **config_overrides}
 
-            try:
-                result = await processor.process_query(query, **merged_kwargs)
-                if result:
-                    results.append(result)
-            except Exception as e:
-                logger.error(f"Sequential processor {processor_name} failed: {str(e)}")
-                # Continue with other processors
-                continue
+            result = await processor.process_query(query, **merged_kwargs)
+            if result:
+                results.append(result)
 
         return results
 

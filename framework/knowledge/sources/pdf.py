@@ -5,7 +5,6 @@ from collections.abc import AsyncGenerator
 
 import fitz  # PyMuPDF
 
-from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
@@ -74,14 +73,8 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             try:
-                # Try enhanced PDF parser, fallback to basic
-                try:
-                    parsed = await enhanced_pdf_parser.parse(file_path)
-                    content = parsed.get("text", "") or ""
-                    pdf_metadata = parsed.get("structured", {}) or {}
-                except Exception as e:
-                    logger.debug(f"Enhanced PDF parser unavailable for {file_path}, using basic parser: {e}")
-                    content, pdf_metadata = await self._read_pdf(file_path)
+                # Extract text and metadata from PDF
+                content, pdf_metadata = await self._read_pdf(file_path)
 
                 if not content.strip():
                     logger.warning(f"No text content found in PDF {file_path}. Skipping.")

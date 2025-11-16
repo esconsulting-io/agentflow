@@ -226,4 +226,29 @@ async def search_knowledge_base(
         agent_name=None,
     )
     
-    return result
+    # Transform to API contract (unwrap chunk objects and rename results → documents)
+    raw_results = result.get("results", [])
+    documents = []
+    requested_search_type = search_request.search_type
+    
+    for item in raw_results:
+        # Extract chunk from wrapper if present
+        if isinstance(item, dict) and "chunk" in item:
+            chunk_data = item["chunk"]
+            # Ensure score is in metadata
+            if "metadata" in chunk_data:
+                if "score" not in chunk_data["metadata"]:
+                    chunk_data["metadata"]["score"] = item.get("score", 0.0)
+                # Map internal "fused" to the requested search type
+                if chunk_data["metadata"].get("source") == "fused":
+                    chunk_data["metadata"]["source"] = requested_search_type
+            documents.append(chunk_data)
+        else:
+            # Already unwrapped
+            documents.append(item)
+    
+    return {
+        "documents": documents,
+        "total_results": result.get("total_results", 0),
+        "search_metadata": result.get("search_metadata", {}),
+    }

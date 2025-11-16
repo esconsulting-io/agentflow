@@ -1,10 +1,6 @@
 """
-Access Control Service for multi-tenant resource authorization.
-
-Provides centralized access control checks for conversations, knowledge bases,
-and other tenant-scoped resources.
+Access control service for multi-tenant resource authorization.
 """
-
 from typing import Any
 from fastapi import HTTPException, status
 
@@ -18,86 +14,24 @@ class AccessControlService:
     """Service for verifying tenant/user access to resources."""
 
     @staticmethod
-    async def verify_conversation_access(
-        conversation_id: str, 
-        tenant_id: str, 
-        user_id: str | None = None,
-        raise_on_deny: bool = False
-    ) -> bool:
-        """
-        Verify user/tenant has access to conversation.
-        
-        Args:
-            conversation_id: Conversation UUID
-            tenant_id: Tenant UUID
-            user_id: Optional user UUID for user-level filtering
-            raise_on_deny: If True, raises HTTPException instead of returning False
-            
-        Returns:
-            True if access is allowed, False otherwise
-            
-        Raises:
-            HTTPException: If raise_on_deny=True and access is denied
-        """
-        db = await get_database()
-        has_access = await db.verify_conversation_access(conversation_id, tenant_id, user_id)
-        
+    async def verify_conversation_access(conversation_id: str, tenant_id: str, user_id: str | None = None, raise_on_deny: bool = False) -> bool:
+        """Verify user/tenant has access to conversation."""
+        has_access = await (await get_database()).verify_conversation_access(conversation_id, tenant_id, user_id)
         if not has_access and raise_on_deny:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"  # Don't reveal it exists in another tenant
-            )
-        
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         return has_access
 
     @staticmethod
-    async def verify_kb_access(
-        kb_id: str, 
-        tenant_id: str,
-        raise_on_deny: bool = False
-    ) -> bool:
-        """
-        Verify tenant has access to knowledge base (public or owned).
-        
-        Args:
-            kb_id: Knowledge base UUID
-            tenant_id: Tenant UUID
-            raise_on_deny: If True, raises HTTPException instead of returning False
-            
-        Returns:
-            True if access is allowed (public KB or tenant-owned), False otherwise
-            
-        Raises:
-            HTTPException: If raise_on_deny=True and access is denied
-        """
-        db = await get_database()
-        has_access = await db.verify_kb_access(kb_id, tenant_id)
-        
+    async def verify_kb_access(kb_id: str, tenant_id: str, raise_on_deny: bool = False) -> bool:
+        """Verify tenant has access to knowledge base (public or owned)."""
+        has_access = await (await get_database()).verify_kb_access(kb_id, tenant_id)
         if not has_access and raise_on_deny:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Knowledge base not found"  # Don't reveal it exists in another tenant
-            )
-        
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found")
         return has_access
 
     @staticmethod
-    async def require_conversation_access(
-        conversation_id: str, 
-        tenant_id: str, 
-        user_id: str | None = None
-    ) -> None:
-        """
-        Require conversation access or raise 404.
-        
-        Convenience method that always raises on deny.
-        
-        Args:
-            conversation_id: Conversation UUID
-            tenant_id: Tenant UUID
-            user_id: Optional user UUID
-            
-        Raises:
+    async def require_conversation_access(conversation_id: str, tenant_id: str, user_id: str | None = None) -> None:
+        """Require conversation access or raise 404.
             HTTPException: If access is denied
         """
         await AccessControlService.verify_conversation_access(

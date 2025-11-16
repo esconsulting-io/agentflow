@@ -204,7 +204,6 @@ class BaseChunker(ABC):
     """Base class for all chunking strategies."""
 
     def __init__(self, config: ChunkingConfig | None = None, **kwargs):
-        # Allow legacy construction via kwargs (strategy, chunk_size, chunk_overlap, etc.)
         self.config = config if config is not None else ChunkingConfig(**kwargs)
         self.tokenizer = None
         if self.config.length_function == LengthFunction.TOKEN:
@@ -213,8 +212,7 @@ class BaseChunker(ABC):
                     "TOKEN length function requires LiteLLM but it is not installed. "
                     "Install with: pip install litellm>=1.74.0"
                 )
-            logger.debug("Using LiteLLM for token-based chunking (high performance)")
-            self.tokenizer = "litellm"  # Flag to use LiteLLM
+            self.tokenizer = "litellm"
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         """Chunk text into documents with enhanced metadata.
@@ -222,7 +220,6 @@ class BaseChunker(ABC):
         """
         raise NotImplementedError("chunk_text must be implemented by subclasses")
 
-    # Compatibility helpers for legacy tests
     def _create_chunk_document(
         self,
         parent_doc: Document,
@@ -230,13 +227,8 @@ class BaseChunker(ABC):
         chunk_index: int,
         chunk_type: str | None = None,
     ) -> Document:
-        """
-        Create a chunk Document compatible with legacy tests, setting common chunk fields.
-        """
-        try:
-            ct = chunk_type or getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE).value
-        except Exception:
-            ct = "chunk"
+        """Create a chunk Document compatible with legacy tests."""
+        ct = chunk_type or getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE).value
         return Document(
             id=f"{parent_doc.id}_{chunk_index}",
             content=content,
@@ -248,15 +240,10 @@ class BaseChunker(ABC):
 
     @property
     def strategy(self) -> ChunkingStrategy:
-        try:
-            return getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE)
-        except Exception:
-            return ChunkingStrategy.RECURSIVE
+        return getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE)
 
     def validate_chunks(self, chunks: list[Document]) -> list[str]:
-        """
-        Basic validation used by legacy tests: flag empty and oversized chunks.
-        """
+        """Basic validation: flag empty and oversized chunks."""
         warnings: list[str] = []
         if any((not getattr(c, "content", "") or not str(c.content).strip()) for c in chunks):
             warnings.append("Empty chunks detected")
@@ -265,17 +252,14 @@ class BaseChunker(ABC):
             warnings.append("Oversized chunks detected")
         return warnings
 
-    # Simple semantic coherence estimator for legacy tests
     def calculate_semantic_coherence(self, chunks: list[Document]) -> float:
         if not chunks:
             return 0.0
-        # Heuristic: penalize empty/short chunks
         lengths = [len(getattr(c, "content", "") or "") for c in chunks]
         avg = sum(lengths) / len(lengths)
         if avg == 0:
             return 0.0
         variance = sum((l - avg) ** 2 for l in lengths) / len(lengths)
-        # Normalize to 0..1 (lower variance -> higher coherence)
         score = 1.0 / (1.0 + (variance / (avg + 1e-6)))
         return max(0.0, min(1.0, score))
 
@@ -287,27 +271,18 @@ class BaseChunker(ABC):
         enable_llm_enrichment: bool = False,
     ) -> list[EnhancedDocument]:
         """Chunk text with enhanced document metadata extraction."""
-        # Extract rich document metadata if file path provided
         document_metadata = None
         if file_path:
-            try:
-                document_metadata = await metadata_extractor.extract_metadata(
-                    file_path, text, use_llm=enable_llm_enrichment
-                )
-                logger.info(f"Extracted rich metadata for {file_path}")
-            except Exception as e:
-                logger.warning(f"Failed to extract metadata for {file_path}: {e}")
+            document_metadata = await metadata_extractor.extract_metadata(
+                file_path, text, use_llm=enable_llm_enrichment
+            )
 
-        # Perform chunking
         chunks = self.chunk_text(text, metadata)
 
-        # Enhance chunks with document metadata first
         for chunk in chunks:
             chunk.document_metadata = document_metadata
 
-            # Add metadata to chunk metadata for retrieval
             if document_metadata:
-                # Merge with document metadata for files
                 enhanced_metadata = {
                     **chunk.metadata,
                     "document_title": document_metadata.title,
@@ -327,33 +302,22 @@ class BaseChunker(ABC):
                     "llm_summary": (document_metadata.summary if hasattr(document_metadata, "summary") else None),
                 }
                 chunk.metadata = enhanced_metadata
-            else:
-                # For cases where document_metadata is None (e.g., URLs),
-                # the chunk.metadata already contains the input metadata
-                # so we don't need to modify it
-                pass
 
-        # Set up neighbor pointers and provenance for all chunks (after metadata enhancement)
         for i, chunk in enumerate(chunks):
-            # Set neighbor pointers
             chunk_provenance = {
                 "prev_chunk_id": chunks[i - 1].id if i > 0 else None,
                 "next_chunk_id": chunks[i + 1].id if i < len(chunks) - 1 else None,
             }
 
-            # Extract provenance information
             chunk_start = chunk.metadata.get("chunk_position", 0)
             chunk_end = chunk_start + len(chunk.content)
 
             provenance = extract_chunk_provenance(text, chunk_start, chunk_end, document_metadata)
             chunk_provenance.update(provenance)
 
-            # Update chunk metadata with provenance info
-            # Handle both dict and DocumentMetadata objects
             if isinstance(chunk.metadata, dict):
                 chunk.metadata.update(chunk_provenance)
             else:
-                # DocumentMetadata object - set attributes directly
                 for key, value in chunk_provenance.items():
                     setattr(chunk.metadata, key, value)
 
@@ -425,7 +389,6 @@ class BaseChunker(ABC):
         if not self.config.add_document_context or not metadata:
             return chunks
 
-        # Extract context from metadata (title, headers, etc.)
         context_parts = []
         if metadata and metadata.get("title"):
             context_parts.append(f"Document: {metadata['title']}")
@@ -454,26 +417,21 @@ class BaseChunker(ABC):
                 chunk_tokens = len(self.tokenizer.encode(chunk))
                 current_tokens = len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
 
-            # If current chunk is empty, start with this chunk
             if not current_chunk:
                 current_chunk = chunk
                 continue
 
-            # If adding this chunk would exceed max tokens, finalize current chunk
             if current_tokens + chunk_tokens > self.config.max_tokens_per_chunk:
                 merged_chunks.append(current_chunk)
                 current_chunk = chunk
                 continue
 
-            # If current chunk is below minimum and we can merge, do it
             if current_tokens < self.config.min_tokens_per_chunk:
                 current_chunk = current_chunk + "\n\n" + chunk
             else:
-                # Current chunk is good, add it and start new one
                 merged_chunks.append(current_chunk)
                 current_chunk = chunk
 
-        # Don't forget the last chunk
         if current_chunk:
             merged_chunks.append(current_chunk)
 
@@ -511,16 +469,13 @@ class RecursiveChunker(BaseChunker):
 
         for i, chunk in enumerate(chunks):
             if not self._validate_chunk_quality(chunk):
-                logger.debug(f"Chunk {i} failed quality validation (len={len(chunk)}, content={chunk[:50]}...)")
                 if self.config.discard_short_chunks:
-                    logger.debug(f"Discarding short chunk {i}")
                     continue
 
             quality_metrics = self._calculate_quality_metrics(chunk)
 
-            # Calculate chunk position in original text
             chunk_start_pos = text.find(chunk, current_position)
-            if chunk_start_pos == -1:  # Fallback if find fails
+            if chunk_start_pos == -1:
                 chunk_start_pos = current_position
             chunk_end_pos = chunk_start_pos + len(chunk)
 
@@ -605,43 +560,37 @@ class SemanticChunker(BaseChunker):
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.semantic_splitter:
-            # Graceful fallback to recursive chunking if semantic is unavailable
             fallback = RecursiveChunker(self.config)
             return fallback.chunk_text(text, metadata)
 
-        try:
-            chunks = self.semantic_splitter.split_text(text)
-            chunks = self._add_document_context(chunks, metadata)
+        chunks = self.semantic_splitter.split_text(text)
+        chunks = self._add_document_context(chunks, metadata)
 
-            enhanced_docs = []
-            for i, chunk in enumerate(chunks):
-                if not self._validate_chunk_quality(chunk):
-                    if self.config.discard_short_chunks:
-                        continue
+        enhanced_docs = []
+        for i, chunk in enumerate(chunks):
+            if not self._validate_chunk_quality(chunk):
+                if self.config.discard_short_chunks:
+                    continue
 
-                quality_metrics = self._calculate_quality_metrics(chunk)
+            quality_metrics = self._calculate_quality_metrics(chunk)
 
-                enhanced_docs.append(
-                    EnhancedDocument(
-                        id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                        content=chunk,
-                        metadata={
-                            **(metadata or {}),
-                            "chunk_strategy": "semantic",
-                            "chunk_index": i,
-                            "total_chunks": len(chunks),
-                        },
-                        quality_metrics=quality_metrics,
-                        chunk_index=i,
-                        total_chunks=len(chunks),
-                    )
+            enhanced_docs.append(
+                EnhancedDocument(
+                    id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
+                    content=chunk,
+                    metadata={
+                        **(metadata or {}),
+                        "chunk_strategy": "semantic",
+                        "chunk_index": i,
+                        "total_chunks": len(chunks),
+                    },
+                    quality_metrics=quality_metrics,
+                    chunk_index=i,
+                    total_chunks=len(chunks),
                 )
+            )
 
-            return enhanced_docs
-
-        except Exception as e:
-            logger.error(f"Semantic chunking failed: {e}")
-            raise RuntimeError(f"Semantic chunking failed: {e}") from e
+        return enhanced_docs
 
 
 class _LocalHashEmbeddings:
@@ -954,22 +903,18 @@ class DocumentSplitter:
     @staticmethod
     def create_chunker(config: ChunkingConfig, embedder: Any | None = None) -> BaseChunker:
         """Create appropriate chunker based on configuration."""
-
         chunker_class = DocumentSplitter.CHUNKERS.get(config.strategy)
 
         if chunker_class:
             if config.strategy == ChunkingStrategy.SEMANTIC:
                 if not SEMANTIC_CHUNKING_AVAILABLE:
-                    logger.warning("Semantic chunking not available, falling back to recursive.")
                     return RecursiveChunker(config)
                 return SemanticChunker(config, embedder=embedder)
             return chunker_class(config)
         else:
-            logger.warning(f"Unknown chunking strategy: {config.strategy}, falling back to recursive")
             return RecursiveChunker(config)
 
 
-# Cached configuration to avoid reloading YAML file
 _cached_configs: dict[str, ChunkingConfig] | None = None
 
 
@@ -980,8 +925,7 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
     if _cached_configs is not None:
         return _cached_configs
 
-    # Get the config file path
-    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # Go up to agentflow/
+    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
     config_path = os.path.join(config_dir, "config", "chunking_defaults.yaml")
 
     try:
@@ -992,10 +936,8 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         global_defaults = yaml_config.get("global_defaults", {})
 
         for doc_type, type_config in yaml_config.get("document_types", {}).items():
-            # Merge type-specific config with global defaults
             merged_config = {**global_defaults, **type_config}
 
-            # Convert strategy string to enum
             if "strategy" in merged_config:
                 strategy_map = {
                     "recursive": ChunkingStrategy.RECURSIVE,
@@ -1009,7 +951,6 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
                 }
                 merged_config["strategy"] = strategy_map.get(merged_config["strategy"], ChunkingStrategy.RECURSIVE)
 
-            # Convert length_function string to enum
             if "length_function" in merged_config:
                 length_map = {
                     "character": LengthFunction.CHARACTER,
@@ -1020,13 +961,10 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
                     merged_config["length_function"], LengthFunction.TOKEN
                 )
 
-            # Handle legacy overlap fields for backward compatibility
             if "overlap_percentage" in merged_config and "overlap" not in merged_config:
-                # Convert old overlap_percentage to new overlap field
                 merged_config["overlap"] = merged_config.pop("overlap_percentage")
             
             if "chunk_overlap" in merged_config and "overlap" not in merged_config:
-                # Convert old absolute overlap to new overlap field
                 merged_config["overlap"] = merged_config.pop("chunk_overlap")
             
             # Remove obsolete fields
@@ -1059,5 +997,4 @@ __all__ = [
     "ChunkingConfig",
     "ChunkingStrategy",
     "DocumentSplitter",
-    "get_chunking_config",
 ]

@@ -8,6 +8,7 @@ from datetime import datetime
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 import sqlalchemy as sa
 
@@ -110,9 +111,9 @@ async def lifespan(app: FastAPI):
     from app.endpoints.shared import set_agent_registry
     set_agent_registry(application.registry)
 
-    logger.info(f"✅ Application initialized with master agent: {application.master_agent.name}")
-    logger.info(f"✅ Database-backed registry contains {await application.registry.get_agent_count()} agents")
-    logger.info("✅ Database-backed registry connected to endpoints")
+    logger.info(f"Application initialized with master agent: {application.master_agent.name}")
+    logger.info(f"Database-backed registry contains {await application.registry.get_agent_count()} agents")
+    logger.info("Database-backed registry connected to endpoints")
 
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
@@ -143,7 +144,6 @@ async def lifespan(app: FastAPI):
                     
                     if existing_record:
                         # Load from database
-                        logger.info(f"Loading PGVector KB '{kb_name}' from database")
                         kb = await KnowledgeBase.load_from_database(str(existing_record.id))
                         if kb:
                             # Check if KB has chunks - if not, it needs to be built
@@ -151,7 +151,7 @@ async def lifespan(app: FastAPI):
                             
                             if chunk_count == 0:
                                 # KB exists but was never processed - process now
-                                logger.info(f"KB '{kb_name}' has no chunks - processing from source files")
+                                logger.info(f"Building KB '{kb_name}' from source files...")
                                 source_paths = kb_config.get("source_paths", [])
                                 kb.source_paths = source_paths
                                 
@@ -161,7 +161,7 @@ async def lifespan(app: FastAPI):
                             
                             await KnowledgeBase.register(kb, auto_initialize=(chunk_count > 0))
                             kb_success_count += 1
-                            logger.info(f"Loaded PGVector KB '{kb_name}' with {chunk_count} chunks")
+                            logger.info(f"Loaded KB '{kb_name}' with {chunk_count} chunks")
                             continue
                     else:
                         # New PGVector KB - upload to S3 and create in database
@@ -400,6 +400,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Mount static files for custom SVG icons
+# Serves assets at /assets/* (e.g., /assets/icons/tools/salesforce.svg)
+try:
+    assets_path = os.path.join(os.path.dirname(__file__), "assets")
+    if os.path.exists(assets_path):
+        app.mount("/assets", StaticFiles(directory=assets_path), name="assets")
+        logger.info(f"Mounted static assets directory at /assets")
+    else:
+        logger.warning(f"Assets directory not found at {assets_path}")
+except Exception as e:
+    logger.error(f"Failed to mount assets directory: {e}", exc_info=True)
 
 # Add global exception handler for clean error responses
 @app.exception_handler(Exception)

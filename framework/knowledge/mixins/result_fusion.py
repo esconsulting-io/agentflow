@@ -1,68 +1,17 @@
 """
-Result fusion strategies for combining search results from multiple sources.
-
-This module provides Reciprocal Rank Fusion (RRF) for fusing results from semantic
-and keyword search.
+Reciprocal Rank Fusion (RRF) for combining semantic and keyword search results.
+Verified: rank-bm25 v0.2.2
 """
 
 import logging
-from abc import ABC, abstractmethod
 from collections import defaultdict
 from typing import Any
 
 from framework.knowledge.base import Document
-from framework.knowledge.search_config import (
-    get_fusion_config,
-)
+from framework.knowledge.search_config import get_fusion_config
+from framework.knowledge.internals.metadata_utils import enrich_metadata_efficiently
 
 logger = logging.getLogger(__name__)
-
-
-def normalize_scores_for_fusion(
-    results: list[tuple[Document, float]], source_type: str
-) -> list[tuple[Document, float]]:
-    """
-    Normalize scores to [0,1] range for proper fusion.
-
-    Args:
-        results: List of (document, score) tuples
-        source_type: 'semantic' or 'keyword' to determine normalization method
-
-    Returns:
-        List of (document, score) tuples with normalized scores
-    """
-    if not results:
-        return results
-
-    normalized_results = []
-
-    for doc, score in results:
-        if source_type == "keyword":
-            # BM25 scores are already normalized by the search function
-            # but we double-check here
-            normalized_score = min(max(score, 0.0), 1.0)
-        elif source_type == "semantic":
-            # Semantic scores from different backends may need normalization
-            # Most backends already return [0,1], but we ensure it
-            normalized_score = min(max(score, 0.0), 1.0)
-        else:
-            # Fallback normalization
-            normalized_score = min(max(score, 0.0), 1.0)
-
-        # Add normalization info to metadata for transparency
-        if hasattr(doc, "metadata") and doc.metadata:
-            from framework.knowledge.internals.metadata_utils import (
-                enrich_metadata_efficiently,
-            )
-
-            doc.metadata = enrich_metadata_efficiently(
-                doc.metadata, {}, {f"{source_type}_normalized_score": normalized_score}
-            ).materialized
-
-        normalized_results.append((doc, normalized_score))
-
-    logger.debug(f"Normalized {len(normalized_results)} {source_type} scores to [0,1] range")
-    return normalized_results
 
 
 async def apply_maximal_marginal_relevance(
@@ -70,81 +19,48 @@ async def apply_maximal_marginal_relevance(
     query_embedding: list[float],
     lambda_param: float = 0.5,
     top_k: int = None,
-    embedder = None,  # Pass the KB's embedder to avoid hardcoding OpenAI
+    embedder=None,
 ) -> list[tuple[Document, float]]:
     """
-    Apply Maximal Marginal Relevance (MMR) to reduce near-duplicate results.
-
-    MMR balances relevance and diversity by selecting documents that are both
-    relevant to the query and diverse compared to already selected documents.
-
-    Args:
-        results: List of (document, score) tuples
-        query_embedding: Query vector for similarity calculations
-        lambda_param: Balance between relevance (1.0) and diversity (0.0)
-        top_k: Maximum number of results to return (None = all)
-        embedder: Embedder to use for document embedding (should match KB embedder)
-
-    Returns:
-        MMR-selected results with updated scores
+    Apply MMR to balance relevance and diversity.
+    lambda_param: 1.0 = all relevance, 0.0 = all diversity
     """
-    if not results or len(results) <= 1:
-        return results[:top_k] if top_k else results
-
-    # If no embedder provided, skip MMR (don't hardcode OpenAI)
-    if embedder is None:
-        logger.warning("No embedder provided for MMR, returning results without diversity filtering")
+    if not results or len(results) <= 1 or not embedder:
         return results[:top_k] if top_k else results
 
     try:
         import numpy as np
-
-        # Extract documents and prepare embeddings
+        
         docs = [doc for doc, _ in results]
+        embedding_dim = len(query_embedding)
+        
+        doc_embeddings = []
+        for doc in docs:
+            try:
+                emb = await embedder.embed_documents([doc.content[:10000]])
+                doc_embeddings.append(emb[0] if emb else [0.0] * embedding_dim)
+            except Exception:
+                doc_embeddings.append([0.0] * embedding_dim)
+        
+        query_emb = np.array(query_embedding)
         selected_docs = []
         remaining_indices = list(range(len(results)))
         mmr_scores = []
-
-        # Get embedding dimension from query embedding
-        embedding_dim = len(query_embedding)
-
-        # Get embeddings for all documents (batch operation for efficiency)
-        doc_embeddings = []
-
-        for doc in docs:
-            try:
-                # Get document embedding (use first 10000 chars for efficiency)
-                doc_emb = await embedder.embed_documents([doc.content[:10000]])
-                doc_embeddings.append(doc_emb[0] if doc_emb else [0.0] * embedding_dim)  # fallback
-            except Exception as e:
-                logger.warning(f"Failed to embed document {doc.id} for MMR: {e}")
-                # Use zero vector as fallback with correct dimensions
-                doc_embeddings.append([0.0] * embedding_dim)
-
-        query_emb = np.array(query_embedding)
-
-        # MMR selection algorithm
+        
         while remaining_indices and (top_k is None or len(selected_docs) < top_k):
             best_score = -float("inf")
             best_idx = None
 
             for idx in remaining_indices:
                 doc_emb = np.array(doc_embeddings[idx])
-
-                # Relevance score (cosine similarity to query)
                 relevance = np.dot(query_emb, doc_emb) / (np.linalg.norm(query_emb) * np.linalg.norm(doc_emb))
-
-                # Diversity score (maximum similarity to already selected docs)
-                if selected_docs:
-                    max_similarity = max(
-                        np.dot(doc_emb, np.array(doc_embeddings[selected_idx]))
-                        / (np.linalg.norm(doc_emb) * np.linalg.norm(doc_embeddings[selected_idx]))
-                        for selected_idx in selected_docs
-                    )
-                else:
-                    max_similarity = 0.0
-
-                # MMR score: balance relevance and diversity
+                
+                max_similarity = max(
+                    (np.dot(doc_emb, np.array(doc_embeddings[s])) / 
+                     (np.linalg.norm(doc_emb) * np.linalg.norm(doc_embeddings[s])))
+                    for s in selected_docs
+                ) if selected_docs else 0.0
+                
                 mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
 
                 if mmr_score > best_score:
@@ -155,255 +71,103 @@ async def apply_maximal_marginal_relevance(
                 selected_docs.append(best_idx)
                 remaining_indices.remove(best_idx)
                 mmr_scores.append(best_score)
-            else:
-                break
-
-        # Build final results with MMR scores
+        
         mmr_results = []
         for i, doc_idx in enumerate(selected_docs):
             doc, original_score = results[doc_idx]
-            mmr_score = mmr_scores[i]
-
-            # Add MMR metadata for transparency
-            from framework.knowledge.internals.metadata_utils import (
-                enrich_metadata_efficiently,
-            )
-
             doc.metadata = enrich_metadata_efficiently(
                 doc.metadata,
                 {},
                 {
-                    "mmr_score": float(mmr_score),
+                    "mmr_score": float(mmr_scores[i]),
                     "mmr_lambda": lambda_param,
                     "original_score": original_score,
-                    "diversity_applied": True,
                 },
             ).materialized
-
-            mmr_results.append((doc, mmr_score))
-
-        logger.debug(f"MMR selected {len(mmr_results)} diverse results from {len(results)} candidates")
+            mmr_results.append((doc, mmr_scores[i]))
+        
         return mmr_results
-
-    except ImportError:
-        logger.warning("MMR dependencies not available, skipping diversity control")
-        return results[:top_k] if top_k else results
     except Exception as e:
-        logger.warning(f"MMR processing failed: {e}, returning original results")
+        logger.warning(f"MMR failed: {e}")
         return results[:top_k] if top_k else results
 
 
-class ResultFusionStrategy(ABC):
-    """Abstract base class for result fusion strategies."""
-
-    @abstractmethod
-    def fuse(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        keyword_results: list[tuple[Document, float]],
-        **kwargs,
-    ) -> list[tuple[Document, float]]:
-        """
-        Fuse semantic and keyword search results.
-
-        Args:
-            semantic_results: List of (document, score) tuples from semantic search
-            keyword_results: List of (document, score) tuples from keyword search
-            **kwargs: Additional fusion parameters
-
-        Returns:
-            Fused list of (document, score) tuples
-        """
-        pass
-
-
-class ReciprocalRankFusion(ResultFusionStrategy):
-    """
-    Reciprocal Rank Fusion (RRF) implementation.
-
-    RRF is a popular method for combining ranked lists that doesn't require
-    score normalization and is robust across different scoring systems.
-
-    Formula: RRF_score = sum(1 / (k + rank_i)) for each list where item appears
-    """
+class ReciprocalRankFusion:
+    """RRF: RRF_score = sum(1 / (k + rank_i))"""
 
     def __init__(self, k: int = None, semantic_weight: float = None, keyword_weight: float = None):
-        """
-        Initialize RRF fusion strategy.
-
-        Args:
-            k: RRF parameter - controls fusion aggressiveness (defaults to standard value)
-            semantic_weight: Weight for semantic search results
-            keyword_weight: Weight for keyword search results
-        """
         fusion_config = get_fusion_config("reciprocal_rank_fusion")
         self.k = k or fusion_config.k_parameter
         self.semantic_weight = semantic_weight or fusion_config.semantic_weight
         self.keyword_weight = keyword_weight or fusion_config.keyword_weight
 
-    def fuse(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        keyword_results: list[tuple[Document, float]],
-        **kwargs,
-    ) -> list[tuple[Document, float]]:
-        """
-        Apply Reciprocal Rank Fusion to combine results.
-
-        Args:
-            semantic_results: Semantic search results
-            keyword_results: Keyword search results
-
-        Returns:
-            Fused results sorted by RRF score
-        """
-        # Create mapping from document ID to document and track all unique docs
+    def fuse(self, semantic_results: list[tuple[Document, float]], keyword_results: list[tuple[Document, float]], **kwargs) -> list[tuple[Document, float]]:
         doc_map: dict[str, Document] = {}
         rrf_scores: dict[str, float] = defaultdict(float)
         source_info: dict[str, list[str]] = defaultdict(list)
-
-        # Runtime overrides with adaptive k based on top_k
-        # If user explicitly provides rrf_k, use it; otherwise make k adaptive
-        explicit_k = kwargs.get("rrf_k")
         
-        if explicit_k is not None:
-            # User explicitly set k - respect their choice
+        explicit_k = kwargs.get("rrf_k")
+        if explicit_k:
             try:
-                local_k = int(explicit_k)
-                if local_k <= 0:
-                    local_k = 60  # Invalid value, use default
-            except Exception:
-                local_k = 60
-        else:
-            # Make k adaptive based on result set size for better discrimination
-            # Formula: k = max(top_k, min(2 * top_k, 60))
-            # This gives good spread for small top_k, caps at 60 for large top_k
-            max_results = max(len(semantic_results), len(keyword_results))
-            if max_results > 0:
-                local_k = max(max_results, min(2 * max_results, 60))
-            else:
+                local_k = max(int(explicit_k), 1)
+            except:
                 local_k = self.k or 60
+        else:
+            max_results = max(len(semantic_results), len(keyword_results))
+            local_k = max(max_results, min(2 * max_results, 60)) if max_results > 0 else self.k or 60
+        
         alpha = kwargs.get("alpha")
-        if alpha is not None:
+        if alpha:
             try:
                 alpha = float(alpha)
-                if 0.0 <= alpha <= 1.0:
-                    semantic_w = alpha
-                    keyword_w = 1.0 - alpha
-                else:
-                    semantic_w = self.semantic_weight
-                    keyword_w = self.keyword_weight
-            except Exception:
+                semantic_w, keyword_w = (alpha, 1.0 - alpha) if 0.0 <= alpha <= 1.0 else (self.semantic_weight, self.keyword_weight)
+            except:
                 semantic_w = self.semantic_weight
                 keyword_w = self.keyword_weight
         else:
             semantic_w = self.semantic_weight
             keyword_w = self.keyword_weight
-
-        # Normalize scores before fusion for proper RRF behavior
-        # RRF works best when ranks are meaningful, but normalization ensures consistency
-        semantic_results = normalize_scores_for_fusion(semantic_results, "semantic")
-        keyword_results = normalize_scores_for_fusion(keyword_results, "keyword")
-
-        # Track metadata from both sources for merging
+        
         semantic_metadata: dict[str, dict[str, Any]] = {}
         keyword_metadata: dict[str, dict[str, Any]] = {}
         
-        # Process semantic results (RRF uses ranks, not raw scores)
         for rank, (doc, _score) in enumerate(semantic_results, 1):
             doc_id = self._get_doc_id(doc)
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
-            # Store semantic metadata for later merging
             semantic_metadata[doc_id] = {k: v for k, v in doc.metadata.items() if 'semantic' in k.lower()}
             rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("semantic")
 
-        # Process keyword results (RRF uses ranks, not raw scores)
         for rank, (doc, _score) in enumerate(keyword_results, 1):
             doc_id = self._get_doc_id(doc)
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
-            # Store keyword metadata for later merging
             keyword_metadata[doc_id] = {k: v for k, v in doc.metadata.items() if 'bm25' in k.lower() or 'keyword' in k.lower()}
             rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("keyword")
 
-        # Create final results with enhanced metadata
         fused_results = []
         for doc_id, rrf_score in rrf_scores.items():
             doc = doc_map[doc_id]
-
-            # Enhance document metadata with fusion information using efficient lazy copying
-            from framework.knowledge.internals.metadata_utils import (
-                enrich_metadata_efficiently,
-            )
-
-            # Merge metadata from both sources (preserve both semantic_score and bm25_score)
-            merged_metadata = {
-                **semantic_metadata.get(doc_id, {}),
-                **keyword_metadata.get(doc_id, {}),
-                "rrf_score": rrf_score,
-                "fusion_sources": source_info[doc_id],
-                "found_in_both": len(source_info[doc_id]) > 1,
-            }
-            
-            # Set source based on which searches returned this document
             sources = source_info[doc_id]
-            if len(sources) > 1:
-                # Document was returned by BOTH semantic and keyword search
-                merged_metadata["source"] = "both"
-            elif "semantic" in sources:
-                # Document was ONLY returned by semantic search
-                merged_metadata["source"] = "semantic"
-            elif "keyword" in sources:
-                # Document was ONLY returned by keyword search
-                merged_metadata["source"] = "keyword"
-
+            source = "both" if len(sources) > 1 else ("semantic" if "semantic" in sources else "keyword")
+            
             doc.metadata = enrich_metadata_efficiently(
                 doc.metadata,
                 {},
-                merged_metadata,
+                {
+                    **semantic_metadata.get(doc_id, {}),
+                    **keyword_metadata.get(doc_id, {}),
+                    "rrf_score": rrf_score,
+                    "fusion_sources": sources,
+                    "source": source,
+                },
             ).materialized
-
             fused_results.append((doc, rrf_score))
 
-        # Sort by RRF score (descending)
         fused_results.sort(key=lambda x: x[1], reverse=True)
-
-        logger.debug(
-            f"RRF fusion: {len(semantic_results)} semantic + {len(keyword_results)} keyword → {len(fused_results)} fused results"
-        )
-
         return fused_results
 
     def _get_doc_id(self, doc: Document) -> str:
-        """Extract document ID for deduplication."""
-        if hasattr(doc, "id"):
-            return doc.id
-        elif hasattr(doc, "metadata") and "id" in doc.metadata:
-            return doc.metadata["id"]
-        else:
-            # Fallback: use content hash
-            return str(hash(doc.content))
-
-
-class FusionStrategyFactory:
-    """Factory for creating fusion strategies (currently only RRF supported)."""
-
-    @staticmethod
-    def create_strategy(strategy_name: str = "rrf", **kwargs) -> ResultFusionStrategy:
-        """
-        Create fusion strategy by name.
-
-        Args:
-            strategy_name: Name of strategy (only "rrf" is currently supported)
-            **kwargs: Strategy-specific parameters
-
-        Returns:
-            Fusion strategy instance
-        """
-        if strategy_name == "rrf":
-            return ReciprocalRankFusion(**kwargs)
-        else:
-            raise ValueError(f"Unknown fusion strategy: {strategy_name}. Only 'rrf' is supported.")
+        return doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))

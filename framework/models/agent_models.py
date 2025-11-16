@@ -299,6 +299,9 @@ class AgentInfo(BaseModel):
     name: str
     description: str | None = None
     icon: str | None = None
+    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
+    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
+    icon_display: str | None = None  # Display value for the icon
     tool_count: int = 0
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)
@@ -321,6 +324,9 @@ class AgentInfoResponse(BaseModel):
     name: str
     description: str | None = None
     icon: str | None = None
+    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
+    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
+    icon_display: str | None = None  # Display value for the icon
     tool_count: int = 0
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)

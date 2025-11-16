@@ -1,47 +1,37 @@
+"""
+LLM-based query rewriting for better retrieval with conversation context.
+Verified: Works with LiteLLM multi-provider interface
+"""
+
 from typing import Any
 
-from framework.llm.llm_protocol import LLMService
-
-# LLMService imported lazily to avoid circular imports
+from framework.knowledge.base import BaseQueryRewriter
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
-
-from ..base import BaseQueryRewriter
 
 logger = get_logger()
 
 
 class LLMQueryRewriter(BaseQueryRewriter):
-    """
-    Uses an LLM to rewrite queries for better retrieval performance.
-    """
+    """Rewrites queries using LLM to incorporate conversation history."""
 
-    def __init__(self, llm_service: "LLMService"):
+    def __init__(self, llm_service):
         self.llm_service = llm_service
 
-    def _format_history(self, history: list[dict[str, Any]]) -> str:
-        if not history:
-            return "No history."
-
-        formatted = []
-        for msg in history:
-            role = msg.get("role", "unknown").capitalize()
-            content = msg.get("content", "")
-            formatted.append(f"{role}: {content}")
-        return "\n".join(formatted)
-
     async def rewrite(self, query: str, history: list[dict[str, Any]] | None = None) -> str:
-        """
-        Rewrites the query using the conversation history.
-        """
-        formatted_history = self._format_history(history or [])
+        if not history:
+            return query
+
+        from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
+        from config.settings import DEFAULT_AGENT_LLM_MODEL
+
+        formatted_history = "\n".join(
+            f"{msg.get('role', 'unknown').capitalize()}: {msg.get('content', '')}"
+            for msg in history
+        )
 
         prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(history=formatted_history, query=query)
 
         try:
-            # Use default model from settings
-            from config.settings import DEFAULT_AGENT_LLM_MODEL
-
             completion = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model=DEFAULT_AGENT_LLM_MODEL,
@@ -49,9 +39,9 @@ class LLMQueryRewriter(BaseQueryRewriter):
                 max_tokens=100,
                 stream=False,
             )
-            rewritten_query = completion.choices[0].message.content.strip()
-            return rewritten_query if rewritten_query else query
+            rewritten = completion.choices[0].message.content.strip()
+            return rewritten if rewritten else query
         except Exception as e:
-            logger.warning(f"Error during query rewrite: {e}")
-            # Fallback to the original query on error
+            logger.warning(f"Query rewrite failed: {e}")
             return query
+

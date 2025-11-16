@@ -39,6 +39,7 @@ async def list_agents():
 async def list_all_tools():
     try:
         from framework.registry import global_tool_registry
+        from framework.utils.icon_resolver import IconResolver
 
         all_tools = []
         global_tools = global_tool_registry.list_all_tools()
@@ -48,6 +49,16 @@ async def list_all_tools():
                 primary_agent_name = "MasterAgent" if "MasterAgent" in target_agents else next(iter(target_agents))
             else:
                 primary_agent_name = "MasterAgent"
+            
+            # Resolve icon metadata
+            icon_metadata = IconResolver.get_icon_metadata(
+                icon=getattr(tool, "icon", None),
+                icon_type=getattr(tool, "icon_type", None),
+                icon_color=getattr(tool, "icon_color", None),
+                icon_variant=getattr(tool, "icon_variant", None),
+                animation_type=getattr(tool, "animation_type", None)
+            )
+            
             tool_entry = {
                 "id": tool.id,
                 "name": tool.name,
@@ -55,7 +66,10 @@ async def list_all_tools():
                 "parameters": tool.input_schema_openai or {},
                 "group": getattr(tool, "group", None),
                 "tags": getattr(tool, "tags", []),
-                "icon": getattr(tool, "icon", None),
+                "icon": icon_metadata.get("icon"),
+                "icon_type": icon_metadata.get("type"),
+                "icon_url": icon_metadata.get("url"),
+                "icon_display": icon_metadata.get("display"),
                 "icon_variant": getattr(tool, "icon_variant", None),
                 "icon_color": getattr(tool, "icon_color", None),
                 "animation_type": getattr(tool, "animation_type", None),
@@ -69,12 +83,23 @@ async def list_all_tools():
     except Exception as e:
         logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
         # Fallback to per-agent enumeration
+        from framework.utils.icon_resolver import IconResolver
+        
         all_tools = []
         registry = get_agent_registry()
         for agent_id, agent in registry.list_all():
             try:
                 tools_internal = agent.tool_manager.list_tools(format="internal")
                 for tool_dict in tools_internal:
+                    # Resolve icon metadata
+                    icon_metadata = IconResolver.get_icon_metadata(
+                        icon=tool_dict.get("icon"),
+                        icon_type=tool_dict.get("icon_type"),
+                        icon_color=tool_dict.get("icon_color"),
+                        icon_variant=tool_dict.get("icon_variant"),
+                        animation_type=tool_dict.get("animation_type")
+                    )
+                    
                     tool_with_agent = {
                         "id": tool_dict.get("id", tool_dict.get("name", "")),
                         "name": tool_dict.get("name", ""),
@@ -82,7 +107,10 @@ async def list_all_tools():
                         "parameters": tool_dict.get("input_schema_openai", {}),
                         "group": tool_dict.get("group", None),
                         "tags": tool_dict.get("tags", []),
-                        "icon": tool_dict.get("icon", None),
+                        "icon": icon_metadata.get("icon"),
+                        "icon_type": icon_metadata.get("type"),
+                        "icon_url": icon_metadata.get("url"),
+                        "icon_display": icon_metadata.get("display"),
                         "icon_variant": tool_dict.get("icon_variant", None),
                         "icon_color": tool_dict.get("icon_color", None),
                         "animation_type": tool_dict.get("animation_type", None),

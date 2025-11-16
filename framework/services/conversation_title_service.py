@@ -1,5 +1,6 @@
-"""Conversation title generation service with database integration."""
-
+"""
+Conversation title generation service with database integration.
+"""
 from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
@@ -8,45 +9,29 @@ logger = get_logger()
 
 
 class ConversationTitleService:
-    """Service for generating conversation titles from user messages with database persistence."""
+    """Service for generating conversation titles."""
 
     def __init__(self, llm_service: LLMService | None = None):
         self.llm_service = llm_service
-        # In-memory cache for conversation titles (for performance)
         self._conversation_titles: dict[str, str] = {}
 
     async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
-        """Generate a concise title for a conversation based on the first user message.
-
-        Args:
-            message: The first user message in the conversation.
-            conversation_id: The conversation ID to associate with the title.
-            max_length: The maximum length of the generated title.
-
-        Returns:
-            A concise title for the conversation, or None if generation fails.
-        """
-        if not message or message.strip() == "":
+        """Generate a concise title for a conversation."""
+        if not message or not message.strip():
             return None
 
-        # Check if title already exists in cache
         if conversation_id in self._conversation_titles:
             existing_title = self._conversation_titles[conversation_id]
             if existing_title != "New Conversation":
-                return self._conversation_titles[conversation_id]
+                return existing_title
 
-        # Truncate very long messages to avoid excessive token usage
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
 
         try:
-            # Get LLM service if not provided
             if not self.llm_service:
                 try:
                     self.llm_service = ServiceRegistry.get("llm_service", LLMService)
-                    logger.debug("Retrieved LLM service from registry for title generation")
-                except ValueError as registry_error:
-                    logger.warning(f"LLM service not found in ServiceRegistry: {registry_error}")
-                    # Try to auto-initialize like Agent does
+                except ValueError:
                     self.llm_service = self._auto_initialize_llm_service()
 
             # Create a simple prompt for the LLM to generate a title
@@ -87,9 +72,9 @@ class ConversationTitleService:
             
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
-                model=DEFAULT_TITLE_LLM_MODEL,  # Use configured title model (GPT-5-nano)
-                temperature=DEFAULT_TITLE_LLM_TEMPERATURE,  # Configured temperature for titles
-                max_tokens=DEFAULT_TITLE_MAX_TOKENS,  # Limit tokens for short titles
+                model=DEFAULT_TITLE_LLM_MODEL,
+                temperature=DEFAULT_TITLE_LLM_TEMPERATURE,
+                max_tokens=DEFAULT_TITLE_MAX_TOKENS,
                 stream=False,
                 tools=None,
                 tool_choice="auto",
@@ -140,7 +125,6 @@ class ConversationTitleService:
         from framework.llm.litellm_service import LiteLLMService
 
         # Create LiteLLM service with title-specific defaults
-        # Uses GPT-5-nano for cost-effective, fast title generation
         llm_service = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
 
         # Register it in ServiceRegistry for future use
@@ -192,7 +176,6 @@ class ConversationTitleService:
 
     def get_title_sync(self, conversation_id: str) -> str | None:
         """Synchronous version of get_title for backward compatibility."""
-        # This method is used by the execution endpoint and can only return cached titles
         # For database titles, use the async get_title method
         return self._conversation_titles.get(conversation_id)
 

@@ -12,10 +12,11 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from fastapi import File, Form, HTTPException, UploadFile
+from fastapi import Depends, File, Form, HTTPException, UploadFile
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.endpoints.knowledge_bases import logger, router
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.processors import (
     apply_adaptive_chunking_defaults,
     create_kb_instance,
@@ -37,9 +38,27 @@ from framework.utils.file_utils import (
 )
 
 
+async def _get_tenant_for_kb_creation() -> tuple[str, str | None]:
+    """Get tenant_id and user_id for KB creation. Uses default tenant if not authenticated."""
+    from framework.database.connection import get_database
+    import sqlalchemy as sa
+    
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1")
+        )
+        row = result.fetchone()
+        if not row:
+            raise HTTPException(
+                status_code=500,
+                detail="Default tenant not found. Run migrations to create default tenant."
+            )
+        return str(row[0]), None
+
 @router.post("/create-from-files", status_code=201)
 async def create_kb_from_files(
-    files: list[UploadFile] = File(...),  # Required for file upload
+    files: list[UploadFile] = File(...),
     archive: UploadFile | None = File(None),
     archive_bytes: bytes | None = File(None),
     # Basic configuration
@@ -220,6 +239,9 @@ async def create_kb_from_files(
             description, bool(enrichment_schema), saved_files
         )
         
+        # Get tenant for KB creation (uses default tenant for now)
+        kb_tenant_id, kb_user_id = await _get_tenant_for_kb_creation()
+        
         # Create KB instance
         kb = create_kb_instance(
             name=name,
@@ -247,6 +269,10 @@ async def create_kb_from_files(
             default_field_alphas_map=default_field_alphas_map,
             # Reranking
             reranker_model=reranker_model,
+            # Multi-tenancy (uses default tenant until full auth is implemented)
+            tenant_id=kb_tenant_id,
+            is_public=True,  # Default tenant KBs are public
+            created_by_user_id=kb_user_id,
         )
         
         # Process and index KB (S3 upload + chunking + enrichment + embedding + vector storage)

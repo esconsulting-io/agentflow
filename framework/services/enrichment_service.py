@@ -1,19 +1,6 @@
 """
-Enrichment Service - Centralized metadata enrichment with caching
-
-Provides scalable, cached, async enrichment for all content types:
-- Knowledge base chunks
-- Email messages  
-- Meeting transcripts
-- Any text content
-
-Features:
-- PostgreSQL caching (deterministic, persistent)
-- Retry logic with exponential backoff
-- Async processing (non-blocking)
-- Reusable across entire application
+Enrichment service for metadata extraction with PostgreSQL caching.
 """
-
 import asyncio
 from typing import Any
 
@@ -26,53 +13,17 @@ logger = get_logger()
 
 
 class EnrichmentService:
-    """
-    Centralized enrichment service with caching and retry logic.
-    
-    Simple, synchronous enrichment with transparent caching.
-    
-    Usage:
-        # Enrich single item (with automatic caching)
-        result = await enrichment_service.enrich_single(
-            content="text to enrich",
-            schema=my_schema
-        )
-        
-        # Enrich batch (parallel processing)
-        results = await enrichment_service.enrich_batch(
-            items=[("chunk1", {}), ("chunk2", {})],
-            schema=my_schema
-        )
-    """
+    """Enrichment service with caching and retry logic."""
 
     def __init__(self, db=None, cache_ttl_days: int = 30):
-        """
-        Initialize enrichment service.
-        
-        Args:
-            db: Database connection for PostgreSQL caching
-            cache_ttl_days: Cache TTL in days (default: 30)
-        """
-        self.cache = EnrichmentCache(
-            redis_client=None,  # Skip Redis - PostgreSQL only
-            db=db,
-            ttl_days=cache_ttl_days,
-            enable_redis=False,  # Explicitly disable
-        )
-        
-        # Service dependencies (lazy loaded)
+        """Initialize enrichment service."""
+        self.cache = EnrichmentCache(redis_client=None, db=db, ttl_days=cache_ttl_days, enable_redis=False)
         self._llm_service = None
-        
-        # Concurrency limits for batch operations
         self.max_concurrent_enrichments = 10
         self._semaphore = asyncio.Semaphore(self.max_concurrent_enrichments)
-        
-        # Retry configuration
         self.max_retries = 3
-        self.retry_delay_base = 1.0  # seconds
+        self.retry_delay_base = 1.0
         self.retry_backoff_factor = 2.0
-        
-        logger.info("EnrichmentService initialized with PostgreSQL caching")
 
     @property
     def llm_service(self):
@@ -81,23 +32,9 @@ class EnrichmentService:
             self._llm_service = ServiceRegistry.get("llm_service")
         return self._llm_service
 
-    async def enrich_batch(
-        self,
-        items: list[tuple[str, dict[str, Any] | None]],
-        schema: EnrichmentSchema,
-        runtime_categories: dict[str, list[str]] | None = None,
-    ) -> list[dict[str, Any]]:
-        """
-        Enrich multiple items in parallel with caching.
-        
-        Args:
-            items: List of (content, context) tuples to enrich
-            schema: Enrichment schema defining what to extract
-            runtime_categories: Runtime category overrides
-            
-        Returns:
-            List of enrichment results (same order as input)
-        """
+    async def enrich_batch(self, items: list[tuple[str, dict[str, Any] | None]], schema: EnrichmentSchema,
+                           runtime_categories: dict[str, list[str]] | None = None) -> list[dict[str, Any]]:
+        """Enrich multiple items in parallel with caching."""
         tasks = [
             self.enrich_single(
                 content,

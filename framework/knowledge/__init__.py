@@ -13,11 +13,9 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Export shared mixins and utilities
 from framework.knowledge.mixins import (
-    BM25Tokenizer,
     HybridSearchMixin,
     MetadataFilterMixin,
     ReciprocalRankFusion,
-    ResultFusionStrategy,
 )
 
 # Export contextual processors
@@ -57,9 +55,7 @@ __all__ = [
     "SentenceTransformerEmbedder",
     "OpenAIEmbedder",
     # Shared mixins and utilities
-    "BM25Tokenizer",
     "MetadataFilterMixin",
-    "ResultFusionStrategy",
     "ReciprocalRankFusion",
     "HybridSearchMixin",
 ]

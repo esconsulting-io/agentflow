@@ -21,11 +21,19 @@ except ImportError:
 
 from framework.knowledge.base import Document
 from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
-from framework.knowledge.mixins.result_fusion import FusionStrategyFactory
-from framework.knowledge.mixins.tokenizer import TokenizerFactory
+from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 from framework.knowledge.search_config import get_context_score, normalize_bm25_score
 
 logger = logging.getLogger(__name__)
+
+
+def _tokenize_bm25(text: str, min_length: int = 2) -> list[str]:
+    """Simple word tokenizer for BM25 keyword search. Verified: rank-bm25 v0.2.2"""
+    import re
+    if not text:
+        return []
+    tokens = re.findall(r"\b\w+\b", text.lower())
+    return [t for t in tokens if len(t) >= min_length]
 
 
 class HybridSearchMixin(MetadataFilterMixin):
@@ -42,29 +50,14 @@ class HybridSearchMixin(MetadataFilterMixin):
     the abstract methods for semantic search.
     """
 
-    def __init__(self, content_type: str = "general", fusion_strategy: str = "rrf"):
-        """
-        Initialize hybrid search mixin.
-
-        Args:
-            content_type: Type of content for appropriate tokenization
-            fusion_strategy: Strategy for fusing semantic and keyword results
-        """
+    def __init__(self):
         super().__init__()
-
-        # BM25 components
         self.bm25_index: BM25Okapi | None = None
         self.bm25_corpus: list[list[str]] = []
-        self.tokenizer = TokenizerFactory.create_tokenizer(content_type)
+        self.fusion_strategy = ReciprocalRankFusion()
 
-        # Document tracking for BM25
-        self.doc_content_map: dict[str, str] = {}  # doc_id -> content
-        self.corpus_to_doc_map: list[str] = []  # corpus_index -> doc_id
-
-        # Result fusion
-        self.fusion_strategy = FusionStrategyFactory.create_strategy(fusion_strategy)
-
-        # Source document mapping for context expansion
+        self.doc_content_map: dict[str, str] = {}
+        self.corpus_to_doc_map: list[str] = []
         self.source_doc_map: dict[str, list[Document]] = {}
 
     @abstractmethod
@@ -110,22 +103,17 @@ class HybridSearchMixin(MetadataFilterMixin):
             # This avoids DB roundtrips during search while preserving metadata
             self.doc_content_map[doc.id] = doc  # Changed: store Document object, not just content
 
-            # Tokenize and add to corpus
-            tokenized_content = self.tokenizer.tokenize(doc.content)
+            # Tokenize and add to corpus (simple word tokenizer for BM25)
+            tokenized_content = _tokenize_bm25(doc.content)
             new_tokenized_docs.append(tokenized_content)
             self.corpus_to_doc_map.append(doc.id)
 
-            # Update source document mapping for context expansion
-            # Skip synthetic overview chunks so neighbor expansion uses only real chunk neighbors
             if not doc.metadata.get("is_overview"):
                 source_file = doc.metadata.get("source_file")
                 if source_file:
                     if source_file not in self.source_doc_map:
                         self.source_doc_map[source_file] = []
                     self.source_doc_map[source_file].append(doc)
-                    logger.info(f"[BM25] Added doc {doc.id[:50]} to source_doc_map[{source_file}] (map now has {len(self.source_doc_map[source_file])} docs for this file)")
-                else:
-                    logger.warning(f"[BM25] Document {doc.id[:50]} missing source_file - context expansion won't work")
 
         # Update BM25 index
         if self.bm25_index is None:
@@ -160,59 +148,44 @@ class HybridSearchMixin(MetadataFilterMixin):
         if not self.bm25_index or not query:
             return []
 
-        try:
-            # Tokenize query
-            tokenized_query = self.tokenizer.tokenize(query)
-            if not tokenized_query:
-                return []
-
-            # Get BM25 scores
-            bm25_scores = self.bm25_index.get_scores(tokenized_query)
-
-            # Create candidate results with document IDs
-            candidates = [
-                (self.corpus_to_doc_map[i], score)
-                for i, score in enumerate(bm25_scores)
-                if i < len(self.corpus_to_doc_map)
-            ]
-
-            # Sort by score and take top results
-            candidates.sort(key=lambda x: x[1], reverse=True)
-            candidates = candidates[:top_k]
-
-            # Convert to document objects and apply metadata filtering
-            results = []
-            for doc_id, score in candidates:
-                # Retrieve full document from cache (now stores Document objects, not just content)
-                if doc_id in self.doc_content_map:
-                    doc = self.doc_content_map[doc_id]  # Get full Document with metadata
-                    
-                    # Apply metadata filtering
-                    doc_metadata = getattr(doc, "metadata", {})
-                    if not metadata_filters or self.matches_metadata_filters(doc_metadata, metadata_filters):
-                        # Normalize BM25 score to 0-1 range using centralized function
-                        normalized_score = normalize_bm25_score(score)
-
-                        # Add keyword search metadata using efficient lazy copying
-                        doc.metadata = enrich_metadata_efficiently(
-                            doc_metadata,
-                            {},
-                            {
-                                "source": "keyword",
-                                "search_source": "keyword",
-                                "bm25_score": score,
-                                "bm25_normalized_score": normalized_score,
-                            },
-                        ).materialized
-
-                        results.append((doc, normalized_score))
-
-            logger.debug(f"BM25 keyword search returned {len(results)} results")
-            return results
-
-        except Exception as e:
-            logger.warning(f"BM25 search failed: {e}")
+        tokenized_query = _tokenize_bm25(query)
+        if not tokenized_query:
             return []
+
+        bm25_scores = self.bm25_index.get_scores(tokenized_query)
+
+        candidates = [
+            (self.corpus_to_doc_map[i], score)
+            for i, score in enumerate(bm25_scores)
+            if i < len(self.corpus_to_doc_map)
+        ]
+
+        candidates.sort(key=lambda x: x[1], reverse=True)
+        candidates = candidates[:top_k]
+
+        results = []
+        for doc_id, score in candidates:
+            if doc_id in self.doc_content_map:
+                doc = self.doc_content_map[doc_id]
+                
+                doc_metadata = getattr(doc, "metadata", {})
+                if not metadata_filters or self.matches_metadata_filters(doc_metadata, metadata_filters):
+                    normalized_score = normalize_bm25_score(score)
+
+                    doc.metadata = enrich_metadata_efficiently(
+                        doc_metadata,
+                        {},
+                        {
+                            "source": "keyword",
+                            "search_source": "keyword",
+                            "bm25_score": score,
+                            "bm25_normalized_score": normalized_score,
+                        },
+                    ).materialized
+
+                    results.append((doc, normalized_score))
+
+        return results
 
     @abstractmethod
     async def fetch_document_by_id(self, doc_id: str) -> Document:
@@ -551,12 +524,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
         # Unified context window expansion (applies to semantic, keyword, and hybrid)
         if context_window > 0:
-            logger.info(f"[CONTEXT WINDOW] Expanding with window={context_window}")
-            logger.info(f"[CONTEXT WINDOW] Input results: {len(results)}")
-            logger.info(f"[CONTEXT WINDOW] source_doc_map size: {len(self.source_doc_map)}")
-            logger.info(f"[CONTEXT WINDOW] source_doc_map keys: {list(self.source_doc_map.keys())[:5]}")
             results = await self._expand_context_window(results, context_window)
-            logger.info(f"[CONTEXT WINDOW] Output results: {len(results)}")
             
             # Re-apply source metadata to all results (including context chunks)
             # The context expansion creates new Documents that need source fields

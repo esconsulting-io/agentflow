@@ -22,7 +22,6 @@ class ModelSpec:
 
 
 # Model registry with context window sizes
-# Based on known model specifications as of 2024
 MODEL_REGISTRY: dict[str, ModelSpec] = {
     # OpenAI Models
     "gpt-4o": ModelSpec("GPT-4o", 128000, "openai", "OpenAI's most capable multimodal model"),

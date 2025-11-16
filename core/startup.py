@@ -56,10 +56,10 @@ class Application:
             logger.warning("Application already initialized, skipping startup")
             return
 
-        logger.info("🚀 Starting AgentFlow with database-driven architecture")
+        logger.info("Starting AgentFlow with database-driven architecture")
 
         # Step 1: Database connection (REQUIRED)
-        logger.info("📊 Connecting to database...")
+        logger.info("Connecting to database...")
         if not is_database_configured():
             raise RuntimeError(
                 "Database not configured. DATABASE_URL environment variable is required. "
@@ -74,16 +74,16 @@ class Application:
         if not await self.db.health_check():
             raise RuntimeError("Database health check failed. Cannot start application.")
 
-        logger.info("✅ Database connection established")
+        logger.info("Database connection established")
 
         # Step 2: Register agent implementations
-        logger.info("📝 Registering agent implementations...")
+        logger.info("Registering agent implementations...")
         from agents import register_agent_implementations
 
         register_agent_implementations()
 
         registered = AgentFactory.list_implementations()
-        logger.info(f"✅ Registered {len(registered)} agent types: {list(registered.keys())}")
+        logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
 
         # Step 3: Create LLM service
         logger.info("Initializing LiteLLM service...")
@@ -91,20 +91,20 @@ class Application:
         logger.info("LiteLLM service initialized")
 
         # Step 4: Initialize registry
-        logger.info("🗃️ Initializing database-backed registry...")
+        logger.info("Initializing database-backed registry...")
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
         await self.registry.initialize()
 
         agent_count = await self.registry.get_agent_count()
-        logger.info(f"✅ Registry initialized with {agent_count} agents")
+        logger.info(f"Registry initialized with {agent_count} agents")
 
         # Step 5: Load tools BEFORE loading agents (tools must be in global registry first)
-        logger.info("🔨 Loading application tools...")
+        logger.info("Loading application tools...")
         await self._load_application_tools()
-        logger.info("✅ Application tools loaded")
+        logger.info("Application tools loaded")
 
         # Step 6: Load master agent (now tools are available in global registry)
-        logger.info("🤖 Loading master agent from database...")
+        logger.info("Loading master agent from database...")
         self.master_agent = await self.registry.get_agent_by_name("MainAgent")
 
         if not self.master_agent:
@@ -113,25 +113,23 @@ class Application:
                 "Run migrations to create default agents: python scripts/db_migrate.py"
             )
 
-        logger.info(f"✅ Master agent loaded: {self.master_agent.name} (ID: {self.master_agent._db_agent_id})")
+        logger.info(f"Master agent loaded: {self.master_agent.name} (ID: {self.master_agent._db_agent_id})")
 
         # Step 7: Initialize additional services
-        logger.info("🔧 Initializing additional services...")
+        logger.info("Initializing additional services...")
         await self._initialize_services()
-        logger.info("✅ Additional services initialized")
+        logger.info("Additional services initialized")
 
-        # Step 8: Verify tools are loaded and invalidate cache if needed
-        logger.info("🔍 Verifying master agent tools...")
+        # Step 8: Verify tools are loaded
         if self.master_agent:
             tool_count = len(self.master_agent.get_tools())
-            logger.info(f"✅ Master agent has {tool_count} tools loaded")
+            logger.debug(f"Master agent loaded with {tool_count} tools")
 
-            # CRITICAL: Invalidate the registry cache so API requests get fresh agents with tools
-            await self.registry.invalidate_cache()
-            logger.info("🔄 Invalidated registry cache to ensure fresh agent loads include tools")
+            # No need to invalidate cache on fresh startup - cache is already fresh
+            # Cache invalidation is only needed when tools are hot-reloaded during runtime
 
         self._initialized = True
-        logger.info("✅ AgentFlow startup completed successfully!")
+        logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
 
     async def _create_litellm_service(self) -> None:
@@ -185,7 +183,7 @@ class Application:
                 cache_ttl_days=30,
             )
             ServiceRegistry.register("enrichment_service", enrichment_service)
-            logger.info("✅ EnrichmentService registered with PostgreSQL caching")
+            logger.debug("EnrichmentService registered with PostgreSQL caching")
         except Exception as e:
             logger.warning(f"EnrichmentService not available: {e}")
             # Non-critical - enrichment is optional
@@ -196,7 +194,7 @@ class Application:
             import importlib
             import pkgutil
 
-            logger.info("🔨 Loading code-based tools...")
+            logger.info("Loading code-based tools...")
 
             # Load code-based tools from tools/ directory
             tools_package = importlib.import_module("tools")
@@ -223,7 +221,7 @@ class Application:
                     except Exception as e:
                         logger.debug(f"Could not load tool module {name}: {e}")
 
-                logger.info(f"✅ Loaded {count} code-based tool modules")
+                logger.info(f"Loaded {count} code-based tool modules")
 
         except Exception as e:
             logger.warning(f"Error loading code-based tools: {e}")
@@ -234,7 +232,7 @@ class Application:
             from framework.tools.tool import Tool
             from framework.models.approval_models import ApprovalConfig
             
-            logger.info("🔨 Loading user-created tools from database...")
+            logger.info("Loading user-created tools from database...")
             
             # Get all active user tools
             user_tools = await ToolService.list_tools(include_system=False)
@@ -284,7 +282,7 @@ class Application:
                         logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
                         continue
                 
-                logger.info(f"✅ Loaded {loaded_count} user-created tools from database")
+                logger.info(f"Loaded {loaded_count} user-created tools from database")
             else:
                 logger.info("No user-created tools found in database")
                 
@@ -293,19 +291,9 @@ class Application:
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""
-        logger.info("=" * 60)
-        logger.info("AgentFlow Startup Summary")
-        logger.info("=" * 60)
-        logger.info("Database: Connected")
-        logger.info(f"Registry: Initialized (cache TTL: {self.registry._cache_ttl}s)")
-        logger.info(f"Master Agent: {self.master_agent.name}")
-        logger.info(f"LLM Service: {type(self.llm_service).__name__}")
-
-        # Log agent statistics
-        stats = self.registry.get_cache_stats()
-        logger.info(f"Agent Cache: {stats}")
-
-        logger.info("=" * 60)
+        # Concise single-line summary
+        tool_count = len(self.master_agent.get_tools())
+        logger.debug(f"Startup complete: {self.master_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}")
 
     async def shutdown(self) -> None:
         """Clean shutdown."""
@@ -313,7 +301,7 @@ class Application:
             logger.debug("Application not initialized, skipping shutdown")
             return
 
-        logger.info("🛑 Shutting down AgentFlow...")
+        logger.info("Shutting down AgentFlow...")
 
         # Invalidate caches
         if self.registry:
@@ -326,7 +314,7 @@ class Application:
             logger.debug("Database connection closed")
 
         self._initialized = False
-        logger.info("👋 Shutdown complete")
+        logger.info("Shutdown complete")
 
     def is_initialized(self) -> bool:
         """Check if application is initialized."""

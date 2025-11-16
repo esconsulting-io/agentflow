@@ -61,6 +61,10 @@ class SubAgentResponse(BaseModel):
     name: str
     description: str
     icon: str | None
+    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
+    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
+    icon_display: str | None = None  # Display value for the icon
+    icon_color: str | None = None
     agent_type: str
     is_system_agent: bool
     implementation_type: str
@@ -89,18 +93,32 @@ async def list_sub_agents(
     System sub-agents are marked with is_system_agent=true.
     """
     try:
+        from framework.utils.icon_resolver import IconResolver
+        
         sub_agents = await SubAgentService.list_sub_agents(
             parent_agent_id=agent_id,
             tenant_id=current_user.tenant_id,
             include_system_agents=True,
         )
         
-        return [
-            SubAgentResponse(
+        result = []
+        for agent in sub_agents:
+            # Resolve icon metadata
+            icon_metadata = IconResolver.get_icon_metadata(
+                icon=agent.icon,
+                icon_type=getattr(agent, 'icon_type', None),
+                icon_color=getattr(agent, 'icon_color', None)
+            )
+            
+            result.append(SubAgentResponse(
                 id=agent.agent_id,  # Map agent_id to id for cleaner API
                 name=agent.name,
                 description=agent.description or "",
-                icon=agent.icon,
+                icon=icon_metadata.get("icon"),
+                icon_type=icon_metadata.get("type"),
+                icon_url=icon_metadata.get("url"),
+                icon_display=icon_metadata.get("display"),
+                icon_color=getattr(agent, 'icon_color', None),
                 agent_type=agent.agent_type,
                 is_system_agent=getattr(agent, 'is_system_agent', False),
                 implementation_type=getattr(agent, 'implementation_type', 'code'),
@@ -115,9 +133,9 @@ async def list_sub_agents(
                 knowledge_bases=agent.knowledge_bases or [],
                 created_at=agent.created_at.isoformat(),
                 updated_at=agent.updated_at.isoformat(),
-            )
-            for agent in sub_agents
-        ]
+            ))
+        
+        return result
     except Exception as e:
         logger.error(f"Error listing sub-agents: {e}", exc_info=True)
         raise HTTPException(
@@ -222,11 +240,24 @@ async def get_sub_agent(
                 detail="Sub-agent not found"
             )
         
+        from framework.utils.icon_resolver import IconResolver
+        
+        # Resolve icon metadata
+        icon_metadata = IconResolver.get_icon_metadata(
+            icon=agent.icon,
+            icon_type=getattr(agent, 'icon_type', None),
+            icon_color=getattr(agent, 'icon_color', None)
+        )
+        
         return SubAgentResponse(
             id=agent.agent_id,  # Map agent_id to id for cleaner API
             name=agent.name,
             description=agent.description or "",
-            icon=agent.icon,
+            icon=icon_metadata.get("icon"),
+            icon_type=icon_metadata.get("type"),
+            icon_url=icon_metadata.get("url"),
+            icon_display=icon_metadata.get("display"),
+            icon_color=getattr(agent, 'icon_color', None),
             agent_type=agent.agent_type,
             is_system_agent=is_system,
             implementation_type=getattr(agent, 'implementation_type', 'code'),

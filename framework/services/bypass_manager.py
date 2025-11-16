@@ -1,10 +1,6 @@
 """
-Centralized Bypass Manager
-
-Handles all approval bypass logic in a centralized, configurable way.
-Includes smart environment detection and clear bypass reasoning.
+Bypass manager for approval bypass logic with environment detection.
 """
-
 import os
 import sys
 from dataclasses import dataclass
@@ -23,21 +19,14 @@ logger = get_logger()
 
 @dataclass
 class BypassRule:
-    """A rule for determining when to bypass approval."""
-
+    """Rule for determining when to bypass approval."""
     name: str
     condition: callable
     reason: str
-    priority: int = 100  # Lower numbers = higher priority
-
+    priority: int = 100
 
 class BypassManager:
-    """
-    Centralized manager for approval bypass logic.
-
-    Handles environment detection, bypass rules, and provides clear
-    reasoning for bypass decisions.
-    """
+    """Manager for approval bypass logic with environment detection."""
 
     def __init__(self):
         self._rules: list[BypassRule] = []
@@ -46,32 +35,24 @@ class BypassManager:
 
     def _setup_default_rules(self):
         """Set up default bypass rules in priority order."""
-
-        # Rule 1: Explicit environment variable (highest priority)
         self.add_rule(
             name="env_bypass",
             condition=lambda ctx, req: os.getenv("AGENTFLOW_BYPASS_APPROVAL", "").lower() == "true",
             reason="Bypassed via AGENTFLOW_BYPASS_APPROVAL environment variable",
             priority=1,
         )
-
-        # Rule 2: Test mode bypass
         self.add_rule(
             name="test_mode",
             condition=lambda ctx, req: ctx.test_mode or ctx.environment == EnvironmentType.TEST,
             reason="Bypassed in test mode",
             priority=2,
         )
-
-        # Rule 3: Force bypass flag
         self.add_rule(
             name="force_bypass",
             condition=lambda ctx, req: ctx.force_bypass,
             reason="Force bypass flag enabled",
             priority=3,
         )
-
-        # Rule 4: Low risk + notebook environment
         self.add_rule(
             name="low_risk_notebook",
             condition=lambda ctx, req: (

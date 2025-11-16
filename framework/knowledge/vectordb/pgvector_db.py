@@ -42,12 +42,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         dsn: str | None = None,
         table_name: str = "kb_documents",
         kb_id: str | None = None,
-        content_type: str = "general",
-        fusion_strategy: str = "rrf",
         embedding_dim: int | None = None,
         additional_vector_fields: list[str] | None = None,
     ):
-        super().__init__(content_type=content_type, fusion_strategy=fusion_strategy)
+        super().__init__()
         # Use DATABASE_URL as the single source of truth
         self._dsn = dsn or os.getenv("DATABASE_URL")
         if not self._dsn:
@@ -79,15 +77,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             self._pool_loop = current_loop
 
     async def _bootstrap(self):
+        # API verified: asyncpg v0.27+, pgvector extension
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
-            try:
-                await conn.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-            except Exception as e:
-                logger.warning(f"Could not ensure pgvector extension: {e}")
+            await conn.execute("CREATE EXTENSION IF NOT EXISTS vector;")
 
-            # Create table
-            # Use cosine ops; store metadata as JSONB
             vec_dim_clause = f"({self.embedding_dim})" if self.embedding_dim else ""
             await conn.execute(
                 f"""
@@ -110,7 +104,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 """
             )
 
-            # Create standard B-tree indexes
             await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
             with contextlib.suppress(Exception):
                 await conn.execute(

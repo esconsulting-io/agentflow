@@ -2,7 +2,7 @@
 Enhanced Document Metadata Extractor
 
 This module provides comprehensive metadata extraction capabilities for documents,
-leveraging both Sycamore and LangChain for rich document understanding.
+leveraging LLMs for rich document understanding.
 """
 
 import re
@@ -132,97 +132,74 @@ class MetadataExtractor:
                 MetadataType.CONTENT,
             ]
 
-        try:
-            # Start with basic file metadata
-            metadata = self._extract_basic_metadata(file_path)
+        metadata = self._extract_basic_metadata(file_path)
 
-            # Load content if not provided
-            if content is None:
-                content = await self._load_content(file_path)
+        if content is None:
+            content = await self._load_content(file_path)
 
-            # Extract file-type specific metadata
-            file_ext = Path(file_path).suffix.lower()
-            if file_ext in self.extraction_methods:
-                enhanced_metadata = await self.extraction_methods[file_ext](file_path, content)
-                metadata = self._merge_metadata(metadata, enhanced_metadata)
+        file_ext = Path(file_path).suffix.lower()
+        if file_ext in self.extraction_methods:
+            enhanced_metadata = await self.extraction_methods[file_ext](file_path, content)
+            metadata = self._merge_metadata(metadata, enhanced_metadata)
 
-            # Extract content-based metadata if requested
-            if MetadataType.CONTENT in extraction_types:
-                content_metadata = self._extract_content_metadata(content)
-                metadata = self._merge_metadata(metadata, content_metadata)
+        if MetadataType.CONTENT in extraction_types:
+            content_metadata = self._extract_content_metadata(content)
+            metadata = self._merge_metadata(metadata, content_metadata)
 
-            # Extract structural metadata if requested
-            if MetadataType.STRUCTURAL in extraction_types:
-                structural_metadata = self._extract_structural_metadata(content, file_ext)
-                metadata = self._merge_metadata(metadata, structural_metadata)
+        if MetadataType.STRUCTURAL in extraction_types:
+            structural_metadata = self._extract_structural_metadata(content, file_ext)
+            metadata = self._merge_metadata(metadata, structural_metadata)
 
-            # Optional: LLM-driven semantic enrichment (summary, topics)
-            if use_llm:
-                try:
-                    # Defer import to avoid hard dependency if service is not available
-                    from framework.llm.llm_protocol import LLMService
-                    from framework.services import ServiceRegistry
+        if use_llm:
+            # API verified: litellm completion v1.0+
+            from framework.llm.llm_protocol import LLMService
+            from framework.services import ServiceRegistry
 
-                    llm_service = ServiceRegistry.get("llm_service", LLMService)
+            llm_service = ServiceRegistry.get("llm_service", LLMService)
 
-                    # Build a concise prompt using a small model for cost efficiency
-                    prompt = (
-                        "You are helping to catalog a document.\n"
-                        "Given the document content below, provide: \n"
-                        "1) A 1-3 sentence summary (concise, factual).\n"
-                        "2) 5-10 key topics as a comma-separated list.\n\n"
-                        f"Document path: {file_path}\n\n"
-                        "Document content (truncated if long):\n" + content[:4000]
-                    )
+            prompt = (
+                "You are helping to catalog a document.\n"
+                "Given the document content below, provide: \n"
+                "1) A 1-3 sentence summary (concise, factual).\n"
+                "2) 5-10 key topics as a comma-separated list.\n\n"
+                f"Document path: {file_path}\n\n"
+                "Document content (truncated if long):\n" + content[:4000]
+            )
 
-                    from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-                    
-                    completion = await llm_service.create_chat_completion(
-                        messages=[{"role": "user", "content": prompt}],
-                        model=DEFAULT_ENRICHMENT_LLM_MODEL,
-                        temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
-                        stream=False,
-                    )
+            from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+            
+            completion = await llm_service.create_chat_completion(
+                messages=[{"role": "user", "content": prompt}],
+                model=DEFAULT_ENRICHMENT_LLM_MODEL,
+                temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+                stream=False,
+            )
 
-                    if completion and hasattr(completion, "choices") and completion.choices:
-                        output = completion.choices[0].message.content or ""
-                        # Simple parsing: assume first paragraph summary, topics after 'Topics:' or comma list
-                        lines = [l.strip() for l in output.split("\n") if l.strip()]
-                        summary_text = None
-                        topics_list: list[str] = []
-                        if lines:
-                            # First non-empty line(s) until a topics marker looks like summary
-                            # Join first 1-3 lines as summary (bounded)
-                            summary_text = " ".join(lines[:3])
+            if completion and hasattr(completion, "choices") and completion.choices:
+                output = completion.choices[0].message.content or ""
+                lines = [l.strip() for l in output.split("\n") if l.strip()]
+                summary_text = None
+                topics_list: list[str] = []
+                if lines:
+                    summary_text = " ".join(lines[:3])
 
-                        # Find topics by scanning for commas or explicit marker
-                        for line in lines:
-                            lowered = line.lower()
-                            if lowered.startswith("topics:"):
-                                topic_str = line.split(":", 1)[1]
-                                topics_list = [t.strip() for t in topic_str.split(",") if t.strip()]
-                                break
-                        if not topics_list:
-                            # Fallback: last line as comma list if it has many commas
-                            last = lines[-1] if lines else ""
-                            if last.count(",") >= 2:
-                                topics_list = [t.strip() for t in last.split(",") if t.strip()]
+                for line in lines:
+                    lowered = line.lower()
+                    if lowered.startswith("topics:"):
+                        topic_str = line.split(":", 1)[1]
+                        topics_list = [t.strip() for t in topic_str.split(",") if t.strip()]
+                        break
+                if not topics_list:
+                    last = lines[-1] if lines else ""
+                    if last.count(",") >= 2:
+                        topics_list = [t.strip() for t in last.split(",") if t.strip()]
 
-                        # Store back into metadata object
-                        if summary_text:
-                            metadata.summary = summary_text
-                        if topics_list:
-                            metadata.keywords = topics_list
-                except Exception as e:
-                    logger.warning(f"LLM metadata enrichment failed for {file_path}: {e}")
+                if summary_text:
+                    metadata.summary = summary_text
+                if topics_list:
+                    metadata.keywords = topics_list
 
-            logger.info(f"Successfully extracted metadata for {file_path}")
-            return metadata
-
-        except Exception as e:
-            logger.error(f"Failed to extract metadata from {file_path}: {e}")
-            # Return basic metadata even if enhanced extraction fails
-            return self._extract_basic_metadata(file_path)
+        return metadata
 
     def _extract_basic_metadata(self, file_path: str) -> DocumentMetadata:
         """Extract basic file-level metadata."""
@@ -342,29 +319,23 @@ class MetadataExtractor:
 
     def _extract_html_structure(self, content: str) -> dict[str, Any]:
         """Extract structure from HTML content."""
-        try:
-            import re
+        import re
 
-            # Extract title
-            title_match = re.search(r"<title[^>]*>([^<]+)</title>", content, re.IGNORECASE)
-            title = title_match.group(1).strip() if title_match else None
+        title_match = re.search(r"<title[^>]*>([^<]+)</title>", content, re.IGNORECASE)
+        title = title_match.group(1).strip() if title_match else None
 
-            # Extract headers (h1-h6)
-            headers = []
-            header_pattern = r"<h([1-6])[^>]*>([^<]+)</h[1-6]>"
-            for match in re.finditer(header_pattern, content, re.IGNORECASE):
-                level = int(match.group(1))
-                text = match.group(2).strip()
-                headers.append(f"{'#' * level} {text}")
+        headers = []
+        header_pattern = r"<h([1-6])[^>]*>([^<]+)</h[1-6]>"
+        for match in re.finditer(header_pattern, content, re.IGNORECASE):
+            level = int(match.group(1))
+            text = match.group(2).strip()
+            headers.append(f"{'#' * level} {text}")
 
-            return {
-                "title": title,
-                "headers": headers,
-                "sections": [],  # Could be enhanced with section extraction
-            }
-        except Exception as e:
-            logger.warning(f"Failed to extract HTML structure: {e}")
-            return {}
+        return {
+            "title": title,
+            "headers": headers,
+            "sections": [],
+        }
 
     def _extract_generic_structure(self, content: str) -> dict[str, Any]:
         """Extract basic structure from plain text."""
@@ -384,12 +355,10 @@ class MetadataExtractor:
         }
 
     def _detect_language(self, content: str) -> str:
-        """Simple language detection (could be enhanced with external libraries)."""
-        # Basic heuristic - could integrate with langdetect or similar
+        """Simple language detection."""
         if len(content) < 50:
             return "unknown"
 
-        # Simple English detection
         english_indicators = [
             "the",
             "and",
@@ -429,61 +398,51 @@ class MetadataExtractor:
 
     async def _extract_pdf_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""
-        try:
-            import fitz  # PyMuPDF
+        import fitz  # PyMuPDF
 
-            doc = fitz.open(file_path)
-            metadata = doc.metadata
+        doc = fitz.open(file_path)
+        metadata = doc.metadata
 
-            enhanced = {
-                "page_count": doc.page_count,
-                "title": metadata.get("title"),
-                "author": metadata.get("author"),
-                "subject": metadata.get("subject"),
-                "keywords": (metadata.get("keywords", "").split(",") if metadata.get("keywords") else []),
-                "extraction_method": "pymupdf",
-            }
+        enhanced = {
+            "page_count": doc.page_count,
+            "title": metadata.get("title"),
+            "author": metadata.get("author"),
+            "subject": metadata.get("subject"),
+            "keywords": (metadata.get("keywords", "").split(",") if metadata.get("keywords") else []),
+            "extraction_method": "pymupdf",
+        }
 
-            doc.close()
-            return enhanced
-        except Exception as e:
-            logger.warning(f"Failed to extract PDF metadata: {e}")
-            return {"extraction_method": "fallback"}
+        doc.close()
+        return enhanced
 
     async def _extract_docx_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""
-        try:
-            import docx
+        import docx
 
-            doc = docx.Document(file_path)
+        doc = docx.Document(file_path)
 
-            # Extract built-in properties
-            props = doc.core_properties
+        props = doc.core_properties
 
-            enhanced = {
-                "title": props.title,
-                "author": props.author,
-                "subject": props.subject,
-                "keywords": props.keywords.split(",") if props.keywords else [],
-                "created_date": props.created,
-                "modified_date": props.modified,
-                "paragraph_count": len(doc.paragraphs),
-                "extraction_method": "python-docx",
-            }
+        enhanced = {
+            "title": props.title,
+            "author": props.author,
+            "subject": props.subject,
+            "keywords": props.keywords.split(",") if props.keywords else [],
+            "created_date": props.created,
+            "modified_date": props.modified,
+            "paragraph_count": len(doc.paragraphs),
+            "extraction_method": "python-docx",
+        }
 
-            # Extract headers from styles
-            headers = []
-            for para in doc.paragraphs:
-                if para.style.name.startswith("Heading"):
-                    headers.append(para.text.strip())
+        headers = []
+        for para in doc.paragraphs:
+            if para.style.name.startswith("Heading"):
+                headers.append(para.text.strip())
 
-            enhanced["headers"] = headers
-            enhanced["title"] = enhanced["title"] or (headers[0] if headers else None)
+        enhanced["headers"] = headers
+        enhanced["title"] = enhanced["title"] or (headers[0] if headers else None)
 
-            return enhanced
-        except Exception as e:
-            logger.warning(f"Failed to extract DOCX metadata: {e}")
-            return {"extraction_method": "fallback"}
+        return enhanced
 
     async def _extract_markdown_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract Markdown-specific metadata."""
@@ -534,39 +493,34 @@ class MetadataExtractor:
 
     async def _extract_json_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract JSON-specific metadata."""
-        try:
-            import json
+        import json
 
-            data = json.loads(content)
+        data = json.loads(content)
 
-            # Extract structure info
-            def count_structure(obj, depth=0):
-                if isinstance(obj, dict):
-                    return {
-                        "type": "object",
-                        "keys": list(obj.keys())[:10],  # Limit to first 10
-                        "depth": depth,
-                        "size": len(obj),
-                    }
-                elif isinstance(obj, list):
-                    return {
-                        "type": "array",
-                        "length": len(obj),
-                        "depth": depth,
-                        "sample_types": list({type(item).__name__ for item in obj[:5]}),
-                    }
-                else:
-                    return {"type": type(obj).__name__, "depth": depth}
+        def count_structure(obj, depth=0):
+            if isinstance(obj, dict):
+                return {
+                    "type": "object",
+                    "keys": list(obj.keys())[:10],
+                    "depth": depth,
+                    "size": len(obj),
+                }
+            elif isinstance(obj, list):
+                return {
+                    "type": "array",
+                    "length": len(obj),
+                    "depth": depth,
+                    "sample_types": list({type(item).__name__ for item in obj[:5]}),
+                }
+            else:
+                return {"type": type(obj).__name__, "depth": depth}
 
-            structure_info = count_structure(data)
+        structure_info = count_structure(data)
 
-            return {
-                "json_structure": structure_info,
-                "extraction_method": "json_parser",
-            }
-        except Exception as e:
-            logger.warning(f"Failed to parse JSON metadata: {e}")
-            return {"extraction_method": "fallback"}
+        return {
+            "json_structure": structure_info,
+            "extraction_method": "json_parser",
+        }
 
     def _merge_metadata(self, base: DocumentMetadata, additional: dict[str, Any]) -> DocumentMetadata:
         """Merge additional metadata into base metadata."""

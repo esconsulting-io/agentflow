@@ -47,34 +47,21 @@ class QueryProcessor:
         """
         processed = ProcessedQuery(original_query=request.query, processed_query=request.query)
 
-        try:
-            # Step 1: Query rewriting
-            if await self._should_use_query_rewrite(request):
-                processed.processed_query = await self._apply_query_rewrite(processed.processed_query, processed)
+        if await self._should_use_query_rewrite(request):
+            processed.processed_query = await self._apply_query_rewrite(processed.processed_query, processed)
 
-            # Step 2: Query expansion
-            if request.enable_query_expansion:
-                processed.processed_query = await self._apply_query_expansion(processed.processed_query, processed)
+        if request.enable_query_expansion:
+            processed.processed_query = await self._apply_query_expansion(processed.processed_query, processed)
 
-            # Step 3: HyDE processing
-            if request.enable_hyde:
-                processed.processed_query = await self._apply_hyde(request.query, processed.processed_query, processed)
+        if request.enable_hyde:
+            processed.processed_query = await self._apply_hyde(request.query, processed.processed_query, processed)
 
-            # Step 4: Modular query processing
-            queries = await self._apply_modular_processing(processed.processed_query, request, processed)
+        queries = await self._apply_modular_processing(processed.processed_query, request, processed)
 
-            return processed, queries
-
-        except Exception as e:
-            # Log but don't fail - fall back to original query
-            logger.warning(f"Query processing failed for '{request.query}': {e}")
-            processed.add_processing_step("fallback", {"reason": "processing_failed", "error": str(e)})
-
-            return processed, [processed.processed_query]
+        return processed, queries
 
     async def _should_use_query_rewrite(self, request: SearchRequest) -> bool:
         """Determine if query rewriting should be used."""
-        # If explicitly requested, check if available
         if request.enable_query_rewrite:
             return bool(self.kb.query_rewriter)
         return False
@@ -84,39 +71,21 @@ class QueryProcessor:
         if not self.kb.query_rewriter:
             return query
 
-        try:
-            rewritten = await self.kb.query_rewriter.rewrite(query, None)
-            processed.add_processing_step("query_rewrite", {"original": query, "rewritten": rewritten})
-            logger.debug(f"Query rewritten: {len(query)} -> {len(rewritten)} chars")
-            return rewritten
-        except Exception as e:
-            logger.warning(f"Query rewriting failed: {e}")
-            processed.add_processing_step("query_rewrite_failed", {"error": str(e)})
-            return query
+        rewritten = await self.kb.query_rewriter.rewrite(query, None)
+        processed.add_processing_step("query_rewrite", {"original": query, "rewritten": rewritten})
+        return rewritten
 
     async def _apply_query_expansion(self, query: str, processed: ProcessedQuery) -> str:
         """Apply query expansion using LLM."""
-        try:
-            expanded = await self.kb._expand_query(query)
-            processed.add_processing_step("query_expansion", {"original": query, "expanded": expanded})
-            logger.debug(f"Query expanded: {len(query)} -> {len(expanded)} chars")
-            return expanded
-        except Exception as e:
-            logger.warning(f"Query expansion failed: {e}")
-            processed.add_processing_step("query_expansion_failed", {"error": str(e)})
-            return query
+        expanded = await self.kb._expand_query(query)
+        processed.add_processing_step("query_expansion", {"original": query, "expanded": expanded})
+        return expanded
 
     async def _apply_hyde(self, original: str, current: str, processed: ProcessedQuery) -> str:
         """Apply HyDE (Hypothetical Document Embeddings) processing."""
-        try:
-            hyde_query = await self.kb._apply_hyde(original, current)
-            processed.add_processing_step("hyde", {"original": original, "current": current, "hyde": hyde_query})
-            logger.debug(f"HyDE applied: {len(current)} -> {len(hyde_query)} chars")
-            return hyde_query
-        except Exception as e:
-            logger.warning(f"HyDE processing failed: {e}")
-            processed.add_processing_step("hyde_failed", {"error": str(e)})
-            return current
+        hyde_query = await self.kb._apply_hyde(original, current)
+        processed.add_processing_step("hyde", {"original": original, "current": current, "hyde": hyde_query})
+        return hyde_query
 
     async def _apply_modular_processing(
         self, query: str, request: SearchRequest, processed: ProcessedQuery
@@ -131,33 +100,24 @@ class QueryProcessor:
         if not use_processors or not self.kb.query_pipeline:
             return [query]
 
-        try:
-            logger.debug("Processing query with modular pipeline")
-            processor_results = await self.kb.query_pipeline.process(
-                query,
-                processor_config=request.query_processor_config,
-                **request.additional_params,
+        processor_results = await self.kb.query_pipeline.process(
+            query,
+            processor_config=request.query_processor_config,
+            **request.additional_params,
+        )
+
+        if processor_results:
+            queries = self.kb.query_pipeline.get_all_queries(processor_results)
+            processed.add_processing_step(
+                "modular_processing",
+                {
+                    "input_query": query,
+                    "generated_queries": queries,
+                    "processor_count": len(processor_results),
+                },
             )
-
-            if processor_results:
-                queries = self.kb.query_pipeline.get_all_queries(processor_results)
-                processed.add_processing_step(
-                    "modular_processing",
-                    {
-                        "input_query": query,
-                        "generated_queries": queries,
-                        "processor_count": len(processor_results),
-                    },
-                )
-                logger.debug(f"Generated {len(queries)} queries from pipeline")
-                return queries
-            else:
-                logger.debug("No results from query processors, using original query")
-                return [query]
-
-        except Exception as e:
-            logger.warning(f"Modular query processing failed: {e}")
-            processed.add_processing_step("modular_processing_failed", {"error": str(e)})
+            return queries
+        else:
             return [query]
 
 
@@ -199,47 +159,35 @@ class SearchExecutor:
         async def run_single(query: str) -> list[SearchResult]:
             local_results: list[SearchResult] = []
             async with semaphore:
-                try:
-                    # Generate embedding for this query
-                    query_embedding = await self.kb.embedder.embed_query(query)
+                query_embedding = await self.kb.embedder.embed_query(query)
 
-                    # Execute search based on type
-                    query_results = await self._execute_single_search(
-                        query,
-                        query_embedding,
-                        validated_search_type,
-                        expanded_top_k,
-                        request,
-                    )
+                query_results = await self._execute_single_search(
+                    query,
+                    query_embedding,
+                    validated_search_type,
+                    expanded_top_k,
+                    request,
+                )
 
-                    # Convert to SearchResult objects
-                    for doc, score in query_results:
-                        result = SearchResult(
-                            document=doc,
-                            score=score,
-                            source_query=query,
-                            source_type=doc.metadata.get("source", "unknown"),
-                        )
-                        local_results.append(result)
-                except Exception as e:
-                    error_msg = f"Search failed for query '{query}': {str(e)}"
-                    search_errors.append(error_msg)
-                    logger.warning(
-                        f"Search failed for query '{query}' (type={validated_search_type}, kb={self.kb.name}): {e}"
+                for doc, score in query_results:
+                    result = SearchResult(
+                        document=doc,
+                        score=score,
+                        source_query=query,
+                        source_type=doc.metadata.get("source", "unknown"),
                     )
+                    local_results.append(result)
             return local_results
 
-        # Launch all queries concurrently
         tasks = [run_single(q) for q in queries]
         per_query_results = await asyncio.gather(*tasks, return_exceptions=True)
 
         for result in per_query_results:
             if isinstance(result, Exception):
-                # Already logged inside run_single
+                search_errors.append(str(result))
                 continue
             all_results.extend(result)
 
-        # If all searches failed, raise error
         if not all_results and search_errors:
             raise SearchError(
                 message=f"All searches failed. Last error: {search_errors[-1]}",
@@ -260,61 +208,17 @@ class SearchExecutor:
         request: SearchRequest,
     ) -> list[tuple[Document, float]]:
         """Execute a single search operation."""
-
-        # Determine threshold based on search type
         threshold = request.similarity_threshold if search_type.value != "keyword" else 0.0
-
-        # Get enhanced filters
         enhanced_filters = request.get_enhanced_filters()
-
-        # Execute search
-        # For vector DBs without native server-side filtering (FAISS), optional DuckDB prefilter using filters_sql
         filters_sql = request.additional_params.get("filters_sql")
-        if filters_sql and not hasattr(self.kb.vector_db, "collection") and not hasattr(self.kb.vector_db, "_pool"):
-            try:
-                import duckdb  # Already in requirements
-
-                # Build an in-memory table of documents (id, content, metadata)
-                # For FAISS, we have doc_map
-                candidates = None
-                vdb = self.kb.vector_db
-                if hasattr(vdb, "doc_map") and vdb.doc_map:
-                    rows = [(doc.id, doc.content, doc.metadata or {}) for doc in vdb.doc_map.values()]
-                    con = duckdb.connect(database=":memory:")
-                    con.execute("CREATE TABLE docs(id VARCHAR, content VARCHAR, metadata JSON);")
-                    con.register("rows_view", rows)
-                    con.execute("INSERT INTO docs SELECT * FROM rows_view;")
-                    # Restrict filters_sql to SELECT id FROM docs WHERE ...
-                    safe_sql = filters_sql.strip()
-                    if not safe_sql.lower().startswith("select"):
-                        safe_sql = f"SELECT id FROM docs WHERE {safe_sql}"
-                    result = con.execute(safe_sql).fetchall()
-                    candidates = {r[0] for r in result}
-                    con.close()
-                if candidates:
-                    # Run search and post-filter by candidate ids
-                    results = await self.kb.vector_db.search(
-                        query_embedding=query_embedding,
-                        top_k=top_k,
-                        threshold=threshold,
-                        query=query,
-                        search_type=search_type.value,
-                        context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
-                        metadata_filters=enhanced_filters,
-                    )
-                    return [(doc, score) for doc, score in results if getattr(doc, "id", None) in candidates]
-            except Exception as e:
-                logger.warning(f"DuckDB prefilter failed; falling back to standard path: {e}")
-
-        # Prepare search parameters
         add = request.additional_params
         
-        # Apply KB-level multi-vector defaults if not provided in request
         title_alpha = add.get("title_alpha") or self.kb.default_title_alpha
         field_alphas = add.get("field_alphas") or self.kb.default_field_alphas
 
         import asyncio as _asyncio
 
+        # API verified: PGVectorDB.search() via asyncpg
         return await _asyncio.wait_for(
             self.kb.vector_db.search(
                 query_embedding=query_embedding,
@@ -376,25 +280,15 @@ class ResultProcessor:
         # Context expansion handled in retrieval tool after MMR
         # (This simplifies orchestrator and avoids metadata complexity)
 
-        # Step 4: Apply reranking if configured
         if self.kb.reranker and documents:
-            try:
-                import asyncio as _asyncio
-                from framework.utils.timeout_utils import get_timeout
+            import asyncio as _asyncio
+            from framework.utils.timeout_utils import get_timeout
 
-                documents = await _asyncio.wait_for(
-                    self._apply_reranking(documents, processed_query.processed_query),
-                    timeout=get_timeout("knowledge_reranking"),
-                )
-                logger.info(f"Reranked {len(documents)} documents")
-            except asyncio.TimeoutError:
-                logger.warning(
-                    f"Reranking timed out after {get_timeout('knowledge_reranking')}s; proceeding without rerank"
-                )
-            except Exception as e:
-                logger.warning(f"Reranking failed: {e}")
+            documents = await _asyncio.wait_for(
+                self._apply_reranking(documents, processed_query.processed_query),
+                timeout=get_timeout("knowledge_reranking"),
+            )
 
-        # Step 5: Return limited results
         return documents[: request.top_k]
 
     async def _apply_result_fusion(self, results: list[SearchResult]) -> list[SearchResult]:
@@ -445,14 +339,8 @@ class ResultProcessor:
 
     async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
         """Apply reranking if reranker is available."""
-        try:
-            reranked = await self.kb.reranker.rerank(query, documents)
-            limited = reranked[: self.kb.reranker_top_n]
-            logger.debug(f"Reranked {len(documents)} documents to top {len(limited)}")
-            return limited
-        except Exception as e:
-            logger.warning(f"Reranking failed: {e}")
-            return documents
+        reranked = await self.kb.reranker.rerank(query, documents)
+        return reranked[: self.kb.reranker_top_n]
 
 
 class SearchOrchestrator:
@@ -484,60 +372,31 @@ class SearchOrchestrator:
         """
         start_time = time.time()
 
-        try:
-            # Ensure knowledge base is initialized
-            await self._ensure_initialized()
+        await self._ensure_initialized()
 
-            # Step 1: Process query
-            processed_query, search_queries = await self.query_processor.process_query(request)
+        processed_query, search_queries = await self.query_processor.process_query(request)
 
-            # Step 2: Execute searches
-            search_results = await self.search_executor.execute_searches(search_queries, request)
+        search_results = await self.search_executor.execute_searches(search_queries, request)
 
-            # Step 3: Process results
-            final_documents = await self.result_processor.process_results(search_results, request, processed_query)
+        final_documents = await self.result_processor.process_results(search_results, request, processed_query)
 
-            # Step 4: Create response
-            search_time = (time.time() - start_time) * 1000  # Convert to milliseconds
+        search_time = (time.time() - start_time) * 1000
 
-            response = SearchResponse(
-                results=final_documents,
-                total_found=len(search_results),
-                search_time_ms=search_time,
-                query_processing=processed_query,
-                processing_steps=processed_query.processing_steps,
-            )
+        response = SearchResponse(
+            results=final_documents,
+            total_found=len(search_results),
+            search_time_ms=search_time,
+            query_processing=processed_query,
+            processing_steps=processed_query.processing_steps,
+        )
 
-            # Add debug information
-            response.add_debug_info("search_queries_count", len(search_queries))
-            response.add_debug_info("raw_results_count", len(search_results))
-            response.add_debug_info("kb_name", self.kb.name)
+        response.add_debug_info("search_queries_count", len(search_queries))
+        response.add_debug_info("raw_results_count", len(search_results))
+        response.add_debug_info("kb_name", self.kb.name)
 
-            logger.info(f"Search completed: {len(final_documents)} results in {search_time:.1f}ms")
-            return response
-
-        except SearchError:
-            # Re-raise search errors as-is
-            raise
-        except Exception as e:
-            # Convert unexpected errors to SearchError
-            search_time = (time.time() - start_time) * 1000
-            raise SearchError(
-                message=f"Unexpected search error: {str(e)}",
-                query=request.query,
-                search_type=str(request.search_type),
-                kb_name=self.kb.name,
-                details={"search_time_ms": search_time, "error_type": type(e).__name__},
-            ) from e
+        return response
 
     async def _ensure_initialized(self):
         """Ensure the knowledge base is properly initialized."""
         if not self.kb._initialized:
-            try:
-                await self.kb.initialize()
-            except Exception as e:
-                raise SearchError(
-                    message=f"Failed to initialize knowledge base: {str(e)}",
-                    kb_name=self.kb.name,
-                    details={"initialization_error": str(e)},
-                ) from e
+            await self.kb.initialize()

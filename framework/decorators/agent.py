@@ -1,18 +1,7 @@
 """
-Agent Decorator
-
-A decorator for configuring regular Agent classes with common settings.
-
-Usage:
-    @agent(name="MasterAgent", description="Main orchestrator agent")
-    class MasterAgent(Agent):
-        pass
-
-    @agent(name="HelperAgent", enable_planning=True, enable_retrieval=True)
-    class HelperAgent(Agent):
-        pass
+Agent decorator for configuring Agent classes with common settings.
+@agent(name="MyAgent", description="...", enable_planning=True, ...)
 """
-
 import inspect
 from collections.abc import Callable
 from typing import Any
@@ -93,36 +82,28 @@ def agent(
     """
 
     def decorator(cls: type) -> type:
-        # Import here to avoid circular imports
         from framework.agents.agent import Agent
 
-        # Extract defaults from class if not provided
         agent_name = name or cls.__name__
         agent_description = description
 
-        # Extract description from docstring if not provided
         if agent_description is None:
             docstring = inspect.getdoc(cls)
             if docstring:
-                # Use first line of docstring as description
                 agent_description = docstring.split("\n")[0].strip()
             else:
                 agent_description = f"Agent: {agent_name}"
 
-        # Validate that the class inherits from Agent (not SubAgent)
         if not issubclass(cls, Agent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from Agent")
 
-        # Check if it's trying to use @agent on a SubAgent
         from framework.agents.sub_agent import SubAgent
-
         if issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(
                 agent_name,
                 f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead.",
             )
 
-        # Store configuration on the class
         config = {
             "name": agent_name,
             "description": agent_description,
@@ -146,11 +127,8 @@ def agent(
             "knowledge_bases": knowledge_bases,
         }
 
-        # Only include llm_config if provided (so Pydantic defaults work)
         if llm_config is not None:
             config["llm_config"] = llm_config
-        
-        # Only include LLM generation parameters if provided (so defaults work)
         if max_tokens is not None:
             config["max_tokens"] = max_tokens
         if top_p is not None:
@@ -160,24 +138,13 @@ def agent(
         if presence_penalty is not None:
             config["presence_penalty"] = presence_penalty
 
-        # Store the configuration on the class
-        cls._agent_config = config  # type: ignore
-
-        logger.debug(f"Enhanced Agent class '{cls.__name__}' with name '{agent_name}'")
-
+        cls._agent_config = config
         return cls
 
-    # Handle both @agent and @agent() syntax
     if cls is None:
-        # Called with parentheses: @agent() or @agent(name="...")
         return decorator
     else:
-        # Called without parentheses: @agent
         return decorator(cls)
-
-
-# === Utility Functions ===
-
 
 def get_agent_config(cls: type) -> dict[str, Any] | None:
     """Get the agent configuration from a decorated class."""

@@ -34,115 +34,70 @@ class ExecutionType(str, Enum):
 # === LLM MODEL ENUMS ===
 
 
-class SupportedModel(str, Enum):
-    """Supported LLM models across multiple providers via LiteLLM."""
-
-    # === OpenAI Models (via LiteLLM format) ===
-    OPENAI_GPT_4O = "openai/gpt-4o"
-    OPENAI_GPT_4O_MINI = "openai/gpt-4o-mini"
-    OPENAI_GPT_4_TURBO = "openai/gpt-4-turbo"
-    OPENAI_GPT_4_TURBO_PREVIEW = "openai/gpt-4-turbo-preview"
-    OPENAI_GPT_4V = "openai/gpt-4-vision-preview"
-    OPENAI_GPT_4 = "openai/gpt-4"
-    OPENAI_GPT_3_5_TURBO = "openai/gpt-3.5-turbo"
-    OPENAI_GPT_3_5_TURBO_INSTRUCT = "openai/gpt-3.5-turbo-instruct"
-    # OpenAI GPT-5 series
-    OPENAI_GPT_5 = "openai/gpt-5"
-    OPENAI_GPT_5_1 = "openai/gpt-5.1"
-    OPENAI_GPT_5_MINI = "openai/gpt-5-mini"
-    OPENAI_GPT_5_NANO = "openai/gpt-5-nano"
-
-    # OpenAI Future/Preview Models
-    OPENAI_O3 = "openai/o3"
-    OPENAI_O4_MINI = "openai/o4-mini"
-    OPENAI_GPT_4_1 = "openai/gpt-4.1"
-    OPENAI_GPT_4_1_MINI = "openai/gpt-4.1-mini"
-    OPENAI_GPT_4_1_NANO = "openai/gpt-4.1-nano"
-    OPENAI_GPT_4_5_PREVIEW = "openai/gpt-4.5-preview"
-
-    # === XAI Grok Models ===
-    XAI_GROK_BETA = "xai/grok-beta"
-    XAI_GROK_2 = "xai/grok-2"
-    XAI_GROK_3 = "xai/grok-3"
-    XAI_GROK_3_BETA = "xai/grok-3-beta"
-    XAI_GROK_3_MINI_BETA = "xai/grok-3-mini-beta"
-    XAI_GROK_4 = "xai/grok-4"
-
-    # === Anthropic Claude Models ===
-    ANTHROPIC_CLAUDE_3_5_SONNET = "anthropic/claude-3-5-sonnet-20241022"
-    ANTHROPIC_CLAUDE_3_5_HAIKU = "anthropic/claude-3-5-haiku-20241022"
-    ANTHROPIC_CLAUDE_3_OPUS = "anthropic/claude-3-opus-20240229"
-    ANTHROPIC_CLAUDE_3_SONNET = "anthropic/claude-3-sonnet-20240229"
-    ANTHROPIC_CLAUDE_3_HAIKU = "anthropic/claude-3-haiku-20240307"
-    # Claude 4 series
-    ANTHROPIC_CLAUDE_SONNET_4 = "anthropic/claude-sonnet-4-20250514"
-    ANTHROPIC_CLAUDE_OPUS_4 = "anthropic/claude-opus-4-20250522"
-    ANTHROPIC_CLAUDE_OPUS_4_1 = "anthropic/claude-opus-4.1-20250805"
-
-    # === Google Models ===
-    GOOGLE_GEMINI_PRO = "gemini/gemini-pro"
-    GOOGLE_GEMINI_PRO_VISION = "gemini/gemini-pro-vision"
-    GOOGLE_GEMINI_1_5_FLASH = "gemini/gemini-1.5-flash"
-    GOOGLE_GEMINI_1_5_PRO = "gemini/gemini-1.5-pro"
-
-    # === High-Speed Providers ===
-    GROQ_LLAMA2_70B = "groq/llama2-70b-4096"
-    GROQ_MIXTRAL_8X7B = "groq/mixtral-8x7b-32768"
-    TOGETHER_LLAMA2_70B = "together_ai/llama-2-70b-chat"
-
-    # === Local Models ===
-    OLLAMA_LLAMA2 = "ollama/llama2"
-    OLLAMA_CODELLAMA = "ollama/codellama"
-    OLLAMA_MISTRAL = "ollama/mistral"
+class SupportedModel:
+    """
+    Supported LLM models - delegates to MODEL_REGISTRY for single source of truth.
+    
+    This class provides validation and utility methods while MODEL_REGISTRY
+    in framework.llm.model_registry maintains the actual model specifications.
+    """
 
     @classmethod
     def is_valid(cls, model: str) -> bool:
         """Check if a model string is supported."""
-        return model in cls._value2member_map_
+        from framework.llm.model_registry import MODEL_REGISTRY
+        
+        # Check direct match
+        if model in MODEL_REGISTRY:
+            return True
+        
+        # Check without provider prefix
+        if "/" in model:
+            without_prefix = model.split("/", 1)[1]
+            if without_prefix in MODEL_REGISTRY:
+                return True
+        
+        # Check with provider prefix
+        for registry_key in MODEL_REGISTRY:
+            if "/" not in registry_key and registry_key == model:
+                return True
+            if "/" in registry_key and registry_key.endswith("/" + model):
+                return True
+        
+        return False
 
     @classmethod
     def get_supported_models(cls) -> list[str]:
-        """Get list of all supported model strings."""
-        return [model.value for model in cls]
+        """Get list of all supported model strings (with provider prefix)."""
+        from framework.llm.model_registry import MODEL_REGISTRY
+        
+        # Return only models with provider/ prefix for consistency
+        return [key for key in MODEL_REGISTRY.keys() if "/" in key]
 
     @classmethod
     def supports_vision(cls, model: str) -> bool:
         """Check if a model supports vision/image input."""
-        vision_models = {
-            # OpenAI vision-capable models (LiteLLM format)
-            cls.OPENAI_GPT_4O.value,
-            cls.OPENAI_GPT_4O_MINI.value,
-            cls.OPENAI_GPT_4_TURBO.value,
-            cls.OPENAI_GPT_4_TURBO_PREVIEW.value,
-            cls.OPENAI_GPT_4V.value,
-            cls.OPENAI_O3.value,
-            cls.OPENAI_GPT_4_1.value,
-            cls.OPENAI_GPT_4_1_MINI.value,
-            cls.OPENAI_GPT_4_5_PREVIEW.value,
-            cls.OPENAI_GPT_5.value,
-            cls.OPENAI_GPT_5_1.value,
-            cls.OPENAI_GPT_5_MINI.value,
-            cls.OPENAI_GPT_5_NANO.value,
-            # XAI Grok vision models
-            cls.XAI_GROK_BETA.value,
-            cls.XAI_GROK_2.value,
-            cls.XAI_GROK_3.value,
-            cls.XAI_GROK_3_BETA.value,
-            cls.XAI_GROK_3_MINI_BETA.value,
-            cls.XAI_GROK_4.value,
-            # Anthropic Claude vision models
-            cls.ANTHROPIC_CLAUDE_3_5_SONNET.value,
-            cls.ANTHROPIC_CLAUDE_3_OPUS.value,
-            cls.ANTHROPIC_CLAUDE_3_SONNET.value,
-            cls.ANTHROPIC_CLAUDE_SONNET_4.value,
-            cls.ANTHROPIC_CLAUDE_OPUS_4.value,
-            cls.ANTHROPIC_CLAUDE_OPUS_4_1.value,
-            # Google vision models
-            cls.GOOGLE_GEMINI_PRO_VISION.value,
-            cls.GOOGLE_GEMINI_1_5_FLASH.value,
-            cls.GOOGLE_GEMINI_1_5_PRO.value,
-        }
-        return model in vision_models
+        # Vision-capable model patterns
+        vision_patterns = [
+            "gpt-4o",
+            "gpt-4-turbo",
+            "gpt-4-vision",
+            "o3",
+            "gpt-4.1",
+            "gpt-4.5",
+            "gpt-5",
+            "grok-",  # All Grok models support vision
+            "claude-3",  # Claude 3 series
+            "claude-sonnet-4",
+            "claude-opus-4",
+            "gemini-pro-vision",
+            "gemini-1.5",
+        ]
+        
+        # Normalize model name (remove provider prefix)
+        model_name = model.split("/")[-1] if "/" in model else model
+        
+        return any(pattern in model_name for pattern in vision_patterns)
 
     @classmethod
     def is_text_only(cls, model: str) -> bool:
@@ -162,30 +117,35 @@ class SupportedModel(str, Enum):
     @classmethod
     def get_default_vision_model(cls) -> str:
         """Get the default vision model to use when images are detected."""
-        return cls.OPENAI_GPT_4O.value
+        return "openai/gpt-4o"
 
     @classmethod
     def get_default_text_model(cls) -> str:
         """Get the default text-only model for non-vision tasks."""
-        return cls.OPENAI_GPT_4O_MINI.value
+        return "openai/gpt-4o-mini"
 
     @classmethod
     def get_provider_models(cls, provider: str) -> list[str]:
         """Get all models for a specific provider."""
-        provider_models = []
-        for model in cls.get_supported_models():
-            if model.startswith(f"{provider}/"):
-                provider_models.append(model)
-        return provider_models
+        from framework.llm.model_registry import MODEL_REGISTRY
+        
+        return [key for key in MODEL_REGISTRY.keys() if key.startswith(f"{provider}/")]
 
     @classmethod
     def normalize_model_name(cls, model: str) -> str:
-        """Ensure model name is in LiteLLM format."""
-        # All models should already be in provider/model format
+        """Ensure model name is in LiteLLM format (provider/model)."""
+        # Already has provider prefix
         if "/" in model:
             return model
 
-        # For any model without provider prefix, assume OpenAI (fallback only)
+        # Try to find in registry with provider prefix
+        from framework.llm.model_registry import MODEL_REGISTRY
+        
+        for registry_key in MODEL_REGISTRY:
+            if "/" in registry_key and registry_key.endswith("/" + model):
+                return registry_key
+        
+        # Fallback: assume OpenAI
         return f"openai/{model}"
 
 
@@ -208,6 +168,16 @@ class IconVariant(str, Enum):
 
     OUTLINE = "outline"
     SOLID = "solid"
+
+
+class IconType(str, Enum):
+    """Icon type for distinguishing between Heroicons and custom SVGs."""
+
+    HEROICON = "heroicon"  # Default - uses Heroicon library on frontend
+    CUSTOM = "custom"  # Custom SVG from /assets/icons/tools/{icon}.svg
+    PROVIDER = "provider"  # LLM provider icon from /assets/icons/providers/{icon}_white.svg
+    EMOJI = "emoji"  # Unicode emoji character
+    URL = "url"  # Full URL to external icon resource
 
 
 class IconColor(str, Enum):

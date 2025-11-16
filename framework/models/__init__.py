@@ -43,7 +43,7 @@ from framework.models.enums import (
     VisionDetailLevel,
     VisualTreatment,
 )
-from framework.models.executable import Event, EventType, Executable, get_executable_role, is_executable
+from framework.models.executable import Event, EventType, Executable
 
 # Re-export all imported classes with explicit listing (prevents namespace pollution)
 __all__ = [
@@ -82,6 +82,4 @@ __all__ = [
     "Executable",
     "Event",
     "EventType",
-    "is_executable",
-    "get_executable_role",
 ]

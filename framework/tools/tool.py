@@ -358,6 +358,11 @@ class Tool(Executable):
             approval_config: Configuration for human approval requirements
             **kwargs: Additional arguments passed to Executable
         """
+        # Extract tool-specific kwargs before passing to parent
+        self.sub_agent_instance = kwargs.pop("sub_agent_instance", None)
+        self.callable_type = kwargs.pop("callable_type", ExecutionType.TOOL)
+        provided_schema = kwargs.pop("args_schema", None)
+
         # Initialize Executable with shared functionality
         super().__init__(name=name, description=description, **kwargs)
 
@@ -390,13 +395,6 @@ class Tool(Executable):
         # Approval configuration
         self.approval_config = approval_config
 
-        # Sub-agent reference (for sub-agent tools)
-        # This is set when the tool wraps a sub-agent for delegation
-        self.sub_agent_instance = kwargs.get("sub_agent_instance")
-
-        # Callable type (TOOL, AGENT, SUB_AGENT)
-        self.callable_type = kwargs.get("callable_type", ExecutionType.TOOL)
-
         # Validate function or code
         if self.func is None and self.function_code is None:
             raise ValueError("Tool requires either a function or function_code")
@@ -412,7 +410,6 @@ class Tool(Executable):
             self._is_async = False
 
         # Use provided schema or generate from function signature
-        provided_schema = kwargs.get("args_schema")
         if provided_schema is not None:
             self.args_schema = provided_schema
         else:

@@ -176,6 +176,10 @@ def create_kb_instance(
     reranker_model: str | None,
     default_title_alpha: float | None,
     default_field_alphas_map: dict[str, float] | None,
+    # Multi-tenancy
+    tenant_id: str | None = None,
+    is_public: bool = False,
+    created_by_user_id: str | None = None,
     **kwargs,
 ) -> KnowledgeBase:
     """
@@ -191,6 +195,11 @@ def create_kb_instance(
         name=name,
         description=description,
         source_paths=source_paths,
+        # Multi-tenancy
+        tenant_id=tenant_id,
+        is_public=is_public,
+        created_by_user_id=created_by_user_id,
+        # Basic config
         tags=tags_list,
         group=group,
         icon=icon or "circle-stack",
@@ -203,7 +212,6 @@ def create_kb_instance(
         chunking_strategy=chunking_strategy,
         vector_db_type=vector_db_type or "pgvector",
         kb_metadata=kb_meta,
-        # Pass models/schemas directly - KnowledgeBase derives enable flags internally
         chunk_context_model=chunk_context_model,
         enrichment_schema=enrichment_schema,
         contextual_mode="field",

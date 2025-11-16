@@ -23,8 +23,8 @@ class ToolManager:
         Args:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
-        self._tools_by_id: dict[str, Tool] = {}  # Primary storage by ID
-        self._tools_by_name: dict[str, Tool] = {}  # Secondary index by name for backward compatibility
+        self._tools_by_id: dict[str, Tool] = {}
+        self._tools_by_name: dict[str, Tool] = {}
         self.agent_name = agent_name
         self.logger = logger
 

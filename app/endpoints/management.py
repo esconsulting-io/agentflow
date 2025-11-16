@@ -61,6 +61,8 @@ router = APIRouter(prefix="/agent", tags=["agent-management"])
 async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
     """Get basic information about an agent."""
     try:
+        from framework.utils.icon_resolver import IconResolver
+        
         agent = await get_agent_by_id(agent_id)
 
         # Get counts
@@ -74,12 +76,21 @@ async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
             "reasoning": getattr(agent.config, "enable_reasoning", False),
             "reflection": getattr(agent.config, "enable_reflection", False),
         }
+        
+        # Resolve icon metadata
+        icon_metadata = IconResolver.get_icon_metadata(
+            icon=getattr(agent, "icon", None),
+            icon_type=getattr(agent, "icon_type", None)
+        )
 
         return AgentInfo(
             id=agent_id,  # Use the agent_id from the URL path
             name=agent.name,
             description=getattr(agent, "description", None),
-            icon=getattr(agent, "icon", None),
+            icon=icon_metadata.get("icon"),
+            icon_type=icon_metadata.get("type"),
+            icon_url=icon_metadata.get("url"),
+            icon_display=icon_metadata.get("display"),
             tool_count=tool_count,
             sub_agent_count=sub_agent_count,
             capabilities=capabilities,

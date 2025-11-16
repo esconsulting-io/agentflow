@@ -7,6 +7,7 @@ This module contains endpoints for agent knowledge base operations:
 """
 
 from fastapi import APIRouter, HTTPException, Path
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 from app.endpoints.shared import KnowledgeBaseSearchRequest, get_agent_by_id, logger
 
@@ -114,11 +115,6 @@ async def search_agent_knowledge_base(
             status_code=403,
             detail=f"Agent does not have access to knowledge base '{kb_id}'",
         )
-
-    # Get the knowledge base
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
-    from app.endpoints.knowledge_bases.helpers import get_kb_from_database
     
     kb = await get_kb_from_database(kb_id)
 

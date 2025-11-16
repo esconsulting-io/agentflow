@@ -40,6 +40,9 @@ class ToolInfo(BaseModel):
     group: str | None = None
     tags: list[str] = Field(default_factory=list)
     icon: str | None = None
+    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
+    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
+    icon_display: str | None = None  # Display value for the icon
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None

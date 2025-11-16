@@ -1,20 +1,7 @@
 """
-Sub-Agent Decorator
-
-A decorator for enhancing SubAgent classes with tool capabilities and optional
-auto-registration with master agents.
-
-Usage:
-    @sub_agent(name="ResearchAgent", master_agents=["MasterAgent"])
-    class ResearchAgent(SubAgent):
-        pass
-
-    # For manual registration (if not using master_agents parameter)
-    @register_agent(master_agent="MasterAgent")
-    class ResearchAgent(SubAgent):
-        pass
+Sub-agent decorator for configuring SubAgent classes with tool capabilities.
+@sub_agent(name="ResearchAgent", master_agents=["MasterAgent"], ...)
 """
-
 import inspect
 import uuid
 from collections.abc import AsyncGenerator, Callable
@@ -27,9 +14,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 
 logger = get_logger()
-
-
-# === Main Sub-Agent Decorator ===
 
 
 def sub_agent(
@@ -114,40 +98,24 @@ def sub_agent(
     """
 
     def decorator(cls: type) -> type:
-        # Import here to avoid circular imports
         from framework.agents.sub_agent import SubAgent
 
-        # Extract defaults from class if not provided
         agent_name = name or cls.__name__
         agent_description = description
-
-        # Extract description from docstring if not provided
         if agent_description is None:
             docstring = inspect.getdoc(cls)
-            if docstring:
-                # Use first line of docstring as description
-                agent_description = docstring.split("\n")[0].strip()
-            else:
-                agent_description = f"Sub-agent: {agent_name}"
+            agent_description = docstring.split("\n")[0].strip() if docstring else f"Sub-agent: {agent_name}"
 
-        # Validate that the class inherits from SubAgent
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
-        # Normalize master_agents to list
-        master_agents_list = []
-        if master_agents:
-            if isinstance(master_agents, str):
-                master_agents_list = [master_agents]
-            elif isinstance(master_agents, list):
-                master_agents_list = master_agents
-            else:
-                raise InvalidAgentDefinitionError(agent_name, "master_agents must be a string or list of strings")
+        master_agents_list = (
+            [master_agents] if isinstance(master_agents, str) else
+            master_agents if isinstance(master_agents, list) else
+            []
+        ) if master_agents else []
 
-        # Process approval configuration
         approval_config = _process_sub_agent_approval_config(require_approval, agent_name)
-
-        # Store configuration on the class
         config = {
             "name": agent_name,
             "description": agent_description,
@@ -177,11 +145,8 @@ def sub_agent(
             "approval_config": approval_config,
         }
 
-        # Only include llm_config if provided (so Pydantic defaults work)
         if llm_config is not None:
             config["llm_config"] = llm_config
-        
-        # Only include LLM generation parameters if provided (so defaults work)
         if reasoning_effort is not None:
             config["reasoning_effort"] = reasoning_effort
         if max_tokens is not None:
@@ -193,12 +158,10 @@ def sub_agent(
         if presence_penalty is not None:
             config["presence_penalty"] = presence_penalty
 
-        # Store the configuration on the class
-        cls._agent_config = config  # type: ignore
+        cls._agent_config = config
 
-        # Set up auto-registration if master_agents specified
         if master_agents_list:
-            cls._sub_agent_registration = {  # type: ignore
+            cls._sub_agent_registration = {
                 "registration_type": "sub_agent",
                 "sub_agent_class": cls,
                 "target_master_agent_names": master_agents_list,
@@ -206,42 +169,20 @@ def sub_agent(
                 "is_sub_agent_class": True,
                 "auto_register": True,
             }
-
-            # Register for auto-registration
             from framework.registry import register_sub_agent_for_auto_registration
-
             register_sub_agent_for_auto_registration(cls, master_agents_list, config)
-
-            logger.debug(
-                f"Auto-registration configured for sub-agent '{agent_name}' with master agents: {master_agents_list}"
-            )
-
-        logger.debug(f"Enhanced SubAgent class '{cls.__name__}' with name '{agent_name}'")
 
         return cls
 
-    # Handle both @sub_agent and @sub_agent() syntax
     if cls is None:
-        # Called with parentheses: @sub_agent() or @sub_agent(name="...")
         return decorator
     else:
-        # Called without parentheses: @sub_agent
         return decorator(cls)
 
 
-# === Schema Generation ===
-
-
 def create_sub_agent_schema(sub_agent_name: str, sub_agent_config: dict[str, Any]) -> type[BaseModel]:
-    """
-    Create a Pydantic schema for sub-agent tool parameters.
-
-    This generates a schema that includes the standard sub-agent parameters
-    plus any custom context description from the agent configuration.
-    """
-    # Get custom context description or use default
-    custom_context_desc = sub_agent_config.get("sub_agent_tool_context_description")
-    default_context_desc = (
+    """Create Pydantic schema for sub-agent tool parameters."""
+    context_description = sub_agent_config.get("sub_agent_tool_context_description") or (
         "REQUIRED. Relevant background or situational awareness from the broader "
         "user conversation that could help this specialized agent perform its task "
         "more effectively. This agent has no memory of prior turns beyond what's "
@@ -249,12 +190,7 @@ def create_sub_agent_schema(sub_agent_name: str, sub_agent_config: dict[str, Any
         'provide an empty string (""). Consider including: conversation history, '
         "user preferences, previous results, or any other relevant background."
     )
-    context_description = custom_context_desc or default_context_desc
-
-    # Create valid model name
     schema_model_name = f"{sub_agent_name.replace(' ', '_')}ToolInputModel"
-
-    # Define schema fields with proper typing
     fields = {
         "message": (
             str,
@@ -310,164 +246,60 @@ def create_sub_agent_schema(sub_agent_name: str, sub_agent_config: dict[str, Any
             ),
         ),
     }
-
-    try:
-        return create_model(schema_model_name, **fields)
-    except Exception as e:
-        raise InvalidAgentDefinitionError(
-            sub_agent_name, f"Failed to create tool schema for sub-agent: {str(e)}"
-        ) from e
+    return create_model(schema_model_name, **fields)
 
 
 def create_sub_agent_wrapper(sub_agent_class: type, master_agent_name: str) -> Callable:
-    """
-    Create a wrapper function that handles sub-agent execution.
-
-    This wrapper function will be called when the sub-agent is invoked as a tool.
-    """
+    """Create wrapper function for sub-agent execution."""
     sub_agent_config = getattr(sub_agent_class, "_agent_config", {})
     sub_agent_name = sub_agent_config.get("name", sub_agent_class.__name__)
 
-    async def sub_agent_tool_wrapper(
-        message: str,
-        additional_context: str,
-        conversation_id: str | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
-        enable_retrieval: bool | None = None,
-        enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
-        enable_reflection: bool | None = None,
-        parent_call_id: str | None = None,
-        message_id: str | None = None,
-        reset_conversation_history: bool | None = None,
-        **kwargs,
-    ) -> AsyncGenerator[Any, None]:
-        """
-        Execute the sub-agent and yield results as events.
-
-        This wrapper creates an instance of the sub-agent class and runs it
-        with the provided parameters, yielding all response events.
-        """
-        logger.info(f"Invoking sub-agent '{sub_agent_name}' for master agent '{master_agent_name}'")
-
-        # Create execution context for this sub-agent call
-        call_id = f"sub_agent_{uuid.uuid4().hex[:8]}"
-        ExecutionContext(
-            call_id=call_id,
+    async def sub_agent_tool_wrapper(message: str, additional_context: str, conversation_id: str | None = None,
+                                     model: str | None = None, temperature: float | None = None,
+                                     enable_retrieval: bool | None = None, enable_planning: bool | None = None,
+                                     enable_reasoning: bool | None = None, enable_reflection: bool | None = None,
+                                     parent_call_id: str | None = None, message_id: str | None = None,
+                                     reset_conversation_history: bool | None = None, **kwargs) -> AsyncGenerator[Any, None]:
+        """Execute the sub-agent and yield events."""
+        sub_agent_instance = sub_agent_class()
+        async for event in sub_agent_instance.execute_as_tool(
+            message=message,
+            additional_context=additional_context,
+            conversation_id=conversation_id,
+            model=model,
+            temperature=temperature,
+            enable_retrieval=enable_retrieval,
+            enable_planning=enable_planning,
+            enable_reasoning=enable_reasoning,
+            enable_reflection=enable_reflection,
             parent_call_id=parent_call_id,
-            root_call_id=kwargs.get("root_call_id", call_id),
-            stream=True,
-            verbose=True,  # Default to True for consistency with tools
-            conversation_id=conversation_id or "temp",
-            message_id=message_id or "temp",
-        )
-
-        try:
-            # Create sub-agent instance (this should use dependency injection in production)
-            sub_agent_instance = sub_agent_class()
-
-            # Use SubAgent's execute_as_tool method for proper parameter handling
-            # NOTE: Capability overrides are ignored by sub-agents to maintain their configured behavior
-            async for event in sub_agent_instance.execute_as_tool(
-                message=message,
-                additional_context=additional_context,
-                conversation_id=conversation_id,
-                model=model,
-                temperature=temperature,
-                # Capability parameters passed but will be ignored by execute_as_tool
-                enable_retrieval=enable_retrieval,
-                enable_planning=enable_planning,
-                enable_reasoning=enable_reasoning,
-                enable_reflection=enable_reflection,
-                parent_call_id=parent_call_id,
-                message_id=message_id,
-                reset_conversation_history=reset_conversation_history,
-                **kwargs,  # Pass through kwargs
-            ):
-                yield event
-
-        except Exception as e:
-            logger.error(f"Sub-agent '{sub_agent_name}' raised exception: {e}")
-            raise
+            message_id=message_id,
+            reset_conversation_history=reset_conversation_history,
+            **kwargs,
+        ):
+            yield event
 
     return sub_agent_tool_wrapper
 
 
-# === Manual Registration Decorator ===
-
-
 def register_agent(master_agent: str) -> Callable:
-    """
-    Decorator to manually register an agent class as a sub-agent tool.
-
-    This is for cases where you don't want to use the master_agents parameter
-    in the @sub_agent decorator, or for legacy compatibility.
-
-    Args:
-        master_agent: Name of the master agent that will use this sub-agent as a tool
-
-    Returns:
-        The decorated class with sub-agent tool metadata
-
-    Raises:
-        InvalidAgentDefinitionError: If the class is not properly configured
-
-    Examples:
-        >>> @sub_agent(name="ResearchAgent", description="Research specialist")
-        ... class ResearchAgent(SubAgent):
-        ...     pass
-        ...
-        >>> @register_agent(master_agent="MasterAgent")
-        ... class ResearchAgent(SubAgent):
-        ...     pass
-    """
-
+    """Decorator to manually register an agent class as a sub-agent tool."""
     def decorator(cls: type) -> type:
-        # Import here to avoid circular imports
         from framework.agents.sub_agent import SubAgent
-
-        # Type annotations to tell the type checker about dynamic attributes
-        if hasattr(cls, "_agent_config"):
-            sub_agent_config = cls._agent_config  # type: ignore
-        else:
-            raise InvalidAgentDefinitionError(
-                cls.__name__,
-                "Class must be decorated with @sub_agent before @register_agent.",
-            )
-
-        # Validate that the class inherits from SubAgent
+        if not hasattr(cls, "_agent_config"):
+            raise InvalidAgentDefinitionError(cls.__name__, "Class must be decorated with @sub_agent before @register_agent.")
         if not issubclass(cls, SubAgent):
-            raise InvalidAgentDefinitionError(
-                cls.__name__,
-                "Class must inherit from SubAgent to be registered as a sub-agent tool.",
-            )
-
-        # Get agent configuration
-        sub_agent_name = sub_agent_config.get("name", cls.__name__)
-
-        try:
-            # Store registration information for SubAgent classes
-            cls._sub_agent_registration = {  # type: ignore
-                "registration_type": "sub_agent",
-                "sub_agent_class": cls,
-                "target_master_agent_name": master_agent,
-                "agent_config": sub_agent_config,
-                "is_sub_agent_class": True,
-            }
-
-            logger.debug(f"Manually registered SubAgent '{sub_agent_name}' for master agent '{master_agent}'")
-
-        except Exception as e:
-            logger.error(f"Failed to register sub-agent '{sub_agent_name}': {e}")
-            raise InvalidAgentDefinitionError(sub_agent_name, f"Registration failed: {str(e)}") from e
-
+            raise InvalidAgentDefinitionError(cls.__name__, "Class must inherit from SubAgent.")
+        
+        cls._sub_agent_registration = {
+            "registration_type": "sub_agent",
+            "sub_agent_class": cls,
+            "target_master_agent_name": master_agent,
+            "agent_config": cls._agent_config,
+            "is_sub_agent_class": True,
+        }
         return cls
-
     return decorator
-
-
-# === Utility Functions ===
 
 
 def get_sub_agent_config(cls: type) -> dict[str, Any] | None:
@@ -477,46 +309,13 @@ def get_sub_agent_config(cls: type) -> dict[str, Any] | None:
 
 def is_sub_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @sub_agent."""
-    return hasattr(cls, "_agent_config") and getattr(cls, "_agent_config", {}).get("agent_type") == "sub_agent"
-
-
-def get_sub_agent_name(cls: type) -> str | None:
-    """Get the sub-agent name from a decorated class."""
-    config = get_sub_agent_config(cls)
-    return config.get("name") if config else None
-
-
-def get_sub_agent_registration(cls: type) -> dict[str, Any] | None:
-    """Get the sub-agent registration information from a decorated class."""
-    return getattr(cls, "_sub_agent_registration", None)
-
-
-def get_sub_agent_schema(cls: type) -> type[BaseModel] | None:
-    """Get the Pydantic schema for a sub-agent tool."""
-    return getattr(cls, "_sub_agent_tool_schema", None)
-
-
-def get_sub_agent_wrapper(cls: type) -> Callable | None:
-    """Get the wrapper function for a sub-agent tool."""
-    return getattr(cls, "_sub_agent_tool_wrapper", None)
+    config = getattr(cls, "_agent_config", {})
+    return config.get("agent_type") == "sub_agent" if isinstance(config, dict) else False
 
 
 def _process_sub_agent_approval_config(require_approval: bool, agent_name: str) -> Optional["ApprovalConfig"]:
-    """
-    Process approval configuration for sub-agent decorator.
-
-    Args:
-        require_approval: Boolean approval configuration
-        agent_name: Name of the sub-agent for logging
-
-    Returns:
-        ApprovalConfig instance or None if no approval required
-    """
+    """Process approval configuration for sub-agent decorator."""
     if not require_approval:
         return None
-
-    # Import here to avoid circular imports
     from framework.models.approval_models import ApprovalConfig
-
-    # Simple boolean configuration for sub-agents
-    return ApprovalConfig(enabled=True, timeout=300)  # 5 minutes default
+    return ApprovalConfig(enabled=True, timeout=300)
