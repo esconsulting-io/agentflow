@@ -154,7 +154,9 @@ class ToolRegistrationRequest(BaseModel):
     group: str | None = None
     # UI/visual metadata
     icon: str | None = None
+    icon_type: str | None = None
     icon_color: str | None = None
+    icon_variant: str | None = None
     require_approval: bool = False
     # Schema/UX
     args_schema: dict[str, Any] | None = None

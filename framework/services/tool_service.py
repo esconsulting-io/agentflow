@@ -44,7 +44,7 @@ class ToolService:
     @staticmethod
     async def create_tool(agent_id: str, tenant_id: str, user_id: str, name: str, description: str | None, function_code: str,
                           tags: list[str] | None = None, group: str | None = None, icon: str | None = None,
-                          icon_color: str | None = None, icon_variant: str | None = None, animation_type: str | None = None,
+                          icon_type: str | None = None, icon_color: str | None = None, icon_variant: str | None = None, animation_type: str | None = None,
                           args_schema: dict[str, Any] | None = None, param_descriptions: dict[str, str] | None = None,
                           examples: list[dict[str, Any]] | None = None, secure_execution: bool = True,
                           execution_timeout: float | None = None, llm_usage: dict[str, Any] | None = None,
@@ -59,6 +59,7 @@ class ToolService:
             'tags': tags or [],
             'group': group,
             'icon': icon,
+            'icon_type': icon_type,
             'icon_color': icon_color,
             'icon_variant': icon_variant,
             'animation_type': animation_type,

@@ -18,6 +18,7 @@ from config.settings import (
     LITELLM_MAX_BUDGET,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.llm.model_registry import map_reasoning_effort_for_model
 from types import SimpleNamespace
 
 logger = get_logger()
@@ -55,12 +56,10 @@ def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
         # Mark system messages as cacheable
         if message.get("role") == "system":
             enhanced_msg["cache_control"] = {"type": "ephemeral"}
-            logger.debug("Marked system message as cacheable for prompt caching")
 
         # Mark tool definitions as cacheable
         elif message.get("role") == "user" and i == 0 and "tools" in str(message.get("content", "")).lower():
             enhanced_msg["cache_control"] = {"type": "ephemeral"}
-            logger.debug("Marked tool definition message as cacheable")
 
         enhanced_messages.append(enhanced_msg)
 
@@ -587,8 +586,7 @@ class LiteLLMService:
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
 
-        # Add reasoning parameters with provider-specific mapping
-        # Handle reasoning effort with fallback to default (like other override parameters)
+        # Add reasoning parameters with model-specific mapping
         if reasoning_effort is not None:
             effective_reasoning_effort = reasoning_effort
         else:
@@ -598,27 +596,11 @@ class LiteLLMService:
             effective_reasoning_effort = DEFAULT_CHAT_REASONING_EFFORT
 
         if effective_reasoning_effort is not None:
-            # Map reasoning effort for LiteLLM compatibility
-            provider_prefix = target_model.split("/")[0] if "/" in target_model else "unknown"
-
-            if provider_prefix == "openai":
-                # OpenAI supports minimal, low, medium, high directly
-                litellm_params["reasoning_effort"] = effective_reasoning_effort
-            else:
-                # Other providers via LiteLLM only support: low, medium, high
-                effort_mapping = {
-                    "minimal": "low",  # Map minimal to low for non-OpenAI model providers
-                    "low": "low",
-                    "medium": "medium",
-                    "high": "high",
-                }
-                mapped_effort = effort_mapping.get(effective_reasoning_effort, "medium")
+            # Map reasoning effort based on model capabilities via model registry
+            mapped_effort = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
+            
+            if mapped_effort is not None:
                 litellm_params["reasoning_effort"] = mapped_effort
-
-                logger.debug(
-                    f"Mapped reasoning_effort '{effective_reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'"
-                )
-        
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
@@ -627,7 +609,6 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
 
-        # Enhanced timing log with reasoning effort for performance debugging
         reasoning_info = (
             f", reasoning_effort={effective_reasoning_effort or 'default'}" if effective_reasoning_effort else ""
         )
@@ -636,13 +617,6 @@ class LiteLLMService:
         logger.info(
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}{tools_info}{tool_choice_info}"
         )
-        
-        # DEBUG: Log the exact parameters being sent to LiteLLM
-        debug_params = {k: v for k, v in litellm_params.items() if k != "messages"}
-        if "tools" in debug_params and debug_params["tools"]:
-            # Log tool count and first tool as sample
-            debug_params["tools"] = f"[{len(debug_params['tools'])} tools, first: {debug_params['tools'][0].get('function', {}).get('name', 'unknown')}]"
-        logger.debug(f"LiteLLM params: {debug_params}")
 
         try:
             if stream:
@@ -719,78 +693,33 @@ class LiteLLMService:
 
         except Exception as e:
             logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
-
-            # Don't mask the failure with fallback models - surface the real issue
-            # If a model fails, we need to know why and fix it, not hide behind fallbacks
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
 
     def _monitor_overhead_header(self, result: Any):
-        """
-        Monitor and log LiteLLM overhead duration from response headers.
-
-        Args:
-            result: LiteLLM response object with potential headers
-        """
+        """Monitor and log LiteLLM overhead duration from response headers."""
         try:
-            # LiteLLM may attach headers to the response object
             overhead_ms = None
-
-            # Try different ways to access the overhead header
-            if hasattr(result, "_response"):
-                # Access underlying HTTP response headers
-                response_obj = result._response
-                if hasattr(response_obj, "headers"):
-                    overhead_ms = response_obj.headers.get("x-litellm-overhead-duration-ms")
-            elif hasattr(result, "headers"):
-                # Direct headers access
+            
+            # Try to access overhead header from response
+            if hasattr(result, "headers"):
                 overhead_ms = result.headers.get("x-litellm-overhead-duration-ms")
-            elif hasattr(result, "response_metadata") and isinstance(result.response_metadata, dict):
-                # Metadata-based header access
-                headers = result.response_metadata.get("headers", {})
-                overhead_ms = headers.get("x-litellm-overhead-duration-ms")
-
-            # Log overhead if found
+            elif hasattr(result, "_response") and hasattr(result._response, "headers"):
+                overhead_ms = result._response.headers.get("x-litellm-overhead-duration-ms")
+            
             if overhead_ms is not None:
-                try:
-                    overhead_float = float(overhead_ms)
-                    logger.info(f"LiteLLM overhead: {overhead_float:.1f}ms")
-
-                    # Add to statistics if we track overhead
-                    if not hasattr(self, "total_overhead_ms"):
-                        self.total_overhead_ms = 0.0
-                        self.overhead_measurements = 0
-
-                    self.total_overhead_ms += overhead_float
-                    self.overhead_measurements += 1
-
-                    avg_overhead = self.total_overhead_ms / self.overhead_measurements
-                    logger.debug(f"Average LiteLLM overhead: {avg_overhead:.1f}ms (n={self.overhead_measurements})")
-
-                except (ValueError, TypeError) as parse_error:
-                    logger.warning(f"Failed to parse overhead header '{overhead_ms}': {parse_error}")
-
-        except Exception as monitor_error:
-            # Don't fail the request if monitoring fails
-            logger.debug(f"Failed to monitor overhead header: {monitor_error}")
+                logger.debug(f"LiteLLM overhead: {float(overhead_ms):.1f}ms")
+        except Exception:
+            pass  # Don't fail the request if monitoring fails
     
     def get_cache_stats(self) -> Dict[str, Any]:
         """Get cache statistics."""
-        # Prompt caching statistics
-        prompt_cache_stats = {
-            "status": "enabled" if self.enable_prompt_caching else "disabled",
-            "description": "LiteLLM native caching for system prompts and tool definitions"
-        }
-        
-        # Overhead monitoring statistics
-        overhead_stats = {}
-        if hasattr(self, "total_overhead_ms") and hasattr(self, "overhead_measurements"):
-            overhead_stats = {
-                "total_overhead_ms": self.total_overhead_ms,
-                "overhead_measurements": self.overhead_measurements,
-                "average_overhead_ms": self.total_overhead_ms / max(self.overhead_measurements, 1),
-            }
-
         return {
-            "prompt_caching": prompt_cache_stats,
-            "overhead_monitoring": overhead_stats,
+            "prompt_caching": {
+                "status": "enabled" if self.enable_prompt_caching else "disabled",
+                "description": "LiteLLM native caching for system prompts and tool definitions"
+            },
+            "overhead_monitoring": {
+                "status": "enabled" if self.enable_overhead_monitoring else "disabled",
+                "description": "Basic overhead tracking via response headers"
+            }
         }

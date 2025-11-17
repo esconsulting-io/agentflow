@@ -41,6 +41,7 @@ class Agent(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text)
     icon = Column(String(100))
+    icon_type = Column(String(50), nullable=False, server_default='heroicon')
     agent_type = Column(String(50), nullable=False, server_default="generic")
     tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)
     created_by_user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -83,6 +84,7 @@ class Agent(Base):
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
         Index("idx_agent_type", "agent_type"),
+        Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
         Index("idx_agents_enable_reasoning", "enable_reasoning"),
         Index("idx_agents_enable_reflection", "enable_reflection"),

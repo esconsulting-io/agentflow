@@ -31,10 +31,8 @@ LITELLM_BUDGET_DURATION = "30d"  # 30 day budget window
 
 # ============ TOOL LLM DEFAULTS ============
 # Centralized LLM defaults for tools that need LLM access
-# When tools need to make LLM calls, they should use these defaults
-# This allows changing models/providers globally without updating individual tools
 DEFAULT_TOOL_LLM_MODEL = "openai/gpt-5-nano"
-DEFAULT_TOOL_LLM_TEMPERATURE = 0.0  # Deterministic by default for consistent tool behavior
+DEFAULT_TOOL_LLM_TEMPERATURE = 0.0
 DEFAULT_TOOL_MAX_TOKENS = 20480
 
 # Export as config dict for easy import in tools
@@ -46,7 +44,6 @@ DEFAULT_TOOL_LLM_CONFIG: dict[str, Any] = {
 
 # ============ ENRICHMENT DEFAULTS ============
 # LLM defaults for document/content enrichment and metadata extraction
-# Used for categorization, sentiment analysis, and structured metadata extraction
 DEFAULT_ENRICHMENT_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_ENRICHMENT_LLM_TEMPERATURE = 1.0
 DEFAULT_ENRICHMENT_MAX_TOKENS = 1024
@@ -59,9 +56,8 @@ DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
 
 # ============ AUTOCOMPLETE DEFAULTS ============
 # LLM defaults for chat input auto-completion
-# Provides AI-powered inline suggestions as users type
 DEFAULT_AUTOCOMPLETE_LLM_MODEL = "openai/gpt-4o-mini"
-DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = 0.7  # Creative but controlled suggestions
+DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = 0.7
 DEFAULT_AUTOCOMPLETE_MAX_TOKENS = 100
 
 DEFAULT_AUTOCOMPLETE_LLM_CONFIG: dict[str, Any] = {
@@ -72,51 +68,24 @@ DEFAULT_AUTOCOMPLETE_LLM_CONFIG: dict[str, Any] = {
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 
-# ============ API KEYS FOR RAG FEATURES ============
-# Optional API keys for enhanced RAG capabilities via LiteLLM
-# All are optional - system works without them using local models
-#
-# API Keys Note:
-# API keys are read from .env file via load_dotenv() at the end of this file
-# Required environment variables for RAG providers:
-#   - COHERE_API_KEY: For Cohere reranking and embeddings
-#   - OPENAI_API_KEY: Already defined globally, also used for OpenAI embeddings
-
-# Embedding provider configuration (via LiteLLM for multi-provider support)
-# Options:
-#   - "local" (default): SentenceTransformers, no API key, 384 dims, symmetric
-#   - "openai": text-embedding-3-small, requires OPENAI_API_KEY, 1536 dims, symmetric
-#   - "cohere": embed-english-v3.0, requires COHERE_API_KEY, 1024 dims, asymmetric
-
 # Override with EMBEDDING_PROVIDER env var
 DEFAULT_EMBEDDING_PROVIDER = "local"
 DEFAULT_EMBEDDING_MODEL = None
-
-# Reranker provider configuration (via LiteLLM)
-# Options:
-#   - None (default): Reranking disabled
-#   - "cohere": rerank-english-v3.0, requires COHERE_API_KEY, +20-30% relevance
 
 # Override with RERANKER_PROVIDER env var
 DEFAULT_RERANKER_PROVIDER = None
 DEFAULT_RERANKER_MODEL = None
 
 # Chunk context generation (Anthropic-style contextual retrieval)
-# Generates short context for each chunk to improve retrieval accuracy
-# Options:
-#   - None (default): No chunk context generation
-#   - "gpt-4o-mini": Fast, cost-effective context generation
-#   - "gpt-5-mini": Higher quality context generation
-DEFAULT_CHUNK_CONTEXT_MODEL = None  # Disabled by default (costs API calls)
+DEFAULT_CHUNK_CONTEXT_MODEL = None
 
 # Semantic caching configuration
-# Enable to cache similar queries/embeddings/rerank calls (reduces cost + latency)
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 
 # ============ CHAT REASONING DEFAULTS ============
 # Backend defaults for reasoning-related chat parameters
 DEFAULT_CHAT_REASONING_EFFORT: str | None = (
-    "minimal"  # OpenAI supports minimal; other providers map to "low" via LiteLLM
+    "minimal"  # Will be auto-mapped based on model capabilities
 )
 
 # ============ AGENT EXECUTION DEFAULTS ============
@@ -141,8 +110,8 @@ DEFAULT_PLANNING_MAX_TOKENS = 768
 
 # Title Generation Configuration
 DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"
-DEFAULT_TITLE_LLM_TEMPERATURE = 0.3  # Slightly creative but focused
-DEFAULT_TITLE_MAX_TOKENS = 100  # Short titles only
+DEFAULT_TITLE_LLM_TEMPERATURE = 0.3
+DEFAULT_TITLE_MAX_TOKENS = 100
 
 # ============ RECOMMENDER DEFAULTS ============
 # Lightweight evaluator to pick the best among multiple candidate responses
@@ -173,18 +142,18 @@ DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 # Research Phase LLM Configurations
 DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_PLANNING_LLM_MODEL,
-    "temperature": 0.5,  # Creative for diverse search strategies
+    "temperature": 0.5,
 }
 
 
 DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_REFLECTION_LLM_MODEL,
-    "temperature": 0.1,  # Conservative for evaluation
+    "temperature": 0.1,
 }
 
 DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_AGENT_LLM_MODEL,
-    "temperature": 0.2,  # Balanced for synthesis
+    "temperature": 0.2,
 }
 
 # ============ MASTER AGENT ============
@@ -235,7 +204,6 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
 ]
 
 # ============ LLM CONFIGURATIONS ============
-# Export these for direct use
 DEFAULT_AGENT_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_AGENT_LLM_MODEL,
     "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -274,7 +242,7 @@ try:
 
     load_dotenv()
 except ImportError:
-    pass  # dotenv not available, continue without it
+    pass
 
 # Only import logger AFTER constants are defined
 from framework.logging.enhanced_logger import get_logger
@@ -304,7 +272,6 @@ class Settings(BaseSettings):
 
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
-    # The dicts (DEFAULT_AGENT_LLM_CONFIG etc.) are the true source of default LLM params.
     MASTER_AGENT_NAME: str = MASTER_AGENT_NAME
 
 

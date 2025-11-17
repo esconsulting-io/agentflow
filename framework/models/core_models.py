@@ -21,6 +21,7 @@ class BaseAgentInfo(BaseModel):
     name: str
     description: str | None = None
     icon: str | None = None
+    icon_type: str | None = None
     tool_count: int = 0
     sub_agent_count: int = 0
 
@@ -44,15 +45,14 @@ class HistoryMessage(BaseModel):
     tool_results: list["ToolResponse"] | None = None
     tool_calls: list[dict[str, Any]] | None = None
     tool_call_id: str | None = None
-    parent_call_id: str | None = None  # Track parent call for nesting
-    call_depth: int | None = 0  # Track nesting depth
+    parent_call_id: str | None = None
+    call_depth: int | None = 0
     timestamp: datetime | None = Field(default_factory=datetime.now)
-    conversation_id: str | None = None  # Track conversation across the system
+    conversation_id: str | None = None
     error: dict[str, Any] | None = None
 
 
 # === REQUEST/RESPONSE MODELS ===
-
 
 class ToolRequest(BaseModel):
     """Request to a tool."""

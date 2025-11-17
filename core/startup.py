@@ -260,6 +260,7 @@ class Application:
                             tags=config.get('tags', []),
                             group=config.get('group'),
                             icon=config.get('icon'),
+                            icon_type=config.get('icon_type'),
                             icon_color=config.get('icon_color'),
                             icon_variant=config.get('icon_variant'),
                             animation_type=config.get('animation_type'),

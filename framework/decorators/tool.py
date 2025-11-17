@@ -360,7 +360,9 @@ def tool(
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
+    icon_type: str | None = None,
     icon_color: str | None = None,
+    icon_variant: str | None = None,
     examples: list[ToolExample] | None = None,
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
@@ -377,7 +379,9 @@ def tool(
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
+    icon_type: str | None = None,
     icon_color: str | None = None,
+    icon_variant: str | None = None,
     examples: list[ToolExample] | None = None,
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
@@ -400,8 +404,10 @@ def tool(
         agent: Target agent name (optional, for targeting specific agents)
         tags: Tags for categorization
         group: Group for organization
-        icon: Icon for UI display
+        icon: Icon identifier for UI display
+        icon_type: Icon type (heroicon, custom, provider, emoji, url)
         icon_color: Optional color for the icon (e.g., "blue", "red", "green")
+        icon_variant: Icon variant (outline, solid)
         examples: Usage examples
         retry_config: Retry configuration for error handling
         inject_context_on_error: Whether to inject context on errors
@@ -536,7 +542,9 @@ def tool(
                 tags=tags or [],
                 group=group,
                 icon=icon,
+                icon_type=icon_type,
                 icon_color=icon_color,
+                icon_variant=icon_variant,
                 examples=[ex.model_dump() if hasattr(ex, "model_dump") else ex for ex in tool_examples],
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,

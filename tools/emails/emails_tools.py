@@ -225,6 +225,7 @@ def _filter_emails_by_participants(emails: list, sender_email: str | None = None
     tags=["emails", "search", "filter", "graphql"],
     group="Emails", 
     icon="gmail",
+    icon_type="custom",
 )
 async def emails(
     record_id: str | None = None,
@@ -370,7 +371,8 @@ async def emails(
     description="Get email threads for a specific record, similar to how meetings are tracked per account. Useful for CRM integration.",
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
-    icon="queue_list",
+    icon="gmail",
+    icon_type="custom",
 )
 async def email_threads(
     record_id: str,
@@ -415,7 +417,8 @@ async def email_threads(
     description="Create an actual Gmail draft in your inbox that you can review and send later. Creates a real draft in Gmail, not just local formatting.",
     tags=["emails", "draft", "compose", "gmail"],
     group="Emails",
-    icon="pencil_square",
+    icon="gmail",
+    icon_type="custom",
 )
 async def draft_email(
     to: str,
@@ -528,7 +531,8 @@ async def draft_email(
     description="Send an email to recipients with subject and body content. Uses Gmail integration to deliver the email.",
     tags=["emails", "send", "gmail", "graphql"],
     group="Emails",
-    icon="share",
+    icon="gmail",
+    icon_type="custom",
 )
 async def send_email(
     to: str,

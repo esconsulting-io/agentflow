@@ -104,6 +104,7 @@ class AgentFactory:
                 name=agent_data.name,
                 description=agent_data.description,
                 icon=agent_data.icon,
+                icon_type=getattr(agent_data, 'icon_type', 'heroicon'),
                 llm_service=llm_service,
                 llm_config=agent_data.llm_config,
                 system_prompt=agent_data.system_prompt,
@@ -158,6 +159,8 @@ class AgentFactory:
         agent = impl_class(
             name=agent_data.name,
             description=agent_data.description,
+            icon=agent_data.icon,
+            icon_type=getattr(agent_data, 'icon_type', 'heroicon'),
             llm_service=llm_service,
             llm_config=agent_data.llm_config,
             system_prompt=agent_data.system_prompt,

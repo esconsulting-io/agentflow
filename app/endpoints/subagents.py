@@ -288,6 +288,76 @@ async def get_sub_agent(
         )
 
 
+@router.get("/{subagent_id}/config")
+async def get_sub_agent_config(
+    agent_id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Get complete sub-agent configuration (tenant-aware).
+    
+    Returns detailed configuration including LLM settings, capabilities, and tool assignments.
+    """
+    try:
+        from app.endpoints.shared import get_agent_by_id, get_sub_agent_by_id
+        
+        # Get parent agent
+        parent_agent = await get_agent_by_id(agent_id)
+        
+        # Get sub-agent instance
+        sub_agent = await get_sub_agent_by_id(parent_agent, subagent_id)
+        if not sub_agent:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sub-agent {subagent_id} not found"
+            )
+        
+        # Helper to convert config objects to dicts
+        def config_to_dict(config_obj):
+            if isinstance(config_obj, dict):
+                return config_obj
+            elif hasattr(config_obj, "__dict__"):
+                return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
+            else:
+                return {}
+        
+        # Build config response matching AgentConfigResponse structure
+        config = {
+            "name": sub_agent.name,
+            "description": getattr(sub_agent, "description", None),
+            "icon": getattr(sub_agent, "icon", None),
+            "llm_config": config_to_dict(getattr(sub_agent, "llm_config", {})),
+            "system_prompt": getattr(sub_agent, "system_prompt", ""),
+            "custom_instructions": getattr(sub_agent, "custom_instructions", None),
+            "additional_context": getattr(sub_agent, "additional_context", None),
+            "examples": getattr(sub_agent, "examples", None),
+            "max_turns": getattr(sub_agent, "max_turns", 10),
+            "enable_planning": getattr(sub_agent, "enable_planning", False),
+            "enable_reasoning": getattr(sub_agent, "enable_reasoning", False),
+            "enable_reflection": getattr(sub_agent, "enable_reflection", False),
+            "enable_retrieval": getattr(sub_agent, "enable_retrieval", False),
+            "max_reflection_attempts": getattr(sub_agent, "max_reflection_attempts", 3),
+            "planning_config": config_to_dict(getattr(sub_agent, "planning_config", {})),
+            "reasoning_config": config_to_dict(getattr(sub_agent, "reasoning_config", {})),
+            "reflection_config": config_to_dict(getattr(sub_agent, "reflection_config", {})),
+            "retrieval_config": config_to_dict(getattr(sub_agent, "retrieval_config", {})),
+            "knowledge_bases": getattr(sub_agent, "knowledge_bases", None),
+            "tool_count": len(sub_agent.get_tools()) if hasattr(sub_agent, "get_tools") else 0,
+            "sub_agent_count": len(sub_agent.get_sub_agents()) if hasattr(sub_agent, "get_sub_agents") else 0,
+        }
+        
+        return config
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting sub-agent config: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get sub-agent config: {str(e)}"
+        )
+
+
 @router.patch("/{subagent_id}", response_model=SubAgentResponse)
 async def update_sub_agent(
     request: SubAgentUpdateRequest,

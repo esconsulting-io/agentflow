@@ -317,7 +317,10 @@ class Tool(Executable):
         function_code: str | None = None,
         tags: list[str] | None = None,
         group: str | None = None,
+        icon: str | None = None,
+        icon_type: str | None = None,
         icon_color: str | None = None,
+        icon_variant: str | None = None,
         animation_type: str | None = None,
         examples: list[dict[str, Any]] | None = None,
         param_descriptions: dict[str, str] | None = None,
@@ -345,6 +348,11 @@ class Tool(Executable):
             function_code: Source code for secure execution (optional)
             tags: Tags for categorization
             group: Group for organization
+            icon: Icon identifier for UI display
+            icon_type: Icon type (heroicon, custom, provider, emoji, url)
+            icon_color: Optional color for the icon (e.g., "blue", "red", "green")
+            icon_variant: Icon variant (outline, solid)
+            animation_type: Optional animation type for the icon
             examples: Usage examples
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
@@ -364,7 +372,7 @@ class Tool(Executable):
         provided_schema = kwargs.pop("args_schema", None)
 
         # Initialize Executable with shared functionality
-        super().__init__(name=name, description=description, **kwargs)
+        super().__init__(name=name, description=description, icon=icon, icon_type=icon_type, **kwargs)
 
         # Generate unique ID for this tool
         self._id = str(uuid.uuid4())
@@ -375,6 +383,7 @@ class Tool(Executable):
         self.tags = tags or []
         self.group = group
         self.icon_color = icon_color
+        self.icon_variant = icon_variant
         self.animation_type = animation_type
         self.examples = examples or []
         self.param_descriptions = param_descriptions or {}

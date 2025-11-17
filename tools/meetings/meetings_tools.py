@@ -684,7 +684,8 @@ mutation DeleteMeeting($uuid: ID!) {
     description="Get a specific meeting by UUID with full details including attendees, agenda, and follow-up tasks.",
     tags=["meetings", "read", "graphql"],
     group="Meetings",
-    icon="document_text",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def get_meeting(uuid: str) -> dict[str, Any]:
     """Get a meeting by UUID with complete details."""
@@ -702,7 +703,8 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
     description="Query meetings with flexible filtering options including dates, attendees, purposes, and ratings.",
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
-    icon="magnifying_glass",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def meetings(
     name: str | None = None,
@@ -778,7 +780,8 @@ async def meetings(
     description="Search meetings within a specific date range, ideal for finding upcoming or past meetings.",
     tags=["meetings", "calendar", "date", "graphql"],
     group="Meetings",
-    icon="calendar_days",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def calendar_search(
     startDateTime: str,
@@ -833,7 +836,8 @@ async def calendar_search(
     description="Get meetings with pagination support for large result sets.",
     tags=["meetings", "pagination", "graphql"],
     group="Meetings",
-    icon="queue_list",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def paginated_meetings(
     startDateTime: str | None = None,
@@ -901,7 +905,8 @@ async def paginated_meetings(
     description="Get meetings cadence for a specific record to analyze meeting frequency patterns.",
     tags=["meetings", "cadence", "analytics", "graphql"],
     group="Meetings",
-    icon="chart_bar",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def meetings_cadence(recordId: str, purposeUuid: str) -> dict[str, Any]:
     """Get meetings cadence for a record and purpose combination."""
@@ -928,7 +933,8 @@ async def meetings_cadence(recordId: str, purposeUuid: str) -> dict[str, Any]:
     description="Create a new meeting with all necessary details.",
     tags=["meetings", "create", "graphql"],
     group="Meetings",
-    icon="plus",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def create_meeting(
     name: str,
@@ -989,7 +995,8 @@ async def create_meeting(
     description="Update an existing meeting by UUID.",
     tags=["meetings", "update", "graphql"],
     group="Meetings",
-    icon="wrench_screwdriver",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def update_meeting(
     uuid: str,
@@ -1068,7 +1075,8 @@ async def update_meeting(
     description="Update the next steps for a meeting.",
     tags=["meetings", "next_steps", "follow_up", "graphql"],
     group="Meetings",
-    icon="clipboard_document_list",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
     """Edit the next steps for a meeting."""
@@ -1095,7 +1103,8 @@ async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
     description="Link a meeting to a CRM record (Account, Opportunity, Lead, etc.).",
     tags=["meetings", "link", "crm", "graphql"],
     group="Meetings",
-    icon="link",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def link_meeting_to_record(
     uuid: str,
@@ -1144,7 +1153,8 @@ async def link_meeting_to_record(
     description="Unlink a meeting from its associated CRM record.",
     tags=["meetings", "unlink", "crm", "graphql"],
     group="Meetings",
-    icon="link_slash",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
     """Unlink a meeting from its associated record."""
@@ -1171,7 +1181,8 @@ async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
     description="Automatically link a meeting to the closest matching CRM record.",
     tags=["meetings", "auto_link", "crm", "graphql"],
     group="Meetings",
-    icon="magnifying_glass_circle",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
     """Link a meeting to its closest matching record."""
@@ -1198,7 +1209,8 @@ async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
     description="Update the purpose/category of a meeting.",
     tags=["meetings", "purpose", "category", "graphql"],
     group="Meetings",
-    icon="tag",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
     """Edit the purpose of a meeting."""
@@ -1225,7 +1237,8 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
     description="Delete a meeting by UUID.",
     tags=["meetings", "delete", "graphql"],
     group="Meetings",
-    icon="trash",
+    icon="google_calendar",
+    icon_type="custom",
 )
 async def delete_meeting(uuid: str) -> dict[str, Any]:
     """Delete a meeting by UUID."""

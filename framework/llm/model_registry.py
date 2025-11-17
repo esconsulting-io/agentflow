@@ -1,9 +1,9 @@
 """
-Model registry with context window definitions.
-Centralized registry of model specifications including context lengths.
+Centralized registry of model specifications including context lengths and reasoning capabilities.
 """
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import litellm
@@ -11,14 +11,28 @@ import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 
 
+class ReasoningEffort(str, Enum):
+    """
+    Reasoning effort levels supported across different models.
+    """
+    NONE = "none"
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 @dataclass
 class ModelSpec:
-    """Model specification including context window."""
+    """
+    Model specification including context window and reasoning capabilities.
+    """
 
     name: str
     context_window: int
     provider: str
     description: str = ""
+    supported_reasoning_efforts: list[str] | None = None
 
 
 # Model registry with context window sizes
@@ -42,12 +56,18 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "openai/gpt-3.5-turbo-instruct": ModelSpec(
         "GPT-3.5 Turbo Instruct", 4096, "openai", "Completion model for instructions"
     ),
-    "gpt-o3": ModelSpec("GPT-o3", 200000, "openai", "OpenAI's most advanced reasoning model"),
-    "openai/gpt-o3": ModelSpec("GPT-o3", 200000, "openai", "OpenAI's most advanced reasoning model"),
-    "o3": ModelSpec("o3", 200000, "openai", "OpenAI's most advanced reasoning model"),
-    "openai/o3": ModelSpec("o3", 200000, "openai", "OpenAI's most advanced reasoning model"),
-    "o4-mini": ModelSpec("o4-mini", 400000, "openai", "Smaller version of future o4 model"),
-    "openai/o4-mini": ModelSpec("o4-mini", 400000, "openai", "Smaller version of future o4 model"),
+    # OpenAI o-series reasoning models (separate from GPT-5 series)
+    # o-series models: support low, medium, high (NOT minimal or none)
+    "o1": ModelSpec("o1", 200000, "openai", "OpenAI reasoning model", ["low", "medium", "high"]),
+    "openai/o1": ModelSpec("o1", 200000, "openai", "OpenAI reasoning model", ["low", "medium", "high"]),
+    "o1-preview": ModelSpec("o1-preview", 128000, "openai", "OpenAI o1 preview model", ["low", "medium", "high"]),
+    "openai/o1-preview": ModelSpec("o1-preview", 128000, "openai", "OpenAI o1 preview model", ["low", "medium", "high"]),
+    "o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
+    "openai/o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
+    "o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"]),
+    "openai/o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"]),
+    "o3-mini": ModelSpec("o3-mini", 200000, "openai", "Smaller o3 model", ["low", "medium", "high"]),
+    "openai/o3-mini": ModelSpec("o3-mini", 200000, "openai", "Smaller o3 model", ["low", "medium", "high"]),
     "gpt-4.1": ModelSpec("GPT-4.1", 400000, "openai", "Enhanced GPT-4 model"),
     "openai/gpt-4.1": ModelSpec("GPT-4.1", 400000, "openai", "Enhanced GPT-4 model"),
     "gpt-4.1-mini": ModelSpec("GPT-4.1 Mini", 400000, "openai", "Smaller GPT-4.1 model"),
@@ -56,15 +76,19 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "openai/gpt-4.1-nano": ModelSpec("GPT-4.1 Nano", 400000, "openai", "Fastest GPT-4.1 model"),
     "gpt-4.5-preview": ModelSpec("GPT-4.5 Preview", 500000, "openai", "Preview of future GPT-4.5"),
     "openai/gpt-4.5-preview": ModelSpec("GPT-4.5 Preview", 500000, "openai", "Preview of future GPT-4.5"),
-    # OpenAI GPT-5 series
-    "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
-    "openai/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
-    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities"),
-    "openai/gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities"),
-    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
-    "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
-    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),
-    "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),
+    # OpenAI GPT-5 series (separate from o-series)
+    # GPT-5: supports minimal, low, medium, high
+    "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"]),
+    "openai/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"]),
+    # GPT-5.1: supports none, low, medium, high (NOT minimal) - confirmed by API error
+    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
+    "openai/gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
+    # GPT-5-mini: supports none, minimal, low, medium, high
+    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
+    "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
+    # GPT-5-nano: supports none, low, medium, high (NOT minimal)
+    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["none", "low", "medium", "high"]),
+    "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["none", "low", "medium", "high"]),
     # Anthropic Claude Models
     "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"),
     "anthropic/claude-3-5-sonnet-20241022": ModelSpec(
@@ -106,35 +130,6 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "google/gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model"),
     "gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model"),
     "google/gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model"),
-    # Meta Llama Models
-    "llama-3.1-70b": ModelSpec("Llama 3.1 70B", 131072, "meta", "Meta's powerful open model"),
-    "meta/llama-3.1-70b": ModelSpec("Llama 3.1 70B", 131072, "meta", "Meta's powerful open model"),
-    "llama-3.1-8b": ModelSpec("Llama 3.1 8B", 131072, "meta", "Meta's efficient open model"),
-    "meta/llama-3.1-8b": ModelSpec("Llama 3.1 8B", 131072, "meta", "Meta's efficient open model"),
-    # High-Speed Provider Models
-    "llama2-70b-4096": ModelSpec("Llama 2 70B", 4096, "groq", "Meta's Llama 2 70B on Groq"),
-    "groq/llama2-70b-4096": ModelSpec("Llama 2 70B", 4096, "groq", "Meta's Llama 2 70B on Groq"),
-    "mixtral-8x7b-32768": ModelSpec("Mixtral 8x7B", 32768, "groq", "Mistral's Mixtral 8x7B on Groq"),
-    "groq/mixtral-8x7b-32768": ModelSpec("Mixtral 8x7B", 32768, "groq", "Mistral's Mixtral 8x7B on Groq"),
-    "llama-2-70b-chat": ModelSpec(
-        "Llama 2 70B Chat",
-        4096,
-        "together_ai",
-        "Meta's Llama 2 70B Chat on Together AI",
-    ),
-    "together_ai/llama-2-70b-chat": ModelSpec(
-        "Llama 2 70B Chat",
-        4096,
-        "together_ai",
-        "Meta's Llama 2 70B Chat on Together AI",
-    ),
-    # Local Models (Ollama)
-    "llama2": ModelSpec("Llama 2", 4096, "ollama", "Local Llama 2 model"),
-    "ollama/llama2": ModelSpec("Llama 2", 4096, "ollama", "Local Llama 2 model"),
-    "codellama": ModelSpec("Code Llama", 16384, "ollama", "Local Code Llama model"),
-    "ollama/codellama": ModelSpec("Code Llama", 16384, "ollama", "Local Code Llama model"),
-    "mistral": ModelSpec("Mistral", 32768, "ollama", "Local Mistral model"),
-    "ollama/mistral": ModelSpec("Mistral", 32768, "ollama", "Local Mistral model"),
 }
 
 
@@ -253,3 +248,68 @@ def get_context_info(messages: list, model: str | None = None) -> dict[str, Any]
         "model": model or DEFAULT_AGENT_LLM_MODEL,
         "has_context_limit": context_window is not None,
     }
+
+
+def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None:
+    """
+    Map reasoning effort value to model-compatible value based on model capabilities.
+    """
+    if effort is None:
+        return None
+    
+    # Normalize the model identifier for lookup
+    normalized_model = model
+    if "/" in model:
+        # Try with prefix first
+        spec = MODEL_REGISTRY.get(model)
+        if not spec:
+            # Try without prefix
+            normalized_model = model.split("/", 1)[1]
+            spec = MODEL_REGISTRY.get(normalized_model)
+    else:
+        spec = MODEL_REGISTRY.get(model)
+    
+    # If OpenAI model spec explicitly sets supported_reasoning_efforts to None, don't use the parameter
+    if spec is not None and spec.supported_reasoning_efforts is None and spec.provider == "openai":
+        return None
+    
+    # If we have a model spec with defined supported efforts, use it
+    if spec and spec.supported_reasoning_efforts is not None:
+        if effort in spec.supported_reasoning_efforts:
+            return effort
+        
+        # Map to closest supported value
+        effort_lower = effort.lower()
+        if effort_lower == "minimal":
+            # For models that don't support minimal
+            if "none" in spec.supported_reasoning_efforts:
+                return "none"  # gpt-5.1 style
+            elif "low" in spec.supported_reasoning_efforts:
+                return "low"  # Other providers
+        elif effort_lower == "none":
+            # For models that don't support none
+            if "minimal" in spec.supported_reasoning_efforts:
+                return "minimal"  # gpt-5 style
+        
+        # Default to medium if supported, otherwise return first available
+        if "medium" in spec.supported_reasoning_efforts:
+            return "medium"
+        return spec.supported_reasoning_efforts[0] if spec.supported_reasoning_efforts else None
+    
+    # Fallback to provider-based mapping if no model spec found
+    provider_prefix = model.split("/")[0] if "/" in model else "unknown"
+    
+    if provider_prefix == "openai":
+        # Default OpenAI behavior - pass through as-is
+        # Most OpenAI models will either support it or ignore it via drop_params
+        return effort
+    else:
+        # Non-OpenAI providers via LiteLLM: map minimal/none to low
+        effort_mapping = {
+            "minimal": "low",
+            "none": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+        }
+        return effort_mapping.get(effort.lower(), "medium")

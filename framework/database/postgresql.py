@@ -1546,6 +1546,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             name=db_agent.name,
             description=db_agent.description,
             icon=db_agent.icon,
+            icon_type=getattr(db_agent, 'icon_type', 'heroicon'),
             agent_type=agent_type,
             tenant_id=str(db_agent.tenant_id) if db_agent.tenant_id else None,
             created_by_user_id=str(db_agent.created_by_user_id) if db_agent.created_by_user_id else None,
