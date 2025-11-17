@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.approval_models import (
     ApprovalNotFoundError,
     ApprovalPermissionError,
@@ -22,8 +23,12 @@ from framework.services.approval_manager import get_approval_manager
 
 logger = get_logger()
 
-# Create router
-router = APIRouter(prefix="/api/approvals", tags=["approvals"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/api/approvals",
+    tags=["approvals"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 # === Request/Response Models ===

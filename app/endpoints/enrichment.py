@@ -6,13 +6,19 @@ Provides structured metadata extraction from arbitrary content using LLM.
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from framework.knowledge.enrichment import EnrichmentProcessor, EnrichmentSchema
 from framework.logging.enhanced_logger import get_logger
 
-router = APIRouter(prefix="/api/enrichment", tags=["enrichment"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/api/enrichment",
+    tags=["enrichment"],
+    dependencies=[Depends(get_current_user)]
+)
 logger = get_logger()
 
 

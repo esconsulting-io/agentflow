@@ -6,8 +6,9 @@ This module provides REST API endpoints for email operations:
 - POST /emails/send - Send an email via Gmail
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from typing import Any
 import logging
 
@@ -15,8 +16,12 @@ from tools.graphql.client_singleton import get_graphql_client
 
 logger = logging.getLogger(__name__)
 
-# Create router
-router = APIRouter(prefix="/emails", tags=["emails"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/emails",
+    tags=["emails"],
+    dependencies=[Depends(get_current_user)]
+)
 
 # GraphQL Mutations
 CREATE_EMAIL_DRAFT_MUTATION = """

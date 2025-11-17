@@ -7,13 +7,17 @@ This module contains endpoints for agent knowledge base operations:
 """
 
 from fastapi import APIRouter, HTTPException, Path, Depends
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 from app.endpoints.shared import KnowledgeBaseSearchRequest, get_agent_by_id, logger
-from framework.middleware.auth0_middleware import get_current_user, Auth0User
 
-# Create router
-router = APIRouter(prefix="/agent", tags=["agent-knowledge"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agent",
+    tags=["agent-knowledge"],
+    dependencies=[Depends(get_current_user)]
+)
 
 # =============================================================================
 # KNOWLEDGE BASE ENDPOINTS

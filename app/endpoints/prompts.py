@@ -8,7 +8,7 @@ modular prompt system.
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Depends
 
 from app.endpoints.shared import (
     PromptBlocksResponse,
@@ -29,9 +29,14 @@ from framework.prompts.api import (
     list_prompt_blocks,
     validate_prompt_configuration,
 )
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-# Create router
-router = APIRouter(prefix="/agent", tags=["prompt-configuration"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agent",
+    tags=["prompt-configuration"],
+    dependencies=[Depends(get_current_user)]
+)
 
 # In-memory storage for saved configurations (TODO: Replace with persistent storage)
 _saved_configurations: dict[str, dict[str, Any]] = {}

@@ -14,9 +14,6 @@ from pydantic import BaseModel, Field, field_validator
 # Import framework components
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import (
-    AgentInfoResponse,
-)
 from framework.models.enums import SupportedModel
 from framework.models.executable import Event
 
@@ -228,26 +225,6 @@ class ToolPersistenceRequest(BaseModel):
     module_name: str | None = None  # optional preferred filename (without .py)
 
 
-class SubAgentRegistrationRequest(BaseModel):
-    """Request model for registering sub-agents."""
-
-    name: str
-    description: str
-    icon: str | None = None
-    system_prompt: str | None = None
-    llm_config: dict[str, Any] | None = None
-    enable_retrieval: bool = True
-    enable_planning: bool = True
-    enable_reasoning: bool = True
-    enable_reflection: bool = True
-
-
-class SubAgentToolRegistrationRequest(BaseModel):
-    """Request model for registering existing tools to sub-agents."""
-
-    tool_identifier: str
-
-
 class KnowledgeBaseSearchRequest(BaseModel):
     """Request model for KB search."""
 
@@ -320,57 +297,6 @@ class AgentConfigUpdate(BaseModel):
     reflection_config: dict[str, Any] | None = None
     retrieval_config: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
-
-
-class SubAgentConfigUpdate(BaseModel):
-    """Request model for updating sub-agent configuration."""
-
-    llm_config: dict[str, Any] | None = None
-    system_prompt: str | None = None
-    custom_instructions: str | None = None
-    additional_context: dict[str, Any] | None = None
-    examples: list[dict[str, Any]] | None = None
-    max_turns: int | None = None
-    enable_planning: bool | None = None
-    enable_reasoning: bool | None = None
-    enable_reflection: bool | None = None
-    enable_retrieval: bool | None = None
-    max_reflection_attempts: int | None = None
-    planning_config: dict[str, Any] | None = None
-    reasoning_config: dict[str, Any] | None = None
-    reflection_config: dict[str, Any] | None = None
-    retrieval_config: dict[str, Any] | None = None
-    knowledge_bases: list[str] | None = None
-
-
-class SubAgentConfigResponse(BaseModel):
-    """Response model for subagent configuration."""
-
-    name: str
-    description: str | None
-    icon: str | None
-    llm_config: dict[str, Any]
-    system_prompt: str
-    custom_instructions: str | None
-    additional_context: dict[str, Any] | None
-    examples: list[dict[str, Any]] | None
-    max_turns: int
-    enable_planning: bool
-    enable_reasoning: bool
-    enable_reflection: bool
-    enable_retrieval: bool
-    max_reflection_attempts: int
-    planning_config: dict[str, Any] | None
-    reasoning_config: dict[str, Any] | None
-    reflection_config: dict[str, Any] | None
-    retrieval_config: dict[str, Any] | None
-    knowledge_bases: list[str] | None
-    tool_count: int
-    sub_agent_count: int
-
-
-class AgentListResponse(BaseModel):
-    agents: list[AgentInfoResponse]
 
 
 # =============================================================================

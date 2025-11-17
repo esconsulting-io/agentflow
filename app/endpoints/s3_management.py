@@ -11,9 +11,10 @@ Provides comprehensive S3 file management capabilities including:
 
 import os
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, Depends
 from fastapi import Path as FastAPIPath
 from pydantic import BaseModel
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from framework.attachments.ingestion import (
     load_metadata,
@@ -24,8 +25,12 @@ from framework.services import ServiceRegistry
 
 logger = get_logger()
 
-# Create router
-router = APIRouter(prefix="/api/s3", tags=["s3-management"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/api/s3",
+    tags=["s3-management"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 class S3FileInfo(BaseModel):

@@ -60,9 +60,9 @@ DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
 # ============ AUTOCOMPLETE DEFAULTS ============
 # LLM defaults for chat input auto-completion
 # Provides AI-powered inline suggestions as users type
-DEFAULT_AUTOCOMPLETE_LLM_MODEL = "openai/gpt-5-nano"
+DEFAULT_AUTOCOMPLETE_LLM_MODEL = "openai/gpt-4o-mini"
 DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = 0.7  # Creative but controlled suggestions
-DEFAULT_AUTOCOMPLETE_MAX_TOKENS = 20  # Short phrase completions only
+DEFAULT_AUTOCOMPLETE_MAX_TOKENS = 100
 
 DEFAULT_AUTOCOMPLETE_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_AUTOCOMPLETE_LLM_MODEL,

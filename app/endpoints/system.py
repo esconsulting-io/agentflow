@@ -1,6 +1,7 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.logging.enhanced_logger import get_logger
 
 router = APIRouter(tags=["system"])
@@ -19,7 +20,7 @@ async def root():
     }
 
 
-@router.get("/agents")
+@router.get("/agents", dependencies=[Depends(get_current_user)])
 async def list_agents():
     response_agents = []
     registry = get_agent_registry()
@@ -35,7 +36,7 @@ async def list_agents():
     return response_agents
 
 
-@router.get("/tools")
+@router.get("/tools", dependencies=[Depends(get_current_user)])
 async def list_all_tools():
     try:
         from framework.registry import global_tool_registry
@@ -124,7 +125,7 @@ async def list_all_tools():
         return all_tools
 
 
-@router.get("/system/info")
+@router.get("/system/info", dependencies=[Depends(get_current_user)])
 async def get_system_info():
     try:
         registry = get_agent_registry()

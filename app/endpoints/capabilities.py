@@ -8,12 +8,17 @@ This module contains endpoints for agent capabilities:
 - POST /capability/reflect - Reflection capability
 """
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Depends
 
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-# Create router
-router = APIRouter(prefix="/agent", tags=["agent-capabilities"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agent",
+    tags=["agent-capabilities"],
+    dependencies=[Depends(get_current_user)]
+)
 
 # =============================================================================
 # CAPABILITY ENDPOINTS

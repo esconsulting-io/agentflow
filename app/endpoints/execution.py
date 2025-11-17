@@ -44,8 +44,12 @@ from framework.vision import (
 )
 from framework.llm.tool_context import set_full_context
 
-# Create router
-router = APIRouter(prefix="/agent", tags=["agent-execution"])
+# Create router with authentication required for all routes
+router = APIRouter(
+    prefix="/agent",
+    tags=["agent-execution"],
+    dependencies=[Depends(get_current_user)]
+)
 security = HTTPBearer()
 
 # Initialize title service - will get LLM service from registry when needed

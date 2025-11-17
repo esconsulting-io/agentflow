@@ -20,7 +20,12 @@ from framework.services.access_control_service import require_conversation_acces
 
 logger = get_logger()
 
-router = APIRouter(prefix="/api/conversations", tags=["conversations"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/api/conversations",
+    tags=["conversations"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 @router.get("")

@@ -5,8 +5,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-
-from framework.middleware.auth0_middleware import get_current_user, Auth0User
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -25,7 +24,12 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 from framework.utils.sse import create_sse_response
 
-router = APIRouter(prefix="/api/llm", tags=["llm"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/api/llm",
+    tags=["llm"],
+    dependencies=[Depends(get_current_user)]
+)
 logger = get_logger()
 
 
@@ -51,7 +55,7 @@ class LLMChatRequest(BaseModel):
     seed: int | None = None
 
     # Reasoning controls
-    reasoning_effort: str | None = None  # e.g., "low" | "medium" | "high" (provider-specific)
+    reasoning_effort: str | None = None  # e.g., "minimal" | "low" | "medium" | "high"
 
 
 class LLMChatResponse(BaseModel):
@@ -464,23 +468,29 @@ async def autocomplete_prompt(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
 
-    model = "openai/gpt-5-nano"
-    max_tokens = max(request.max_tokens, 100)
+    # Use requested model, fallback to default autocomplete model
+    model = request.model or DEFAULT_AUTOCOMPLETE_LLM_MODEL
+    
+    # Cap max_tokens at 100 for performance, but ensure at least 50 for quality
+    max_tokens = min(max(request.max_tokens, 50), 100)
+    
+    # Use autocomplete temperature (0.7 is good for creative but controlled completions)
     temperature = DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE
 
     # Optimized system prompt for inline completions
-    system_prompt = """You are an AI assistant helping to complete user prompts. Your task is to provide a natural, concise continuation of the text the user is typing.
+    system_prompt = """You are an autocomplete assistant. The user is typing and you provide the next few words.
 
 Rules:
-- Provide ONLY the completion text, do not repeat the input
-- Keep it concise (1-2 phrases maximum)
-- Make it feel natural and helpful
-- Do not add explanations or meta-commentary
-- Complete thoughts, sentences, or questions naturally"""
+- Return ONLY the continuation (the next words to add after what the user typed)
+- Do NOT repeat any part of the user's input
+- Do NOT add quotation marks, punctuation, or formatting around your response
+- Keep it short: 3-8 words maximum
+- Complete the current thought naturally
+- No explanations or preamble"""
 
     messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"Complete this prompt: {request.partial_prompt}"}
+        {"role": "user", "content": request.partial_prompt}
     ]
 
     try:
@@ -491,7 +501,6 @@ Rules:
             temperature=temperature,
             stream=False,
             max_tokens=max_tokens,
-            # Don't pass reasoning_effort for autocomplete - we want fast responses
         )
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 

@@ -9,16 +9,13 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Depends
 from pydantic import BaseModel
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,
-    SubAgentConfigResponse,
-    SubAgentConfigUpdate,
-    SubAgentRegistrationRequest,
-    SubAgentToolRegistrationRequest,
     ToolDryRunRequest,
     ToolGenerationRequest,
     ToolInfo,
@@ -30,26 +27,16 @@ from app.endpoints.shared import (
     get_sub_agent_by_id,
     logger,
 )
-from fastapi import Depends
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
-from framework.agents.sub_agent import SubAgent
-from framework.models.agent_models import (
-    AgentInfo,
-    SubAgentInfo,
-    SubAgentInfoResponse,
-)
+from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
 
-# Create router
-router = APIRouter(prefix="/agent", tags=["agent-management"])
-
-
-# =============================================================================
-# HELPER FUNCTIONS
-# =============================================================================
-
-
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agent",
+    tags=["agent-management"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 # =============================================================================

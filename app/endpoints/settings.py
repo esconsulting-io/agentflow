@@ -18,7 +18,12 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-router = APIRouter(prefix="/settings", tags=["Settings"])
+# Router for settings endpoints
+# Note: Most endpoints require auth, but /defaults is public
+router = APIRouter(
+    prefix="/settings",
+    tags=["Settings"]
+)
 
 
 class SettingsResponse(BaseModel):
@@ -41,7 +46,7 @@ class MessageResponse(BaseModel):
     message: str
 
 
-@router.get("", response_model=SettingsResponse)
+@router.get("", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
 async def get_settings(
     current_user: Auth0User = Depends(get_current_user)
 ) -> SettingsResponse:
@@ -78,7 +83,7 @@ async def get_settings(
         )
 
 
-@router.patch("", response_model=SettingsResponse)
+@router.patch("", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
 async def update_settings(
     request: SettingsUpdateRequest,
     current_user: Auth0User = Depends(get_current_user)
@@ -119,7 +124,7 @@ async def update_settings(
         )
 
 
-@router.post("/reset", response_model=SettingsResponse)
+@router.post("/reset", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
 async def reset_settings(
     current_user: Auth0User = Depends(get_current_user)
 ) -> SettingsResponse:
@@ -156,7 +161,7 @@ async def reset_settings(
         )
 
 
-@router.get("/tenant", response_model=SettingsResponse)
+@router.get("/tenant", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
 async def get_tenant_settings(
     current_user: Auth0User = Depends(get_current_user)
 ) -> SettingsResponse:
@@ -198,7 +203,7 @@ async def get_tenant_settings(
         )
 
 
-@router.patch("/tenant", response_model=SettingsResponse)
+@router.patch("/tenant", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
 async def update_tenant_settings(
     request: SettingsUpdateRequest,
     current_user: Auth0User = Depends(get_current_user)

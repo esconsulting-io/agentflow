@@ -17,7 +17,12 @@ from framework.database.connection import get_database
 
 logger = get_logger()
 
-router = APIRouter(prefix="/agent/{agent_id}/subagents", tags=["Sub-Agents"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agent/{agent_id}/subagents",
+    tags=["Sub-Agents"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 class SubAgentCreateRequest(BaseModel):

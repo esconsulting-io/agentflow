@@ -529,6 +529,7 @@ async def health_check():
     summary="Get Agent Registry Statistics",
     description="Get information about the agent registry and database status.",
     response_description="Registry statistics and agent information",
+    dependencies=[Depends(get_current_user)]
 )
 async def get_agent_stats():
     """
@@ -574,6 +575,7 @@ async def get_agent_stats():
     summary="List All Agents",
     description="Retrieve a list of all registered AI agents with their capabilities and metadata.",
     response_description="Array of agent information objects with IDs and status",
+    dependencies=[Depends(get_current_user)]
 )
 async def list_agents():
     """

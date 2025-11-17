@@ -29,7 +29,12 @@ _FILE_UPLOAD = File(..., description="File to upload")
 logger = get_logger()
 
 # Create router
-router = APIRouter(prefix="/agents", tags=["attachments"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agents",
+    tags=["attachments"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 class AttachmentResponse(BaseModel):
@@ -555,8 +560,12 @@ async def download_attachment(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-# Create additional router for universal attachments
-universal_router = APIRouter(prefix="/api/attachments", tags=["universal-attachments"])
+# Universal router with authentication required for all routes
+universal_router = APIRouter(
+    prefix="/api/attachments",
+    tags=["universal-attachments"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 # Universal attachment upload (no agent requirement)
