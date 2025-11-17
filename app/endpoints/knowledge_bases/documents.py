@@ -1,14 +1,18 @@
 """Knowledge Base Document Management Endpoints"""
 
-from fastapi import HTTPException, Path
+from fastapi import Depends, HTTPException, Path
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.get("/{id}/documents")
-async def list_kb_documents(id: str = Path(..., description="Knowledge base ID")):
+async def list_kb_documents(
+    id: str = Path(..., description="Knowledge base ID"),
+    current_user: Auth0User | None = Depends(get_optional_user)
+):
     """
     List all documents in a knowledge base with their metadata.
     

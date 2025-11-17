@@ -58,7 +58,10 @@ router = APIRouter(prefix="/agent", tags=["agent-management"])
 
 
 @router.get("/{agent_id}", response_model=AgentInfo)
-async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
+async def get_agent_info(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user)
+):
     """Get basic information about an agent."""
     try:
         from framework.utils.icon_resolver import IconResolver
@@ -104,7 +107,7 @@ async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
 
 
 @router.get("/", response_model=list[AgentInfo])
-async def list_agents():
+async def list_agents(current_user: Auth0User = Depends(get_current_user)):
     """List all registered agents."""
     try:
         registry = get_agent_registry()
@@ -510,7 +513,10 @@ async def update_agent_config_runtime(
 
 
 @router.get("/{agent_id}/tools", response_model=list[ToolInfo])
-async def list_tools(agent_id: str = Path(..., description="The agent ID")):
+async def list_tools(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user)
+):
     """List all tools available to an agent.
 
     For MasterAgent: Returns all centrally registered tools from the global tool registry.

@@ -543,6 +543,10 @@ class KnowledgeBase:
 
             if self.source_paths:
                 await self.build_or_load()
+            elif self._db_backed and self.vector_db_type == "pgvector":
+                # For database-backed PGVector KBs with no source paths (files in S3),
+                # still create the vector DB connection to access existing chunks
+                self._vector_db = self._create_vector_db()
 
             self._search_orchestrator = SearchOrchestrator(self)
 
@@ -1224,6 +1228,67 @@ class KnowledgeBase:
 
                 global_chunk_index += 1
 
+    def _validate_search_type(self, search_type: str | SearchType) -> SearchType:
+        """
+        Validate and normalize search type to SearchType enum.
+        
+        Args:
+            search_type: Search type as string or SearchType enum
+            
+        Returns:
+            Normalized search type as SearchType enum
+        """
+        if isinstance(search_type, SearchType):
+            return search_type
+        elif isinstance(search_type, str):
+            # Convert string to SearchType enum
+            try:
+                return SearchType(search_type.lower())
+            except ValueError:
+                valid_types = [t.value for t in SearchType]
+                raise ValueError(f"Invalid search_type '{search_type}'. Valid types: {valid_types}")
+        else:
+            raise TypeError(f"search_type must be str or SearchType enum, got {type(search_type).__name__}")
+    
+    def _apply_reciprocal_rank_fusion(
+        self, 
+        results: list[tuple[Document, float, str]]
+    ) -> list[tuple[Document, float]]:
+        """
+        Apply Reciprocal Rank Fusion to merge results from multiple queries.
+        
+        Args:
+            results: List of (document, score, query) tuples
+            
+        Returns:
+            List of (document, score) tuples with RRF scores
+        """
+        from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
+        from collections import defaultdict
+        
+        # Group results by query
+        query_groups: dict[str, list[tuple[Document, float]]] = defaultdict(list)
+        for doc, score, query in results:
+            query_groups[query].append((doc, score))
+        
+        # Apply RRF fusion across queries
+        rrf = ReciprocalRankFusion()
+        doc_map: dict[str, Document] = {}
+        rrf_scores: dict[str, float] = defaultdict(float)
+        
+        # Calculate RRF scores for each document across all queries
+        for query_results in query_groups.values():
+            for rank, (doc, score) in enumerate(sorted(query_results, key=lambda x: x[1], reverse=True), 1):
+                doc_id = doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))
+                if doc_id not in doc_map:
+                    doc_map[doc_id] = doc
+                rrf_scores[doc_id] += 1.0 / (60 + rank)  # Default k=60
+        
+        # Sort by RRF score and return
+        fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
+        fused_results.sort(key=lambda x: x[1], reverse=True)
+        return fused_results
+
     async def search(
         self,
         query: str,
@@ -1508,6 +1573,11 @@ class KnowledgeBase:
                 description=record.description or "",
                 source_paths=[],
                 source_type=config["source_type"],
+                # Multi-tenancy fields from database
+                tenant_id=str(record.tenant_id) if record.tenant_id else None,
+                is_public=record.is_public,
+                created_by_user_id=str(record.created_by_user_id) if record.created_by_user_id else None,
+                # Configuration fields
                 tags=config["tags"],
                 group=config["group"],
                 icon=config["icon"],

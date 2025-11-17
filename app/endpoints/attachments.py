@@ -6,10 +6,11 @@ Handles file upload, processing, and management for agent conversations.
 
 import os
 
-from fastapi import APIRouter, File, Form, HTTPException, Path, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
 from pydantic import BaseModel
 
 from app.endpoints.shared import get_agent_by_id
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
@@ -59,6 +60,7 @@ class AttachmentUpdateRequest(BaseModel):
 
 @router.post("/{agent_id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
@@ -163,6 +165,7 @@ async def upload_attachment(
 
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     conversation_id: str | None = None,
     file_type: str | None = None,
@@ -222,6 +225,7 @@ async def list_attachments(
 
 @router.get("/{agent_id}/attachments/{file_id}")
 async def get_attachment_details(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -277,6 +281,7 @@ async def update_attachment_metadata_endpoint(
     request: AttachmentUpdateRequest,
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Update metadata for a specific attachment."""
 
@@ -331,6 +336,7 @@ async def update_attachment_metadata_endpoint(
 
 @router.delete("/{agent_id}/attachments/{file_id}")
 async def delete_attachment_endpoint(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -374,6 +380,7 @@ async def delete_attachment_endpoint(
 
 @router.get("/{agent_id}/attachments/{file_id}/content")
 async def get_attachment_content_endpoint(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -420,6 +427,7 @@ async def get_attachment_content_endpoint(
 
 @router.get("/{agent_id}/attachments/{file_id}/download")
 async def download_attachment(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):

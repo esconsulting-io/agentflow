@@ -112,8 +112,40 @@ async def search_knowledge_bases(
             except Exception:
                 return None
 
-        # Get all available knowledge bases
+        # Get all available knowledge bases - prefer in-memory registry, fallback to database
+        # Try in-memory registry first (much faster)
         all_kbs = KnowledgeBase.list()
+        
+        # If registry is empty, load from database (startup scenario)
+        if not all_kbs:
+            logger.info("KB registry empty, loading from database...")
+            from framework.database.connection import get_database
+            from framework.database.migration_models import KnowledgeBaseModel
+            import sqlalchemy as sa
+            
+            db = await get_database()
+            
+            async with db.async_session_factory() as session:
+                # Get all public KBs (search function doesn't have user context for tenant filtering)
+                result = await session.execute(
+                    sa.select(KnowledgeBaseModel).where(
+                        KnowledgeBaseModel.is_public == True
+                    ).limit(100)
+                )
+                kb_records = result.scalars().all()
+            
+            # Load each KB from database and initialize
+            for record in kb_records:
+                kb = await KnowledgeBase.load_from_database(record.id)
+                if kb:
+                    # Ensure KB is initialized to access vector_db for search
+                    if not kb._initialized:
+                        try:
+                            await kb.initialize()
+                        except Exception as e:
+                            logger.warning(f"Could not initialize KB '{kb.name}' for search: {e}")
+                            continue
+                    all_kbs.append(kb)
 
         # Default dynamic_threshold_percentile from global config if not explicitly set
         if dynamic_threshold_percentile is None:

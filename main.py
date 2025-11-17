@@ -5,10 +5,11 @@ import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 import sqlalchemy as sa
 
@@ -672,7 +673,9 @@ def format_model_display_name(model_name: str, provider: str) -> str:
     description="Get list of all supported LLM models that are currently configured and available.",
     response_description="Array of available model information",
 )
-async def list_available_models():
+async def list_available_models(
+    current_user: Auth0User = Depends(get_current_user)
+):
     """
     List all available LLM models.
 

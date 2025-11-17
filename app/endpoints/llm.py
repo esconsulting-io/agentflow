@@ -464,9 +464,8 @@ async def autocomplete_prompt(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
 
-    # Use user's selected model or fall back to fast autocomplete model
-    model = request.model or DEFAULT_AUTOCOMPLETE_LLM_MODEL
-    max_tokens = request.max_tokens
+    model = "openai/gpt-5-nano"
+    max_tokens = max(request.max_tokens, 100)
     temperature = DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE
 
     # Optimized system prompt for inline completions
@@ -492,7 +491,7 @@ Rules:
             temperature=temperature,
             stream=False,
             max_tokens=max_tokens,
-            reasoning_effort="none",  # Disable reasoning for fast autocomplete
+            # Don't pass reasoning_effort for autocomplete - we want fast responses
         )
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 

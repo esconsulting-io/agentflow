@@ -2,13 +2,13 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 from config.settings import GLOBAL_KNOWLEDGE_BASES
 
 
 @router.get("")
 async def list_knowledge_bases(
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User | None = Depends(get_optional_user)
 ):
     try:
         # Load KBs from database first (PGVector migration requirement)
@@ -18,14 +18,20 @@ async def list_knowledge_bases(
         
         db = await get_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
+            # If user is authenticated, filter by tenant; otherwise show only public KBs
+            if current_user:
+                query = sa.select(KnowledgeBaseModel).where(
                     sa.or_(
                         KnowledgeBaseModel.is_public == True,
                         KnowledgeBaseModel.tenant_id == current_user.tenant_id
                     )
                 ).limit(100)
-            )
+            else:
+                query = sa.select(KnowledgeBaseModel).where(
+                    KnowledgeBaseModel.is_public == True
+                ).limit(100)
+            
+            result = await session.execute(query)
             kb_records = result.scalars().all()
         
         # Load each KB from database and cache in memory
@@ -33,6 +39,12 @@ async def list_knowledge_bases(
         for record in kb_records:
             kb = await KnowledgeBase.load_from_database(record.id)
             if kb:
+                # Ensure KB is initialized to access vector_db for stats
+                if not kb._initialized:
+                    try:
+                        await kb.initialize()
+                    except Exception as e:
+                        logger.warning(f"Could not initialize KB '{kb.name}': {e}")
                 all_kbs.append(kb)
         # Map desired reranking flags from global settings (ensure API reflects config)
         rerank_by_name = {cfg.get("name"): cfg.get("enable_reranking", False) for cfg in GLOBAL_KNOWLEDGE_BASES}
@@ -101,7 +113,7 @@ async def list_knowledge_bases(
 @router.get("/{id}")
 async def get_knowledge_base(
     id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User | None = Depends(get_optional_user)
 ):
     try:
         # Load KB from database (PGVector migration requirement)
@@ -109,9 +121,14 @@ async def get_knowledge_base(
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Verify access
-        if not kb.is_accessible_by_tenant(current_user.tenant_id):
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        # Verify access - if authenticated, check tenant; if not, only allow public KBs
+        if current_user:
+            if not kb.is_accessible_by_tenant(current_user.tenant_id):
+                raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        else:
+            # Unauthenticated users can only access public KBs
+            if not kb.is_public:
+                raise HTTPException(status_code=401, detail="Authentication required for private knowledge bases")
 
         kb_info = kb.to_dict()
         

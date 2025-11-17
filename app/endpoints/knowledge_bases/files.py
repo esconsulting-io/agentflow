@@ -1,14 +1,18 @@
-from fastapi import HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import get_file_metadata
 
 
 @router.get("/{id}/files")
-async def list_kb_files(id: str = Path(...)):
+async def list_kb_files(
+    id: str = Path(...),
+    current_user: Auth0User | None = Depends(get_optional_user)
+):
     try:
         kb = await get_kb_from_database(id)
 
