@@ -160,48 +160,24 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {
 MASTER_AGENT_NAME = "MainAgent"
 
 # ============ GLOBAL KNOWLEDGE BASE CONFIGURATIONS ============
+# 
+# DEPRECATED: Knowledge bases are now seeded via migration 017 and loaded from PostgreSQL.
+# This constant is kept for backward compatibility with tests but is no longer used in production.
+# 
+# To add new knowledge bases:
+# - Use the POST /knowledge-bases API endpoint
+# - Or create a new migration following the pattern in 017_seed_default_knowledge_bases.py
+#
+# Default KBs seeded via migration 017:
+# - Customer Success Playbook (migration ID: 9c18a2ad-e919-4051-9b81-100d13af29bc)
+# - Mariana Tek Product Guide (migration ID: a1b2c3d4-e5f6-7890-abcd-ef1234567890)
+# ============================================================================
 
 # Resolve absolute paths relative to the agentflow package root
 _AGENTFLOW_ROOT = Path(__file__).resolve().parent.parent
 
-GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
-    {
-        "name": "playbook",
-        "description": "Company playbook and procedures knowledge base",
-        "source_type": "file",
-        "source_paths": [
-            str(_AGENTFLOW_ROOT / "knowledge_bases/customer_success_playbook.txt"),
-        ],
-        "vector_db_type": "pgvector",
-        "chunk_size": 512,
-        "overlap_percentage": 10,
-        "chunking_strategy": "semantic",
-        "tags": ["playbook", "procedures"],
-        "group": "Knowledge Bases",
-        "icon": "book-open",
-        "icon_variant": "outline",
-        "icon_color": "blue",
-        "animation_type": "none",
-    },
-    {
-        "name": "mariana_tek",
-        "description": "Comprehensive Mariana Tek product knowledge base for customer support and sales",
-        "source_type": "file",
-        "source_paths": [
-            str(_AGENTFLOW_ROOT / "knowledge_bases/mariana_tek_product_guide.txt"),
-        ],
-        "vector_db_type": "pgvector",
-        "chunk_size": 512,
-        "overlap_percentage": 10,
-        "chunking_strategy": "semantic",
-        "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],
-        "group": "Product Knowledge",
-        "icon": "building-office",
-        "icon_variant": "outline",
-        "icon_color": "green",
-        "animation_type": "none",
-    }
-]
+# Kept for backward compatibility with tests only
+GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = []
 
 # ============ LLM CONFIGURATIONS ============
 DEFAULT_AGENT_LLM_CONFIG: dict[str, Any] = {

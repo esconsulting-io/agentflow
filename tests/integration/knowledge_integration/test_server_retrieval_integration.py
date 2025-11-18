@@ -4,7 +4,7 @@ Server Integration Tests for Retrieval
 
 These tests start a real server process and test the complete flow:
 1. Server startup with proper venv
-2. KB loading from GLOBAL_KNOWLEDGE_BASES
+2. KB loading from PostgreSQL database (migration 017)
 3. HTTP chat endpoint with retrieval tool calls
 4. Proper SSE event sequence (START→DELTA→END)
 5. No hangs or chunked encoding errors
@@ -489,9 +489,9 @@ class TestServerRetrievalIntegration:
         """Test that server starts properly and loads KBs from config."""
         test_instance = server_integration
 
-        # Test KB loading
+        # Test KB loading from database
         kb_loaded = await test_instance.test_kb_loading()
-        assert kb_loaded, "Knowledge bases should load from GLOBAL_KNOWLEDGE_BASES"
+        assert kb_loaded, "Knowledge bases should load from database (migration 017)"
 
     @pytest.mark.asyncio
     async def test_retrieval_tool_via_chat_nonstream(self, server_integration):

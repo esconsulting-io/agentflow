@@ -2,15 +2,16 @@
 PGVector vector database implementation using shared hybrid search components.
 
 This implementation integrates PostgreSQL with the pgvector extension as a
-vector database backend, while reusing the HybridSearchMixin to provide BM25
-keyword search, result fusion, and context-window features consistent with
-other backends.
+vector database backend, while reusing the HybridSearchMixin to provide
+keyword search via PostgreSQL full-text search (FTS), result fusion, and 
+context-window features consistent with other backends.
 
 Notes:
 - We use asyncpg for async operations.
 - On initialization, we ensure the vector extension and required tables/indexes
   exist. These operations are idempotent.
 - Embeddings are stored as pgvector type with cosine distance.
+- Keyword search uses PostgreSQL FTS (tsvector/tsquery) for persistent, scalable search.
 """
 
 from __future__ import annotations
@@ -131,9 +132,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     await conn.execute(
                         f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_ivf ON {self.table_name} USING ivfflat ({col} vector_cosine_ops) WITH (lists = 100);"
                     )
-
-            # Rebuild BM25 corpus from DB
-            await self._rebuild_bm25_from_pg(conn)
 
     async def _create_vector_index(self, conn) -> None:
         """
@@ -460,9 +458,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     except Exception:
                         pass
 
-        # Update BM25 in-memory corpus
-        self.add_documents_to_bm25(documents)
-
     # Incremental update methods for document-level operations
     async def add_document_chunks(
         self,
@@ -614,9 +609,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     except Exception:
                         pass
         
-        # Update BM25 corpus
-        self.add_documents_to_bm25(chunks)
-        
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
     
     async def delete_document_chunks(self, document_id: str) -> int:
@@ -642,10 +634,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             deleted_count = int(result.split()[-1]) if result and result.startswith("DELETE") else 0
             
         logger.info(f"Deleted {deleted_count} chunks for document '{document_id}' from KB '{self.kb_id}'")
-        
-        # Rebuild BM25 corpus (can't selectively remove from BM25)
-        async with self._pool.acquire() as conn:
-            await self._rebuild_bm25_from_pg(conn)
         
         return deleted_count
     
@@ -847,11 +835,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             
         logger.info(f"Deleted {deleted_count} chunks matching metadata filter")
         
-        # Rebuild BM25 corpus after bulk delete
-        if deleted_count > 0:
-            async with self._pool.acquire() as conn:
-                await self._rebuild_bm25_from_pg(conn)
-        
         return deleted_count
 
     async def _semantic_search(
@@ -1022,6 +1005,146 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             results = unfiltered[: top_k if top_k and top_k > 0 else len(unfiltered)]
         return results
 
+    async def _keyword_search(
+        self, query: str, top_k: int, metadata_filters: dict | None = None
+    ) -> list[tuple[Document, float]]:
+        """
+        Perform keyword search using PostgreSQL full-text search (FTS).
+        
+        This replaces the in-memory BM25 implementation with persistent, scalable
+        PostgreSQL native full-text search using tsvector and tsquery.
+        
+        Args:
+            query: Search query string
+            top_k: Number of results to return
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples from keyword search
+        """
+        await self._bootstrap()
+        
+        if not query or not query.strip():
+            return []
+        
+        # Prepare tsquery: convert multi-word queries to AND conjunction
+        # "customer success" → "customer & success" (both words must appear)
+        # This provides more precise matching than OR
+        query_words = query.strip().split()
+        tsquery_str = " & ".join(query_words)
+        
+        # Build SQL with metadata filters
+        params: list[Any] = [tsquery_str]
+        where_parts: list[str] = ["content_tsvector @@ to_tsquery('english', $1)"]
+        
+        # Add kb_id filter if present
+        if self.kb_id:
+            params.append(self.kb_id)
+            where_parts.append(f"kb_id = ${len(params)}")
+        
+        # Apply metadata filters via Python-side filtering (for consistency)
+        where_clause = " AND ".join(where_parts)
+        
+        # Use ts_rank for relevance scoring
+        # ts_rank considers term frequency and document length
+        sql = f"""
+            SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
+                   ts_rank(content_tsvector, to_tsquery('english', $1)) as rank
+            FROM {self.table_name}
+            WHERE {where_clause}
+            ORDER BY rank DESC, id ASC
+            LIMIT ${len(params) + 1}
+        """
+        params.append(top_k)
+        
+        results: list[tuple[Document, float]] = []
+        
+        async with self._pool.acquire() as conn:
+            try:
+                rows = await conn.fetch(sql, *params)
+                
+                for row in rows:
+                    rank = float(row["rank"]) if row["rank"] is not None else 0.0
+                    
+                    # Normalize ts_rank score to 0.0-1.0 range
+                    # ts_rank typically returns 0.0-1.0 but can exceed 1.0
+                    normalized_score = self._normalize_ts_rank_score(rank)
+                    
+                    # Parse metadata
+                    md_raw = row.get("chunk_metadata") or {}
+                    if isinstance(md_raw, str):
+                        try:
+                            md = json.loads(md_raw)
+                        except Exception:
+                            md = {}
+                    else:
+                        md = md_raw or {}
+                    
+                    # Flatten custom metadata for filtering
+                    if isinstance(md, dict) and isinstance(md.get("custom"), dict):
+                        md = {**md, **md["custom"]}
+                    
+                    # Apply metadata filters (Python-side for consistency with semantic search)
+                    if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
+                        continue
+                    
+                    # Enrich metadata with search source and scores
+                    md_out = {
+                        **md,
+                        "source": "keyword",
+                        "search_source": "keyword",
+                        "ts_rank_score": rank,
+                        "ts_rank_normalized_score": normalized_score,
+                    }
+                    
+                    # Merge critical columns back into metadata
+                    try:
+                        md_out["document_id"] = row.get("document_id", md_out.get("document_id"))
+                        md_out["chunk_index"] = row.get("chunk_index", md_out.get("chunk_index"))
+                        md_out["source_file"] = row.get("source_file", md_out.get("source_file"))
+                    except Exception:
+                        pass
+                    
+                    doc = Document(
+                        id=row["id"],
+                        content=row["content"],
+                        metadata=md_out,
+                    )
+                    results.append((doc, normalized_score))
+                    
+            except Exception as e:
+                logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
+                return []
+        
+        return results
+
+    def _normalize_ts_rank_score(self, score: float) -> float:
+        """
+        Normalize ts_rank score to 0.0-1.0 range for consistency with semantic search.
+        
+        ts_rank typically returns values in 0.0-1.0 range but can exceed 1.0
+        for documents with very high term frequency. We apply a gentle normalization
+        using a sigmoid-like function to keep scores in the 0.0-1.0 range.
+        
+        Args:
+            score: Raw ts_rank score
+            
+        Returns:
+            Normalized score in 0.0-1.0 range
+        """
+        if score <= 0.0:
+            return 0.0
+        
+        # For scores <= 1.0, return as-is
+        if score <= 1.0:
+            return score
+        
+        # For scores > 1.0, apply gentle compression
+        # This preserves relative ordering while keeping values < 1.0
+        # Formula: 1 - (1 / (1 + score))
+        # This maps: 2.0 -> 0.67, 5.0 -> 0.83, 10.0 -> 0.91
+        return 1.0 - (1.0 / (1.0 + score))
+
     async def get_field_scores(
         self,
         field: str,
@@ -1180,39 +1303,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         )
 
     async def load(self, path: str):
-        """Initialize connection pool and rebuild BM25 index."""
+        """Initialize connection pool."""
         await self._bootstrap()
-
-    async def _rebuild_bm25_from_pg(self, conn: asyncpg.Connection):
-        try:
-            if self.kb_id:
-                rows = await conn.fetch(
-                    f"SELECT id, content, chunk_metadata, source_file FROM {self.table_name} WHERE kb_id = $1",
-                    self.kb_id,
-                )
-            else:
-                rows = await conn.fetch(f"SELECT id, content, chunk_metadata, source_file FROM {self.table_name}")
-            documents = []
-            for r in rows:
-                md_raw = r["chunk_metadata"]
-                if isinstance(md_raw, str):
-                    try:
-                        md = json.loads(md_raw)
-                    except Exception:
-                        md = {}
-                else:
-                    md = md_raw or {}
-                # Ensure source_file exists in metadata for context expansion
-                try:
-                    if "source_file" not in md and "source_file" in r:
-                        md["source_file"] = r["source_file"]
-                except Exception:
-                    pass
-                documents.append(Document(id=r["id"], content=r["content"], metadata=md))
-            if documents:
-                self.add_documents_to_bm25(documents)
-        except Exception as e:
-            logger.warning(f"Failed to rebuild BM25 from PG: {e}")
 
     def _compile_filters(self, filters: dict[str, Any] | None) -> tuple[str, list[Any]]:
         if not filters:
@@ -1355,9 +1447,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 "error": str(e),
             }
 
-        bm25_stats = self.get_bm25_stats()
-
-        return {"database_type": "PGVector", **pgvector_stats, **bm25_stats}
+        return {"database_type": "PGVector", **pgvector_stats}
 
     async def close(self) -> None:
         """

@@ -52,6 +52,13 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
         from datetime import datetime, timezone
 
         kb.updated_at = datetime.now(timezone.utc)
+        
+        # Save changes to database (critical - this was missing!)
+        if updated_fields:
+            await kb.save_to_database()
+            logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
+        
+        # Also update manifest for backward compatibility
         try:
             from framework.knowledge.registry_persistence import save_kb_manifest_entry
 
@@ -286,6 +293,12 @@ async def update_kb_files_json(
         from datetime import datetime, timezone
 
         kb.updated_at = datetime.now(timezone.utc)
+        
+        # Save changes to database (critical - this was missing!)
+        await kb.save_to_database()
+        logger.info(f"Saved KB '{id}' file updates to database")
+        
+        # Also update manifest for backward compatibility
         try:
             from framework.knowledge.registry_persistence import save_kb_manifest_entry
 

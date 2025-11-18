@@ -30,7 +30,6 @@ sys.path.append(str(agentflow_root))
 
 from typing import Any
 
-from config.settings import GLOBAL_KNOWLEDGE_BASES
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 
@@ -435,36 +434,37 @@ class TestKnowledgeBaseSearchIntegration:
 
     @pytest.mark.asyncio
     async def test_global_kb_configuration(self):
-        """Test that global KB configuration is actually working."""
+        """Test that KB configuration is loaded from database correctly."""
 
-        # Check that the playbook KB from settings is configured correctly
-        playbook_config = None
-        for kb_config in GLOBAL_KNOWLEDGE_BASES:
-            if kb_config["name"] == "playbook":
-                playbook_config = kb_config
-                break
-
-        assert playbook_config is not None, "Playbook configuration not found"
-        assert playbook_config["enable_reranking"] is True
-        assert playbook_config["reranker_model"] == "ms-marco-TinyBERT-L-2-v2"
-        assert playbook_config["search_type"] == "hybrid"
-
-        # Manually register the global KB since the test doesn't run the full startup process
-        try:
-            # Create and register the KB from the global config
-            kb = KnowledgeBase(**playbook_config)
-            await kb.initialize()
-            await KnowledgeBase.register(kb)
-        except Exception:
-            # KB might already be registered, which is fine
-            pass
-
-        # Verify the KB was actually created with these settings
-        kb = KnowledgeBase.get("playbook")
-        assert kb is not None, "Playbook KB not registered"
-        assert kb.enable_reranking is True
-        assert kb.reranker_model == "ms-marco-TinyBERT-L-2-v2"
-        assert kb.search_type.value == "hybrid"
+        # Check that KBs are loaded from database (migration 017)
+        from framework.database.connection import get_database
+        from framework.database.migration_models import KnowledgeBaseModel
+        import sqlalchemy as sa
+        
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(
+                    sa.or_(
+                        KnowledgeBaseModel.name == "Customer Success Playbook",
+                        KnowledgeBaseModel.name == "playbook"
+                    )
+                ).limit(1)  # Just get one record
+            )
+            playbook_record = result.scalar_one_or_none()
+        
+        assert playbook_record is not None, "Customer Success Playbook not found in database"
+        assert playbook_record.config["vector_db_type"] == "pgvector"
+        
+        # Load KB from database
+        kb = await KnowledgeBase.load_from_database(str(playbook_record.id))
+        assert kb is not None, "KB should load from database"
+        assert kb.name in ["Customer Success Playbook", "playbook"]
+        assert kb.vector_db_type == "pgvector"
+        
+        # Verify KB has proper multi-tenancy fields
+        assert kb.tenant_id is not None, "KB should have tenant_id"
+        assert isinstance(kb.is_public, bool), "KB should have is_public field"
 
 
 if __name__ == "__main__":

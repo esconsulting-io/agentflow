@@ -3,7 +3,6 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_optional_user
-from config.settings import GLOBAL_KNOWLEDGE_BASES
 
 
 @router.get("")
@@ -46,8 +45,7 @@ async def list_knowledge_bases(
                     except Exception as e:
                         logger.warning(f"Could not initialize KB '{kb.name}': {e}")
                 all_kbs.append(kb)
-        # Map desired reranking flags from global settings (ensure API reflects config)
-        rerank_by_name = {cfg.get("name"): cfg.get("enable_reranking", False) for cfg in GLOBAL_KNOWLEDGE_BASES}
+        
         kb_info_list = []
         for kb in all_kbs:
             kb_info = kb.to_dict()
@@ -90,11 +88,10 @@ async def list_knowledge_bases(
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
                     "agents_using": agents_using,
                     "agent_access": agent_access,
-                    "enable_reranking": rerank_by_name.get(kb.name, bool(kb.reranker_model)),
-                    "enable_contextual_retrieval": bool(kb.contextual_model),
-                    "enable_query_expansion": True,
-                    "enable_hyde": True,
-                    "enable_surrounding_chunks": True,
+                    # Multi-tenancy fields
+                    "tenant_id": kb.tenant_id,
+                    "is_public": kb.is_public,
+                    "created_by_user_id": kb.created_by_user_id,
                 }
             )
 
@@ -140,7 +137,6 @@ async def get_knowledge_base(
                 logger.warning(f"Could not initialize KB '{kb.name}': {e}")
         
         kb_stats = await kb.get_stats()
-        rerank_by_name = {cfg.get("name"): cfg.get("enable_reranking", False) for cfg in GLOBAL_KNOWLEDGE_BASES}
 
         files_data: list[dict] = []
         total_size = 0
@@ -205,6 +201,7 @@ async def get_knowledge_base(
                 "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
                 "agents_using": agents_using,
                 "agent_access": agent_access,
+                "files": files_data,
                 "processing_stats": {
                     "total_files": len(files_data),
                     "total_chunks": total_chunks,
@@ -212,11 +209,10 @@ async def get_knowledge_base(
                     "total_words": total_size // 5,
                     "avg_chunk_size": kb_stats.get("avg_chunk_size", 500),
                 },
-                "enable_reranking": rerank_by_name.get(kb.name, bool(kb.reranker_model)),
-                "enable_contextual_retrieval": bool(kb.contextual_model),
-                "enable_query_expansion": True,
-                "enable_hyde": True,
-                "enable_surrounding_chunks": True,
+                # Multi-tenancy fields
+                "tenant_id": kb.tenant_id,
+                "is_public": kb.is_public,
+                "created_by_user_id": kb.created_by_user_id,
             }
         )
 

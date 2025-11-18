@@ -181,13 +181,14 @@ class SearchResult:
     document: Document
     score: float
     source_query: str
-    source_type: str  # 'semantic', 'keyword', 'hybrid', 'both'
+    source_type: str  # 'semantic', 'keyword', 'hybrid'
     processing_metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
-        # Simplified: metadata is now just a dict (Agno-style)
         metadata_dict = dict(self.document.metadata) if isinstance(self.document.metadata, dict) else {}
+        
+        existing_source = metadata_dict.get("source")
         
         # Add search metadata fields directly at top level
         metadata_dict.update({
@@ -195,10 +196,15 @@ class SearchResult:
             "knowledge_base": kb_name,
             "source_query": self.source_query,
             "source_type": self.source_type,
-            "source": self.source_type,  # For context expansion and score routing
             "neighboring_chunks_applied": enable_surrounding_chunks,
             **self.processing_metadata,
         })
+        
+        # Only set "source" if fusion didn't already set it
+        if existing_source:
+            metadata_dict["source"] = existing_source  # Preserve fusion value
+        elif "source" not in metadata_dict:
+            metadata_dict["source"] = self.source_type  # Fallback to search mode
 
         return Document(id=self.document.id, content=self.document.content, metadata=metadata_dict)
 

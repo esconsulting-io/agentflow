@@ -1,5 +1,5 @@
 """
-Hybrid search mixin providing shared BM25 and hybrid search functionality.
+Hybrid search mixin providing shared hybrid search functionality.
 
 This mixin can be used by any vector database implementation to provide
 consistent hybrid search behavior combining semantic and keyword search.
@@ -11,29 +11,12 @@ from typing import Any, Literal
 
 from framework.knowledge.internals.metadata_utils import enrich_metadata_efficiently
 
-try:
-    from rank_bm25 import BM25Okapi
-
-    BM25_AVAILABLE = True
-except ImportError:
-    BM25_AVAILABLE = False
-    BM25Okapi = None
-
 from framework.knowledge.base import Document
 from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
 from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
-from framework.knowledge.search_config import get_context_score, normalize_bm25_score
+from framework.knowledge.search_config import get_context_score
 
 logger = logging.getLogger(__name__)
-
-
-def _tokenize_bm25(text: str, min_length: int = 2) -> list[str]:
-    """Simple word tokenizer for BM25 keyword search. Verified: rank-bm25 v0.2.2"""
-    import re
-    if not text:
-        return []
-    tokens = re.findall(r"\b\w+\b", text.lower())
-    return [t for t in tokens if len(t) >= min_length]
 
 
 class HybridSearchMixin(MetadataFilterMixin):
@@ -41,23 +24,20 @@ class HybridSearchMixin(MetadataFilterMixin):
     Mixin providing shared hybrid search functionality for vector databases.
 
     This mixin handles:
-    - BM25 indexing and keyword search
+    - Keyword search abstraction (implemented by vector database)
     - Result fusion strategies
     - Context window expansion
     - Consistent search behavior across implementations
 
     Vector database implementations should inherit from this mixin and implement
-    the abstract methods for semantic search.
+    the abstract methods for semantic and keyword search.
     """
 
     def __init__(self):
         super().__init__()
-        self.bm25_index: BM25Okapi | None = None
-        self.bm25_corpus: list[list[str]] = []
         self.fusion_strategy = ReciprocalRankFusion()
 
         self.doc_content_map: dict[str, str] = {}
-        self.corpus_to_doc_map: list[str] = []
         self.source_doc_map: dict[str, list[Document]] = {}
 
     @abstractmethod
@@ -85,57 +65,15 @@ class HybridSearchMixin(MetadataFilterMixin):
         """
         pass
 
-    def add_documents_to_bm25(self, documents: list[Document]):
-        """
-        Add documents to BM25 index.
-
-        Args:
-            documents: Documents to add to BM25 index
-        """
-        if not BM25_AVAILABLE:
-            logger.warning("BM25 not available - install rank_bm25 package")
-            return
-
-        new_tokenized_docs = []
-
-        for doc in documents:
-            # Store FULL document (not just content) for context expansion
-            # This avoids DB roundtrips during search while preserving metadata
-            self.doc_content_map[doc.id] = doc  # Changed: store Document object, not just content
-
-            # Tokenize and add to corpus (simple word tokenizer for BM25)
-            tokenized_content = _tokenize_bm25(doc.content)
-            new_tokenized_docs.append(tokenized_content)
-            self.corpus_to_doc_map.append(doc.id)
-
-            if not doc.metadata.get("is_overview"):
-                source_file = doc.metadata.get("source_file")
-                if source_file:
-                    if source_file not in self.source_doc_map:
-                        self.source_doc_map[source_file] = []
-                    self.source_doc_map[source_file].append(doc)
-
-        # Update BM25 index
-        if self.bm25_index is None:
-            # First time: build initial index
-            self.bm25_corpus = new_tokenized_docs
-            self.bm25_index = BM25Okapi(self.bm25_corpus)
-        else:
-            # Incremental update: extend corpus and rebuild index
-            self.bm25_corpus.extend(new_tokenized_docs)
-            self.bm25_index = BM25Okapi(self.bm25_corpus)
-
-        # Sort source documents by chunk number for context expansion
-        for source_file in self.source_doc_map:
-            self.source_doc_map[source_file].sort(
-                key=lambda d: d.metadata.get("chunk_index", d.metadata.get("chunk_number", 0))
-            )
-
+    @abstractmethod
     async def _keyword_search(
         self, query: str, top_k: int, metadata_filters: dict | None = None
     ) -> list[tuple[Document, float]]:
         """
-        Perform keyword search using BM25.
+        Perform keyword search.
+
+        This method must be implemented by the specific vector database.
+        Implementations can use PostgreSQL FTS, BM25, or any other keyword search algorithm.
 
         Args:
             query: Search query string
@@ -145,47 +83,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         Returns:
             List of (document, score) tuples from keyword search
         """
-        if not self.bm25_index or not query:
-            return []
-
-        tokenized_query = _tokenize_bm25(query)
-        if not tokenized_query:
-            return []
-
-        bm25_scores = self.bm25_index.get_scores(tokenized_query)
-
-        candidates = [
-            (self.corpus_to_doc_map[i], score)
-            for i, score in enumerate(bm25_scores)
-            if i < len(self.corpus_to_doc_map)
-        ]
-
-        candidates.sort(key=lambda x: x[1], reverse=True)
-        candidates = candidates[:top_k]
-
-        results = []
-        for doc_id, score in candidates:
-            if doc_id in self.doc_content_map:
-                doc = self.doc_content_map[doc_id]
-                
-                doc_metadata = getattr(doc, "metadata", {})
-                if not metadata_filters or self.matches_metadata_filters(doc_metadata, metadata_filters):
-                    normalized_score = normalize_bm25_score(score)
-
-                    doc.metadata = enrich_metadata_efficiently(
-                        doc_metadata,
-                        {},
-                        {
-                            "source": "keyword",
-                            "search_source": "keyword",
-                            "bm25_score": score,
-                            "bm25_normalized_score": normalized_score,
-                        },
-                    ).materialized
-
-                    results.append((doc, normalized_score))
-
-        return results
+        pass
 
     @abstractmethod
     async def fetch_document_by_id(self, doc_id: str) -> Document:
@@ -240,28 +138,28 @@ class HybridSearchMixin(MetadataFilterMixin):
         if search_type == "semantic":
             results = await self._semantic_search(
                 query_embedding,
-                top_k * 2,
+                top_k,
                 threshold,
                 metadata_filters,
                 filters_sql=filters_sql,
             )
             # Fallback: if semantic returns nothing (e.g., small corpus/strict threshold), use keyword
             if not results:
-                results = await self._keyword_search(query, top_k * 2, metadata_filters)
+                results = await self._keyword_search(query, top_k, metadata_filters)
         elif search_type == "keyword":
-            results = await self._keyword_search(query, top_k * 2, metadata_filters)
+            results = await self._keyword_search(query, top_k, metadata_filters)
         else:  # hybrid
             # Run both searches in parallel
             import asyncio
 
             semantic_task = self._semantic_search(
                 query_embedding,
-                top_k * 2,
+                top_k,
                 threshold,
                 metadata_filters,
                 filters_sql=filters_sql,
             )
-            keyword_task = self._keyword_search(query, top_k * 2, metadata_filters)
+            keyword_task = self._keyword_search(query, top_k, metadata_filters)
 
             semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
 
@@ -736,19 +634,3 @@ class HybridSearchMixin(MetadataFilterMixin):
                     expanded_docs.add(doc.id)
 
         return expanded_results
-
-    def get_bm25_stats(self) -> dict[str, Any]:
-        """
-        Get BM25 index statistics.
-
-        Returns:
-            Dictionary with BM25 statistics
-        """
-        return {
-            "total_documents": len(self.doc_content_map),
-            "corpus_size": len(self.bm25_corpus),
-            "bm25_available": BM25_AVAILABLE,
-            "bm25_initialized": self.bm25_index is not None,
-            "tokenizer_type": type(self.tokenizer).__name__,
-            "source_files": len(self.source_doc_map),
-        }

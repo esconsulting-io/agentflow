@@ -647,6 +647,12 @@ class KnowledgeBase:
                     filename = os.path.basename(effective_source_file)
                     document_id = os.path.splitext(filename)[0]
                     
+                    # Handle URLs with empty basenames (like homepages)
+                    if not document_id and effective_source_file:
+                        # For URLs, use a hash if we can't extract a good ID
+                        document_id = hashlib.md5(effective_source_file.encode()).hexdigest()[:16]
+                        logger.warning(f"Generated fallback document_id for: {effective_source_file}")
+                    
                     s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
                     
                     for _idx, _chunk in enumerate(doc_chunks):
@@ -1395,7 +1401,7 @@ class KnowledgeBase:
                 mmr_results = await apply_maximal_marginal_relevance(
                     document_score_tuples,
                     query_embedding,
-                    top_k=len(final_documents),
+                    top_k=limit,
                     lambda_param=mmr_lambda,
                     embedder=self.embedder,
                 )

@@ -367,13 +367,16 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
             for enhanced_doc in enhanced_chunks:
                 # Convert to base Document format for compatibility
+                document_id = enhanced_doc.metadata.get("url") or enhanced_doc.metadata.get("source_file") or url
+                
                 yield Document(
                     id=enhanced_doc.id,
                     content=enhanced_doc.content,
                     metadata={
                         **enhanced_doc.metadata,
+                        "document_id": document_id,
                         "chunk_quality": (
-                            enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
+                            enhanced_doc.quality_metrics.model_dump() if enhanced_doc.quality_metrics else None
                         ),
                         "chunking_strategy": self.chunking_config.strategy.value,
                         "token_count": (

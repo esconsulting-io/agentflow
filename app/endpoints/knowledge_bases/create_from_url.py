@@ -127,6 +127,23 @@ async def create_kb_from_url(
         fields_list = parse_multi_vector_fields(multi_vector_fields)
         default_field_alphas_map = parse_field_alphas(default_field_alphas)
         
+        # Get tenant for KB creation (uses default tenant for now)
+        from framework.database.connection import get_database
+        import sqlalchemy as sa
+        
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1")
+            )
+            row = result.fetchone()
+            if not row:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Default tenant not found. Run migrations to create default tenant."
+                )
+            kb_tenant_id = str(row[0])
+        
         # Create KB instance
         kb = create_kb_instance(
             name=name,
@@ -154,6 +171,10 @@ async def create_kb_from_url(
             default_field_alphas_map=default_field_alphas_map,
             # Reranking
             reranker_model=reranker_model,
+            # Multi-tenancy (uses default tenant until full auth is implemented)
+            tenant_id=kb_tenant_id,
+            is_public=True,  # Default tenant KBs are public
+            created_by_user_id=None,
             # Website-specific parameters
             max_crawl_depth=max_crawl_depth,
             max_crawl_pages=max_crawl_pages,

@@ -22,10 +22,6 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 # Add parent directory to Python path for relative imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Import core components
-from config.settings import GLOBAL_KNOWLEDGE_BASES
-from framework.knowledge.knowledge_base import KnowledgeBase
-
 # Import framework components
 from framework.logging.enhanced_logger import (
     LogEventType,
@@ -116,183 +112,48 @@ async def lifespan(app: FastAPI):
     logger.info(f"Database-backed registry contains {await application.registry.get_agent_count()} agents")
     logger.info("Database-backed registry connected to endpoints")
 
-    # Initialize knowledge bases if configured
-    logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
-
-    if GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
+    # Load knowledge bases from database (seeded via migration 017)
+    logger.info("Loading knowledge bases from database...")
+    
+    try:
         from framework.knowledge.knowledge_base import KnowledgeBase
-
+        from framework.database.connection import get_database
+        from framework.database.migration_models import KnowledgeBaseModel
+        
+        db = await get_database()
+        
+        async with db.async_session_factory() as session:
+            # Load all active, public KBs (seeded via migration)
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(
+                    sa.and_(
+                        KnowledgeBaseModel.is_active == True,
+                        KnowledgeBaseModel.is_public == True
+                    )
+                )
+            )
+            kb_records = result.scalars().all()
+        
         kb_success_count = 0
         kb_failure_count = 0
-
-        for i, kb_config in enumerate(GLOBAL_KNOWLEDGE_BASES):
-            kb_name = kb_config.get("name", f"unknown_{i}")
-            vector_db_type = kb_config.get("vector_db_type", "pgvector")
-            logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name} (type: {vector_db_type})")
-
+        
+        for record in kb_records:
             try:
-                # For PGVector KBs: Check if already in database
-                if vector_db_type == "pgvector":
-                    from framework.database.connection import get_database
-                    from framework.database.migration_models import KnowledgeBaseModel
-                    
-                    db = await get_database()
-                    async with db.async_session_factory() as session:
-                        result = await session.execute(
-                            sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == kb_name)
-                        )
-                        existing_record = result.scalar_one_or_none()
-                    
-                    if existing_record:
-                        # Load from database
-                        kb = await KnowledgeBase.load_from_database(str(existing_record.id))
-                        if kb:
-                            # Check if KB has chunks - if not, it needs to be built
-                            chunk_count = await kb.vector_db.document_count() if hasattr(kb, 'vector_db') and kb.vector_db else 0
-                            
-                            if chunk_count == 0:
-                                # KB exists but was never processed - process now
-                                logger.info(f"Building KB '{kb_name}' from source files...")
-                                source_paths = kb_config.get("source_paths", [])
-                                kb.source_paths = source_paths
-                                
-                                # Process files
-                                await kb.initialize()
-                                await kb.build_or_load()
-                            
-                            await KnowledgeBase.register(kb, auto_initialize=(chunk_count > 0))
-                            kb_success_count += 1
-                            logger.info(f"Loaded KB '{kb_name}' with {chunk_count} chunks")
-                            continue
-                    else:
-                        # New PGVector KB - upload to S3 and create in database
-                        logger.info(f"Creating new PGVector KB '{kb_name}'")
-                        
-                        # Verify files exist
-                        source_paths = kb_config.get("source_paths", [])
-                        for path in source_paths:
-                            if not os.path.exists(path):
-                                raise FileNotFoundError(f"Source file not found: {path}")
-                        
-                        # Get default tenant ID for global KBs
-                        async with db.async_session_factory() as session:
-                            result = await session.execute(sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1"))
-                            row = result.fetchone()
-                            if row:
-                                kb_config["tenant_id"] = str(row[0])
-                                kb_config["is_public"] = True
-                        
-                        # Create KB instance and save metadata
-                        kb = KnowledgeBase(**kb_config)
-                        await kb.save_to_database()
-                        
-                        # Upload files to S3 (sync operations during startup)
-                        from framework.services import ServiceRegistry
-                        s3_service = ServiceRegistry.get("s3_service")
-                        
-                        if s3_service:
-                            # Upload files synchronously
-                            for file_path in source_paths:
-                                filename = os.path.basename(file_path)
-                                s3_key = f"knowledge_bases/{kb.id}/{filename}"
-                                
-                                with open(file_path, "rb") as file_obj:
-                                    s3_service.s3_client.upload_fileobj(
-                                        file_obj,
-                                        s3_service.bucket_name,
-                                        s3_key,
-                                        ExtraArgs={
-                                            "ContentType": "text/plain",
-                                            "Metadata": {"kb_id": kb.id, "original_filename": filename}
-                                        }
-                                    )
-                                
-                                logger.info(f"Uploaded {filename} to S3")
-                            
-                            # Initialize and process
-                            await kb.initialize()
-                            kb.source_paths = source_paths
-                            await kb.build_or_load()
-                            
-                            await KnowledgeBase.register(kb, auto_initialize=False)
-                            kb_success_count += 1
-                            logger.info(f"Created PGVector KB '{kb_name}' ({len(source_paths)} files)")
-                        else:
-                            logger.error(f"S3 service not available - cannot create PGVector KB '{kb_name}'")
-                            kb_failure_count += 1
-                            continue
-                else:
-                    # Only PGVector is supported
-                    logger.error(f"Unsupported vector_db_type '{vector_db_type}' for KB '{kb_name}' - only 'pgvector' is supported")
-                    kb_failure_count += 1
-                    continue
-
-            except asyncio.TimeoutError:
-                logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
-                kb_failure_count += 1
+                # Load KB from database
+                kb = await KnowledgeBase.load_from_database(str(record.id))
+                if kb:
+                    # Register in memory (initialize lazily on first use)
+                    await KnowledgeBase.register(kb, auto_initialize=False)
+                    kb_success_count += 1
+                    logger.info(f"Loaded KB '{kb.name}' from database (ID: {kb.id})")
             except Exception as e:
-                logger.error(f"Failed to initialize knowledge base '{kb_name}': {e}", exc_info=True)
+                logger.error(f"Failed to load KB '{record.name}' from database: {e}")
                 kb_failure_count += 1
-
-        # Verify final registry state
-        all_kbs = KnowledgeBase.list()
-        for kb in all_kbs:
-            logger.debug(f"- {kb.name} (ID: {kb.id[:8]}...) - initialized: {kb._initialized}")
-
-        if kb_success_count == 0 and GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
-            logger.error("No knowledge bases loaded successfully!")
-        elif kb_success_count > 0:
-            logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully")
-
-    else:
-        logger.info(
-            "⚠️  No knowledge bases configured. Attempting auto-discovery from uploads/knowledge_bases and manifest..."
-        )
-        # Auto-discover previously uploaded KBs and register them
-        try:
-            from pathlib import Path as _Path
-
-            from framework.knowledge.registry_persistence import load_kb_manifest
-
-            kb_root = _Path("uploads/knowledge_bases")
-            manifest = load_kb_manifest()
-            if kb_root.exists():
-                discovered = 0
-                for kb_dir in kb_root.iterdir():
-                    try:
-                        if not kb_dir.is_dir():
-                            continue
-                        kb_name = kb_dir.name
-                        # Collect files
-                        source_paths = []
-                        for p in kb_dir.rglob("*"):
-                            if p.is_file():
-                                source_paths.append(str(p))
-                        if not source_paths and kb_name in manifest:
-                            source_paths = manifest[kb_name].get("files", [])
-                        if not source_paths:
-                            continue
-                        kb = KnowledgeBase(
-                            name=kb_name,
-                            description=(
-                                manifest.get(kb_name, {}).get("description") or f"Auto-discovered KB '{kb_name}'"
-                            ),
-                            source_paths=source_paths,
-                            vector_db_type=manifest.get(kb_name, {}).get("vector_db_type", "pgvector"),
-                            chunk_size=int(manifest.get(kb_name, {}).get("chunk_size", 1200)),
-                            overlap_percentage=float(manifest.get(kb_name, {}).get("overlap_percentage", 0.15)),
-                        )
-                        await KnowledgeBase.register(kb, auto_initialize=True)
-                        discovered += 1
-                        logger.info(f"Auto-registered KB '{kb_name}' with {len(source_paths)} files")
-                    except Exception as _kb_err:
-                        logger.warning(f"Failed to auto-register KB at '{kb_dir}': {_kb_err}")
-                if discovered == 0:
-                    logger.info("No KBs discovered on disk.")
-            else:
-                logger.info("No uploads/knowledge_bases directory found for auto-discovery.")
-        except Exception as _auto_err:
-            logger.warning(f"KB auto-discovery failed: {_auto_err}")
+        
+        logger.info(f"Knowledge base loading completed: {kb_success_count} loaded from database")
+        
+    except Exception as e:
+        logger.error(f"Failed to load knowledge bases from database: {e}", exc_info=True)
 
     logger.info("Application startup complete.")
 
@@ -323,6 +184,8 @@ async def lifespan(app: FastAPI):
 async def _cleanup_knowledge_bases():
     """Clean up knowledge base resources."""
     try:
+        from framework.knowledge.knowledge_base import KnowledgeBase
+        
         all_kbs = KnowledgeBase.list()
         for kb in all_kbs:
             try:
