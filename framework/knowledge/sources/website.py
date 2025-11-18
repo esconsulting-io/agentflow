@@ -19,14 +19,6 @@ logger = logging.getLogger(__name__)
 class WebsiteKnowledgeSource(BaseKnowledgeSource):
     """
     A knowledge source that intelligently crawls and scrapes websites
-
-    Features:
-    - Intelligent crawling with depth limits
-    - Domain restriction to stay within the same site
-    - Content extraction with structure preservation
-    - Rate limiting and politeness
-    - Error handling for failed pages
-    - Memory-efficient processing
     """
 
     def __init__(
