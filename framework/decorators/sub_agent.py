@@ -3,15 +3,14 @@ Sub-agent decorator for configuring SubAgent classes with tool capabilities.
 @sub_agent(name="ResearchAgent", master_agents=["MasterAgent"], ...)
 """
 import inspect
-import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import Callable
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, create_model
-
+from framework.agents.sub_agent import SubAgent
 from framework.decorators.exceptions import InvalidAgentDefinitionError
+from framework.decorators.tool import _process_approval_config
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import ExecutionContext
+from framework.registry import register_sub_agent_for_auto_registration
 
 logger = get_logger()
 
@@ -98,8 +97,6 @@ def sub_agent(
     """
 
     def decorator(cls: type) -> type:
-        from framework.agents.sub_agent import SubAgent
-
         agent_name = name or cls.__name__
         agent_description = description
         if agent_description is None:
@@ -115,7 +112,7 @@ def sub_agent(
             []
         ) if master_agents else []
 
-        approval_config = _process_sub_agent_approval_config(require_approval, agent_name)
+        approval_config = _process_approval_config(require_approval, agent_name)
         config = {
             "name": agent_name,
             "description": agent_description,
@@ -169,7 +166,6 @@ def sub_agent(
                 "is_sub_agent_class": True,
                 "auto_register": True,
             }
-            from framework.registry import register_sub_agent_for_auto_registration
             register_sub_agent_for_auto_registration(cls, master_agents_list, config)
 
         return cls
@@ -180,112 +176,9 @@ def sub_agent(
         return decorator(cls)
 
 
-def create_sub_agent_schema(sub_agent_name: str, sub_agent_config: dict[str, Any]) -> type[BaseModel]:
-    """Create Pydantic schema for sub-agent tool parameters."""
-    context_description = sub_agent_config.get("sub_agent_tool_context_description") or (
-        "REQUIRED. Relevant background or situational awareness from the broader "
-        "user conversation that could help this specialized agent perform its task "
-        "more effectively. This agent has no memory of prior turns beyond what's "
-        "provided here and in the message. If no additional context is needed, "
-        'provide an empty string (""). Consider including: conversation history, '
-        "user preferences, previous results, or any other relevant background."
-    )
-    schema_model_name = f"{sub_agent_name.replace(' ', '_')}ToolInputModel"
-    fields = {
-        "message": (
-            str,
-            Field(
-                ...,
-                description="The specific task, request, or question to delegate to this specialized agent.",
-            ),
-        ),
-        "additional_context": (str, Field(..., description=context_description)),
-        "model": (
-            Optional[str],
-            Field(
-                default=None,
-                description="Override the default LLM model for this sub-agent call.",
-            ),
-        ),
-        "temperature": (
-            Optional[float],
-            Field(
-                default=None,
-                ge=0.0,
-                le=2.0,
-                description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
-            ),
-        ),
-        "enable_planning": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="Enable a pre-execution planning phase for complex tasks.",
-            ),
-        ),
-        "enable_reasoning": (
-            Optional[bool],
-            Field(default=None, description="Enable a post-tool execution thinking phase."),
-        ),
-        "enable_reflection": (
-            Optional[bool],
-            Field(default=None, description="Enable a post-response self-critique phase."),
-        ),
-        "enable_retrieval": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="Enable retrieval (knowledge base auto-search) phase.",
-            ),
-        ),
-        "reset_conversation_history": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="If True, clears this sub-agent's conversation history for this conversation before running.",
-            ),
-        ),
-    }
-    return create_model(schema_model_name, **fields)
-
-
-def create_sub_agent_wrapper(sub_agent_class: type, master_agent_name: str) -> Callable:
-    """Create wrapper function for sub-agent execution."""
-    sub_agent_config = getattr(sub_agent_class, "_agent_config", {})
-    sub_agent_name = sub_agent_config.get("name", sub_agent_class.__name__)
-
-    async def sub_agent_tool_wrapper(message: str, additional_context: str, conversation_id: str | None = None,
-                                     model: str | None = None, temperature: float | None = None,
-                                     enable_retrieval: bool | None = None, enable_planning: bool | None = None,
-                                     enable_reasoning: bool | None = None, enable_reflection: bool | None = None,
-                                     parent_call_id: str | None = None, message_id: str | None = None,
-                                     reset_conversation_history: bool | None = None, **kwargs) -> AsyncGenerator[Any, None]:
-        """Execute the sub-agent and yield events."""
-        sub_agent_instance = sub_agent_class()
-        async for event in sub_agent_instance.execute_as_tool(
-            message=message,
-            additional_context=additional_context,
-            conversation_id=conversation_id,
-            model=model,
-            temperature=temperature,
-            enable_retrieval=enable_retrieval,
-            enable_planning=enable_planning,
-            enable_reasoning=enable_reasoning,
-            enable_reflection=enable_reflection,
-            parent_call_id=parent_call_id,
-            message_id=message_id,
-            reset_conversation_history=reset_conversation_history,
-            **kwargs,
-        ):
-            yield event
-
-    return sub_agent_tool_wrapper
-
-
 def register_agent(master_agent: str) -> Callable:
     """Decorator to manually register an agent class as a sub-agent tool."""
     def decorator(cls: type) -> type:
-        from framework.agents.sub_agent import SubAgent
         if not hasattr(cls, "_agent_config"):
             raise InvalidAgentDefinitionError(cls.__name__, "Class must be decorated with @sub_agent before @register_agent.")
         if not issubclass(cls, SubAgent):
@@ -311,11 +204,3 @@ def is_sub_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @sub_agent."""
     config = getattr(cls, "_agent_config", {})
     return config.get("agent_type") == "sub_agent" if isinstance(config, dict) else False
-
-
-def _process_sub_agent_approval_config(require_approval: bool, agent_name: str) -> Optional["ApprovalConfig"]:
-    """Process approval configuration for sub-agent decorator."""
-    if not require_approval:
-        return None
-    from framework.models.approval_models import ApprovalConfig
-    return ApprovalConfig(enabled=True, timeout=300)

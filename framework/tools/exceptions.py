@@ -5,7 +5,7 @@ Re-exports tool-related exceptions from the main error handling module
 for backward compatibility and cleaner imports.
 """
 
-from config.error_handling import (
+from framework.exceptions import (
     ToolError,
     ToolExecutionError,
     ToolNotFoundError,

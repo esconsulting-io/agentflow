@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from framework.decorators import tool
 from framework.base_client import depends_on_client
 from framework.llm.tool_context import get_bearer_token
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from tools.graphql.client_singleton import get_graphql_client
 
 # Use dynamic agent name for consistency

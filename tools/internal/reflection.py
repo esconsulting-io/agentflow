@@ -83,7 +83,7 @@ async def reflection(
     llm_config["response_format"] = {"type": "json_object"}
 
     # Get the proper reflection prompt
-    from framework.prompts.system_prompts import DEFAULT_SELF_REFLECTION_PROMPT
+    from framework.prompts.templates import REFLECTION_PROMPT as DEFAULT_SELF_REFLECTION_PROMPT
 
     # Format the reflection prompt with actual content
     reflection_prompt = DEFAULT_SELF_REFLECTION_PROMPT.format(

@@ -1,0 +1,120 @@
+"""
+Batch job management endpoints
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from framework.batch.job_store import get_status, get_results
+from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.batch.models import JobStatusResponse, JobResultsResponse, OperationJobResponse
+
+from .completions import (
+    CompletionRequest,
+    MAX_RESULTS_LIMIT,
+    submit_async_operation,
+)
+
+router = APIRouter(
+    prefix="/api/batches",
+    tags=["batches"],
+    dependencies=[Depends(get_current_user)],
+)
+logger = get_logger()
+
+
+@router.post("", response_model=OperationJobResponse)
+async def create_batch(
+    request: CompletionRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Auth0User = Depends(get_current_user),
+) -> OperationJobResponse:
+    """Submit a batch job for processing."""
+    return await submit_async_operation(request, background_tasks, current_user)
+
+
+@router.get("/{batch_id}", response_model=JobStatusResponse)
+async def get_batch_status(
+    batch_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> JobStatusResponse:
+    """Get batch job status."""
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if current_user.tenant_id and job["tenant_id"] != str(current_user.tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    metadata = job.get("metadata")
+    metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
+
+    return JobStatusResponse(
+        job_id=job["job_id"],
+        status=job["status"],
+        progress={
+            "processed": job["processed_items"],
+            "total": job["total_items"],
+            "percent": (job["processed_items"] / job["total_items"] * 100) if job["total_items"] else 0,
+        },
+        created_by_user_id=job.get("created_by_user_id"),
+        created_at=job["created_at"].isoformat() if job.get("created_at") else None,
+        started_at=job["started_at"].isoformat() if job.get("started_at") else None,
+        completed_at=job["completed_at"].isoformat() if job.get("completed_at") else None,
+        error=job.get("error"),
+        metadata=metadata_dict,
+    )
+
+
+@router.get("/{batch_id}/output", response_model=JobResultsResponse)
+async def get_batch_output(
+    batch_id: str,
+    format: str = "json",
+    offset: int = 0,
+    limit: int = 1000,
+    current_user: Auth0User = Depends(get_current_user),
+) -> JobResultsResponse | Response:
+    """Get batch job results."""
+    if limit > MAX_RESULTS_LIMIT:
+        limit = MAX_RESULTS_LIMIT
+
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if current_user.tenant_id and job["tenant_id"] != str(current_user.tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    results = await get_results(batch_id, offset=offset, limit=limit)
+
+    if format == "json":
+        return JobResultsResponse(
+            job_id=batch_id,
+            status=job["status"],
+            offset=offset,
+            limit=limit,
+            results=results,
+        )
+
+    if format == "jsonl":
+        lines = "\n".join(json.dumps(record) for record in results)
+        return Response(content=lines, media_type="application/x-ndjson")
+
+    if format == "csv":
+        if not results:
+            csv_data = ""
+        else:
+            buffer = io.StringIO()
+            writer = csv.DictWriter(buffer, fieldnames=list(results[0].keys()))
+            writer.writeheader()
+            writer.writerows(results)
+            csv_data = buffer.getvalue()
+        return Response(content=csv_data, media_type="text/csv")
+
+    raise HTTPException(status_code=400, detail="Unsupported format")
+

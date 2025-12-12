@@ -12,6 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Path, Depends
 from pydantic import BaseModel
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services import ServiceRegistry
 
 from app.endpoints.shared import (
     AgentConfigResponse,
@@ -731,8 +732,6 @@ async def generate_tool_code(
     """Generate Python function code for a tool using the configured LLM service."""
     try:
         # Access LLM service via ServiceRegistry to align with existing design
-        from framework.services import ServiceRegistry
-
         llm_service = ServiceRegistry.get("llm_service")
 
         # Build prompt using specification and optional inputs/output

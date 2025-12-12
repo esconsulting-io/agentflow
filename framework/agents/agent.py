@@ -6,6 +6,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
+    DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
@@ -27,17 +29,28 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 
+from ..llm.litellm_service import LiteLLMService
 from ..llm.retry_manager import RetryManager
 from ..logging.enhanced_logger import get_logger
 from ..models.agent_models import AgentConfig
+from ..models.core_models import RetryStrategy
 from ..models.enums import ExecutionType, MessageRole
-from ..models.executable import Event, EventType, Executable, ExecutionContext
+from ..models.executable import (
+    Event,
+    EventMetadata,
+    EventType,
+    Executable,
+    ExecutionContext,
+    ExecutionMetrics,
+)
 from ..services import ServiceRegistry
 from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 from ..utils.serialization import serialize_tool_result
-from ..utils.sse import safe_json_serialize
+from framework.prompts import build_prompt
+from framework.prompts.api import build_prompt_preview
+from framework.prompts.templates import REFINEMENT_PROMPT
 
 logger = get_logger()
 
@@ -270,9 +283,6 @@ class Agent(Executable):
 
     def _auto_initialize_llm_service(self) -> "LLMService":
         """Auto-initialize LiteLLM service. API verified: litellm v1.x"""
-        from config.settings import DEFAULT_AGENT_LLM_MODEL
-        from ..llm.litellm_service import LiteLLMService
-
         llm_service = LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL)
         ServiceRegistry.register("llm_service", llm_service)
         return llm_service
@@ -295,13 +305,10 @@ class Agent(Executable):
             if agent_config_key in _saved_configurations:
                 config = _saved_configurations[agent_config_key]
 
-                from framework.prompts.api import build_prompt_preview
-
                 result = build_prompt_preview(
                     agent_name=self.name,
                     selected_blocks=config.get("selected_blocks", []),
                     include_datetime=config.get("include_datetime", True),
-                    include_tools=config.get("include_tools", True),
                     custom_instructions=config.get("custom_instructions"),
                     block_overrides=config.get("block_overrides"),
                     custom_blocks=config.get("custom_blocks"),
@@ -312,22 +319,18 @@ class Agent(Executable):
 
         except Exception:
             pass
-        from framework.prompts.system_prompts import get_system_prompt
-        return get_system_prompt(
+        result = build_prompt(
             agent_name=self.name,
-            tool_manager=self.tool_manager,
-            examples=self.config.examples,
+            context=self.config.additional_context,
             custom_instructions=self.config.custom_instructions,
-            additional_context=self.config.additional_context,
-            include_date=True,
-            use_modular_system=True,
+            include_datetime=True,
         )
+        return result.prompt
 
     @property
     def tool_retry_config(self) -> dict[str, Any]:
         """Get tool retry configuration."""
         if self._tool_retry_config is None:
-            from ..models.core_models import RetryStrategy
             self._tool_retry_config = RetryManager.configure_retry(
                 strategy=RetryStrategy.EXPONENTIAL,
                 max_retries=DEFAULT_TOOL_MAX_RETRIES,
@@ -379,24 +382,28 @@ class Agent(Executable):
             async def sub_agent_tool_wrapper(
                 message: str = "",
                 additional_context: str = "",
+                model: str | None = None,
+                temperature: float | None = None,
+                reasoning_effort: str | None = None,
                 parent_call_id: str | None = None,
                 root_call_id: str | None = None,
                 verbose: bool = True,
                 conversation_id: str | None = None,
                 message_id: str | None = None,
-                reset_conversation_history: bool | None = None,
                 **kwargs,
             ):
                 final_result = None
                 async for event in agent.execute_as_tool(
                     message=message,
                     additional_context=additional_context,
+                    model=model,
+                    temperature=temperature,
+                    reasoning_effort=reasoning_effort,
                     parent_call_id=parent_call_id,
                     root_call_id=root_call_id,
                     verbose=verbose,
                     conversation_id=conversation_id,
                     message_id=message_id,
-                    reset_conversation_history=reset_conversation_history,
                     **kwargs,
                 ):
                     yield event
@@ -836,7 +843,6 @@ class Agent(Executable):
         if context.conversation_id:
             try:
                 from framework.services.conversation_service import ConversationService
-                from datetime import datetime
                 llm_params_snapshot = {
                     "model": model_override or self.config.llm_config.get("model", "unknown"),
                     "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
@@ -887,7 +893,6 @@ class Agent(Executable):
             if context.conversation_id:
                 try:
                     from framework.services.execution_service import ExecutionService
-                    from framework.models.enums import ExecutionType
                     is_sub_agent = tool_name in self._sub_agents
                     exec_type = ExecutionType.SUB_AGENT if is_sub_agent else ExecutionType.TOOL
                     tool_obj = self.tool_manager.get_tool(tool_name) if not is_sub_agent else self._sub_agents.get(tool_name)
@@ -932,8 +937,6 @@ class Agent(Executable):
                                 raise ValueError(f"Sub-agent tool {tool_name} has no callable function")
 
                             try:
-                                from ..models.executable import EventMetadata
-
                                 sub_agent_icon = getattr(tool, "icon", None) or "cloud"
 
                                 subagent_meta = EventMetadata(
@@ -1045,10 +1048,6 @@ class Agent(Executable):
                                                 accumulated_content += event.content
                                             if context.verbose:
                                                 try:
-                                                    from ..models.executable import (
-                                                        EventMetadata,
-                                                    )
-
                                                     wrapper_delta_meta = EventMetadata(
                                                         icon="cloud",
                                                         display_name=tool_name,
@@ -1192,8 +1191,6 @@ class Agent(Executable):
                             try:
                                 metrics = None
                                 if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                    from ..models.executable import ExecutionMetrics
-
                                     metrics = ExecutionMetrics(
                                         total_tokens=subagent_end_metrics.get("total_tokens"),
                                         input_tokens=subagent_end_metrics.get("input_tokens"),
@@ -1205,8 +1202,6 @@ class Agent(Executable):
                                         context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
                                         custom_metrics=subagent_end_metrics.get("custom_metrics") or {},
                                     )
-                                from ..models.executable import EventMetadata
-
                                 wrapper_end_meta = EventMetadata(
                                     icon="cloud",
                                     display_name=tool_name,
@@ -1398,8 +1393,6 @@ class Agent(Executable):
                         if not sub_agent_had_error:
                             try:
                                 if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                    from ..models.executable import ExecutionMetrics
-
                                     metrics = ExecutionMetrics(
                                         total_tokens=subagent_end_metrics.get("total_tokens"),
                                         input_tokens=subagent_end_metrics.get("input_tokens"),
@@ -1536,7 +1529,6 @@ class Agent(Executable):
                 if context.conversation_id:
                     try:
                         from framework.services.conversation_service import ConversationService
-                        from datetime import datetime
                         await ConversationService.add_tool_message(
                             conversation_id=context.conversation_id,
                             content=content_for_history,
@@ -1593,7 +1585,6 @@ class Agent(Executable):
         if context.conversation_id and context.message_id:
             try:
                 from framework.services.conversation_service import ConversationService
-                from datetime import datetime
                 await ConversationService.add_user_message(
                     conversation_id=context.conversation_id,
                     content=input,
@@ -1720,7 +1711,6 @@ class Agent(Executable):
                 if context.conversation_id:
                     try:
                         from framework.services.conversation_service import ConversationService
-                        from datetime import datetime
                         final_messages = context.conversation_history.copy()
                         if not final_messages or final_messages[0].get("role") != MessageRole.SYSTEM:
                             final_messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
@@ -1789,11 +1779,7 @@ class Agent(Executable):
                     if reflection_result and not reflection_result.get("adequate", True):
                         critique = reflection_result.get("critique", "")
                         if critique:
-                            from framework.prompts.system_prompts import (
-                                DEFAULT_REFINEMENT_PROMPT,
-                            )
-
-                            refinement_message = DEFAULT_REFINEMENT_PROMPT.format(critique=critique)
+                            refinement_message = REFINEMENT_PROMPT.format(critique=critique)
                             context.conversation_history.append(
                                 {
                                     "role": MessageRole.SYSTEM,
@@ -1822,8 +1808,6 @@ class Agent(Executable):
         if context.conversation_id:
             try:
                 from framework.services.execution_service import ExecutionService
-                from framework.models.enums import ExecutionType
-                from framework.models.executable import ExecutionMetrics
                 duration_ms = context.metrics_collector.get("duration_ms", 0)
                 metrics = ExecutionMetrics(
                     duration=duration_ms / 1000.0 if duration_ms else None,

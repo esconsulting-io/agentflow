@@ -1047,7 +1047,6 @@ class ComprehensiveAPITests:
             validation_payload = {
                 "selected_blocks": available_blocks,
                 "include_datetime": True,
-                "include_tools": True,
                 "custom_instructions": "Test validation",
             }
             result = self.client.post(f"/agent/{self.test_agent_id}/prompts/validate", json=validation_payload)
@@ -1060,7 +1059,6 @@ class ComprehensiveAPITests:
             preview_payload = {
                 "selected_blocks": available_blocks,
                 "include_datetime": True,
-                "include_tools": False,
                 "custom_instructions": "This is a test preview",
             }
             result = self.client.post(f"/agent/{self.test_agent_id}/prompts/preview", json=preview_payload)
@@ -1073,7 +1071,6 @@ class ComprehensiveAPITests:
             config_payload = {
                 "selected_blocks": available_blocks,
                 "include_datetime": True,
-                "include_tools": True,
                 "custom_instructions": "Test configuration saved via API",
             }
             result = self.client.post(f"/agent/{self.test_agent_id}/prompts/config", json=config_payload)
@@ -1086,7 +1083,6 @@ class ComprehensiveAPITests:
             updated_payload = {
                 "selected_blocks": available_blocks[:2],  # Use fewer blocks
                 "include_datetime": False,
-                "include_tools": True,
                 "custom_instructions": "Updated test configuration",
             }
             result = self.client.put(f"/agent/{self.test_agent_id}/prompts/config", json=updated_payload)
@@ -1119,7 +1115,6 @@ class ComprehensiveAPITests:
                 subagent_config = {
                     "selected_blocks": available_blocks[:2],
                     "include_datetime": True,
-                    "include_tools": False,
                     "custom_instructions": "Sub-agent test configuration",
                 }
                 result = self.client.post(

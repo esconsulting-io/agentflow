@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from config.settings import MASTER_AGENT_NAME
 from framework.attachments.ingestion import ingest_file
 from framework.base_client import depends_on_client

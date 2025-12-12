@@ -311,7 +311,6 @@ class PromptConfigurationRequest(BaseModel):
 
     selected_blocks: list[str]
     include_datetime: bool = True
-    include_tools: bool = True
     custom_instructions: str | None = None
 
     # Enhanced fields for block editing and reordering
@@ -326,7 +325,6 @@ class PromptConfigurationResponse(BaseModel):
     agent_name: str
     selected_blocks: list[str]
     include_datetime: bool
-    include_tools: bool
     custom_instructions: str | None = None
     last_updated: str | None = None
 

@@ -325,6 +325,23 @@ def parse_special_keys(payload: dict) -> dict:
     return payload
 
 
+def _get_dev_user() -> Auth0User:
+    """
+    Get a mock user for dev mode authentication bypass.
+    
+    Returns a consistent dev user for local testing and integration tests.
+    Uses valid UUIDs (must be exactly 36 characters).
+    """
+    return Auth0User(
+        user_id="00000000-0000-0000-0000-000000000001",  # Dev user
+        tenant_id="00000000-0000-0000-0000-000000000000",  # Dev tenant
+        auth0_user_id="dev|local-dev-user",
+        email="dev@localhost",
+        tenant_name="dev-tenant",
+        auth0_tenant_id=None
+    )
+
+
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
 ) -> Auth0User:
@@ -337,6 +354,10 @@ async def get_current_user(
     3. Only call Auth0 /userinfo if cache miss or expired
     4. Cache result for future requests
     
+    In dev mode (DEV_AUTH_BYPASS=true), returns a mock dev user without
+    requiring authentication. This is useful for local development and
+    integration testing.
+    
     Args:
         credentials: HTTP Bearer token credentials
         
@@ -346,6 +367,11 @@ async def get_current_user(
     Raises:
         HTTPException: If authentication fails
     """
+    # Check for dev mode bypass FIRST (before checking credentials)
+    if settings.DEV_AUTH_BYPASS:
+        logger.debug("Dev auth bypass enabled - returning mock dev user")
+        return _get_dev_user()
+    
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -450,6 +476,7 @@ async def get_optional_user(
     FastAPI dependency to get current user, or None if not authenticated.
     
     This is useful for endpoints that work both with and without authentication.
+    In dev mode (DEV_AUTH_BYPASS=true), always returns the mock dev user.
     
     Args:
         credentials: HTTP Bearer token credentials
@@ -457,6 +484,10 @@ async def get_optional_user(
     Returns:
         Auth0User if authenticated, None otherwise
     """
+    # Check for dev mode bypass
+    if settings.DEV_AUTH_BYPASS:
+        return _get_dev_user()
+    
     if not credentials:
         return None
     

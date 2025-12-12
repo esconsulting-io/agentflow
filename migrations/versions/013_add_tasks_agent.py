@@ -20,17 +20,33 @@ def upgrade() -> None:
     """Add TasksAgent to the system."""
     
     # Step 1: Insert TasksAgent if it doesn't already exist
+    # Uses the current schema with individual columns (not the old config/metadata JSONB)
     op.execute("""
-        INSERT INTO agents (agent_id, name, agent_type, config, metadata, created_at, updated_at, is_active)
+        INSERT INTO agents (
+            agent_id, name, description, agent_type, icon, icon_type,
+            system_prompt, custom_instructions, 
+            llm_config,
+            enable_planning, enable_reasoning, enable_reflection, enable_retrieval,
+            max_turns, max_conversation_messages, target_conversation_messages, preserve_recent_turns,
+            created_at, updated_at, is_active, is_system_agent, implementation_type
+        )
         SELECT
             gen_random_uuid()::text,
             'TasksAgent',
+            'Specialized agent for task operations including creating, managing, listing, and tracking tasks.',
             'tasks',
-            '{"model": "openai/gpt-5-mini", "temperature": 1.0, "max_tokens": 16000, "capabilities": {"retrieval": false, "planning": false, "reasoning": false, "reflection": false}, "custom_instructions": "When managing tasks:\\n- Call list_tasks without parameters to get all tasks, or with completed=false for outstanding tasks only.\\n- Answer task questions directly rather than asking for more information.\\n- Present results concisely with task name, status, due date, and assignees.\\n- When creating tasks, the name is required; other fields are optional."}'::jsonb,
-            '{}'::jsonb,
-            CURRENT_TIMESTAMP,
-            CURRENT_TIMESTAMP,
-            true
+            'clipboard_document_check',
+            'heroicon',
+            'You are an expert task manager. Your goal is to quickly manage and track tasks by creating, updating, and organizing task data. Prefer answering directly; only ask a clarifying question when a required parameter is missing.',
+            'When managing tasks:
+- Call list_tasks without parameters to get all tasks, or with completed=false for outstanding tasks only.
+- Answer task questions directly rather than asking for more information.
+- Present results concisely with task name, status, due date, and assignees.
+- When creating tasks, the name is required; other fields are optional.',
+            '{}',
+            false, false, false, false,
+            20, 100, 50, 5,
+            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, true, true, 'code'
         WHERE NOT EXISTS (
             SELECT 1 FROM agents WHERE name = 'TasksAgent'
         )

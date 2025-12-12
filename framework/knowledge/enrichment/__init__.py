@@ -36,13 +36,11 @@ from framework.knowledge.enrichment.models import (
     EnrichmentSchema,
     EnrichmentType,
 )
-from framework.knowledge.enrichment.processor import EnrichmentProcessor
 
 __all__ = [
     "EnrichmentType",
     "CategoryMode",
     "EnrichmentField",
     "EnrichmentSchema",
-    "EnrichmentProcessor",
 ]
 

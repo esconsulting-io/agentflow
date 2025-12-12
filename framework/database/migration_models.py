@@ -25,6 +25,7 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -508,4 +509,90 @@ class UserSettings(Base):
     __table_args__ = (
         Index("idx_user_settings_user_id", "user_id", unique=True),
         Index("idx_user_settings_tenant_id", "tenant_id"),
+    )
+
+
+class ToolModel(Base):
+    """Tool table for persistent tool storage. FOR MIGRATIONS ONLY.
+    
+    Tools can be:
+    - System tools: Code-based tools from tools/ directory (is_system_tool=True)
+    - User tools: Created via UI/API, tenant-scoped (is_system_tool=False)
+    """
+    
+    __tablename__ = "tools"
+    
+    tool_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=False)
+    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)
+    created_by_user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    
+    # Tool identification
+    name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    
+    # Tool implementation
+    function_code = Column(Text, nullable=True)  # For dynamic tools; None for code-based tools
+    
+    # Tool configuration (JSON)
+    configuration = Column(JSONB, nullable=True)
+    # configuration includes: tags, group, icon, icon_color, icon_variant, animation_type,
+    # args_schema, param_descriptions, examples, secure_execution, execution_timeout,
+    # llm_usage, credentials, approval_config
+    
+    # Classification
+    is_system_tool = Column(Boolean, default=False, nullable=False)
+    tool_type = Column(String(50), default='custom', nullable=False)
+    # tool_type: 'custom', 'integration', 'utility', 'research', 'internal', etc.
+    
+    # Metadata
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    extra_metadata = Column(JSONB, nullable=True)
+    
+    # Relationships
+    agent = relationship("Agent")
+    tenant = relationship("Tenant")
+    created_by_user = relationship("User")
+    
+    # Indexes
+    __table_args__ = (
+        Index("idx_tools_agent_id", "agent_id"),
+        Index("idx_tools_tenant_id", "tenant_id"),
+        Index("idx_tools_name", "name"),
+        Index("idx_tools_system_tool", "is_system_tool"),
+        Index("idx_tools_is_active", "is_active"),
+        Index("idx_tools_tool_type", "tool_type"),
+        Index("idx_tools_created_by_user", "created_by_user_id"),
+        Index("idx_tools_tenant_system", "tenant_id", "is_system_tool"),
+        Index("idx_tools_agent_active", "agent_id", "is_active"),
+        Index("idx_tools_agent_name_unique", "agent_id", "name", unique=True),
+    )
+
+
+class LLMConfigurationModel(Base):
+    """Tenant LLM configuration for API key management. FOR MIGRATIONS ONLY."""
+    
+    __tablename__ = "llm_configurations"
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    uuid = Column(String(36), unique=True, nullable=False, index=True)
+    tenant_id = Column(String(255), nullable=False, index=True)
+    provider = Column(String(50), nullable=False)  # Enum handled by migration
+    encrypted_api_key = Column(Text, nullable=True)
+    key_source = Column(String(50), nullable=False, server_default='syncly')  # Enum handled by migration
+    model_preferences = Column(JSONB, nullable=True)
+    rate_limits = Column(JSONB, nullable=True)
+    is_active = Column(Boolean, nullable=False, server_default=sa.text('true'), index=True)
+    created_by_user_id = Column(String(255), nullable=False)
+    updated_by_user_id = Column(String(255), nullable=False)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    updated_at = Column(DateTime, nullable=False, server_default=func.now())
+    deleted_at = Column(DateTime, nullable=True)
+    
+    # Indexes
+    __table_args__ = (
+        Index('ix_llm_configs_tenant_provider', 'tenant_id', 'provider'),
+        Index('ix_llm_configs_deleted', 'deleted_at'),
     )

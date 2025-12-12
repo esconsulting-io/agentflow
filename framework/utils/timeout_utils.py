@@ -10,7 +10,7 @@ import functools
 from collections.abc import Callable
 from typing import TypeVar
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 
 T = TypeVar("T")
 

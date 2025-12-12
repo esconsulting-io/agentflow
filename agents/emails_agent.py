@@ -1,34 +1,27 @@
-"""
-EmailsAgent - Specialized agent for email data operations.
-
-This agent provides comprehensive email capabilities including:
-- Email searches and queries
-- Thread analysis and management  
-- Email data analysis and insights
-- Integration with Gmail and other email providers
-
-Registered via AgentFactory in agents/__init__.py.
-Database configuration in migration 003_new_agent_architecture.
-"""
-
 from framework.agents.sub_agent import SubAgent
-from framework.logging.enhanced_logger import get_logger
+from framework.decorators import sub_agent
+from framework.prompts import build_prompt
 
-logger = get_logger()
+# Custom role for emails agent
+EMAILS_ROLE = """You are an expert email analyst. Your goal is to quickly 
+answer questions about emails by searching and summarizing relevant email data.
+Prefer answering directly; only ask a clarifying question when a required parameter is missing."""
 
-# NOTE: Agent configuration now comes from database
-# This class is registered via AgentFactory in agents/__init__.py
-# Database agent type: 'emails'
+# Build the system prompt
+_prompt_result = build_prompt(
+    blocks=["role", "instructions", "datetime"],
+    block_overrides={"role": {"content": EMAILS_ROLE}},
+)
+EMAILS_PROMPT = _prompt_result.prompt
+
+
+@sub_agent(
+    description="""Specialized agent for email operations including:
+- Email searches and queries
+- Thread analysis and management
+- Email data analysis and insights
+- Integration with Gmail and other email providers""",
+    system_prompt=EMAILS_PROMPT,
+)
 class EmailsAgent(SubAgent):
-    """
-    Specialized agent for email operations.
-    """
-
-    def __init__(self, **kwargs):
-        """
-        Initialize the EmailsAgent.
-
-        Args:
-            **kwargs: Configuration arguments passed to parent SubAgent class
-        """
-        super().__init__(**kwargs)
+    pass

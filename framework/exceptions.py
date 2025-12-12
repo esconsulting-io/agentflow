@@ -1,3 +1,10 @@
+"""
+Framework exception classes and error recovery utilities.
+
+This module provides standardized exception handling for the framework,
+including tool errors, validation errors, and error recovery strategies.
+"""
+
 from __future__ import annotations
 
 import json
@@ -562,3 +569,4 @@ def enhance_tool_error_for_llm(
         execution_id=execution_id,
         available_tools=available_tools,
     )
+

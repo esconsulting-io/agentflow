@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 
 # Framework imports

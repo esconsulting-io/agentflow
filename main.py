@@ -4,14 +4,20 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
-
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-
+from framework.logging.enhanced_logger import get_logger, LogEventType
+from framework.services import ServiceRegistry
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.models.enums import SupportedModel
+from framework.llm.model_registry import get_model_spec
+from framework.services.service_registry import ServiceRegistry
+from app.endpoints.shared import get_agent_registry
 import sqlalchemy as sa
+import psutil
 
 # Set environment variables before any imports that might use OpenMP or tokenizers
 # This prevents OpenMP library conflicts with sentence-transformers
@@ -22,12 +28,6 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 # Add parent directory to Python path for relative imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Import framework components
-from framework.logging.enhanced_logger import (
-    LogEventType,
-    get_logger,
-)
-from framework.services import ServiceRegistry
 
 # Import knowledge base endpoints
 from app.endpoints.knowledge_bases import doc_router, router as kb_router
@@ -38,13 +38,16 @@ from app.endpoints import (
     cancellation_router,
     capabilities_router,
     emails_router,
-    enrichment_router,
     execution_router,
     kb_router as agent_kb_router,
     llm_router,
+    completions_router,
+    batches_router,
+    files_router,
     management_router,
     prompts_router,
     s3_management_router,
+    tasks_router,
     tool_cache_router,
     universal_attachments_router,
 )
@@ -184,8 +187,6 @@ async def lifespan(app: FastAPI):
 async def _cleanup_knowledge_bases():
     """Clean up knowledge base resources."""
     try:
-        from framework.knowledge.knowledge_base import KnowledgeBase
-        
         all_kbs = KnowledgeBase.list()
         for kb in all_kbs:
             try:
@@ -303,20 +304,22 @@ app.include_router(cancellation_router)
 app.include_router(attachments_router)
 app.include_router(universal_attachments_router)
 app.include_router(emails_router)
-app.include_router(enrichment_router)
 app.include_router(prompts_router)
 app.include_router(s3_management_router)
 app.include_router(approval_router)
 app.include_router(llm_router)
+app.include_router(completions_router)
+app.include_router(batches_router)
+app.include_router(files_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
 app.include_router(settings_router)
 app.include_router(subagents_router)
+app.include_router(tasks_router)
 
 # =============================================================================
 # CORE ENDPOINTS
 # =============================================================================
-
 
 @app.get(
     "/",
@@ -373,8 +376,6 @@ async def health_check():
     }
 
     # Check memory usage
-    import psutil
-
     process = psutil.Process()
     memory_percent = process.memory_percent()
     if memory_percent > 90:
@@ -402,8 +403,6 @@ async def get_agent_stats():
         dict: Registry statistics including agent counts and cache stats
     """
     try:
-        from app.endpoints.shared import get_agent_registry
-        
         registry = get_agent_registry()
         
         # Get cache stats
@@ -459,8 +458,6 @@ async def list_agents():
             - sub_agent_count: Number of sub-agents registered
             - status: Current agent status
     """
-    from app.endpoints.shared import get_agent_registry
-    
     registry = get_agent_registry()
     response_agents = []
 
@@ -535,36 +532,35 @@ def format_model_display_name(model_name: str, provider: str) -> str:
     "/models",
     tags=["models"],
     summary="List Available Models",
-    description="Get list of all supported LLM models that are currently configured and available.",
-    response_description="Array of available model information",
+    description="Get list of all supported LLM models with detailed capabilities and metadata.",
+    response_description="Array of available model information with capabilities",
 )
 async def list_available_models(
     current_user: Auth0User = Depends(get_current_user)
 ):
     """
-    List all available LLM models.
+    List all available LLM models with comprehensive metadata.
 
-    Returns models from the SupportedModel enum along with their configuration status.
+    Returns models from the MODEL_REGISTRY with capabilities, context windows, and descriptions.
 
     Returns:
         List[Dict]: Array of model information containing:
             - id: Model identifier (LiteLLM format)
             - name: Human-readable model name
             - provider: Model provider (openai, anthropic, etc.)
+            - description: Model description
+            - capabilities: Model capabilities (contextWindow, supportsVision, etc.)
             - available: Whether the model is currently available/configured
     """
-    from framework.models.enums import SupportedModel
-    from framework.services.service_registry import ServiceRegistry
-
     try:
-        # Get LLM service to check availability (optional, just for future use)
+        # Get LLM service to check availability
         try:
             ServiceRegistry.get("llm_service")
         except ValueError:
             pass  # Service not available, that's okay
 
         # Define providers that have SVG assets available
-        providers_with_svgs = {"openai", "xai", "anthropic", "gemini"}
+        providers_with_svgs = {"openai", "xai", "anthropic", "google"}
 
         available_models = []
 
@@ -577,6 +573,11 @@ async def list_available_models(
             if provider not in providers_with_svgs:
                 continue
 
+            # Get model spec from registry
+            spec = get_model_spec(model_str)
+            if not spec:
+                continue
+
             # Extract display name from model value
             model_name = model_str.split("/")[-1] if "/" in model_str else model_str
             display_name = format_model_display_name(model_name, provider)
@@ -585,7 +586,15 @@ async def list_available_models(
                 "id": model_str,
                 "name": display_name,
                 "provider": provider,
-                "available": True,  # For now, assume all are available
+                "description": spec.description or f"{display_name} model",
+                "capabilities": {
+                    "contextWindow": spec.context_window,
+                    "supportsVision": SupportedModel.supports_vision(model_str),
+                    "supportsStreaming": True,
+                    "supportsTools": True,
+                    "supportsReasoning": spec.supported_reasoning_efforts is not None,
+                },
+                "available": True,
             }
 
             # Only add models that have proper LiteLLM format

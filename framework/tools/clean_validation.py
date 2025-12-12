@@ -14,7 +14,7 @@ from typing import Any, get_type_hints
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
-from config.error_handling import ToolValidationError
+from framework.exceptions import ToolValidationError
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()

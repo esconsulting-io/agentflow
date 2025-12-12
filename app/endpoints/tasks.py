@@ -1,0 +1,543 @@
+"""
+Tasks endpoints - Proxy layer for Syncly GraphQL Tasks API.
+
+This module provides REST-style endpoints that forward authenticated requests
+to the Syncly GraphQL API, automatically filtering tasks by the logged-in user.
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from tools.graphql.client_singleton import get_graphql_client
+
+# Import GraphQL queries from tasks tools
+from tools.tasks.tasks_tools import (
+    CHANGE_ASSIGNEES_MUTATION,
+    CHANGE_TASK_DESCRIPTION_MUTATION,
+    CHANGE_TASK_NAME_MUTATION,
+    DELETE_TASK_MUTATION,
+    GET_TASK_QUERY,
+    LIST_TASKS_QUERY,
+    NEW_TASK_MUTATION,
+    SET_DUE_DATE_TASK_MUTATION,
+    TOGGLE_TASK_MUTATION,
+)
+
+logger = get_logger()
+
+router = APIRouter(prefix="/tasks", tags=["Tasks"])
+
+
+# --- Request Models ---
+
+
+class CreateTaskRequest(BaseModel):
+    """Request body for creating a new task."""
+
+    name: str = Field(..., description="Task name (required)")
+    order: int = Field(0, description="Position/order for the task")
+    source: str = Field("syncly", description="Source identifier")
+    description: str | None = Field(None, description="Task description")
+    dueAt: str | None = Field(None, description="ISO datetime for due date")
+    assignee_user_ids: list[str] | None = Field(
+        None, description="Array of user IDs to assign"
+    )
+    record_type: str | None = Field(None, description="CRM record type")
+    record_uuid: str | None = Field(None, description="CRM record UUID")
+    meeting_uuid: str | None = Field(None, description="Meeting UUID")
+    is_agenda: bool | None = Field(None, description="Whether this is an agenda item")
+    is_follow_up: bool | None = Field(
+        None, description="Whether this is a follow-up task"
+    )
+
+
+class UpdateTaskRequest(BaseModel):
+    """Request body for updating a task."""
+
+    name: str | None = Field(None, description="New task name")
+    description: str | None = Field(None, description="New task description")
+    dueAt: str | None = Field(None, description="New due date (ISO datetime)")
+    assignee_user_ids: list[str] | None = Field(
+        None, description="New array of assignee user IDs"
+    )
+
+
+# --- Helper Functions ---
+
+
+def extract_bearer_token(request: Request) -> str:
+    """
+    Extract bearer token from request Authorization header.
+
+    Args:
+        request: FastAPI request object
+
+    Returns:
+        Bearer token string (without "Bearer " prefix)
+
+    Raises:
+        HTTPException: If no token found in headers
+    """
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No authorization token provided",
+        )
+
+    # Remove "Bearer " prefix if present
+    bearer_token = (
+        auth_header.replace("Bearer ", "")
+        if auth_header.startswith("Bearer ")
+        else auth_header
+    )
+
+    return bearer_token
+
+
+# --- Endpoints ---
+
+
+@router.get("/")
+async def list_tasks(
+    completed: bool | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    request: Request = None,
+    user: Auth0User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """
+    List tasks filtered by current user.
+
+    By default, returns tasks assigned to the current user.
+    Use `completed` parameter to filter by completion status.
+
+    Args:
+        completed: Filter by completion status (None=all, False=incomplete, True=completed)
+        offset: Number of tasks to skip (for pagination)
+        limit: Maximum number of tasks to return
+        request: FastAPI request object (for extracting token)
+        user: Current authenticated user
+
+    Returns:
+        Dictionary with tasks data and pagination info
+    """
+    try:
+        client = await get_graphql_client()
+        if not client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GraphQL client not available",
+            )
+
+        # Extract Auth0 token from request
+        bearer_token = extract_bearer_token(request)
+
+        # Build query payload - NO automatic user filtering (like core Syncly)
+        # Core Syncly shows all tasks by default and lets the frontend apply filters
+        query_payload: dict[str, Any] = {
+            "offset": offset,
+        }
+
+        if completed is not None:
+            query_payload["completed"] = completed
+
+        # Execute GraphQL query
+        response = await client.execute(
+            "TasksQuery",
+            LIST_TASKS_QUERY,
+            {"query": query_payload},
+            profile="default",
+            bearer_token_override=bearer_token,
+        )
+
+        # Normalize response structure
+        # GraphQL returns: { tasks: { data: [...], pagination: {...} } }
+        # We normalize to: { data: [...], pagination: {...} }
+        if "tasks" in response:
+            return {
+                "data": response["tasks"].get("data", []),
+                "pagination": response["tasks"].get("pagination", {}),
+            }
+
+        return {"data": [], "pagination": {"offset": offset, "limit": limit, "total": 0}}
+
+    except ToolError as e:
+        logger.error(f"GraphQL error listing tasks: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch tasks from GraphQL API: {e.message}",
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error listing tasks: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to list tasks",
+        )
+
+
+@router.post("/")
+async def create_task(
+    task_data: CreateTaskRequest,
+    request: Request = None,
+    user: Auth0User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """
+    Create a new task.
+
+    Args:
+        task_data: Task creation data
+        request: FastAPI request object (for extracting token)
+        user: Current authenticated user
+
+    Returns:
+        Created task data
+    """
+    try:
+        client = await get_graphql_client()
+        if not client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GraphQL client not available",
+            )
+
+        # Extract Auth0 token from request
+        bearer_token = extract_bearer_token(request)
+
+        # Build input payload
+        input_payload: dict[str, Any] = {
+            "order": task_data.order,
+            "name": task_data.name,
+            "source": task_data.source,
+        }
+
+        # Add optional fields
+        if task_data.description is not None:
+            input_payload["description"] = task_data.description
+        if task_data.dueAt is not None:
+            input_payload["dueAt"] = task_data.dueAt
+        if task_data.assignee_user_ids is not None:
+            input_payload["assignees"] = task_data.assignee_user_ids
+        if task_data.record_type is not None:
+            input_payload["recordType"] = task_data.record_type
+        if task_data.record_uuid is not None:
+            input_payload["recordUuid"] = task_data.record_uuid
+        if task_data.meeting_uuid is not None:
+            input_payload["meetingUuid"] = task_data.meeting_uuid
+        if task_data.is_agenda is not None:
+            input_payload["isAgenda"] = task_data.is_agenda
+        if task_data.is_follow_up is not None:
+            input_payload["isFollowUp"] = task_data.is_follow_up
+
+        # Execute GraphQL mutation
+        response = await client.execute(
+            "NewTask",
+            NEW_TASK_MUTATION,
+            {"input": input_payload},
+            profile="default",
+            bearer_token_override=bearer_token,
+        )
+
+        # Return normalized response
+        if "newTask" in response and "task" in response["newTask"]:
+            return {"task": response["newTask"]["task"]}
+
+        return response
+
+    except ToolError as e:
+        logger.error(f"GraphQL error creating task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to create task: {e.message}",
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error creating task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create task",
+        )
+
+
+@router.get("/{task_uuid}")
+async def get_task(
+    task_uuid: str,
+    request: Request = None,
+    user: Auth0User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """
+    Get a specific task by UUID.
+
+    Args:
+        task_uuid: Task UUID
+        request: FastAPI request object (for extracting token)
+        user: Current authenticated user
+
+    Returns:
+        Task data
+    """
+    try:
+        client = await get_graphql_client()
+        if not client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GraphQL client not available",
+            )
+
+        # Extract Auth0 token from request
+        bearer_token = extract_bearer_token(request)
+
+        # Execute GraphQL query
+        response = await client.execute(
+            "Task",
+            GET_TASK_QUERY,
+            {"uuid": task_uuid},
+            profile="default",
+            bearer_token_override=bearer_token,
+        )
+
+        # Return normalized response
+        if "task" in response:
+            return {"task": response["task"]}
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Task not found"
+        )
+
+    except ToolError as e:
+        logger.error(f"GraphQL error fetching task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch task: {e.message}",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error fetching task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to fetch task",
+        )
+
+
+@router.patch("/{task_uuid}")
+async def update_task(
+    task_uuid: str,
+    updates: UpdateTaskRequest,
+    request: Request = None,
+    user: Auth0User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """
+    Update task fields.
+
+    Calls the appropriate GraphQL mutations based on which fields are provided.
+
+    Args:
+        task_uuid: Task UUID
+        updates: Fields to update
+        request: FastAPI request object (for extracting token)
+        user: Current authenticated user
+
+    Returns:
+        Updated task data
+    """
+    try:
+        client = await get_graphql_client()
+        if not client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GraphQL client not available",
+            )
+
+        # Extract Auth0 token from request
+        bearer_token = extract_bearer_token(request)
+
+        results = []
+
+        # Call specific mutations based on which fields are provided
+        if updates.name is not None:
+            response = await client.execute(
+                "ChangeTaskName",
+                CHANGE_TASK_NAME_MUTATION,
+                {"input": {"uuid": task_uuid, "name": updates.name}},
+                profile="default",
+                bearer_token_override=bearer_token,
+            )
+            results.append(response)
+
+        if updates.description is not None:
+            response = await client.execute(
+                "ChangeTaskDescription",
+                CHANGE_TASK_DESCRIPTION_MUTATION,
+                {"input": {"uuid": task_uuid, "description": updates.description}},
+                profile="default",
+                bearer_token_override=bearer_token,
+            )
+            results.append(response)
+
+        if updates.dueAt is not None:
+            response = await client.execute(
+                "SetDueDateTask",
+                SET_DUE_DATE_TASK_MUTATION,
+                {"input": {"uuid": task_uuid, "dueAt": updates.dueAt}},
+                profile="default",
+                bearer_token_override=bearer_token,
+            )
+            results.append(response)
+
+        if updates.assignee_user_ids is not None:
+            response = await client.execute(
+                "ChangeAssignees",
+                CHANGE_ASSIGNEES_MUTATION,
+                {"input": {"uuid": task_uuid, "assignees": updates.assignee_user_ids}},
+                profile="default",
+                bearer_token_override=bearer_token,
+            )
+            results.append(response)
+
+        if not results:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No fields provided to update",
+            )
+
+        # Return the last result (or combined if multiple)
+        if len(results) == 1:
+            # Extract task from the mutation response
+            mutation_key = list(results[0].keys())[0]
+            if "task" in results[0][mutation_key]:
+                return {"task": results[0][mutation_key]["task"]}
+            return results[0]
+
+        return {"updates": results}
+
+    except ToolError as e:
+        logger.error(f"GraphQL error updating task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to update task: {e.message}",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error updating task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update task",
+        )
+
+
+@router.post("/{task_uuid}/toggle")
+async def toggle_task(
+    task_uuid: str,
+    request: Request = None,
+    user: Auth0User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """
+    Toggle task completion status.
+
+    Args:
+        task_uuid: Task UUID
+        request: FastAPI request object (for extracting token)
+        user: Current authenticated user
+
+    Returns:
+        Updated task data
+    """
+    try:
+        client = await get_graphql_client()
+        if not client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GraphQL client not available",
+            )
+
+        # Extract Auth0 token from request
+        bearer_token = extract_bearer_token(request)
+
+        # Execute GraphQL mutation
+        response = await client.execute(
+            "ToggleTask",
+            TOGGLE_TASK_MUTATION,
+            {"input": {"uuid": task_uuid}},
+            profile="default",
+            bearer_token_override=bearer_token,
+        )
+
+        # Return normalized response
+        if "toggleTask" in response and "task" in response["toggleTask"]:
+            return {"task": response["toggleTask"]["task"]}
+
+        return response
+
+    except ToolError as e:
+        logger.error(f"GraphQL error toggling task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to toggle task: {e.message}",
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error toggling task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to toggle task",
+        )
+
+
+@router.delete("/{task_uuid}")
+async def delete_task(
+    task_uuid: str,
+    request: Request = None,
+    user: Auth0User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """
+    Delete a task.
+
+    Args:
+        task_uuid: Task UUID
+        request: FastAPI request object (for extracting token)
+        user: Current authenticated user
+
+    Returns:
+        Deletion confirmation
+    """
+    try:
+        client = await get_graphql_client()
+        if not client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GraphQL client not available",
+            )
+
+        # Extract Auth0 token from request
+        bearer_token = extract_bearer_token(request)
+
+        # Execute GraphQL mutation
+        response = await client.execute(
+            "DeleteTask",
+            DELETE_TASK_MUTATION,
+            {"input": {"uuid": task_uuid}},
+            profile="default",
+            bearer_token_override=bearer_token,
+        )
+
+        # Return success confirmation
+        return {"success": True, "uuid": task_uuid, "response": response}
+
+    except ToolError as e:
+        logger.error(f"GraphQL error deleting task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to delete task: {e.message}",
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error deleting task: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete task",
+        )
+

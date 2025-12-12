@@ -3,20 +3,21 @@ SubAgent class - agents that can be called as tools by master agents.
 
 Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
 """
+import json
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, Optional
-
-if TYPE_CHECKING:
-    from framework.services.conversation_store import ConversationStore
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, create_model
 
 from framework.agents.agent import Agent
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, SupportedModel
 from framework.models.executable import Event, ExecutionContext
+from framework.services import ServiceRegistry
+from framework.services.conversation_store import ConversationStore, build_thread_key
 from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
@@ -72,10 +73,8 @@ class SubAgent(Agent):
         return self._create_tool_schema()
 
     @cached_property
-    def conversation_store(self) -> "ConversationStore":
+    def conversation_store(self) -> ConversationStore:
         """Get conversation store from service registry."""
-        from framework.services import ServiceRegistry
-        from framework.services.conversation_store import ConversationStore
         return ServiceRegistry.get("conversation_store", ConversationStore)
 
     def _create_tool_schema(self) -> type[BaseModel]:
@@ -207,17 +206,15 @@ class SubAgent(Agent):
         """Override Agent._do to handle JSON input and conversation store."""
         await self._load_prompt_context()
         reset_requested = kwargs.pop("reset_conversation_history", None)
-        from framework.services.conversation_store import build_thread_key
         thread_key = build_thread_key(context.conversation_id, self.identifier)
         if thread_key:
             try:
                 store = self.conversation_store
                 if reset_requested:
-                    store.reset_thread(thread_key)
-                prior_messages = store.load_messages(thread_key)
+                    await store.reset_thread_async(thread_key)
+                prior_messages = await store.load_messages_async(thread_key)
                 if prior_messages:
                     context.conversation_history = prior_messages
-                    from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
                     memory_manager = ConversationMemoryManager(
                         MemoryConfig(
                             max_total_messages=self.config.max_conversation_messages,
@@ -233,7 +230,6 @@ class SubAgent(Agent):
         message = input
         if isinstance(input, str) and input.strip().startswith("{"):
             try:
-                import json
                 args = json.loads(input)
                 if isinstance(args, dict):
                     message = args.get("message", "")
@@ -250,8 +246,8 @@ class SubAgent(Agent):
         if thread_key:
             try:
                 store = self.conversation_store
-                store.store_messages(thread_key, context.conversation_history)
-                store.apply_memory_management(thread_key)
+                await store.store_messages_async(thread_key, context.conversation_history)
+                await store.apply_memory_management_async(thread_key)
             except Exception as e:
                 logger.error(f"Failed to store conversation history for thread {thread_key}: {e}")
 

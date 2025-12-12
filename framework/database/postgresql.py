@@ -35,6 +35,7 @@ from framework.database.migration_models import (
     Tenant,
     TenantSettings,
     ToolCall,
+    ToolModel,
     User,
     UserSettings,
 )
@@ -848,6 +849,97 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete agent {agent_id}: {e}")
             raise
 
+    async def upsert_agent(self, agent_data: dict[str, Any]) -> "AgentConfig":
+        """
+        Insert or update an agent based on agent_id or name.
+        
+        If agent_id is provided and exists, updates that agent.
+        If name is provided and exists, updates that agent.
+        Otherwise, creates a new agent.
+        
+        Args:
+            agent_data: Dictionary with agent fields. Must include either 'agent_id' or 'name'.
+            
+        Returns:
+            The created or updated AgentConfig.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                db_agent = None
+                
+                # Try to find existing agent by ID first, then by name
+                if agent_data.get("agent_id"):
+                    db_agent = await session.get(Agent, agent_data["agent_id"])
+                
+                if not db_agent and agent_data.get("name"):
+                    stmt = select(Agent).where(Agent.name == agent_data["name"])
+                    result = await session.execute(stmt)
+                    db_agent = result.scalar_one_or_none()
+                
+                now = datetime.utcnow()
+                
+                if db_agent:
+                    # Update existing agent
+                    for key, value in agent_data.items():
+                        if key in ("agent_id", "created_at"):
+                            continue  # Don't update these
+                        if hasattr(db_agent, key) and value is not None:
+                            setattr(db_agent, key, value)
+                    db_agent.updated_at = now
+                    logger.info(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                else:
+                    # Create new agent
+                    import uuid
+                    agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
+                    
+                    db_agent = Agent(
+                        agent_id=agent_id,
+                        name=agent_data.get("name"),
+                        description=agent_data.get("description"),
+                        icon=agent_data.get("icon"),
+                        icon_type=agent_data.get("icon_type", "heroicon"),
+                        agent_type=agent_data.get("agent_type", "generic"),
+                        tenant_id=agent_data.get("tenant_id"),
+                        created_by_user_id=agent_data.get("created_by_user_id"),
+                        is_system_agent=agent_data.get("is_system_agent", False),
+                        implementation_type=agent_data.get("implementation_type", "code"),
+                        tool_count=agent_data.get("tool_count", 0),
+                        sub_agent_count=agent_data.get("sub_agent_count", 0),
+                        llm_config=agent_data.get("llm_config"),
+                        system_prompt=agent_data.get("system_prompt"),
+                        custom_instructions=agent_data.get("custom_instructions"),
+                        additional_context=agent_data.get("additional_context"),
+                        examples=agent_data.get("examples"),
+                        max_turns=agent_data.get("max_turns", 10),
+                        enable_planning=agent_data.get("enable_planning", False),
+                        enable_reasoning=agent_data.get("enable_reasoning", False),
+                        enable_reflection=agent_data.get("enable_reflection", False),
+                        enable_retrieval=agent_data.get("enable_retrieval", False),
+                        max_reflection_attempts=agent_data.get("max_reflection_attempts", 3),
+                        planning_config=agent_data.get("planning_config"),
+                        reasoning_config=agent_data.get("reasoning_config"),
+                        reflection_config=agent_data.get("reflection_config"),
+                        retrieval_config=agent_data.get("retrieval_config"),
+                        knowledge_bases=agent_data.get("knowledge_bases"),
+                        max_conversation_messages=agent_data.get("max_conversation_messages", 50),
+                        target_conversation_messages=agent_data.get("target_conversation_messages", 30),
+                        preserve_recent_turns=agent_data.get("preserve_recent_turns", 10),
+                        extra_metadata=agent_data.get("metadata"),
+                        created_at=now,
+                        updated_at=now,
+                        is_active=agent_data.get("is_active", True),
+                    )
+                    session.add(db_agent)
+                    logger.info(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                
+                await session.commit()
+                await session.refresh(db_agent)
+                return self._agent_to_data(db_agent)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert agent: {e}")
+            raise
+
     async def search_agents(self, query: str, limit: int = 20) -> list["AgentConfig"]:
         """Search agents by name or description."""
         try:
@@ -942,6 +1034,245 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(f"Failed to get agent stats: {e}")
             raise
+
+    # ==========================================================================
+    # Tool operations
+    # ==========================================================================
+
+    async def create_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
+        """Create a new tool."""
+        import uuid as uuid_module
+        
+        try:
+            async with self.async_session_factory() as session:
+                tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
+                now = datetime.utcnow()
+                
+                db_tool = ToolModel(
+                    tool_id=tool_id,
+                    agent_id=tool_data["agent_id"],
+                    tenant_id=tool_data.get("tenant_id"),
+                    created_by_user_id=tool_data.get("created_by_user_id"),
+                    name=tool_data["name"],
+                    description=tool_data.get("description"),
+                    function_code=tool_data.get("function_code"),
+                    configuration=tool_data.get("configuration"),
+                    is_system_tool=tool_data.get("is_system_tool", False),
+                    tool_type=tool_data.get("tool_type", "custom"),
+                    created_at=now,
+                    updated_at=now,
+                    is_active=tool_data.get("is_active", True),
+                    extra_metadata=tool_data.get("metadata"),
+                )
+                session.add(db_tool)
+                await session.commit()
+                await session.refresh(db_tool)
+                
+                logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                return self._tool_to_data(db_tool)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create tool: {e}")
+            raise
+
+    async def get_tool(self, tool_id: str) -> dict[str, Any] | None:
+        """Get a tool by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = await session.get(ToolModel, tool_id)
+                return self._tool_to_data(db_tool) if db_tool else None
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool {tool_id}: {e}")
+            raise
+
+    async def get_tool_by_name(self, agent_id: str, name: str) -> dict[str, Any] | None:
+        """Get a tool by agent ID and name."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ToolModel).where(
+                    and_(
+                        ToolModel.agent_id == agent_id,
+                        ToolModel.name == name,
+                        ToolModel.is_active == True,
+                    )
+                )
+                result = await session.execute(stmt)
+                db_tool = result.scalar_one_or_none()
+                return self._tool_to_data(db_tool) if db_tool else None
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool by name {name}: {e}")
+            raise
+
+    async def update_tool(self, tool_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        """Update a tool."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = await session.get(ToolModel, tool_id)
+                if not db_tool:
+                    return None
+                
+                for key, value in updates.items():
+                    if key in ("tool_id", "created_at"):
+                        continue
+                    if hasattr(db_tool, key) and value is not None:
+                        setattr(db_tool, key, value)
+                
+                db_tool.updated_at = datetime.utcnow()
+                await session.commit()
+                await session.refresh(db_tool)
+                
+                logger.info(f"Updated tool '{db_tool.name}' (ID: {tool_id})")
+                return self._tool_to_data(db_tool)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update tool {tool_id}: {e}")
+            raise
+
+    async def delete_tool(self, tool_id: str) -> bool:
+        """Delete a tool."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = await session.get(ToolModel, tool_id)
+                if not db_tool:
+                    return False
+                
+                await session.delete(db_tool)
+                await session.commit()
+                
+                logger.info(f"Deleted tool '{db_tool.name}' (ID: {tool_id})")
+                return True
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete tool {tool_id}: {e}")
+            raise
+
+    async def list_tools(
+        self,
+        agent_id: str | None = None,
+        tenant_id: str | None = None,
+        is_system_tool: bool | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List tools with optional filtering."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ToolModel).where(ToolModel.is_active == True)
+                
+                if agent_id:
+                    stmt = stmt.where(ToolModel.agent_id == agent_id)
+                if tenant_id:
+                    stmt = stmt.where(
+                        or_(
+                            ToolModel.tenant_id == tenant_id,
+                            ToolModel.is_system_tool == True,
+                        )
+                    )
+                if is_system_tool is not None:
+                    stmt = stmt.where(ToolModel.is_system_tool == is_system_tool)
+                
+                stmt = stmt.order_by(ToolModel.name).limit(limit).offset(offset)
+                result = await session.execute(stmt)
+                tools = result.scalars().all()
+                
+                return [self._tool_to_data(t) for t in tools]
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list tools: {e}")
+            raise
+
+    async def upsert_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
+        """
+        Insert or update a tool based on tool_id or (agent_id, name).
+        
+        Args:
+            tool_data: Dictionary with tool fields. Must include agent_id and name.
+            
+        Returns:
+            The created or updated tool data.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = None
+                
+                # Try to find existing tool by ID first
+                if tool_data.get("tool_id"):
+                    db_tool = await session.get(ToolModel, tool_data["tool_id"])
+                
+                # Try to find by agent_id + name
+                if not db_tool and tool_data.get("agent_id") and tool_data.get("name"):
+                    stmt = select(ToolModel).where(
+                        and_(
+                            ToolModel.agent_id == tool_data["agent_id"],
+                            ToolModel.name == tool_data["name"],
+                        )
+                    )
+                    result = await session.execute(stmt)
+                    db_tool = result.scalar_one_or_none()
+                
+                now = datetime.utcnow()
+                
+                if db_tool:
+                    # Update existing tool
+                    for key, value in tool_data.items():
+                        if key in ("tool_id", "created_at"):
+                            continue
+                        if hasattr(db_tool, key) and value is not None:
+                            setattr(db_tool, key, value)
+                    db_tool.updated_at = now
+                    logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                else:
+                    # Create new tool
+                    import uuid as uuid_module
+                    tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
+                    
+                    db_tool = ToolModel(
+                        tool_id=tool_id,
+                        agent_id=tool_data["agent_id"],
+                        tenant_id=tool_data.get("tenant_id"),
+                        created_by_user_id=tool_data.get("created_by_user_id"),
+                        name=tool_data["name"],
+                        description=tool_data.get("description"),
+                        function_code=tool_data.get("function_code"),
+                        configuration=tool_data.get("configuration"),
+                        is_system_tool=tool_data.get("is_system_tool", False),
+                        tool_type=tool_data.get("tool_type", "custom"),
+                        created_at=now,
+                        updated_at=now,
+                        is_active=tool_data.get("is_active", True),
+                        extra_metadata=tool_data.get("metadata"),
+                    )
+                    session.add(db_tool)
+                    logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                
+                await session.commit()
+                await session.refresh(db_tool)
+                return self._tool_to_data(db_tool)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert tool: {e}")
+            raise
+
+    def _tool_to_data(self, db_tool: ToolModel) -> dict[str, Any]:
+        """Convert SQLAlchemy ToolModel to data dictionary."""
+        return {
+            "tool_id": str(db_tool.tool_id),
+            "agent_id": db_tool.agent_id,
+            "tenant_id": str(db_tool.tenant_id) if db_tool.tenant_id else None,
+            "created_by_user_id": str(db_tool.created_by_user_id) if db_tool.created_by_user_id else None,
+            "name": db_tool.name,
+            "description": db_tool.description,
+            "function_code": db_tool.function_code,
+            "configuration": db_tool.configuration,
+            "is_system_tool": db_tool.is_system_tool,
+            "tool_type": db_tool.tool_type,
+            "created_at": db_tool.created_at,
+            "updated_at": db_tool.updated_at,
+            "is_active": db_tool.is_active,
+            "metadata": db_tool.extra_metadata,
+        }
 
     # Bulk operations
     async def bulk_create_messages(self, messages: list[MessageData]) -> list[MessageData]:

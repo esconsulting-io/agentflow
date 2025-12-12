@@ -6,19 +6,24 @@ Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Dict
 
 import litellm
 
 from config.settings import (
+    DEFAULT_CHAT_REASONING_EFFORT,
+    DEFAULT_ENABLE_SEMANTIC_CACHE,
     LITELLM_BUDGET_DURATION,
     LITELLM_MAX_BUDGET,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.llm.model_registry import map_reasoning_effort_for_model
+from framework.llm.model_registry import get_model_context_window, map_reasoning_effort_for_model
+from framework.services.tenant_llm_service import TenantLLMService
 from types import SimpleNamespace
 
 logger = get_logger()
@@ -72,7 +77,7 @@ class ModelConfiguration:
 
     model_pattern: str  # Pattern to match model name (e.g., "gpt-5", "claude-*")
     default_temperature: float = 0.0
-    supported_temperatures: list[float] = None
+    supported_temperatures: list[float] | None = None
     min_temperature: float = 0.0
     max_temperature: float = 2.0
     requires_temperature_1: bool = False
@@ -142,8 +147,6 @@ def get_model_configuration(model_name: str) -> ModelConfiguration:
     model_base = model_name.split("/")[-1] if "/" in model_name else model_name
 
     for config in MODEL_CONFIGURATIONS:
-        import fnmatch
-
         if fnmatch.fnmatch(model_base, config.model_pattern):
             return config
 
@@ -248,6 +251,10 @@ class LiteLLMService:
         # Prompt caching configuration
         self.enable_prompt_caching = enable_prompt_caching
         
+        # Tenant LLM service for multi-tenant API key management
+        # Lazy initialization (only created when tenant_id is provided)
+        self._tenant_llm_service = None
+        
         if enable_prompt_caching:
             litellm.cache = litellm.Cache()
             logger.info("Prompt caching enabled via LiteLLM")
@@ -255,7 +262,6 @@ class LiteLLMService:
             logger.info("Prompt caching disabled")
         
         # Semantic caching configuration (for completions, embeddings, rerank)
-        from config.settings import DEFAULT_ENABLE_SEMANTIC_CACHE
         enable_semantic_cache = os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
         
         if enable_semantic_cache:
@@ -344,11 +350,9 @@ class LiteLLMService:
         context,
         request_start=None,
     ):
-        import time
-
+        """Wrap streaming response to calculate metrics and provide midstream fallback."""
         first_token_time = None
         stream_start = request_start or time.perf_counter()
-        """Wrap streaming response to calculate metrics and provide midstream fallback."""
         output_tokens = 0
         input_tokens_added = False
 
@@ -357,8 +361,6 @@ class LiteLLMService:
             input_tokens = litellm.token_counter(model=model, messages=messages)
 
             # Still need our logic for context window calculation
-            from .model_registry import get_model_context_window
-
             context_window = get_model_context_window(model)
             base_usage_percentage = (input_tokens / context_window * 100.0) if context_window else None
         else:
@@ -502,14 +504,19 @@ class LiteLLMService:
         seed: int | None = None,
         context: Any | None = None,
         reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
     ) -> Any:
         """
-        Create chat completions using LiteLLM.
+        Create chat completions using LiteLLM with tenant-aware API key injection.
 
         Features:
+        - Multi-tenant API key management
         - Prompt caching for system prompts and tool definitions
         - Token counting and cost tracking
         - Performance monitoring with overhead tracking
+
+        Args:
+            tenant_id: Optional tenant identifier for API key lookup
 
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
@@ -568,6 +575,25 @@ class LiteLLMService:
 
         if response_format:
             litellm_params["response_format"] = response_format
+            
+            # OpenAI requires "json" in messages when using response_format: json_object
+            if response_format.get("type") == "json_object":
+                messages_text = " ".join(
+                    str(m.get("content", "")) for m in normalized_messages
+                ).lower()
+                if "json" not in messages_text:
+                    # Inject "json" into the system message or add one
+                    json_hint = " Respond with valid json."
+                    for msg in litellm_params["messages"]:
+                        if msg.get("role") == "system":
+                            msg["content"] = str(msg.get("content", "")) + json_hint
+                            break
+                    else:
+                        # No system message, prepend one
+                        litellm_params["messages"].insert(0, {
+                            "role": "system",
+                            "content": "Respond with valid json."
+                        })
 
         # Generation controls (only include if provided)
         if max_tokens is not None:
@@ -590,9 +616,6 @@ class LiteLLMService:
         if reasoning_effort is not None:
             effective_reasoning_effort = reasoning_effort
         else:
-            # Import default here to avoid circular imports
-            from config.settings import DEFAULT_CHAT_REASONING_EFFORT
-
             effective_reasoning_effort = DEFAULT_CHAT_REASONING_EFFORT
 
         if effective_reasoning_effort is not None:
@@ -601,12 +624,26 @@ class LiteLLMService:
             
             if mapped_effort is not None:
                 litellm_params["reasoning_effort"] = mapped_effort
+        
+        # Inject tenant-aware API key if tenant_id is provided
+        if tenant_id:
+            # Lazy init tenant service instance (import is at top of file)
+            if self._tenant_llm_service is None:
+                self._tenant_llm_service = TenantLLMService()
+            
+            # Extract provider from model (e.g., "openai/gpt-4o" -> "openai")
+            provider = target_model.split('/')[0] if '/' in target_model else 'openai'
+            
+            # Get API key for this tenant/provider
+            api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
+            if api_key:
+                litellm_params["api_key"] = api_key
+                logger.debug(f"Injected API key for tenant {tenant_id}, provider {provider}")
+        
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
         operation_type = "stream" if stream else "completion"
-        import time
-
         request_start = time.perf_counter()
 
         reasoning_info = (
@@ -623,11 +660,10 @@ class LiteLLMService:
                 # For streaming, use litellm.acompletion
                 result = await litellm.acompletion(**litellm_params)
             else:
-                # For non-streaming, use litellm.completion (sync) via thread to avoid partial responses
-                # Some providers return different structures with acompletion in non-streaming mode
+                # For non-streaming, use litellm.acompletion (async)
                 result = await litellm.acompletion(**litellm_params)
 
-            request_end = time.time()
+            request_end = time.perf_counter()
             request_duration = request_end - request_start
             logger.info(
                 f"Successfully created {operation_type} with LiteLLM in {request_duration:.3f}s (TTFT: {request_duration:.3f}s)"
@@ -652,8 +688,6 @@ class LiteLLMService:
                     context_window_size = None
                     context_usage_percentage = None
                     if self.enable_token_counting and metrics["input_tokens"] > 0:
-                        from .model_registry import get_model_context_window
-
                         context_window = get_model_context_window(target_model)
                         if context_window is not None:
                             total_tokens_used = metrics["total_tokens"]
@@ -723,3 +757,158 @@ class LiteLLMService:
                 "description": "Basic overhead tracking via response headers"
             }
         }
+    
+    async def create_batch_completion(
+        self,
+        message_sets: list[list[dict]],
+        model: str,
+        temperature: float,
+        max_concurrent: int = 10,
+        stream: bool = False,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        response_format: dict[str, str] | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
+        reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Create multiple chat completions in parallel with concurrency control.
+        
+        Args:
+            message_sets: List of message lists (one per item to process)
+            model: Model to use for all completions
+            temperature: Temperature for all completions
+            max_concurrent: Maximum concurrent LLM calls (default: 10)
+            stream: Whether to stream responses (default: False for batch)
+            ... (all other params same as create_chat_completion)
+            
+        Returns:
+            List of dicts
+        """
+        import asyncio
+        
+        if not message_sets:
+            return []
+        
+        if stream:
+            logger.warning("Streaming not recommended for batch operations - using non-streaming mode")
+            stream = False
+        
+        semaphore = asyncio.Semaphore(max_concurrent)
+        
+        async def process_single(messages: list[dict]) -> dict[str, Any]:
+            """Process a single completion with error handling"""
+            async with semaphore:
+                try:
+                    result = await self.create_chat_completion(
+                        messages=messages,
+                        model=model,
+                        temperature=temperature,
+                        stream=stream,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        response_format=response_format,
+                        max_tokens=max_tokens,
+                        top_p=top_p,
+                        frequency_penalty=frequency_penalty,
+                        presence_penalty=presence_penalty,
+                        stop=stop,
+                        seed=seed,
+                        reasoning_effort=reasoning_effort,
+                        tenant_id=tenant_id,
+                    )
+                    
+                    # Extract content and usage
+                    content: str | None = None
+                    usage: dict | None = None
+                    cost: float | None = None
+                    
+                    try:
+                        if hasattr(result, "choices") and result.choices:
+                            choice0 = result.choices[0]
+                            if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
+                                content = choice0.message.content
+                        elif isinstance(result, dict):
+                            choices = result.get("choices", [])
+                            if choices:
+                                msg = choices[0].get("message", {})
+                                content = msg.get("content", "")
+                    except Exception:
+                        content = None
+                    
+                    try:
+                        if hasattr(result, "usage") and result.usage:
+                            usage = {
+                                "prompt_tokens": getattr(result.usage, "prompt_tokens", None),
+                                "completion_tokens": getattr(result.usage, "completion_tokens", None),
+                                "total_tokens": getattr(result.usage, "total_tokens", None),
+                            }
+                            
+                            # Calculate cost
+                            if self.enable_cost_tracking:
+                                try:
+                                    cost = litellm.completion_cost(completion_response=result, model=model)
+                                except Exception:
+                                    cost = None
+                        elif isinstance(result, dict) and result.get("usage"):
+                            usage = result.get("usage")
+                    except Exception:
+                        usage = None
+                    
+                    return {
+                        "success": True,
+                        "content": content,
+                        "usage": usage,
+                        "cost": cost,
+                        "model": model,
+                        "error": None
+                    }
+                
+                except Exception as e:
+                    logger.error(f"Batch completion item failed: {e}")
+                    return {
+                        "success": False,
+                        "content": None,
+                        "usage": None,
+                        "cost": None,
+                        "model": model,
+                        "error": str(e)
+                    }
+        
+        # Process all items in parallel with concurrency control
+        tasks = [process_single(messages) for messages in message_sets]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        
+        # Convert any unexpected exceptions to error results
+        final_results = []
+        for i, result in enumerate(results):
+            if isinstance(result, Exception):
+                logger.error(f"Unexpected error in batch completion: {result}")
+                final_results.append({
+                    "success": False,
+                    "content": None,
+                    "usage": None,
+                    "cost": None,
+                    "model": model,
+                    "error": f"Unexpected error: {str(result)}"
+                })
+            else:
+                final_results.append(result)
+        
+        # Calculate aggregate stats
+        total_succeeded = sum(1 for r in final_results if r["success"])
+        total_failed = len(final_results) - total_succeeded
+        total_cost = sum(r.get("cost", 0) or 0 for r in final_results)
+        
+        logger.info(
+            f"Batch completion finished: {total_succeeded}/{len(message_sets)} succeeded, "
+            f"{total_failed} failed, total_cost=${total_cost:.4f}"
+        )
+        
+        return final_results

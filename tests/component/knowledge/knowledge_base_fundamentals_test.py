@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 # Add agentflow root to path
 current_dir = Path(__file__).parent
 agentflow_root = current_dir

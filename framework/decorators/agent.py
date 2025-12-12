@@ -6,6 +6,8 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
+from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.logging.enhanced_logger import get_logger
 
@@ -13,8 +15,6 @@ logger = get_logger()
 
 
 # === Main Decorator ===
-
-
 def agent(
     cls: type | None = None,
     *,
@@ -82,8 +82,6 @@ def agent(
     """
 
     def decorator(cls: type) -> type:
-        from framework.agents.agent import Agent
-
         agent_name = name or cls.__name__
         agent_description = description
 
@@ -97,7 +95,6 @@ def agent(
         if not issubclass(cls, Agent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from Agent")
 
-        from framework.agents.sub_agent import SubAgent
         if issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(
                 agent_name,

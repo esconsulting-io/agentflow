@@ -4,7 +4,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger

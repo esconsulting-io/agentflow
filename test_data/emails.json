@@ -1,0 +1,27 @@
+[
+  {
+    "id": "1",
+    "content": "Hi, I forgot my password and need to reset it urgently. Can someone help me?",
+    "metadata": {
+      "from": "user@example.com",
+      "subject": "Password Reset Help"
+    }
+  },
+  {
+    "id": "2",
+    "content": "I'd like to schedule a demo for our team of 50 people. We're interested in the enterprise plan.",
+    "metadata": {
+      "from": "ceo@acme.com",
+      "subject": "Enterprise Demo Request"
+    }
+  },
+  {
+    "id": "3",
+    "content": "The app keeps crashing when I try to export data to CSV. This is blocking my work.",
+    "metadata": {
+      "from": "admin@startup.io",
+      "subject": "Bug Report: Export Crash"
+    }
+  }
+]
+

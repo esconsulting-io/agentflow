@@ -14,7 +14,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Using LiteLLM format for multi-provider support
 DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5.1"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
-DEFAULT_AGENT_MAX_TOKENS = 20480
+DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default; 20480 is too high for some models like gpt-4o-mini
 
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
@@ -242,6 +242,10 @@ class Settings(BaseSettings):
     AUTH0_AUDIENCE: str | None = None
     AUTH0_ISSUER: str | None = None
     AUTH0_ALGORITHMS: list[str] = ["RS256"]
+
+    # Dev Mode - ONLY enable in development/testing, never in production
+    # When enabled, auth is bypassed and a mock dev user is used
+    DEV_AUTH_BYPASS: bool = False
 
     # Logging
     LOG_LEVEL: str = "INFO"

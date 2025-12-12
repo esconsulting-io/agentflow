@@ -254,7 +254,7 @@ async def chat_with_agent(
 
         # Format KB context if available
         if kb_results:
-            from framework.prompts.system_prompts import format_documents, format_file_documents_for_context
+            from framework.prompts.formatters import format_documents, format_file_documents as format_file_documents_for_context
             
             # Format KB results
             kb_docs = []

@@ -6,15 +6,18 @@ from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.emails import router as emails_router
-from app.endpoints.enrichment import router as enrichment_router
 from app.endpoints.execution import router as execution_router
 from app.endpoints.kb import router as kb_router
 from app.endpoints.llm import router as llm_router
+from app.endpoints.completions import router as completions_router
+from app.endpoints.batches import router as batches_router
+from app.endpoints.files import router as files_router
 from app.endpoints.management import router as management_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.s3_management import router as s3_management_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.subagents import router as subagents_router
+from app.endpoints.tasks import router as tasks_router
 from app.endpoints.tool_cache import router as tool_cache_router
 
 # Export all routers
@@ -28,11 +31,14 @@ __all__ = [
     "universal_attachments_router",
     "conversations_router",
     "emails_router",
-    "enrichment_router",
     "prompts_router",
     "s3_management_router",
     "settings_router",
     "subagents_router",
+    "tasks_router",
     "tool_cache_router",
     "llm_router",
+    "completions_router",
+    "batches_router",
+    "files_router",
 ]

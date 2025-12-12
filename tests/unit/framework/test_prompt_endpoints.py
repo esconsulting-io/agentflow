@@ -96,7 +96,6 @@ class TestPromptConfigurationEndpoints:
         return PromptConfigurationRequest(
             selected_blocks=["role", "ui_formatting"],
             include_datetime=True,
-            include_tools=True,
             custom_instructions="Test instructions",
         )
 
@@ -131,7 +130,6 @@ class TestPromptConfigurationEndpoints:
             assert result.agent_name == "TestAgent"
             assert result.selected_blocks == ["role", "background"]
             assert result.include_datetime is True
-            assert result.include_tools is True
             assert result.custom_instructions is None
             assert result.last_updated is None
 
@@ -141,7 +139,6 @@ class TestPromptConfigurationEndpoints:
             "agent123": {
                 "selected_blocks": ["role", "ui_formatting"],
                 "include_datetime": False,
-                "include_tools": True,
                 "custom_instructions": "Saved instructions",
                 "last_updated": "2024-01-15T10:30:00Z",
             }
@@ -155,7 +152,6 @@ class TestPromptConfigurationEndpoints:
         assert result.agent_name == "TestAgent"
         assert result.selected_blocks == ["role", "ui_formatting"]
         assert result.include_datetime is False
-        assert result.include_tools is True
         assert result.custom_instructions == "Saved instructions"
         assert result.last_updated == "2024-01-15T10:30:00Z"
 
@@ -233,7 +229,6 @@ class TestPromptConfigurationEndpoints:
                 agent_name="TestAgent",
                 selected_blocks=["role", "background"],
                 include_datetime=True,
-                include_tools=True,
                 custom_instructions=None,
                 last_updated=None,
             )
@@ -257,7 +252,6 @@ class TestPromptConfigurationEndpoints:
                 agent_name="TestAgent",
                 selected_blocks=["role", "ui_formatting"],
                 include_datetime=True,
-                include_tools=True,
                 custom_instructions="Test instructions",
                 last_updated="2024-01-15T10:30:00Z",
             )
@@ -293,7 +287,6 @@ class TestPromptConfigurationEndpoints:
                 agent_name="TestAgent",
                 selected_blocks=["role", "ui_formatting"],
                 include_datetime=True,
-                include_tools=True,
                 custom_instructions="Test instructions",
                 block_overrides=None,
                 custom_blocks=None,
@@ -342,15 +335,18 @@ class TestPromptConfigurationEndpoints:
 
     @pytest.mark.asyncio
     async def test_endpoint_error_handling(self, sample_configuration_request):
-        """Test endpoint error handling when underlying functions fail."""
+        """Test endpoint error handling when underlying functions fail.
+        
+        Exceptions from get_agent_by_id propagate up - FastAPI's exception
+        handlers convert them to 500 responses at the framework level.
+        """
         with patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent:
             mock_get_agent.side_effect = Exception("Test error")
 
-            with pytest.raises(HTTPException) as exc_info:
+            with pytest.raises(Exception) as exc_info:
                 await get_prompt_configuration("agent123")
 
-            assert exc_info.value.status_code == 500
-            assert "Test error" in str(exc_info.value.detail)
+            assert "Test error" in str(exc_info.value)
 
     @pytest.mark.asyncio
     @patch("app.endpoints.prompts._saved_configurations", {"agent123": {"test": "data"}})
@@ -365,7 +361,6 @@ class TestPromptConfigurationEndpoints:
                 agent_name="TestAgent",
                 selected_blocks=["role", "background"],
                 include_datetime=True,
-                include_tools=True,
                 custom_instructions=None,
                 last_updated=None,
             )

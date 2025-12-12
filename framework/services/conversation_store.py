@@ -39,6 +39,23 @@ class ConversationStore(ABC):
         """Clear all data for a thread key."""
         pass
 
+    # Async variants for use from async contexts (avoids nest_asyncio issues with uvloop)
+    async def load_messages_async(self, thread_key: str) -> list[dict[str, Any]]:
+        """Async variant of load_messages. Default implementation calls sync version."""
+        return self.load_messages(thread_key)
+
+    async def store_messages_async(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
+        """Async variant of store_messages. Default implementation calls sync version."""
+        self.store_messages(thread_key, messages)
+
+    async def apply_memory_management_async(self, thread_key: str) -> None:
+        """Async variant of apply_memory_management. Default implementation calls sync version."""
+        self.apply_memory_management(thread_key)
+
+    async def reset_thread_async(self, thread_key: str) -> None:
+        """Async variant of reset_thread. Default implementation calls sync version."""
+        self.reset_thread(thread_key)
+
 
 def build_thread_key(conversation_id: str | None, callee_id: str) -> str | None:
     """

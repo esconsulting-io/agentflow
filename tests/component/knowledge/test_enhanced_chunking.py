@@ -23,7 +23,6 @@ from framework.knowledge.chunking import (
     DocumentSplitter,
     EnhancedDocument,
     LengthFunction,
-    OverlapStrategy,
     RecursiveChunker,
     TokenAwareChunker,
     get_document_type_config,
@@ -361,13 +360,17 @@ class TestFileKnowledgeSourceIntegration:
 
 
 class TestOverlapStrategies:
-    """Tests for different overlap strategies."""
+    """Tests for different overlap strategies.
+    
+    The overlap field uses auto-detection:
+    - If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
+    - If overlap >= 1.0: Treat as absolute character/token count
+    """
 
     def test_percentage_overlap(self, sample_text):
-        """Test percentage-based overlap."""
+        """Test percentage-based overlap (overlap < 1.0)."""
         config = ChunkingConfig(
-            overlap_strategy=OverlapStrategy.PERCENTAGE,
-            overlap_percentage=0.2,
+            overlap=0.2,  # 20% overlap
             chunk_size=500,
         )
         chunker = RecursiveChunker(config)
@@ -375,8 +378,8 @@ class TestOverlapStrategies:
         assert overlap == 100  # 20% of 500
 
     def test_fixed_overlap(self, sample_text):
-        """Test fixed overlap."""
-        config = ChunkingConfig(overlap_strategy=OverlapStrategy.FIXED, chunk_overlap=150)
+        """Test fixed/absolute overlap (overlap >= 1.0)."""
+        config = ChunkingConfig(overlap=150, chunk_size=500)  # 150 chars fixed
         chunker = RecursiveChunker(config)
         overlap = chunker._calculate_overlap(500)
         assert overlap == 150

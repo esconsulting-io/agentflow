@@ -1,11 +1,14 @@
 import contextlib
+import json
+import re
 import time
 from typing import Any
 
+import litellm
+import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -13,15 +16,17 @@ from config.settings import (
     DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_AUTOCOMPLETE_LLM_MODEL,
     DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
-    DEFAULT_AUTOCOMPLETE_MAX_TOKENS,
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
+from framework.services.tenant_llm_service import TenantLLMService
 from framework.utils.sse import create_sse_response
 
 # Router with authentication required for all routes
@@ -140,6 +145,9 @@ async def llm_chat(
     reasoning_effort = (
         request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
+    
+    # Extract tenant_id from Auth0 user for multi-tenant API key management
+    tenant_id = str(current_user.tenant_id) if current_user.tenant_id else None
 
     # Non-streaming path
     if not request.stream:
@@ -160,6 +168,7 @@ async def llm_chat(
                 stop=request.stop,
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
+                tenant_id=tenant_id,
             )
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -217,22 +226,24 @@ async def llm_chat(
     # Streaming path
     try:
         prep_ms = (time.perf_counter() - handler_start) * 1000.0
+        
         stream_iter = await llm_service.create_chat_completion(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            stream=True,
-            tools=request.tools,
-            tool_choice=request.tool_choice or "auto",
-            response_format=request.response_format,
-            max_tokens=max_tokens,
-            top_p=request.top_p,
-            frequency_penalty=request.frequency_penalty,
-            presence_penalty=request.presence_penalty,
-            stop=request.stop,
-            seed=request.seed,
-            reasoning_effort=reasoning_effort,
-        )
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                stream=True,
+                tools=request.tools,
+                tool_choice=request.tool_choice or "auto",
+                response_format=request.response_format,
+                max_tokens=max_tokens,
+                top_p=request.top_p,
+                frequency_penalty=request.frequency_penalty,
+                presence_penalty=request.presence_penalty,
+                stop=request.stop,
+                seed=request.seed,
+                reasoning_effort=reasoning_effort,
+                tenant_id=tenant_id,
+            )
 
         async def normalized_stream():
             llm_start = time.perf_counter()
@@ -240,12 +251,10 @@ async def llm_chat(
             try:
                 async for chunk in stream_iter:
                     if not first_logged:
-                        try:
-                            ttft_ms = (time.perf_counter() - llm_start) * 1000.0
-                            logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
-                        except Exception:
-                            pass
+                        ttft_ms = (time.perf_counter() - llm_start) * 1000.0
+                        logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
                         first_logged = True
+                    
                     content_delta = _extract_chunk_content(chunk)
 
                     data = {
@@ -259,11 +268,8 @@ async def llm_chat(
                 # Surface a simple error payload; SSE utility will wrap it
                 yield {"error": str(e)}
             finally:
-                try:
-                    total_ms = (time.perf_counter() - llm_start) * 1000.0
-                    logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
-                except Exception:
-                    pass
+                total_ms = (time.perf_counter() - llm_start) * 1000.0
+                logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
 
         resp = create_sse_response(normalized_stream())
         with contextlib.suppress(Exception):
@@ -360,8 +366,6 @@ async def llm_recommend(
         raise HTTPException(status_code=500, detail="LLM returned empty content for recommendation")
 
     # Parse JSON {"index": number, "reason": string}
-    import json
-
     parsed_index: int | None = None
     parsed_reason: str | None = None
     try:
@@ -379,8 +383,6 @@ async def llm_recommend(
     except Exception:
         # Fallback: try to extract a leading integer
         try:
-            import re
-
             m = re.search(r"\b(\d+)\b", content)
             if m:
                 parsed_index = int(m.group(1))
@@ -536,3 +538,207 @@ Rules:
     except Exception as e:
         logger.error(f"Autocomplete error: {e}")
         raise HTTPException(status_code=500, detail=f"Autocomplete failed: {e}")
+
+
+# =========================
+# LLM Configuration Management
+# =========================
+
+
+class SaveLLMConfigRequest(BaseModel):
+    """Request to save tenant LLM configuration"""
+    provider: str = Field(..., description="LLM provider (openai, anthropic, google, xai)")
+    api_key: str | None = Field(None, description="Optional custom API key to encrypt and store")
+    model_preferences: dict | None = Field(None, description="Model preferences for different use cases")
+
+
+class LLMConfigResponse(BaseModel):
+    """LLM configuration response"""
+    uuid: str
+    provider: str
+    has_custom_key: bool
+    model_preferences: dict | None
+    is_active: bool
+
+
+class TestAPIKeyRequest(BaseModel):
+    """Request to test API key validity"""
+    provider: str = Field(..., description="LLM provider")
+    api_key: str = Field(..., description="API key to test")
+
+
+@router.post("/config", response_model=LLMConfigResponse)
+async def save_llm_configuration(
+    request: SaveLLMConfigRequest,
+    current_user: Auth0User = Depends(get_current_user)
+):
+    """
+    Save or update tenant LLM configuration with optional custom API key.
+    
+    This endpoint allows tenants to:
+    - Provide their own API keys (encrypted and stored securely)
+    - Set model preferences for different use cases
+    - Configure rate limits
+    
+    Args:
+        request: Configuration data including provider and optional API key
+        current_user: Authenticated user
+        
+    Returns:
+        LLMConfigResponse with configuration details
+    """
+    tenant_service = TenantLLMService()
+    
+    try:
+        # Check if config already exists
+        configs = await tenant_service.get_tenant_configurations(str(current_user.tenant_id))
+        existing = next((c for c in configs if c.provider == request.provider), None)
+        
+        if request.api_key:
+            # Save or update with tenant API key
+            config = await tenant_service.save_tenant_key(
+                tenant_id=str(current_user.tenant_id),
+                provider=request.provider,
+                api_key=request.api_key,
+                user_id=str(current_user.user_id),
+                model_preferences=request.model_preferences
+            )
+        elif existing:
+            # Update model preferences only (no API key change)
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                existing.model_preferences = request.model_preferences
+                existing.updated_by_user_id = str(current_user.user_id)
+                await session.commit()
+                await session.refresh(existing)
+                config = existing
+        else:
+            # No config exists and no API key provided - can't create without key
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot create configuration without API key. Provide api_key to create new configuration."
+            )
+        
+        return LLMConfigResponse(
+            uuid=config.uuid,
+            provider=config.provider,
+            has_custom_key=config.key_source == 'tenant',
+            model_preferences=config.model_preferences,
+            is_active=config.is_active
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to save LLM configuration: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to save configuration: {e}")
+
+
+@router.get("/config")
+async def get_llm_configurations(
+    current_user: Auth0User = Depends(get_current_user)
+):
+    """
+    Get all active LLM configurations for the current tenant.
+    
+    Returns:
+        List of LLM configurations (API keys are not returned, only metadata)
+    """
+    tenant_service = TenantLLMService()
+    
+    try:
+        configs = await tenant_service.get_tenant_configurations(str(current_user.tenant_id))
+        
+        return [
+            {
+                "uuid": c.uuid,
+                "provider": c.provider,
+                "has_custom_key": c.key_source == 'tenant',
+                "model_preferences": c.model_preferences,
+                "is_active": c.is_active,
+            }
+            for c in configs
+        ]
+    except Exception as e:
+        logger.error(f"Failed to get LLM configurations: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to get configurations: {e}")
+
+
+@router.post("/config/test-key")
+async def test_api_key(
+    request: TestAPIKeyRequest,
+    current_user: Auth0User = Depends(get_current_user)
+):
+    """
+    Test if an API key is valid for a specific provider.
+    
+    Uses LiteLLM to make a minimal API call to verify the key works before storing it.
+    
+    Args:
+        request: Provider and API key to test
+        current_user: Authenticated user
+        
+    Returns:
+        {"valid": bool, "error": str | None}
+    """
+    # Map provider to a test model
+    test_models = {
+        "openai": "openai/gpt-4o-mini",
+        "anthropic": "anthropic/claude-3-haiku-20240307",
+        "google": "google/gemini-1.5-flash",
+        "xai": "xai/grok-beta",
+    }
+    
+    test_model = test_models.get(request.provider.lower())
+    if not test_model:
+        return {"valid": False, "error": f"Provider '{request.provider}' not supported"}
+    
+    try:
+        # Make minimal test call via LiteLLM
+        await litellm.acompletion(
+            model=test_model,
+            messages=[{"role": "user", "content": "test"}],
+            max_tokens=5,
+            api_key=request.api_key,
+            timeout=10,  # Short timeout for testing
+        )
+        return {"valid": True, "error": None}
+    except Exception as e:
+        logger.debug(f"API key test failed for {request.provider}: {e}")
+        return {"valid": False, "error": str(e)}
+
+
+@router.delete("/config/{config_uuid}")
+async def delete_llm_configuration(
+    config_uuid: str,
+    current_user: Auth0User = Depends(get_current_user)
+):
+    """
+    Delete (soft delete) a tenant LLM configuration.
+    
+    Args:
+        config_uuid: UUID of configuration to delete
+        current_user: Authenticated user
+        
+    Returns:
+        {"success": bool}
+    """
+    tenant_service = TenantLLMService()
+    
+    try:
+        success = await tenant_service.delete_tenant_key(
+            tenant_id=str(current_user.tenant_id),
+            config_uuid=config_uuid,
+            user_id=str(current_user.user_id)
+        )
+        
+        if not success:
+            raise HTTPException(status_code=404, detail="Configuration not found")
+        
+        return {"success": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to delete LLM configuration: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete configuration: {e}")
+
+

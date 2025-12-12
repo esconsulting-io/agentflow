@@ -7,7 +7,7 @@ all knowledge base components, extending the framework's error handling.
 
 from typing import Any
 
-from config.error_handling import FrameworkError
+from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()

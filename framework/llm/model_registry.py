@@ -5,7 +5,6 @@ Centralized registry of model specifications including context lengths and reaso
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
-
 import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
@@ -86,9 +85,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     # GPT-5-mini: supports none, minimal, low, medium, high
     "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
     "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
-    # GPT-5-nano: supports none, low, medium, high (NOT minimal)
-    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["none", "low", "medium", "high"]),
-    "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["none", "low", "medium", "high"]),
+    # GPT-5-nano: supports minimal, low, medium, high (NOT none)
+    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["minimal", "low", "medium", "high"]),
+    "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["minimal", "low", "medium", "high"]),
     # Anthropic Claude Models
     "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"),
     "anthropic/claude-3-5-sonnet-20241022": ModelSpec(

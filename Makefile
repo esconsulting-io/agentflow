@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed
+.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all
 
 # Default target
 .DEFAULT_GOAL := help
@@ -167,6 +167,18 @@ db-seed: ## Seed database with development data
 	@echo -e "$(BLUE)Seeding database with development data...$(NC)"
 	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed-dev-data.py
 
+# System agent and tool seeding
+seed-agents: ## Seed system agents from decorated classes to database
+	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
+
+seed-tools: ## Validate and report on system tools
+	@echo -e "$(BLUE)Validating system tools...$(NC)"
+	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed_system_tools.py
+
+seed-all: seed-agents seed-tools ## Seed all system agents and validate tools
+	@echo -e "$(GREEN)✅ System seeding complete!$(NC)"
+
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
 	@$(DOCKER_COMPOSE) exec redis redis-cli
@@ -236,6 +248,8 @@ deploy: ## Production deployment workflow
 	@echo -e "$(BLUE)Production deployment workflow...$(NC)"
 	@$(MAKE) build
 	@$(MAKE) start
+	@$(MAKE) db-migrate
+	@$(MAKE) seed-all
 	@$(MAKE) health
 	@echo -e "$(GREEN)✅ Deployment complete!$(NC)"
 

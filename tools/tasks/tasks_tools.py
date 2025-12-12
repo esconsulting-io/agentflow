@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.llm.tool_context import get_bearer_token

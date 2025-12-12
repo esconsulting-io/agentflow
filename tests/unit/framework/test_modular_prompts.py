@@ -1,338 +1,189 @@
 """
 Tests for the modular prompt system.
-
-This module tests the new modular prompt building functionality,
-including block assembly, context injection, and API functions.
 """
 
 from unittest.mock import Mock
 
 import pytest
 
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.mock_only,
-    pytest.mark.smoke,
-    pytest.mark.sub_agents,
-    pytest.mark.unit,
-]
+pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
-from framework.prompts import get_modular_system_prompt
-from framework.prompts.api import (
-    build_prompt_preview,
-    list_prompt_blocks,
-    validate_prompt_configuration,
-)
-from framework.prompts.builder.prompt_builder import PromptBuilder
-from framework.prompts.builder.registry import AgentRegistry
-from framework.prompts.models.builder_models import (
-    PromptAssemblyResult,
-    PromptBlockCategory,
-)
-from framework.prompts.models.prompt_models import UserContext
+from framework.prompts import build_prompt, get_agent_blocks
+from framework.prompts.api import build_prompt_preview, list_prompt_blocks, validate_prompt_configuration
+from framework.prompts.builder import PromptBuilder
+from framework.prompts.models import PromptResult, UserContext
+
+
+class TestBuildPrompt:
+    """Test the build_prompt function."""
+
+    def test_build_with_defaults(self):
+        """Test building with default blocks."""
+        result = build_prompt(agent_name="MainAgent")
+        
+        assert isinstance(result, PromptResult)
+        assert result.prompt
+        assert len(result.blocks_used) > 0
+        assert result.token_count > 0
+
+    def test_build_with_specific_blocks(self):
+        """Test building with specific blocks."""
+        result = build_prompt(blocks=["role", "communication"])
+        
+        assert "role" in result.blocks_used
+        assert "communication" in result.blocks_used
+
+    def test_build_with_custom_instructions(self):
+        """Test building with custom instructions."""
+        result = build_prompt(
+            blocks=["role"],
+            custom_instructions="Be helpful and concise.",
+        )
+        
+        assert "custom_instructions" in result.blocks_used
+        assert "Be helpful and concise" in result.prompt
 
 
 class TestPromptBuilder:
     """Test the PromptBuilder class."""
 
-    def test_builder_initialization(self):
-        """Test that PromptBuilder initializes correctly."""
+    def test_initialization(self):
+        """Test builder initialization."""
         builder = PromptBuilder("test_agent")
-
+        
         assert builder.agent_name == "test_agent"
-        assert len(builder.blocks) > 0  # Should have default blocks
+        assert len(builder.blocks) > 0
         assert builder.include_datetime is True
-        assert builder.include_tools is True
 
     def test_add_remove_blocks(self):
         """Test adding and removing blocks."""
         builder = PromptBuilder("test_agent")
         initial_count = len(builder.blocks)
 
-        # Add a new block
-        builder.add_block(
-            "test_block",
-            "Test Block",
-            PromptBlockCategory.CORE,
-            content="<test>This is a test block</test>",
-        )
-
+        builder.add_block("test_block", "Test Block", "core", content="Test content")
         assert len(builder.blocks) == initial_count + 1
-        assert "test_block" in builder.blocks
 
-        # Remove the block
         builder.remove_block("test_block")
-        assert "test_block" not in builder.blocks
         assert len(builder.blocks) == initial_count
 
     def test_context_injection(self):
         """Test adding context data."""
         builder = PromptBuilder("test_agent")
-
-        user_context = UserContext(
-            name="John Doe",
-            title="Customer Success Manager",
-            use_case="Churn prediction",
-        )
-
+        user_context = UserContext(name="John", title="CSM", use_case="Testing")
+        
         builder.add_context("user", user_context)
         assert "user" in builder.context_data
-        assert builder.context_data["user"].name == "John Doe"
 
-    def test_build_prompt(self):
-        """Test building a complete prompt."""
+    def test_build(self):
+        """Test building a prompt."""
         builder = PromptBuilder("test_agent")
-
-        # Mock tool manager
         tool_manager = Mock()
         tool_manager.list_tools.return_value = []
-
+        
         result = builder.build(tool_manager=tool_manager)
-
-        assert isinstance(result, PromptAssemblyResult)
-        assert result.prompt is not None
-        assert len(result.prompt) > 0
-        assert len(result.blocks_used) > 0
-        assert result.tokens_estimated > 0
-
-    def test_block_priorities(self):
-        """Test that blocks are ordered by priority."""
-        builder = PromptBuilder("test_agent")
-
-        # Add blocks with different priorities
-        builder.add_block(
-            "high_priority",
-            "High",
-            PromptBlockCategory.CORE,
-            content="High priority",
-            priority=1000,
-        )
-        builder.add_block(
-            "low_priority",
-            "Low",
-            PromptBlockCategory.CORE,
-            content="Low priority",
-            priority=100,
-        )
-
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-
-        result = builder.build(tool_manager=tool_manager)
-
-        # High priority block should appear before low priority
-        high_index = result.prompt.find("High priority")
-        low_index = result.prompt.find("Low priority")
-        assert high_index < low_index
+        
+        assert isinstance(result, PromptResult)
+        assert result.prompt
+        assert result.token_count > 0
 
     def test_block_enable_disable(self):
         """Test enabling and disabling blocks."""
         builder = PromptBuilder("test_agent")
-
-        # Disable a block
+        
         if "role" in builder.blocks:
             builder.blocks["role"].enabled = False
-
+        
         tool_manager = Mock()
         tool_manager.list_tools.return_value = []
-
         result = builder.build(tool_manager=tool_manager)
-
-        # Role block should not be in the result
+        
         assert "role" not in result.blocks_used
 
 
-class TestAgentRegistry:
-    """Test the AgentRegistry functionality."""
+class TestRegistry:
+    """Test the registry functions."""
 
-    def test_get_defaults(self):
-        """Test getting agent defaults."""
-        defaults = AgentRegistry.get_defaults("MasterAgent")
+    def test_get_agent_blocks(self):
+        """Test getting agent blocks."""
+        blocks = get_agent_blocks("MainAgent")
+        
+        assert isinstance(blocks, list)
+        assert len(blocks) > 0
+        assert "role" in blocks
 
-        assert isinstance(defaults, dict)
-        assert "core" in defaults
-        assert "capabilities" in defaults
-        assert isinstance(defaults["core"], list)
-        assert len(defaults["core"]) > 0
-
-    def test_unknown_agent_defaults(self):
-        """Test getting defaults for unknown agent."""
-        defaults = AgentRegistry.get_defaults("UnknownAgent")
-
-        # Should fallback to default configuration
-        default_defaults = AgentRegistry.get_defaults("default")
-        assert defaults == default_defaults
-
-    def test_get_all_block_ids(self):
-        """Test getting all block IDs for an agent."""
-        block_ids = AgentRegistry.get_all_block_ids("MasterAgent")
-
-        assert isinstance(block_ids, list)
-        assert len(block_ids) > 0
-        assert "role" in block_ids  # Should have core blocks
-
-    def test_register_agent(self):
-        """Test registering a new agent."""
-        new_config = {
-            "core": ["role", "background"],
-            "capabilities": ["ui_formatting"],
-            "execution": [],
-            "context": [],
-        }
-
-        AgentRegistry.register_agent("test_new_agent", new_config)
-
-        retrieved_config = AgentRegistry.get_defaults("test_new_agent")
-        assert retrieved_config == new_config
+    def test_unknown_agent_fallback(self):
+        """Test fallback for unknown agent."""
+        blocks = get_agent_blocks("UnknownAgent")
+        default_blocks = get_agent_blocks("default")
+        
+        assert blocks == default_blocks
 
 
 class TestAPIFunctions:
-    """Test the API functions for frontend integration."""
+    """Test the API functions."""
 
     def test_list_prompt_blocks(self):
         """Test listing prompt blocks."""
-        blocks = list_prompt_blocks("MasterAgent")
-
+        blocks = list_prompt_blocks("MainAgent")
+        
         assert isinstance(blocks, list)
         assert len(blocks) > 0
-
-        # Check structure of first block
-        block = blocks[0]
-        assert hasattr(block, "id")
-        assert hasattr(block, "label")
-        assert hasattr(block, "description")
-        assert hasattr(block, "category")
+        assert hasattr(blocks[0], "id")
+        assert hasattr(blocks[0], "name")
 
     def test_build_prompt_preview(self):
         """Test building a prompt preview."""
-        selected_blocks = ["role", "communication"]
-
         preview = build_prompt_preview(
             agent_name="test_agent",
-            selected_blocks=selected_blocks,
+            selected_blocks=["role", "communication"],
             include_datetime=True,
-            custom_instructions="Test instructions",
-            agent_instance=None,  # No agent instance for test
+            custom_instructions="Test",
         )
-
-        assert isinstance(preview, dict)
+        
         assert "preview" in preview
-        assert "full_prompt" in preview
         assert "blocks_used" in preview
         assert "estimated_tokens" in preview
 
-        # Should contain selected blocks
-        for block_id in selected_blocks:
-            assert block_id in preview["blocks_used"]
-
-    def test_validate_prompt_configuration(self):
+    def test_validate_configuration(self):
         """Test prompt configuration validation."""
-        config = {"selected_blocks": ["role", "communication"]}
-
-        result = validate_prompt_configuration("test_agent", config)
-
-        assert isinstance(result, dict)
+        result = validate_prompt_configuration("test_agent", {"selected_blocks": ["role"]})
+        
         assert "valid" in result
         assert "errors" in result
         assert "warnings" in result
-        assert isinstance(result["valid"], bool)
 
-    def test_validate_empty_configuration(self):
-        """Test validation with empty configuration."""
-        config = {"selected_blocks": []}
-
-        result = validate_prompt_configuration("test_agent", config)
-
+    def test_validate_empty_blocks(self):
+        """Test validation with empty blocks."""
+        result = validate_prompt_configuration("test_agent", {"selected_blocks": []})
+        
         assert result["valid"] is False
         assert len(result["errors"]) > 0
 
 
-class TestModularSystemPrompt:
-    """Test the modular system prompt function."""
-
-    def test_get_modular_system_prompt(self):
-        """Test getting a modular system prompt."""
-        # Mock tool manager
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-
-        prompt = get_modular_system_prompt(agent_name="MasterAgent", tool_manager=tool_manager, include_date=True)
-
-        assert isinstance(prompt, str)
-        assert len(prompt) > 0
-
-        # Should contain XML tags for blocks
-        assert "<role>" in prompt
-
-    def test_modular_vs_legacy_compatibility(self):
-        """Test that modular system produces reasonable output compared to legacy."""
-        from framework.prompts import get_system_prompt
-
-        # Mock tool manager
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-
-        # Get legacy prompt
-        legacy_prompt = get_system_prompt(
-            agent_name="MasterAgent",
-            tool_manager=tool_manager,
-            include_date=True,
-            use_modular_system=False,
-        )
-
-        # Get modular prompt
-        modular_prompt = get_system_prompt(
-            agent_name="MasterAgent",
-            tool_manager=tool_manager,
-            include_date=True,
-            use_modular_system=True,
-        )
-
-        # Both should be substantial prompts
-        assert len(legacy_prompt) > 100
-        assert len(modular_prompt) > 100
-
-        # Both should contain key elements
-        assert "assistant" in legacy_prompt.lower()
-        assert "assistant" in modular_prompt.lower()
-
-
 class TestErrorHandling:
-    """Test error handling in the modular system."""
+    """Test error handling."""
 
-    def test_missing_generator_function(self):
+    def test_missing_generator(self):
         """Test handling of missing generator functions."""
         builder = PromptBuilder("test_agent")
-
-        # Add block with non-existent generator
-        builder.add_block(
-            "bad_block",
-            "Bad Block",
-            PromptBlockCategory.CORE,
-            generator="non_existent_function",
-        )
-
+        builder.add_block("bad_block", "Bad", "core", generator="nonexistent")
+        
         tool_manager = Mock()
         tool_manager.list_tools.return_value = []
-
-        # Should not crash, should just skip the bad block
+        
         result = builder.build(tool_manager=tool_manager)
-        assert isinstance(result, PromptAssemblyResult)
         assert "bad_block" not in result.blocks_used
 
     def test_invalid_block_content(self):
         """Test handling of invalid block content."""
         builder = PromptBuilder("test_agent")
-
-        # Add block with None content
-        builder.add_block("empty_block", "Empty Block", PromptBlockCategory.CORE, content=None)
-
+        builder.add_block("empty_block", "Empty", "core", content=None)
+        
         tool_manager = Mock()
         tool_manager.list_tools.return_value = []
-
-        # Should handle gracefully
+        
         result = builder.build(tool_manager=tool_manager)
-        assert isinstance(result, PromptAssemblyResult)
+        assert isinstance(result, PromptResult)
 
 
 if __name__ == "__main__":

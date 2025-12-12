@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from framework.base_client import BaseClientSingleton, client
 
 logger = logging.getLogger(__name__)

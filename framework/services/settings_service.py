@@ -5,6 +5,7 @@ from typing import Any
 from datetime import datetime
 import uuid
 
+from config.settings import settings as app_settings
 from framework.database.connection import get_database
 from framework.database.base import TenantData, UserData, TenantSettingsData, UserSettingsData
 from framework.logging.enhanced_logger import get_logger
@@ -109,6 +110,11 @@ class SettingsService:
             return await self.get_settings(user_id, tenant_id)
 
         except Exception as e:
+            # In dev mode, just return merged settings without persisting
+            if app_settings.DEV_AUTH_BYPASS:
+                logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
+                merged = self._deep_merge(DEFAULT_SETTINGS.copy(), settings)
+                return merged
             logger.error(f"Error updating user settings for {user_id}: {e}")
             raise
 

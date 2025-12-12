@@ -161,7 +161,7 @@ class TestRegressionDocumentation:
                 "Only 4 routes registered instead of 111+",
             ],
             "root_cause": "framework.tools.exceptions module was missing",
-            "solution": "Created framework/tools/exceptions.py re-exporting from config.error_handling",
+            "solution": "Created framework/tools/exceptions.py re-exporting from framework.exceptions",
             "impact": "Critical endpoints like /agent/{id}/tools now work (200 vs 404)",
             "files_created": [
                 "framework/tools/exceptions.py",
@@ -181,7 +181,7 @@ class TestRegressionDocumentation:
         )
 
         # Verify this test file exists (meta-test)
-        this_test = Path("tests/unit/test_critical_files_exist.py")
+        this_test = Path("tests/unit/utils/test_critical_files_exist.py")
         assert this_test.exists(), "This test file itself is missing!"
 
         print("📋 REGRESSION PREVENTION ACTIVE")

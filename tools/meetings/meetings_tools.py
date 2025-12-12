@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.llm.tool_context import get_bearer_token
@@ -12,6 +13,45 @@ from framework.logging.enhanced_logger import get_logger
 from tools.graphql.client_singleton import get_graphql_client
 
 logger = get_logger()
+
+
+# ---------- Helper functions for LLM-friendly responses ----------
+
+
+def _format_meeting(meeting: dict) -> dict:
+    """
+    Simplify meeting data for LLM consumption.
+    Flattens nested objects and converts to readable formats.
+    """
+    start = datetime.fromisoformat(meeting['startDateTime'].replace('Z', '+00:00'))
+    end = datetime.fromisoformat(meeting['endDateTime'].replace('Z', '+00:00'))
+    duration = int((end - start).total_seconds() / 60)
+    
+    attendees = meeting.get('attendees', [])
+    attendee_emails = [
+        a.get('email', '') 
+        for a in attendees[:5]
+    ]
+    
+    return {
+        'uuid': meeting['uuid'],
+        'name': meeting['name'],
+        'description': meeting.get('description'),
+        'date': start.strftime('%Y-%m-%d'),
+        'day': start.strftime('%A'),
+        'time': start.strftime('%I:%M %p'),
+        'duration_min': duration,
+        'timezone': meeting.get('timezone', 'UTC'),
+        'purpose': meeting['purpose']['name'] if meeting.get('purpose') else None,
+        'account': meeting['closestRecord']['name'] if meeting.get('closestRecord') else None,
+        'account_type': meeting['closestRecord']['type'] if meeting.get('closestRecord') else None,
+        'attendees_count': len(attendees),
+        'attendees_preview': attendee_emails,
+        'external_count': sum(1 for a in attendees if not a.get('isInternal')),
+        'rating': meeting['rating']['rating'] if meeting.get('rating') else None,
+        'is_recurring': meeting.get('isRecurring', False),
+        'source': meeting.get('source', 'unknown'),
+    }
 
 
 # ---------- Pydantic models for tool inputs ----------
@@ -700,7 +740,7 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
 @tool(
     agent="MeetingsAgent",
     name="meetings",
-    description="Query meetings with flexible filtering options including dates, attendees, purposes, and ratings.",
+    description="Query meetings with flexible filtering options including dates, attendees, purposes, and ratings. Returns simplified, LLM-friendly meeting data.",
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
     icon="google_calendar",
@@ -726,7 +766,11 @@ async def meetings(
     offset: int = 0,
     responseStatus: str | None = None,
 ) -> dict[str, Any]:
-    """Query meetings with various filtering options."""
+    """
+    Query meetings with various filtering options.
+    Returns simplified format with attendee preview (first 5 names only).
+    For full attendee details, use get_meeting_attendees tool.
+    """
     client = await get_graphql_client()
 
     # Build query payload
@@ -770,14 +814,28 @@ async def meetings(
         raise ToolError("GraphQL client not available", tool_name="meetings")
     bearer_token = get_bearer_token()
     data = await client.execute("Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default", bearer_token_override=bearer_token)
-    return data
+    
+    # Transform to LLM-friendly format
+    raw_meetings = data.get('meetings', [])
+    if not raw_meetings:
+        return {
+            'count': 0,
+            'meetings': []
+        }
+    
+    formatted = [_format_meeting(m) for m in raw_meetings]
+    
+    return {
+        'count': len(formatted),
+        'meetings': formatted
+    }
 
 
 @depends_on_client("graphql")
 @tool(
     agent="MeetingsAgent",
     name="calendar_search",
-    description="Search meetings within a specific date range, ideal for finding upcoming or past meetings.",
+    description="Search meetings within a specific date range. Returns simplified, LLM-friendly meeting data. Use get_meeting_attendees for detailed attendee info.",
     tags=["meetings", "calendar", "date", "graphql"],
     group="Meetings",
     icon="google_calendar",
@@ -795,7 +853,11 @@ async def calendar_search(
     isLinked: bool = True,
     repIds: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Search meetings within a calendar date range."""
+    """
+    Search meetings within a calendar date range.
+    Returns simplified format with attendee preview (first 5 names only).
+    For full attendee details, use get_meeting_attendees tool.
+    """
     client = await get_graphql_client()
 
     # Build query payload
@@ -826,7 +888,21 @@ async def calendar_search(
         profile="default",
         bearer_token_override=bearer_token,
     )
-    return data
+    
+    # Transform to LLM-friendly format
+    raw_meetings = data.get('calendarSearch', [])
+    if not raw_meetings:
+        return {
+            'count': 0,
+            'meetings': []
+        }
+    
+    formatted = [_format_meeting(m) for m in raw_meetings]
+    
+    return {
+        'count': len(formatted),
+        'meetings': formatted
+    }
 
 
 @depends_on_client("graphql")
@@ -1228,6 +1304,64 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
         bearer_token_override=bearer_token,
     )
     return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_meeting_attendees",
+    description="Get detailed attendee information for a specific meeting including names, emails, response status, and whether they're internal/external.",
+    tags=["meetings", "attendees", "details", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def get_meeting_attendees(uuid: str) -> dict[str, Any]:
+    """
+    Get detailed attendee information for a meeting.
+    Use this when user asks specifically about who attended, email addresses, or response statuses.
+    """
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="get_meeting_attendees")
+    
+    # Query for meeting with full attendee details
+    bearer_token = get_bearer_token()
+    data = await client.execute("Meeting", MEETING_QUERY, {"uuid": uuid}, profile="default", bearer_token_override=bearer_token)
+    
+    meeting = data.get('meeting')
+    if not meeting:
+        return {'error': 'Meeting not found', 'uuid': uuid}
+    
+    attendees = meeting.get('attendees', [])
+    
+    # Format attendees for LLM
+    formatted_attendees = []
+    for a in attendees:
+        formatted_attendees.append({
+            'name': a.get('name') or a.get('email', '').split('@')[0],
+            'email': a.get('email'),
+            'response': a.get('responseStatus'),  # accepted, declined, tentative, needsAction
+            'is_internal': a.get('isInternal', False),
+            'is_organizer': a.get('isOrganizer', False),
+            'has_attended': a.get('hasAttended', False),
+        })
+    
+    # Summary stats
+    return {
+        'meeting_uuid': uuid,
+        'meeting_name': meeting.get('name'),
+        'total_attendees': len(formatted_attendees),
+        'stats': {
+            'internal': sum(1 for a in formatted_attendees if a['is_internal']),
+            'external': sum(1 for a in formatted_attendees if not a['is_internal']),
+            'accepted': sum(1 for a in formatted_attendees if a['response'] == 'accepted'),
+            'declined': sum(1 for a in formatted_attendees if a['response'] == 'declined'),
+            'tentative': sum(1 for a in formatted_attendees if a['response'] == 'tentative'),
+            'no_response': sum(1 for a in formatted_attendees if a['response'] == 'needsAction'),
+        },
+        'attendees': formatted_attendees
+    }
 
 
 @depends_on_client("graphql")

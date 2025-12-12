@@ -13,6 +13,7 @@ import json
 import os
 import time
 import uuid
+from wasm_exec import WasmExecutor
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import (
@@ -21,9 +22,15 @@ from typing import (
     get_type_hints,
 )
 
+from framework.exceptions import ToolExecutionError, enhance_tool_error_for_llm
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig
+from framework.models.approval_models import (
+    ApprovalConfig,
+    ApprovalRequest,
+    ApprovalStatus,
+    RiskLevel,
+)
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
     Event,
@@ -31,6 +38,12 @@ from framework.models.executable import (
     EventType,
     Executable,
     ExecutionContext,
+)
+from framework.services.approval_manager import get_approval_manager
+from framework.tools.clean_validation import (
+    create_model_from_signature,
+    get_parameter_schema_clean,
+    validate_parameters_clean,
 )
 
 logger = get_logger()
@@ -72,8 +85,6 @@ class SecureExecutor:
             pass
         # Try WASM first
         try:
-            from wasm_exec import WasmExecutor
-
             self._executor = WasmExecutor()
             self._use_wasm = True
             logger.info("WASM executor initialized successfully")
@@ -437,8 +448,6 @@ class Tool(Executable):
             return None
 
         try:
-            from framework.tools.clean_validation import create_model_from_signature
-
             return create_model_from_signature(
                 func=self.func,
                 func_name=self.func.__name__,
@@ -511,14 +520,10 @@ class Tool(Executable):
             return args
 
         try:
-            from framework.tools.clean_validation import validate_parameters_clean
-
             return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
 
         except Exception as validation_error:
             # Enhance error with context for LLM recovery
-            from config.error_handling import enhance_tool_error_for_llm
-
             # Get available tools for suggestions (if we have access to agent)
             available_tools = getattr(self, "_available_tools", None)
 
@@ -599,8 +604,6 @@ class Tool(Executable):
         """
         try:
             if self.args_schema:
-                from framework.tools.clean_validation import get_parameter_schema_clean
-
                 parameters = get_parameter_schema_clean(self.args_schema)
             else:
                 parameters = {"type": "object", "properties": {}, "required": []}
@@ -718,11 +721,6 @@ class Tool(Executable):
                 return await RetryManager.execute_with_retry(execute_function, self._retry_config)
             except Exception as e:
                 # Enhance error with context for LLM recovery
-                from config.error_handling import (
-                    ToolExecutionError,
-                    enhance_tool_error_for_llm,
-                )
-
                 available_tools = getattr(self, "_available_tools", None)
 
                 # Create or enhance the error
@@ -853,8 +851,6 @@ class Tool(Executable):
         Returns:
             Risk level as RiskLevel enum
         """
-        from framework.models.approval_models import RiskLevel
-
         # Enhanced risk assessment
         high_risk_keywords = [
             "delete",
@@ -952,11 +948,6 @@ class Tool(Executable):
 
         # Handle approval requirement if configured
         if self.approval_config and self.approval_config.enabled:
-            import asyncio as _asyncio
-
-            from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-            from framework.services.approval_manager import get_approval_manager
-
             mgr = get_approval_manager()
             timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
 
@@ -978,9 +969,9 @@ class Tool(Executable):
             )
 
             mgr.pending_requests[approval_request.id] = approval_request
-            future = _asyncio.Future()
+            future = asyncio.Future()
             mgr.response_futures[approval_request.id] = future
-            mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(
+            mgr.timeout_tasks[approval_request.id] = asyncio.create_task(
                 mgr._handle_request_timeout(approval_request.id, timeout)
             )
 

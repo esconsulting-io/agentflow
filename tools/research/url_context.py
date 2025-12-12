@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from config.settings import MASTER_AGENT_NAME
 from framework.decorators import tool
 
