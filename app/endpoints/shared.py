@@ -66,6 +66,9 @@ class BaseAgentRequest(BaseModel):
     # Knowledge base integration
     knowledge_base_ids: list[str] | None = None  # List of knowledge base IDs to search
 
+    # Salesforce context integration
+    sfdc_context_ids: list[dict[str, str]] | None = None  # [{"type": "account", "id": "001xxx"}]
+
     # Execution control
     stream: bool = True
     verbose: bool = False

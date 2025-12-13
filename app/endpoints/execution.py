@@ -308,6 +308,15 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
 
 {enhanced_message}"""
 
+        # Inject SFDC context if present
+        if request.sfdc_context_ids:
+            from framework.services.sfdc_context_service import get_sfdc_context
+            sfdc_context = await get_sfdc_context(request.sfdc_context_ids)
+            if sfdc_context:
+                enhanced_message = f"""{sfdc_context}
+
+{enhanced_message}"""
+
         # Final token validation for the complete enhanced message
         total_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=enhanced_message)
         if total_tokens > 100_000:
@@ -346,9 +355,21 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
         with _temporary_capability_overrides(agent.config, capability_overrides):
             # Prepare input
             if vision_message_parts:
-                conversation_history.append({"role": "user", "content": vision_message_parts})
-                text_parts = [p["text"] for p in vision_message_parts if isinstance(p, dict) and p.get("type") == "text"]
-                agent_input = "\n".join(text_parts) or "Analyze the provided image"
+                # For vision messages, merge enhanced_message with image parts
+                updated_vision_parts = []
+                text_part_updated = False
+                for part in vision_message_parts:
+                    if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
+                        updated_vision_parts.append({"type": "text", "text": enhanced_message})
+                        text_part_updated = True
+                    else:
+                        updated_vision_parts.append(part)
+                
+                if not text_part_updated:
+                    updated_vision_parts.insert(0, {"type": "text", "text": enhanced_message})
+                
+                conversation_history.append({"role": "user", "content": updated_vision_parts})
+                agent_input = enhanced_message
             else:
                 agent_input = enhanced_message
 

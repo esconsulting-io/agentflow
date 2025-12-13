@@ -1793,7 +1793,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             tool_calls=db_message.tool_calls,
             tool_call_id=db_message.tool_call_id,
             parent_call_id=db_message.parent_call_id,
-            call_depth=db_message.call_depth,
+            call_depth=db_message.call_depth if db_message.call_depth is not None else 0,
             timestamp=db_message.timestamp,
             metadata=db_message.extra_metadata,
             llm_params=db_message.llm_params,

@@ -47,6 +47,7 @@ from app.endpoints import (
     management_router,
     prompts_router,
     s3_management_router,
+    sfdc_router,
     tasks_router,
     tool_cache_router,
     universal_attachments_router,
@@ -314,6 +315,7 @@ app.include_router(files_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
 app.include_router(settings_router)
+app.include_router(sfdc_router)
 app.include_router(subagents_router)
 app.include_router(tasks_router)
 
