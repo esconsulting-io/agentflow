@@ -94,7 +94,7 @@ class BaseAgentRequest(BaseModel):
     max_reflection_attempts: int | None = None
 
     # Reasoning parameters (for GPT-5, o1, etc.)
-    reasoning_effort: str | None = None  # "low", "medium", "high"
+    reasoning_effort: str | None = None  # "none", "minimal", "low", "medium", "high"
 
     # Tool selection (for UI-based tool filtering)
     selected_tools: list[str] | None = None  # List of enabled tool names/IDs

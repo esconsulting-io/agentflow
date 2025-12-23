@@ -5,8 +5,8 @@ This module contains endpoints for executing agents, tools, and sub-agents
 """
 
 import asyncio
+import inspect
 import json
-from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
@@ -43,6 +43,7 @@ from framework.vision import (
     supports_vision_model,
 )
 from framework.llm.tool_context import set_full_context
+from framework.llm.model_registry import get_model_context_window
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -111,22 +112,6 @@ async def _generate_title_background(conversation_id: str, user_message: str):
     title = await title_service.generate_title(user_message, conversation_id, max_length=60)
     if not title:
         logger.warning(f"Title generation failed for {conversation_id}")
-
-
-@contextmanager
-def _temporary_capability_overrides(target_config, overrides: dict[str, Any]):
-    """Temporarily apply capability overrides to config."""
-    original = {k: getattr(target_config, k) for k, v in overrides.items() if hasattr(target_config, k)}
-    
-    for k, v in overrides.items():
-        if hasattr(target_config, k):
-            setattr(target_config, k, v)
-    
-    try:
-        yield
-    finally:
-        for k, v in original.items():
-            setattr(target_config, k, v)
 
 
 # =============================================================================
@@ -239,16 +224,28 @@ async def chat_with_agent(
             )
             from tools.internal.retrieval import search_knowledge_bases
 
-            result = search_knowledge_bases(
-                query=request.message,
-                top_k=DEFAULT_RETRIEVAL_TOP_K,
-                search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                enable_query_rewrite=True,
-                kb_filter=request.knowledge_base_ids,
-                agent_name=getattr(agent, "name", None),
-            )
-            search_result = await result if hasattr(result, "__await__") else result
+            if inspect.iscoroutinefunction(search_knowledge_bases):
+                search_result = await search_knowledge_bases(
+                    query=request.message,
+                    top_k=DEFAULT_RETRIEVAL_TOP_K,
+                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                    enable_query_rewrite=True,
+                    kb_filter=request.knowledge_base_ids,
+                    agent_name=getattr(agent, "name", None),
+                )
+            else:
+                search_result = await asyncio.to_thread(
+                    lambda: search_knowledge_bases(
+                        query=request.message,
+                        top_k=DEFAULT_RETRIEVAL_TOP_K,
+                        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                        enable_query_rewrite=True,
+                        kb_filter=request.knowledge_base_ids,
+                        agent_name=getattr(agent, "name", None),
+                    )
+                )
             if search_result.get("results") and search_result["total_results"] > 0:
                 kb_results = search_result
 
@@ -318,8 +315,10 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
 {enhanced_message}"""
 
         # Final token validation for the complete enhanced message
-        total_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=enhanced_message)
-        if total_tokens > 100_000:
+        token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
+        max_context_tokens = get_model_context_window(token_count_model) or 100_000
+        total_tokens = litellm.token_counter(model=token_count_model, text=enhanced_message)
+        if total_tokens > max_context_tokens:
             context_details = []
             if request.attachment_ids and file_contents:
                 context_details.append(f"{len(file_contents)} file attachments")
@@ -328,7 +327,7 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
 
             raise HTTPException(
                 status_code=400,
-                detail=f"Context too large: {total_tokens:,} tokens (max: 100,000). "
+                detail=f"Context too large: {total_tokens:,} tokens (max: {max_context_tokens:,}). "
                 f"Consider reducing {' and '.join(context_details)}.",
             )
 
@@ -348,52 +347,61 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
         kwargs.update(capability_overrides)
         
         # Add LLM parameter overrides
-        for param in ["max_tokens", "top_p", "frequency_penalty", "presence_penalty", "reasoning_effort"]:
+        for param in [
+            "max_tokens",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "reasoning_effort",
+        ]:
             if value := getattr(request, f"{param}_override", None):
                 kwargs[f"{param}_override"] = value
+            # Also check direct field (without _override suffix) for reasoning params
+            elif param == "reasoning_effort":
+                if value := getattr(request, "reasoning_effort", None):
+                    kwargs["reasoning_effort"] = value
 
-        with _temporary_capability_overrides(agent.config, capability_overrides):
-            # Prepare input
-            if vision_message_parts:
-                # For vision messages, merge enhanced_message with image parts
-                updated_vision_parts = []
-                text_part_updated = False
-                for part in vision_message_parts:
-                    if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
-                        updated_vision_parts.append({"type": "text", "text": enhanced_message})
-                        text_part_updated = True
-                    else:
-                        updated_vision_parts.append(part)
-                
-                if not text_part_updated:
-                    updated_vision_parts.insert(0, {"type": "text", "text": enhanced_message})
-                
-                conversation_history.append({"role": "user", "content": updated_vision_parts})
-                agent_input = enhanced_message
-            else:
-                agent_input = enhanced_message
+        # Prepare input
+        if vision_message_parts:
+            # For vision messages, merge enhanced_message with image parts
+            updated_vision_parts = []
+            text_part_updated = False
+            for part in vision_message_parts:
+                if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
+                    updated_vision_parts.append({"type": "text", "text": enhanced_message})
+                    text_part_updated = True
+                else:
+                    updated_vision_parts.append(part)
 
-            event_generator = agent.run(
-                input=agent_input,
-                stream=request.stream,
-                verbose=request.verbose,
-                call_id=request.call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                **kwargs,
-            )
+            if not text_part_updated:
+                updated_vision_parts.insert(0, {"type": "text", "text": enhanced_message})
 
-            # Return response
-            if request.stream:
-                if is_new_conversation:
-                    asyncio.create_task(_generate_title_background(conversation_id, request.message))
-                return create_sse_response(event_generator)
-            else:
-                events = await collect_events_to_json(event_generator)
-                if is_new_conversation:
-                    await _generate_title_background(conversation_id, request.message)
-                return {"events": events}
+            conversation_history.append({"role": "user", "content": updated_vision_parts})
+            agent_input = enhanced_message
+        else:
+            agent_input = enhanced_message
+
+        event_generator = agent.run(
+            input=agent_input,
+            stream=request.stream,
+            verbose=request.verbose,
+            call_id=request.call_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history,
+            **kwargs,
+        )
+
+        # Return response
+        if request.stream:
+            if is_new_conversation:
+                asyncio.create_task(_generate_title_background(conversation_id, request.message))
+            return create_sse_response(event_generator)
+        else:
+            events = await collect_events_to_json(event_generator)
+            if is_new_conversation:
+                await _generate_title_background(conversation_id, request.message)
+            return {"events": events}
 
     except HTTPException:
         raise

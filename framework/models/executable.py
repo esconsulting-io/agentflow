@@ -385,8 +385,7 @@ class Executable(ABC):
                 root_call_id=root_call_id,
                 metadata=context.metadata,
             )
-
-            raise
+            return
 
         finally:
             await deregister_call(call_id)

@@ -86,7 +86,6 @@ class SubAgent(Agent):
             "more effectively. This agent has no memory of prior turns beyond what's "
             "provided here and in the message."
         )
-        all_models = tuple(SupportedModel.get_supported_models())
         fields = {
             "message": (
                 str,
@@ -100,7 +99,7 @@ class SubAgent(Agent):
                 Field(default="", description=context_desc),
             ),
             "model": (
-                Optional[Literal[all_models]],  # type: ignore
+                Optional[str],
                 Field(
                     default=None,
                     description="Override the default LLM model for this sub-agent call.",
@@ -167,6 +166,13 @@ class SubAgent(Agent):
         """Execute as a tool and yield events."""
         if 'selected_tools' not in kwargs or kwargs['selected_tools'] is None:
             kwargs['selected_tools'] = ['all']
+        if model is not None:
+            supported_models = set(SupportedModel.get_supported_models())
+            if model not in supported_models:
+                raise ValueError(
+                    f"Unsupported model override '{model}'. "
+                    f"Supported models: {sorted(supported_models)}"
+                )
         call_id = build_call_id("sub_agent")
         request = f"{message}\n\n{additional_context}" if additional_context.strip() else message
         async for event in self.run(

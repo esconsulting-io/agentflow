@@ -21,7 +21,13 @@ from ..utils.kwargs_utils import build_call_id
 logger = get_logger()
 
 
-def safe_json_serialize(obj: Any) -> Any:
+def safe_json_serialize(
+    obj: Any,
+    *,
+    _seen: set[int] | None = None,
+    _depth: int = 0,
+    _max_depth: int = 6,
+) -> Any:
     """
     Safely serialize objects to JSON, handling problematic types.
 
@@ -34,11 +40,28 @@ def safe_json_serialize(obj: Any) -> Any:
     if obj is None:
         return None
 
+    if _seen is None:
+        _seen = set()
+
+    # Depth/cycle guard for complex objects
+    if _depth > _max_depth:
+        return f"<{type(obj).__name__}>"
+    obj_id = id(obj)
+    if obj_id in _seen:
+        return f"<cycle:{type(obj).__name__}>"
+    _seen.add(obj_id)
+
     # Handle basic JSON-serializable containers first
     if isinstance(obj, dict):
-        return {k: safe_json_serialize(v) for k, v in obj.items()}
+        return {
+            k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
+            for k, v in obj.items()
+        }
     if isinstance(obj, (list, tuple, set)):
-        return [safe_json_serialize(item) for item in obj]
+        return [
+            safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
+            for item in obj
+        ]
 
     # Prefer Pydantic BaseModel serialization when available to avoid deep, non-serializable internals
     try:
@@ -66,14 +89,20 @@ def safe_json_serialize(obj: Any) -> Any:
     if hasattr(obj, "__dict__"):
         try:
             # Try to convert to dict
-            return {k: safe_json_serialize(v) for k, v in obj.__dict__.items()}
+            return {
+                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
+                for k, v in obj.__dict__.items()
+            }
         except (TypeError, ValueError, AttributeError):
             return f"<object: {type(obj).__name__}>"
 
     # Handle iterables (but not strings)
     if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes)):
         try:
-            return [safe_json_serialize(item) for item in obj]
+            return [
+                safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
+                for item in obj
+            ]
         except (TypeError, ValueError, AttributeError):
             return f"<iterable: {type(obj).__name__}>"
 

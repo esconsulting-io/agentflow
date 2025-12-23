@@ -15,7 +15,7 @@ import time
 import uuid
 from wasm_exec import WasmExecutor
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Optional,
@@ -920,7 +920,18 @@ class Tool(Executable):
                 args = json.loads(input)
             except json.JSONDecodeError as e:
                 logger.debug(f"Tool '{self.name}' received non-JSON string input, treating as plain text: {e}")
-                args = {"input": input}
+                if self.args_schema and hasattr(self.args_schema, "model_fields"):
+                    try:
+                        model_fields = getattr(self.args_schema, "model_fields", {}) or {}
+                        if len(model_fields) == 1:
+                            only_field = next(iter(model_fields.keys()))
+                            args = {only_field: input}
+                        else:
+                            args = {"input": input}
+                    except Exception:
+                        args = {"input": input}
+                else:
+                    args = {"input": input}
         elif isinstance(input, dict):
             args = input
         else:
@@ -1061,9 +1072,11 @@ class Tool(Executable):
             async for chunk in result:
                 # If the chunk is already an Event, forward it directly
                 if isinstance(chunk, Event):
-                    chunk.parent_call_id = context.call_id
-                    chunk.root_call_id = context.root_call_id
-                    yield chunk
+                    yield replace(
+                        chunk,
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                    )
                 else:
                     # Otherwise, wrap raw content in Event.delta
                     if isinstance(chunk, (dict, list)):

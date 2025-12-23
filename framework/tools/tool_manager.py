@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from framework.exceptions import ToolError
@@ -39,28 +40,19 @@ class ToolManager:
         tool_name = tool_instance.name
         tool_id = tool_instance.id
 
-        try:
-            # Store by ID (primary storage)
-            self._tools_by_id[tool_id] = tool_instance
+        # Store by ID (primary storage)
+        self._tools_by_id[tool_id] = tool_instance
 
-            # Store by name (secondary index - may overwrite if same name)
-            # This maintains backward compatibility for name-based lookups
-            self._tools_by_name[tool_name] = tool_instance
+        # Store by name (secondary index - may overwrite if same name)
+        # This maintains backward compatibility for name-based lookups
+        self._tools_by_name[tool_name] = tool_instance
 
-            # Only log at debug level - batch summary logged elsewhere
-            self.logger.debug(
-                f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
-                agent=self.agent_name,
-                tool=tool_name,
-            )
-        except Exception as e:
-            self.logger.error(
-                f"Failed to register tool '{tool_name}' with agent '{self.agent_name}': {e}",
-                exc_info=True,
-                agent=self.agent_name,
-                tool=tool_name,
-            )
-            # Don't re-raise storage errors - just log them for safer registration
+        # Only log at debug level - batch summary logged elsewhere
+        self.logger.debug(
+            f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
+            agent=self.agent_name,
+            tool=tool_name,
+        )
 
     def list_tools(self, format: str = "openai") -> list[Any]:
         """Lists available tools in the specified format."""
@@ -163,10 +155,14 @@ class ToolManager:
         Returns:
             Tool instance if found, None otherwise
         """
-        # Try ID first (UUIDs are longer and more specific)
-        if len(identifier) > 30:  # UUIDs are 36 characters
+        # Try UUID parsing first
+        try:
+            uuid.UUID(identifier)
+        except (ValueError, TypeError):
+            pass
+        else:
             tool = self.get_tool_by_id(identifier)
-            if tool:
+            if tool is not None:
                 return tool
 
         # Fallback to name lookup

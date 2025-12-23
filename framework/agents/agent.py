@@ -765,6 +765,7 @@ class Agent(Executable):
 
             if getattr(delta, "content", None):
                 content_buffer += delta.content
+                # Emit content delta
                 yield Event.delta(
                     call_id=context.call_id,
                     content=delta.content,
@@ -881,6 +882,7 @@ class Agent(Executable):
         completed_tools = set()
         has_errors = False
         error_details = []
+        spawned_tasks: list[asyncio.Task[Any]] = []
 
         async def execute_single_tool(tool_call):
             nonlocal has_errors
@@ -888,7 +890,7 @@ class Agent(Executable):
             tool_call_id = tool_call["id"]
             try:
                 tool_args = json.loads(tool_call["function"]["arguments"])
-            except:
+            except json.JSONDecodeError:
                 tool_args = {}
             if context.conversation_id:
                 try:
@@ -1503,14 +1505,20 @@ class Agent(Executable):
             if len(completed_tools) == len(tool_calls):
                 await event_queue.put(None)
 
-        for tool_call in tool_calls:
-            asyncio.create_task(execute_single_tool(tool_call))
+        try:
+            for tool_call in tool_calls:
+                spawned_tasks.append(asyncio.create_task(execute_single_tool(tool_call)))
 
-        while True:
-            event = await event_queue.get()
-            if event is None:
-                break
-            yield event
+            while True:
+                event = await event_queue.get()
+                if event is None:
+                    break
+                yield event
+        finally:
+            # If the parent execution is cancelled or exits early, ensure spawned tasks do not leak.
+            for t in spawned_tasks:
+                if not t.done():
+                    t.cancel()
 
         for tool_call in tool_calls:
             tool_call_id = tool_call["id"]
@@ -1560,9 +1568,10 @@ class Agent(Executable):
                   model_override: str | None = None, temperature_override: float | None = None,
                   max_tokens_override: int | None = None, top_p_override: float | None = None,
                   frequency_penalty_override: float | None = None, presence_penalty_override: float | None = None,
-                  reasoning_effort: str | None = None, enable_retrieval: bool | None = None,
-                  enable_planning: bool | None = None, enable_reflection: bool | None = None,
-                  selected_tools: list[str] | None = None, **kwargs) -> AsyncIterator[Event]:
+                  reasoning_effort: str | None = None,
+                  enable_retrieval: bool | None = None, enable_planning: bool | None = None,
+                  enable_reflection: bool | None = None, selected_tools: list[str] | None = None,
+                  **kwargs) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
 
