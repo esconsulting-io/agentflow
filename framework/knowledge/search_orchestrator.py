@@ -216,10 +216,8 @@ class SearchExecutor:
         title_alpha = add.get("title_alpha") or self.kb.default_title_alpha
         field_alphas = add.get("field_alphas") or self.kb.default_field_alphas
 
-        import asyncio as _asyncio
-
         # API verified: PGVectorDB.search() via asyncpg
-        return await _asyncio.wait_for(
+        return await asyncio.wait_for(
             self.kb.vector_db.search(
                 query_embedding=query_embedding,
                 top_k=top_k,
@@ -281,10 +279,9 @@ class ResultProcessor:
         # (This simplifies orchestrator and avoids metadata complexity)
 
         if self.kb.reranker and documents:
-            import asyncio as _asyncio
             from framework.utils.timeout_utils import get_timeout
 
-            documents = await _asyncio.wait_for(
+            documents = await asyncio.wait_for(
                 self._apply_reranking(documents, processed_query.processed_query),
                 timeout=get_timeout("knowledge_reranking"),
             )
@@ -316,8 +313,14 @@ class ResultProcessor:
 
     def _rank_and_limit_results(self, results: list[SearchResult], request: SearchRequest) -> list[SearchResult]:
         """Sort results by score and apply initial limiting."""
-        # Sort by score (descending)
-        results.sort(key=lambda x: x.score, reverse=True)
+        # Deterministic sort: score desc, document id asc
+        def _doc_id(result: SearchResult) -> str:
+            try:
+                return str(getattr(result.document, "id", ""))
+            except Exception:
+                return ""
+
+        results.sort(key=lambda r: (-float(r.score or 0.0), _doc_id(r)))
 
         # Keep extra results for potential reranking (3x if reranker configured)
         expansion_factor = 3 if self.kb.reranker else 1

@@ -11,6 +11,9 @@ Matches the EXACT pattern used in the main Syncly API (user/index.ts):
 Uses the same 'user-tenants' DynamoDB table as the main Syncly API.
 """
 
+import asyncio
+import os
+import threading
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
@@ -18,16 +21,23 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 import requests
 import jwt
-import os
+import boto3
 
 from config.settings import settings
 from framework.services.settings_service import get_settings_service
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
 # Lazy import boto3 to avoid dependency issues
 _dynamodb = None
+_dynamodb_lock = threading.Lock()
+
+
+def _now_ms() -> int:
+    """Milliseconds since epoch (UTC). Used for cache TTL comparisons."""
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 def get_dynamodb():
     """
@@ -38,32 +48,36 @@ def get_dynamodb():
     """
     global _dynamodb
     if _dynamodb is None:
-        try:
-            import boto3
-            
-            # Use same AWS credentials as S3 service
-            aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
-            aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
-            aws_region = os.getenv("AWS_REGION", "us-east-1")
-            
-            if aws_access_key_id and aws_secret_access_key:
-                dynamodb_resource = boto3.resource(
-                    'dynamodb',
-                    region_name=aws_region,
-                    aws_access_key_id=aws_access_key_id,
-                    aws_secret_access_key=aws_secret_access_key
-                )
-            else:
-                # Fallback to default credentials (IAM role, etc.)
-                dynamodb_resource = boto3.resource('dynamodb', region_name=aws_region)
-            
-            # Get table reference (document client interface)
-            _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
-            
-            logger.info(f"DynamoDB document client initialized for table: {USER_TENANTS_TABLE}")
-        except Exception as e:
-            logger.warning(f"Failed to initialize DynamoDB client: {e}")
-            _dynamodb = None
+        with _dynamodb_lock:
+            if _dynamodb is None:
+                try:
+                    # Use same AWS credentials as S3 service
+                    aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
+                    aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
+                    aws_region = os.getenv("AWS_REGION", "us-east-1")
+
+                    if aws_access_key_id and aws_secret_access_key:
+                        dynamodb_resource = boto3.resource(
+                            "dynamodb",
+                            region_name=aws_region,
+                            aws_access_key_id=aws_access_key_id,
+                            aws_secret_access_key=aws_secret_access_key,
+                        )
+                    else:
+                        # Fallback to default credentials (IAM role, etc.)
+                        dynamodb_resource = boto3.resource(
+                            "dynamodb", region_name=aws_region
+                        )
+
+                    # Get table reference (document client interface)
+                    _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
+
+                    logger.info(
+                        f"DynamoDB document client initialized for table: {USER_TENANTS_TABLE}"
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to initialize DynamoDB client: {e}")
+                    _dynamodb = None
     
     return _dynamodb
 
@@ -113,29 +127,23 @@ async def read_user_cache(auth0_user_id: str) -> dict | None:
         return None
     
     try:
-        import asyncio
-        from datetime import datetime
-        
         def read_from_dynamo():
             # Matches: const params = { TableName: USER_TENANTS_TABLE, Key: { userId: this.userId } }
             response = table.get_item(Key={'userId': auth0_user_id})
             return response.get('Item')
         
         # Run DynamoDB call in thread pool (document client already deserializes)
-        item = await asyncio.to_thread(read_from_dynamo)
+        item = await run_with_timeout(read_from_dynamo, timeout_type="general", wrap_errors=False)
         
         if not item:
             logger.debug(f"DynamoDB cache miss for {auth0_user_id[:16]}...")
             return None
         
-        # Matches Syncly API lines 66-73:
         # const thirtyMinutes = 60000 * 30;
         # const now = new Date();
         # const threshold = Math.floor(now.getTime()) + now.getTimezoneOffset() * 60;
         thirty_minutes_ms = 60000 * 30
-        now = datetime.now()
-        # Convert to milliseconds and add timezone offset (matches Syncly exactly)
-        threshold = int(now.timestamp() * 1000) + (now.utcoffset().total_seconds() * 1000 if now.utcoffset() else 0)
+        threshold = _now_ms()
         
         last_updated = item.get('lastUpdated')
         if not last_updated:
@@ -181,31 +189,12 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
         return
     
     try:
-        import asyncio
-        from datetime import datetime
-        
-        # Matches Syncly API lines 252-254:
-        # const now = new Date();
-        # const lastUpdated = Math.floor(now.getTime()) + now.getTimezoneOffset() * 60;
-        now = datetime.now()
-        # Convert to milliseconds and add timezone offset (matches Syncly exactly)
-        last_updated = int(now.timestamp() * 1000) + int((now.utcoffset().total_seconds() * 1000 if now.utcoffset() else 0) / 60)
+        last_updated = _now_ms()
         
         # Extract tenant from syncly claims (matches: tenant: userInfo.syncly.tenant)
         tenant = user_info.get('syncly', {}).get('tenant', 'default')
         
         def write_to_dynamo():
-            # Matches Syncly API lines 256-266:
-            # const params = {
-            #   TableName: USER_TENANTS_TABLE,
-            #   Item: {
-            #     userInfo,
-            #     tenant: userInfo.syncly.tenant,
-            #     userId: userInfo.sub,
-            #     lastUpdated,
-            #   },
-            # };
-            # return await dynamodb.put(params);
             table.put_item(
                 Item={
                     'userInfo': user_info,
@@ -216,7 +205,7 @@ async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
             )
         
         # Run DynamoDB call in thread pool (document client handles serialization)
-        await asyncio.to_thread(write_to_dynamo)
+        await run_with_timeout(write_to_dynamo, timeout_type="general", wrap_errors=False)
         logger.debug(f"Updated DynamoDB cache for {auth0_user_id[:16]}...")
         
     except Exception as e:
@@ -251,33 +240,28 @@ async def get_user_info_from_auth0(access_token: str) -> dict:
     auth0_base = f"https://{settings.AUTH0_DOMAIN}"
     
     try:
-        # Matches Syncly API lines 122-128:
-        # const response = await axios.get(`${AUTH0_BASE}/userinfo`, {
-        #   headers: {
-        #     Authorization: this.accessToken,
-        #     Accept: 'application/json',
-        #     'User-Agent': 'Syncly.us',
-        #   },
-        # });
-        response = requests.get(
-            f"{auth0_base}/userinfo",
-            headers={
-                "Authorization": access_token if access_token.startswith("Bearer") else f"Bearer {access_token}",
-                "Accept": "application/json",
-                "User-Agent": "AgentFlow",
-            },
-            timeout=10
+        def _call_userinfo():
+            return requests.get(
+                f"{auth0_base}/userinfo",
+                headers={
+                    "Authorization": (
+                        access_token
+                        if access_token.startswith("Bearer")
+                        else f"Bearer {access_token}"
+                    ),
+                    "Accept": "application/json",
+                    "User-Agent": "AgentFlow",
+                },
+                timeout=10,
+            )
+
+        response = await run_with_timeout(
+            _call_userinfo,
+            timeout=15,
+            timeout_type="general",
+            wrap_errors=False,
         )
         
-        # Matches Syncly API lines 131-143:
-        # catch (e: any) {
-        #   if (e?.response?.status === 401) {
-        #     // Don't log 401s
-        #   } else {
-        #     logger.error('[Auth0] Issue getting /userinfo', { ... });
-        #   }
-        #   throw e;
-        # }
         if response.status_code == 401:
             # Don't log 401s (matches Syncly pattern)
             raise HTTPException(

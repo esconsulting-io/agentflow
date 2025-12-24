@@ -8,21 +8,58 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 import ast
 import asyncio
 import contextlib
+import io
 import inspect
 import json
 import os
+import sys
 import time
 import uuid
-from wasm_exec import WasmExecutor
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass, replace
-from typing import (
-    Any,
-    Optional,
-    get_type_hints,
-)
+from datetime import datetime, timedelta
+import math
+import statistics
+from typing import Any, Optional, get_type_hints
 
-from framework.exceptions import ToolExecutionError, enhance_tool_error_for_llm
+from wasm_exec import WasmExecutor
+
+# Optional dependencies used by secure execution modes.
+try:
+    from RestrictedPython import compile_restricted
+    from RestrictedPython.Eval import default_guarded_getitem
+    from RestrictedPython.Guards import (
+        guarded_iter_unpack_sequence,
+        guarded_unpack_sequence,
+        safe_builtins,
+        safer_getattr,
+    )
+    from RestrictedPython.PrintCollector import PrintCollector
+except ImportError:  # pragma: no cover
+    compile_restricted = None  # type: ignore[assignment]
+    default_guarded_getitem = None  # type: ignore[assignment]
+    guarded_iter_unpack_sequence = None  # type: ignore[assignment]
+    guarded_unpack_sequence = None  # type: ignore[assignment]
+    safe_builtins = None  # type: ignore[assignment]
+    safer_getattr = None  # type: ignore[assignment]
+    PrintCollector = None  # type: ignore[assignment]
+
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+
+try:
+    import pandas as pd  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    pd = None  # type: ignore[assignment]
+
+from framework.exceptions import (
+    ToolError,
+    ToolExecutionError,
+    ToolValidationError,
+    enhance_tool_error_for_llm,
+)
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -41,10 +78,14 @@ from framework.models.executable import (
 )
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.clean_validation import (
+    create_model_from_openai_schema,
     create_model_from_signature,
     get_parameter_schema_clean,
+    parse_tool_input_to_args,
     validate_parameters_clean,
 )
+from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
@@ -63,14 +104,21 @@ class SecureExecutionResult:
 class SecureExecutor:
     """Lightweight secure executor."""
 
-    def __init__(self, timeout: float = 10.0):
+    def __init__(self, timeout: float = 10.0, *, mode: str = "auto"):
         self.timeout = timeout
+        self.mode = mode
         self._use_wasm = False
         self._executor = None
         self._initialize()
 
     def _initialize(self) -> None:
         """Initialize WASM executor with RestrictedPython fallback."""
+        if self.mode == "restricted":
+            # Force RestrictedPython path (when available).
+            self._use_wasm = False
+            self._executor = None
+            return
+
         # Respect environment flag to disable WASM
         try:
             if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in (
@@ -93,6 +141,9 @@ class SecureExecutor:
             logger.debug("WASM executor not available, using RestrictedPython")
         except Exception as e:
             logger.debug(f"WASM executor failed: {e}, using RestrictedPython")
+        finally:
+            if self.mode == "wasm" and not self._use_wasm:
+                raise RuntimeError("WASM execution mode requested but WASM executor is unavailable")
 
     def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Execute function call securely in sandbox."""
@@ -134,17 +185,10 @@ class SecureExecutor:
 
     def _has_restricted_python(self) -> bool:
         """Check if RestrictedPython is available."""
-        try:
-            import RestrictedPython
-
-            return True
-        except ImportError:
-            return False
+        return compile_restricted is not None
 
     def _prepare_execution_code(self, code: str, function_name: str, args: tuple, kwargs: dict) -> str:
         """Prepare code for secure execution."""
-        import json
-
         # Convert arguments to JSON-serializable format
         try:
             args_json = json.dumps(list(args))
@@ -186,18 +230,12 @@ class SecureExecutor:
 
     def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
         """Execute code using RestrictedPython."""
-        import io
-        import sys
-
-        from RestrictedPython import compile_restricted
-        from RestrictedPython.Eval import default_guarded_getitem
-        from RestrictedPython.Guards import (
-            guarded_iter_unpack_sequence,
-            guarded_unpack_sequence,
-            safe_builtins,
-            safer_getattr,
-        )
-        from RestrictedPython.PrintCollector import PrintCollector
+        if compile_restricted is None:
+            return SecureExecutionResult(
+                success=False,
+                error="RestrictedPython is not installed",
+                execution_time=time.time() - start_time,
+            )
 
         # Compile with restrictions
         compiled_code = compile_restricted(code, "<string>", "exec")
@@ -208,14 +246,12 @@ class SecureExecutor:
                 execution_time=time.time() - start_time,
             )
 
-        # Create restricted environment
-        import json
-        import math
-        import statistics
-        from datetime import datetime, timedelta
-
-        import numpy as np
-        import pandas as pd
+        if np is None or pd is None:
+            return SecureExecutionResult(
+                success=False,
+                error="numpy/pandas are required for RestrictedPython execution but are not installed",
+                execution_time=time.time() - start_time,
+            )
 
         # Create safe builtins with import enabled
         safe_builtins_with_import = safe_builtins.copy()
@@ -278,9 +314,7 @@ class SecureExecutor:
 
             # Ensure output ends with a JSON of result so upstream can parse
             try:
-                import json as _json
-
-                json_tail = _json.dumps(result) if result is not None else "null"
+                json_tail = json.dumps(result) if result is not None else "null"
                 output = (output + ("\n" if output and not output.endswith("\n") else "")) + json_tail
             except Exception:
                 pass
@@ -429,9 +463,35 @@ class Tool(Executable):
         else:
             self._is_async = False
 
+        # Cache signature/param info once to avoid repeated inspect.signature calls.
+        self._has_params = False
+        self._param_names: list[str] = []
+        if self.func:
+            try:
+                sig = inspect.signature(self.func)
+                params = [
+                    p
+                    for p in sig.parameters.values()
+                    if p.name not in ("self", "cls")
+                    and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+                ]
+                self._param_names = [p.name for p in params]
+                self._has_params = len(self._param_names) > 0
+            except (TypeError, ValueError):
+                # Treat unknown signature as "has params" so we don't silently skip validation.
+                self._has_params = True
+
         # Use provided schema or generate from function signature
         if provided_schema is not None:
-            self.args_schema = provided_schema
+            if isinstance(provided_schema, dict):
+                # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
+                # Convert it to a Pydantic model so validation is consistently enforced.
+                converted = create_model_from_openai_schema(
+                    provided_schema, model_name=f"{name}ParametersFromSchema"
+                )
+                self.args_schema = converted
+            else:
+                self.args_schema = provided_schema
         else:
             # Generate schema from function signature
             self.args_schema = self._generate_schema()
@@ -516,11 +576,16 @@ class Tool(Executable):
             ToolValidationError: If validation fails with LLM-friendly error message
         """
         if not self.args_schema:
-            logger.warning(f"Tool '{self.name}' has no schema for validation")
-            return args
+            raise ToolValidationError(
+                message=f"Tool '{self.name}' cannot validate parameters because it has no schema.",
+                tool_name=self.name,
+                details={"provided_args": args},
+            )
 
         try:
-            return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
+            return validate_parameters_clean(
+                args=args, param_model=self.args_schema, tool_name=self.name
+            )
 
         except Exception as validation_error:
             # Enhance error with context for LLM recovery
@@ -715,22 +780,39 @@ class Tool(Executable):
             else:
                 raise ValueError("No function or function code available for execution")
 
+        async def execute_with_timeout():
+            try:
+                # Use the unified executable-level timeout budget (default 300s).
+                return await asyncio.wait_for(execute_function(), timeout=float(self.timeout))
+            except asyncio.TimeoutError as e:
+                raise ToolExecutionError(
+                    message=f"Tool execution timed out after {self.timeout} seconds",
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=f"execute_{self.name}",
+                    is_retryable=False,
+                    error_type="TIMEOUT",
+                    details={"timeout_seconds": self.timeout},
+                ) from e
+
         # Execute with retry if enabled
         if self._retry_config["retry_enabled"]:
             try:
-                return await RetryManager.execute_with_retry(execute_function, self._retry_config)
+                return await RetryManager.execute_with_retry(execute_with_timeout, self._retry_config)
             except Exception as e:
                 # Enhance error with context for LLM recovery
                 available_tools = getattr(self, "_available_tools", None)
 
                 # Create or enhance the error
                 if not isinstance(e, ToolExecutionError):
+                    error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else None
                     execution_error = ToolExecutionError(
                         message=str(e),
                         tool_name=self.name,
                         inputs=validated_args,
                         execution_id=f"execute_{self.name}",
                         is_retryable=False,
+                        error_type=error_type,
                     )
                     execution_error.__cause__ = e
                 else:
@@ -759,7 +841,30 @@ class Tool(Executable):
 
                 raise enhanced_error
         else:
-            return await execute_function()
+            try:
+                return await execute_with_timeout()
+            except asyncio.CancelledError:
+                raise
+            except ToolError:
+                raise
+            except Exception as e:
+                error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else "EXECUTION_ERROR"
+                execution_error = ToolExecutionError(
+                    message=str(e),
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=f"execute_{self.name}",
+                    is_retryable=False,
+                    error_type=error_type,
+                )
+                execution_error.__cause__ = e
+                raise enhance_tool_error_for_llm(
+                    error=execution_error,
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=f"execute_{self.name}",
+                    available_tools=getattr(self, "_available_tools", None),
+                ) from e
 
     async def _execute_securely(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute function code securely in sandbox."""
@@ -777,7 +882,7 @@ class Tool(Executable):
         kwargs = validated_args
 
         # Execute in thread pool to avoid blocking
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         def execute_sync():
             # Type assertion - we've already checked these are not None above
@@ -786,43 +891,52 @@ class Tool(Executable):
             return self._secure_executor.execute_securely(self.function_code, function_name, args, kwargs)
 
         # Execute in thread pool with proper cleanup
-        executor_task = None
         try:
-            executor_task = loop.run_in_executor(None, execute_sync)
-            result = await asyncio.wait_for(executor_task, timeout=self.execution_timeout)
+            result = await run_with_timeout(
+                execute_sync,
+                timeout=float(self.execution_timeout),
+                timeout_type="general",
+                wrap_errors=False,
+            )
 
             if not result.success:
-                raise RuntimeError(f"Secure execution failed: {result.error}")
+                raise ToolExecutionError(
+                    message=f"Secure execution failed: {result.error}",
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=f"secure_execute_{self.name}",
+                    is_retryable=False,
+                    error_type="SECURE_EXECUTION_ERROR",
+                )
 
             logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
             return result.result
 
-        except asyncio.TimeoutError as e:  # Cancel the executor task to prevent thread leaks
-            if executor_task and not executor_task.done():
-                executor_task.cancel()
-            raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds") from e
-        finally:
-            # Ensure task is cleaned up
-            if executor_task and not executor_task.done():
-                executor_task.cancel()
+        except asyncio.TimeoutError as e:
+            raise ToolExecutionError(
+                message=f"Tool execution timed out after {self.execution_timeout} seconds",
+                tool_name=self.name,
+                inputs=validated_args,
+                execution_id=f"secure_execute_{self.name}",
+                is_retryable=False,
+                error_type="TIMEOUT",
+                details={"timeout_seconds": self.execution_timeout},
+            ) from e
+        except asyncio.CancelledError:
+            raise
 
     async def _execute_function_directly(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute function directly (non-secure)."""
         if not self.func:
             raise ValueError("No function available for direct execution")
-
-        # Check function signature to see if it accepts parameters
-        sig = inspect.signature(self.func)
-        params = [p for p in sig.parameters.values() if p.name not in ("self", "cls")]
-
         # Execute function
         if self._is_async:
-            if len(params) == 0:
+            if not self._has_params:
                 return await self.func()
             else:
                 return await self.func(**validated_args)
         else:
-            if len(params) == 0:
+            if not self._has_params:
                 return self.func()
             else:
                 return self.func(**validated_args)
@@ -914,45 +1028,19 @@ class Tool(Executable):
         Yields:
             Event.delta with progress updates and final result
         """
-        # Parse input
-        if isinstance(input, str):
-            try:
-                args = json.loads(input)
-            except json.JSONDecodeError as e:
-                logger.debug(f"Tool '{self.name}' received non-JSON string input, treating as plain text: {e}")
-                if self.args_schema and hasattr(self.args_schema, "model_fields"):
-                    try:
-                        model_fields = getattr(self.args_schema, "model_fields", {}) or {}
-                        if len(model_fields) == 1:
-                            only_field = next(iter(model_fields.keys()))
-                            args = {only_field: input}
-                        else:
-                            args = {"input": input}
-                    except Exception:
-                        args = {"input": input}
-                else:
-                    args = {"input": input}
-        elif isinstance(input, dict):
-            args = input
-        else:
-            logger.debug(f"Tool '{self.name}' received non-dict input, wrapping in input field")
-            args = {"input": input}
-
-        # Check if we have function or function code
-        has_params = False
-        if self.func:
-            sig = inspect.signature(self.func)
-            params = [p for p in sig.parameters.values() if p.name not in ("self", "cls")]
-            has_params = len(params) > 0
+        args = parse_tool_input_to_args(
+            tool_name=self.name,
+            raw_input=input,
+            args_model=self.args_schema,
+        )
 
         # Validate parameters against schema if available
-        if has_params and self.args_schema:
+        if self._has_params:
             try:
                 validated_args = self.validate_parameters(args)
                 logger.debug(f"Tool '{self.name}' parameters validated successfully")
-            except ValueError as validation_error:
-                logger.error(f"Tool '{self.name}' parameter validation failed: {validation_error}")
-                raise validation_error
+            except ToolError:
+                raise
         else:
             # No parameters expected or no schema available
             validated_args = args
@@ -980,7 +1068,8 @@ class Tool(Executable):
             )
 
             mgr.pending_requests[approval_request.id] = approval_request
-            future = asyncio.Future()
+            loop = asyncio.get_running_loop()
+            future = loop.create_future()
             mgr.response_futures[approval_request.id] = future
             mgr.timeout_tasks[approval_request.id] = asyncio.create_task(
                 mgr._handle_request_timeout(approval_request.id, timeout)
@@ -1031,9 +1120,29 @@ class Tool(Executable):
                             content_type="approval",
                         ),
                     )
-                raise RuntimeError(f"Tool {self.name} execution denied by {getattr(response, 'approver', 'Unknown')}")
+                raise ToolExecutionError(
+                    message=f"Approval denied for tool '{self.name}' by {getattr(response, 'approver', 'Unknown')}",
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=context.call_id,
+                    is_retryable=False,
+                    error_type="APPROVAL_DENIED",
+                    details={
+                        "approval_request_id": approval_request.id,
+                        "approver": getattr(response, "approver", "Unknown"),
+                        "reason": getattr(response, "reason", None),
+                    },
+                )
             elif response.status == ApprovalStatus.TIMEOUT:
-                raise RuntimeError("Approval request timed out")
+                raise ToolExecutionError(
+                    message=f"Approval request timed out for tool '{self.name}'",
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=context.call_id,
+                    is_retryable=False,
+                    error_type="APPROVAL_TIMEOUT",
+                    details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
+                )
             else:
                 # Approved / bypassed
                 with contextlib.suppress(Exception):
@@ -1086,7 +1195,7 @@ class Tool(Executable):
 
                     yield Event.delta(
                         call_id=context.call_id,
-                        content=chunk,
+                        content=tool_result_to_jsonable(chunk),
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
@@ -1108,7 +1217,7 @@ class Tool(Executable):
         if not inspect.isasyncgen(result):
             yield Event.delta(
                 call_id=context.call_id,
-                content=final_content,
+                content=tool_result_to_jsonable(final_content),
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,

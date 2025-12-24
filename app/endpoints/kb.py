@@ -10,7 +10,9 @@ from fastapi import APIRouter, HTTPException, Path, Depends
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
-from app.endpoints.shared import KnowledgeBaseSearchRequest, get_agent_by_id, logger
+from app.endpoints.knowledge_bases.models import KBSearchRequest
+from app.endpoints.knowledge_bases.serialization import search_documents_payload
+from app.endpoints.shared import get_agent_by_id, logger
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -107,7 +109,7 @@ async def list_agent_knowledge_bases(
 
 @router.post("/{agent_id}/kb/{kb_id}/search")
 async def search_agent_knowledge_base(
-    request: KnowledgeBaseSearchRequest,
+    request: KBSearchRequest,
     agent_id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user)
@@ -128,33 +130,38 @@ async def search_agent_knowledge_base(
     kb = await get_kb_from_database(kb_id)
 
     # Perform the search
-    results = await kb.search(
+    docs = await kb.search(
         query=request.query,
-        top_k=request.limit,
-        similarity_threshold=request.threshold,
+        limit=request.limit,
+        similarity_threshold=request.similarity_threshold,
+        search_type=request.search_type,
+        enable_query_rewrite=request.enable_query_rewrite,
+        enable_query_expansion=request.enable_query_expansion,
+        enable_hyde=request.enable_hyde,
+        enable_surrounding_chunks=request.enable_surrounding_chunks,
+        neighboring_chunks_count=request.neighboring_chunks_count,
+        enable_mmr=request.enable_mmr,
+        mmr_lambda=request.mmr_lambda,
+        metadata_filters=request.metadata_filters,
+        filters_sql=request.filters_sql,
+        alpha=request.alpha,
+        rrf_k=request.rrf_k,
+        freshness_boost=request.freshness_boost,
+        freshness_half_life_days=request.freshness_half_life_days,
+        title_alpha=request.title_alpha,
+        field_alphas=request.field_alphas,
+        rerank=request.rerank,
+        reranker_model=request.reranker_model,
     )
 
-    # Format results
-    formatted_results = []
-    for result in results:
-        formatted_results.append(
-            {
-                "content": result.get("content", ""),
-                "metadata": result.get("metadata", {}),
-                "score": result.get("score", 0.0),
-                "source": result.get("source", ""),
-                "chunk_id": result.get("chunk_id", ""),
-            }
-        )
+    documents, results = search_documents_payload(docs)
 
     return {
         "agent_id": agent_id,
         "kb_id": kb_id,
         "query": request.query,
-        "results": formatted_results,
-        "total_results": len(formatted_results),
-        "search_params": {
-            "limit": request.limit,
-            "threshold": request.threshold,
-        },
+        "documents": documents,
+        "results": results,
+        "total_results": len(documents),
+        "search_params": {"limit": request.limit, "similarity_threshold": request.similarity_threshold},
     }

@@ -240,9 +240,15 @@ class PromptBuilder:
         self.custom_instructions = instructions
         return self
 
-    def build(self, examples: list[dict[str, Any]] | None = None,
-              additional_context: dict[str, Any] | None = None) -> PromptResult:
+    def build(
+        self,
+        examples: list[dict[str, Any]] | None = None,
+        additional_context: dict[str, Any] | None = None,
+        tool_manager: Any | None = None,
+        **_ignored_kwargs: Any,
+    ) -> PromptResult:
         """Build the final prompt."""
+        _ = tool_manager  # Backward-compatible parameter (intentionally unused)
         context = dict(self.context_data)
         if additional_context:
             context.update(additional_context)

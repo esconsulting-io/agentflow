@@ -1,6 +1,5 @@
 """File operation tools for reading, writing, and listing files."""
 
-import asyncio
 import glob
 import logging
 import os
@@ -11,6 +10,7 @@ from typing import Literal
 from config.settings import MASTER_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
 from framework.decorators import tool
+from framework.utils.timeout_utils import run_with_timeout
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -137,7 +137,11 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                     content = f.read()
                     return content
 
-        content = await asyncio.to_thread(read_sync)
+        content = await run_with_timeout(
+            read_sync,
+            timeout_type="file_operations",
+            wrap_errors=False,
+        )
 
         # If a line-limited read returned a single extremely long line (common for large files
         # without newlines), ensure the limited read is actually shorter by truncating to a safe
@@ -288,7 +292,11 @@ async def list_directory(
 
             return "\n".join(file_list)
 
-        result = await asyncio.to_thread(list_sync)
+        result = await run_with_timeout(
+            list_sync,
+            timeout_type="file_operations",
+            wrap_errors=False,
+        )
         logger.info(f"List files: Successfully listed files in {directory} with pattern {pattern}")
         return result
     except Exception as e:
@@ -432,7 +440,11 @@ async def _write_file(path: str, content: str) -> str:
                 f.write(content)
             return f"Successfully wrote {len(content)} characters to {path}"
 
-        result = await asyncio.to_thread(write_sync)
+        result = await run_with_timeout(
+            write_sync,
+            timeout_type="file_operations",
+            wrap_errors=False,
+        )
         logger.info(f"Write file: {result}")
         return result
     except Exception as e:
@@ -472,7 +484,11 @@ async def _edit_file(path: str, old_text: str, new_text: str) -> str:
             except UnicodeDecodeError:
                 return f"Error: {path} appears to be a binary file"
 
-        result = await asyncio.to_thread(edit_sync)
+        result = await run_with_timeout(
+            edit_sync,
+            timeout_type="file_operations",
+            wrap_errors=False,
+        )
         logger.info(f"Edit file: {result}")
         return result
     except Exception as e:

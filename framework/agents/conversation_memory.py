@@ -9,11 +9,14 @@ Key Principle:
 - LLM receives PRUNED conversation (system + optional summary + recent N messages)
 """
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
+from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
 
@@ -110,8 +113,9 @@ class ConversationMemoryManager:
             try:
                 summary_text = await self._summarize_messages(old_msgs)
                 summary_msg = {
-                    "role": "user",
-                    "content": f"[Summary of earlier conversation: {summary_text}]"
+                    # Summary should not be treated as user instruction.
+                    "role": "system",
+                    "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
                 }
                 logger.info(f"Summarized {len(old_msgs)} old messages")
                 return system_msgs + [summary_msg] + recent_msgs
@@ -184,9 +188,24 @@ class ConversationMemoryManager:
                 formatted.append(f"Assistant: {content}")
             elif role == "tool":
                 # Simplify tool results
-                formatted.append(f"Tool result: {content[:100]}...")
+                try:
+                    # Avoid assuming tool content is a string.
+                    safe_content = safe_json_serialize(content)
+                    preview = (
+                        safe_content
+                        if isinstance(safe_content, str)
+                        else json.dumps(safe_content)
+                    )
+                except Exception:
+                    preview = str(content)
+                formatted.append(f"Tool result: {preview[:200]}...")
         
         conversation_text = "\n".join(formatted)
+        # Hard bound: prevent runaway prompt sizes.
+        # (We keep the most recent portion, which is usually most useful for summarization.)
+        max_chars = 20_000
+        if len(conversation_text) > max_chars:
+            conversation_text = conversation_text[-max_chars:]
         
         # Call LLM to summarize
         prompt = f"""Summarize this conversation in a few paragraphs, focusing on key topics and decisions:
@@ -196,8 +215,6 @@ class ConversationMemoryManager:
 Summary:"""
         
         # Use a small, fast model for summarization
-        from config.settings import DEFAULT_AGENT_LLM_MODEL
-        
         response = await self.llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=DEFAULT_AGENT_LLM_MODEL,

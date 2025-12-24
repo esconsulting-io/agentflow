@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
@@ -23,6 +24,14 @@ from app.endpoints.shared import (
     logger,
 )
 
+# Third-party / framework imports
+from config.settings import (
+    DEFAULT_AGENT_LLM_MODEL,
+    DEFAULT_RETRIEVAL_SEARCH_TYPE,
+    DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+    DEFAULT_RETRIEVAL_TOP_K,
+)
+
 # Import execution utilities directly (only used by this module)
 from framework.utils.kwargs_utils import (
     build_capability_overrides,
@@ -30,12 +39,15 @@ from framework.utils.kwargs_utils import (
     extract_client_ids,
 )
 from framework.attachments import get_attachment_content
-import litellm
-from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.enums import FileType
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.prompts.retrieval_packing import pack_retrieval_context
+from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.sfdc_context_service import get_sfdc_context
+from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
 from framework.vision import (
     create_vision_message,
@@ -44,6 +56,8 @@ from framework.vision import (
 )
 from framework.llm.tool_context import set_full_context
 from framework.llm.model_registry import get_model_context_window
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from tools.internal.retrieval import search_knowledge_bases
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -140,7 +154,6 @@ async def chat_with_agent(
 
         # Apply user's default model from DB settings
         if not request.model_override:
-            from framework.services.settings_service import get_settings_service
             settings_service = await get_settings_service()
             user_settings = await settings_service.get_settings(
                 user_id=current_user.user_id,
@@ -171,7 +184,6 @@ async def chat_with_agent(
             )
         else:
             is_new_conversation = False
-            from framework.services.access_control_service import require_conversation_access
             await require_conversation_access(conversation_id, current_user.tenant_id, current_user.user_id)
 
         # Conversation history used for execution context
@@ -217,97 +229,29 @@ async def chat_with_agent(
         # Knowledge base search
         kb_results = None
         if request.knowledge_base_ids:
-            from config.settings import (
-                DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                DEFAULT_RETRIEVAL_TOP_K,
+            search_result = await search_knowledge_bases(
+                query=request.message,
+                limit=DEFAULT_RETRIEVAL_TOP_K,
+                search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                enable_query_rewrite=True,
+                kb_filter=request.knowledge_base_ids,
+                agent_name=getattr(agent, "name", None),
             )
-            from tools.internal.retrieval import search_knowledge_bases
-
-            if inspect.iscoroutinefunction(search_knowledge_bases):
-                search_result = await search_knowledge_bases(
-                    query=request.message,
-                    top_k=DEFAULT_RETRIEVAL_TOP_K,
-                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                    enable_query_rewrite=True,
-                    kb_filter=request.knowledge_base_ids,
-                    agent_name=getattr(agent, "name", None),
-                )
-            else:
-                search_result = await asyncio.to_thread(
-                    lambda: search_knowledge_bases(
-                        query=request.message,
-                        top_k=DEFAULT_RETRIEVAL_TOP_K,
-                        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                        enable_query_rewrite=True,
-                        kb_filter=request.knowledge_base_ids,
-                        agent_name=getattr(agent, "name", None),
-                    )
-                )
             if search_result.get("results") and search_result["total_results"] > 0:
                 kb_results = search_result
 
-        # Format KB context if available
-        if kb_results:
-            from framework.prompts.formatters import format_documents, format_file_documents as format_file_documents_for_context
-            
-            # Format KB results
-            kb_docs = []
-            kb_sources = set()
-            for r in kb_results["results"]:
-                chunk = r.get("chunk", {})
-                kb_name = r.get("kb_name", "Unknown")
-                kb_sources.add(kb_name)
-                kb_docs.append({
-                    "content": chunk.get("content", ""),
-                    "source": f"{kb_name}: {chunk.get('source_file', 'unknown')}",
-                    "source_file": chunk.get("source_file"),
-                    "chunk_index": chunk.get("chunk_index"),
-                })
-            
-            formatted_kb = format_documents(kb_docs)
-            kb_count = kb_results['total_results']
-            sources_list = ', '.join(kb_sources)
-            
-            # Combined (files + KB) or KB-only
-            if file_contents:
-                formatted_files = format_file_documents_for_context(file_contents)
-                enhanced_message = f"""<combined_context>
-<knowledge_base_context>
-**Background Knowledge** ({len(kb_sources)} sources, {kb_count} documents):
-{formatted_kb}
-</knowledge_base_context>
-
-<uploaded_documents count="{len(file_contents)}">
-**Uploaded Documents**:
-{formatted_files}
-</uploaded_documents>
-
-<user_query>
-{enhanced_message}
-</user_query>
-
-Background knowledge from {sources_list}. Uploaded documents are primary sources. Use retrieval tool for more KB content.
-</combined_context>
-
-Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_index>">[n]</cite>."""
-            else:
-                enhanced_message = f"""<knowledge_base_context>
-**Knowledge** ({len(kb_sources)} sources, {kb_count} documents):
-{formatted_kb}
-
-Retrieved from {sources_list}. Prioritize these over general knowledge.
-</knowledge_base_context>
-
-Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_index>">[n]</cite>.
-
-{enhanced_message}"""
+        # Retrieval packing (KB + attachments) into final user message
+        if kb_results or file_contents:
+            packed = pack_retrieval_context(
+                user_message=enhanced_message,
+                kb_results=kb_results,
+                file_contents=file_contents,
+            )
+            enhanced_message = packed.message
 
         # Inject SFDC context if present
         if request.sfdc_context_ids:
-            from framework.services.sfdc_context_service import get_sfdc_context
             sfdc_context = await get_sfdc_context(request.sfdc_context_ids)
             if sfdc_context:
                 enhanced_message = f"""{sfdc_context}
@@ -317,7 +261,12 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
         # Final token validation for the complete enhanced message
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
         max_context_tokens = get_model_context_window(token_count_model) or 100_000
-        total_tokens = litellm.token_counter(model=token_count_model, text=enhanced_message)
+        # Count tokens based on the *actual message structure* we will send to the model.
+        if vision_message_parts:
+            messages_for_count = [{"role": "user", "content": vision_message_parts}]
+        else:
+            messages_for_count = [{"role": "user", "content": enhanced_message}]
+        total_tokens = litellm.token_counter(model=token_count_model, messages=messages_for_count)
         if total_tokens > max_context_tokens:
             context_details = []
             if request.attachment_ids and file_contents:
@@ -354,7 +303,8 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
             "presence_penalty",
             "reasoning_effort",
         ]:
-            if value := getattr(request, f"{param}_override", None):
+            value = getattr(request, f"{param}_override", None)
+            if value is not None:
                 kwargs[f"{param}_override"] = value
             # Also check direct field (without _override suffix) for reasoning params
             elif param == "reasoning_effort":
@@ -406,8 +356,8 @@ Guidance: Cite sources using <cite file="<source_file>" chunk_index="<chunk_inde
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error chatting with agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error chatting with agent")
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # =============================================================================
@@ -456,8 +406,8 @@ async def run_tool_directly(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error running tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error running tool")
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/run", name="run_sub_agent")
@@ -516,14 +466,13 @@ async def run_sub_agent_directly(
         if request.stream:
             return create_sse_response(event_generator)
         else:
-            _collected = collect_events_to_json(event_generator)
-            events = await _collected if hasattr(_collected, "__await__") else _collected
+            events = await collect_events_to_json(event_generator)
             return {"events": events}
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error running sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error running sub-agent")
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 # =============================================================================
@@ -545,23 +494,28 @@ async def get_conversation_title(conversation_id: str = Path(..., description="T
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting conversation title for {conversation_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error getting conversation title for %s", conversation_id)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/conversations/titles")
-async def get_all_conversation_titles():
+async def get_all_conversation_titles(current_user: Auth0User = Depends(get_current_user)):
     """Get all conversation titles (database-backed)."""
     try:
-        # Fetch from database instead of in-memory cache
-        conversations = await ConversationService.list_conversations(limit=1000, offset=0)
+        # Fetch from database instead of in-memory cache (tenant-scoped)
+        conversations = await ConversationService.list_conversations(
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            limit=1000,
+            offset=0,
+        )
         
         # Return as dict for backward compatibility
         titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
         return {"titles": titles}
     except Exception as e:
-        logger.error(f"Error getting conversation titles: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error getting conversation titles")
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/conversations", response_model=ConversationListResponse)
@@ -569,11 +523,16 @@ async def list_conversations(
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """List conversations with pagination for sidebar display."""
     try:
         conversations = await ConversationService.list_conversations(
-            limit=limit, offset=offset, agent_id=agent_id
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            limit=limit,
+            offset=offset,
+            agent_id=agent_id,
         )
         
         # Convert to response format
@@ -596,8 +555,8 @@ async def list_conversations(
             offset=offset,
         )
     except Exception as e:
-        logger.error(f"Error listing conversations: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error listing conversations")
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.get("/conversations/{conversation_id}", response_model=FullConversationResponse)
@@ -644,8 +603,8 @@ async def get_full_conversation(conversation_id: str = Path(..., description="Th
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting conversation {conversation_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error getting conversation %s", conversation_id)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.put("/conversations/{conversation_id}/title")
@@ -672,8 +631,8 @@ async def update_conversation_title(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating conversation title: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error updating conversation title")
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/conversations/{conversation_id}/title/generate")
@@ -711,8 +670,8 @@ async def generate_conversation_title(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error generating conversation title for {conversation_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error generating conversation title for %s", conversation_id)
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/{agent_id}/conversations/{conversation_id}/compress")
@@ -732,17 +691,13 @@ async def compress_conversation_history(
     The summary is generated but NOT saved to database - it only affects
     future LLM calls. The UI still shows full conversation history.
     """
-    from framework.models.executable import Event, EventType, EventMetadata
-    from framework.utils.sse import create_sse_response
-    from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
-    
     async def compress_stream():
+        call_id = f"compress_{conversation_id}"
         try:
             # Get agent
             agent = await get_agent_by_id(agent_id)
             
             # Emit start event
-            call_id = f"compress_{conversation_id}"
             yield Event(
                 type=EventType.START,
                 call_id=call_id,
@@ -822,7 +777,7 @@ async def compress_conversation_history(
         except Exception as e:
             logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
             yield Event.error(
-                call_id=call_id or "compress_error",
+                call_id=call_id,
                 error_message=str(e),
                 error_type=type(e).__name__
             )

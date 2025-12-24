@@ -40,7 +40,12 @@ ALLOWED_IMPORTS = [
     group="data_analysis",
     icon="python_brand",
 )
-def python_analysis(code: str, table_name: str | None = None, output_file: str | None = None) -> dict[str, Any]:
+def python_analysis(
+    code: str,
+    table_name: str | None = None,
+    output_file: str | None = None,
+    max_output_chars: int = 50_000,
+) -> dict[str, Any]:
     """
     Execute Python code for data analysis in a secure environment.
 
@@ -149,11 +154,7 @@ def python_analysis(code: str, table_name: str | None = None, output_file: str |
         execution_code = _prepare_python_execution_code(code, table_name, output_file)
 
         # Create secure executor - prefer RestrictedPython for pandas support
-        executor = SecureExecutor(timeout=MAX_EXECUTION_TIME)
-        try:
-            executor._use_wasm = False  # Force RestrictedPython when available
-        except Exception:
-            pass
+        executor = SecureExecutor(timeout=MAX_EXECUTION_TIME, mode="restricted")
 
         # Inject shared DuckDB connection for table access
         injected_globals = {
@@ -171,12 +172,21 @@ def python_analysis(code: str, table_name: str | None = None, output_file: str |
         result = executor.execute_securely(code=full_code, function_name="execute_analysis", args=(), kwargs={})
 
         if not result.success:
+            output_text = result.output or ""
+            truncated = False
+            if max_output_chars and max_output_chars > 0 and len(output_text) > max_output_chars:
+                output_text = output_text[:max_output_chars]
+                truncated = True
             return {
                 "status": "error",
                 "message": f"Python execution failed: {result.error}",
-                "output": result.output,
+                "output": output_text,
+                "stdout": output_text,
+                "stderr": "",
                 "result": None,
                 "execution_time": result.execution_time,
+                "output_truncated": truncated,
+                "output_char_limit": max_output_chars,
             }
 
         # Try to parse the last line as JSON result
@@ -192,25 +202,42 @@ def python_analysis(code: str, table_name: str | None = None, output_file: str |
 
         # If the returned object indicates error, reflect that in status
         if isinstance(final_result, dict) and final_result.get("error"):
+            stdout_text = "\n".join(list(output_lines[:-1]))
+            truncated = False
+            if max_output_chars and max_output_chars > 0 and len(stdout_text) > max_output_chars:
+                stdout_text = stdout_text[:max_output_chars]
+                truncated = True
             return {
                 "status": "error",
                 "message": f"Analysis execution failed: {final_result.get('error')}",
-                "output": "\n".join(list(output_lines[:-1])),
+                "output": stdout_text,
+                "stdout": stdout_text,
+                "stderr": "",
                 "result": None,
                 "execution_time": result.execution_time,
                 "table_used": table_name,
+                "output_truncated": truncated,
+                "output_char_limit": max_output_chars,
             }
 
         # Build success payload
+        stdout_text = ("\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else "")
+        truncated = False
+        if max_output_chars and max_output_chars > 0 and len(stdout_text) > max_output_chars:
+            stdout_text = stdout_text[:max_output_chars]
+            truncated = True
+
         payload = {
             "status": "success",
-            "output": ("\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""),
+            "output": stdout_text,
+            "stdout": stdout_text,
+            "stderr": "",
             "result": final_result,
             "execution_time": result.execution_time,
             "table_used": table_name,
             "message": f"Python analysis completed successfully in {result.execution_time:.3f}s",
-            # Back-compat: surface printable confirmation for tests expecting stdout markers
-            "stdout": "\n".join(output_lines[:-1]) if len(output_lines) > 1 else "",
+            "output_truncated": truncated,
+            "output_char_limit": max_output_chars,
         }
 
         # If user code printed explicit success markers, include them in output for tests
@@ -228,8 +255,12 @@ def python_analysis(code: str, table_name: str | None = None, output_file: str |
             "status": "error",
             "message": f"Analysis execution failed: {str(e)}",
             "output": "",
+            "stdout": "",
+            "stderr": "",
             "result": None,
             "execution_time": 0,
+            "output_truncated": False,
+            "output_char_limit": max_output_chars,
         }
 
 

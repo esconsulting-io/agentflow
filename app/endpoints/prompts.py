@@ -36,16 +36,10 @@ from framework.prompts.api import (
     validate_prompt_configuration,
 )
 from framework.prompts.builder import PromptBuilder
-from framework.prompts.formatters import (
-    format_documents,
-    format_file_documents as format_file_documents_for_context,
-)
-from framework.prompts.templates import (
-    COMBINED_CONTEXT_PROMPT,
-    RETRIEVAL_CONTEXT_PROMPT,
-)
+from framework.prompts.retrieval_packing import pack_retrieval_context
 from framework.vision import create_vision_message
 from tools.internal.retrieval import search_knowledge_bases
+from framework.services.prompt_config_store import delete_prompt_config, get_prompt_config, set_prompt_config
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -54,7 +48,8 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)]
 )
 
-# In-memory storage for saved configurations (TODO: Replace with persistent storage)
+# Backward-compatible alias (tests / external imports may still patch this symbol)
+# The framework-level prompt_config_store is the actual source of truth.
 _saved_configurations: dict[str, dict[str, Any]] = {}
 
 # =============================================================================
@@ -84,8 +79,8 @@ def _get_default_blocks(agent_name: str) -> list[str]:
 
 def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationResponse:
     """Get saved or default configuration."""
-    if config_key in _saved_configurations:
-        config = _saved_configurations[config_key]
+    config = get_prompt_config(config_key) or _saved_configurations.get(config_key)
+    if config:
         return PromptConfigurationResponse(
             agent_name=agent_name,
             selected_blocks=config["selected_blocks"],
@@ -120,7 +115,7 @@ def _save_config(config_key: str, agent_name: str, request: PromptConfigurationR
 
     # Save configuration
     timestamp = datetime.utcnow().isoformat()
-    _saved_configurations[config_key] = {
+    config = {
         "selected_blocks": request.selected_blocks,
         "include_datetime": request.include_datetime,
         "custom_instructions": request.custom_instructions,
@@ -129,6 +124,10 @@ def _save_config(config_key: str, agent_name: str, request: PromptConfigurationR
         "block_order": request.block_order,
         "last_updated": timestamp,
     }
+    # Persist to framework store (source of truth)
+    set_prompt_config(config_key, config)
+    # Keep module-level alias updated for backward compatibility/testing
+    _saved_configurations[config_key] = config
 
     return PromptConfigurationResponse(
         agent_name=agent_name,
@@ -186,8 +185,8 @@ async def update_prompt_configuration(agent_id: str, request: PromptConfiguratio
 async def reset_prompt_configuration(agent_id: str = Path(..., description="The agent ID")):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(agent_id)
-    if agent_id in _saved_configurations:
-        del _saved_configurations[agent_id]
+    delete_prompt_config(agent_id)
+    _saved_configurations.pop(agent_id, None)
     return _get_saved_config(agent_id, agent.name)
 
 
@@ -243,7 +242,7 @@ async def preview_system_prompt(
         if request.knowledge_base_ids:
             search_result = await search_knowledge_bases(
                 query=request.message,
-                top_k=DEFAULT_RETRIEVAL_TOP_K,
+                limit=DEFAULT_RETRIEVAL_TOP_K,
                 search_type="hybrid",
                 similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                 kb_filter=request.knowledge_base_ids,
@@ -251,54 +250,16 @@ async def preview_system_prompt(
             if search_result.get("results") and search_result["total_results"] > 0:
                 kb_results = search_result
 
-        # 3. Combine contexts into final message
+        # 3. Combine contexts into final message (shared packing)
         final_context_message = ""
-        if file_contents and kb_results:
-
-
-            kb_formatted_results = []
-            kb_sources = set()
-            for result in kb_results["results"]:
-                chunk = result.get("chunk", {})
-                kb_formatted_results.append(
-                    {
-                        "content": chunk.get("content", ""),
-                        "source": f"{result.get('kb_name', 'Unknown KB')}: {chunk.get('source_file', 'unknown')}",
-                    }
-                )
-                kb_sources.add(result.get("kb_name", "Unknown KB"))
-
-            formatted_kb_documents = format_documents(kb_formatted_results)
-            formatted_file_documents = format_file_documents_for_context(file_contents)
-
-            final_context_message = COMBINED_CONTEXT_PROMPT.format(
-                kb_source_count=len(kb_sources),
-                kb_doc_count=kb_results["total_results"],
-                formatted_kb_documents=formatted_kb_documents,
-                file_count=len(file_contents),
-                formatted_file_documents=formatted_file_documents,
-                user_message=request.message,
+        if kb_results or file_contents:
+            packed = pack_retrieval_context(
+                user_message=enhanced_message,
+                kb_results=kb_results,
+                file_contents=file_contents,
             )
-        elif kb_results:
-            formatted_results = []
-            kb_sources = set()
-            for result in kb_results["results"]:
-                chunk = result.get("chunk", {})
-                formatted_results.append(
-                    {
-                        "content": chunk.get("content", ""),
-                        "source": f"{result.get('kb_name', 'Unknown KB')}: {chunk.get('source_file', 'unknown')}",
-                    }
-                )
-                kb_sources.add(result.get("kb_name", "Unknown KB"))
-
-            formatted_documents = format_documents(formatted_results)
-            final_context_message = RETRIEVAL_CONTEXT_PROMPT.format(
-                source_count=len(kb_sources),
-                doc_count=kb_results["total_results"],
-                formatted_documents=formatted_documents,
-            )
-        elif file_contents:
+            final_context_message = packed.message
+        else:
             final_context_message = enhanced_message
 
         # 4. Get the base system prompt
@@ -466,8 +427,8 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     config_key = f"{agent_id}:{subagent_id}"
-    if config_key in _saved_configurations:
-        del _saved_configurations[config_key]
+    delete_prompt_config(config_key)
+    _saved_configurations.pop(config_key, None)
     return _get_saved_config(config_key, sub_agent.name)
 
 

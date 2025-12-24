@@ -93,7 +93,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
     async def _run_with_timeout(self, func, *args, **kwargs):
         """Helper to run an async function with timeout."""
-        return await run_with_timeout(func, timeout_type="knowledge_embedding", *args, **kwargs)
+        return await run_with_timeout(func, *args, timeout_type="knowledge_embedding", **kwargs)
 
     async def embed_documents(self, documents: list[str]) -> list[list[float]]:
         """

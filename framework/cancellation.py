@@ -13,6 +13,7 @@ logger = get_logger()
 
 # Global registry of active calls and their cancellation tokens
 ACTIVE_CALLS: dict[str, asyncio.Event] = {}
+_ACTIVE_CALLS_LOCK = asyncio.Lock()
 
 
 class OperationCancelled(Exception):
@@ -34,7 +35,8 @@ async def register_call(call_id: str) -> asyncio.Event:
         asyncio.Event that will be set when cancellation is requested
     """
     cancellation_token = asyncio.Event()
-    ACTIVE_CALLS[call_id] = cancellation_token
+    async with _ACTIVE_CALLS_LOCK:
+        ACTIVE_CALLS[call_id] = cancellation_token
     logger.debug(f"Registered active call: {call_id}")
     return cancellation_token
 
@@ -49,11 +51,12 @@ async def deregister_call(call_id: str) -> bool:
     Returns:
         True if call was found and removed, False otherwise
     """
-    if call_id in ACTIVE_CALLS:
-        del ACTIVE_CALLS[call_id]
-        logger.debug(f"Deregistered active call: {call_id}")
-        return True
-    return False
+    async with _ACTIVE_CALLS_LOCK:
+        if call_id in ACTIVE_CALLS:
+            del ACTIVE_CALLS[call_id]
+            logger.debug(f"Deregistered active call: {call_id}")
+            return True
+        return False
 
 
 async def cancel_call(call_id: str) -> bool:
@@ -66,8 +69,10 @@ async def cancel_call(call_id: str) -> bool:
     Returns:
         True if call was found and cancellation requested, False otherwise
     """
-    if call_id in ACTIVE_CALLS:
-        ACTIVE_CALLS[call_id].set()
+    async with _ACTIVE_CALLS_LOCK:
+        token = ACTIVE_CALLS.get(call_id)
+    if token is not None:
+        token.set()
         logger.info(f"Cancellation requested for call: {call_id}")
         return True
     logger.warning(f"Attempted to cancel unknown call: {call_id}")
@@ -81,8 +86,10 @@ async def cancel_all_calls() -> list[str]:
     Returns:
         List of call_ids that were cancelled
     """
-    cancelled_calls = list(ACTIVE_CALLS.keys())
-    for call_id, token in ACTIVE_CALLS.items():
+    async with _ACTIVE_CALLS_LOCK:
+        items = list(ACTIVE_CALLS.items())
+    cancelled_calls = [call_id for call_id, _ in items]
+    for call_id, token in items:
         token.set()
         logger.info(f"Cancellation requested for call: {call_id}")
 

@@ -473,8 +473,10 @@ class HybridSearchMixin(MetadataFilterMixin):
                 enriched_results.append((doc, score))
             results = enriched_results
 
-        # Sort results; apply top_k only when not using context expansion
-        results.sort(key=lambda x: x[1], reverse=True)
+        # Sort results deterministically; apply top_k only when not using context expansion
+        results.sort(
+            key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", "")))
+        )
         if context_window > 0:
             return results
         return results[:top_k]

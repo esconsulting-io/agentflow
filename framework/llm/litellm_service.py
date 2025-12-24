@@ -6,6 +6,7 @@ Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import json
 import os
@@ -355,6 +356,7 @@ class LiteLLMService:
         stream_start = request_start or time.perf_counter()
         output_tokens = 0
         input_tokens_added = False
+        input_cost_added = 0.0
 
         # Use LiteLLM's token counter for input tokens - much faster than our custom counting
         if self.enable_token_counting and messages:
@@ -397,6 +399,7 @@ class LiteLLMService:
                         # Create a temporary response object for input cost calculation
                         temp_response = _create_usage_object(input_tokens, 0, model)
                         input_cost = litellm.completion_cost(completion_response=temp_response, model=model)
+                        input_cost_added = input_cost
                         context.add_llm_metrics(
                             input_tokens,
                             0,
@@ -464,14 +467,15 @@ class LiteLLMService:
                 context_window_size = context_window
                 context_usage_percentage = (total_tokens_used / context_window) * 100.0
             
-            # Add final metrics to context
+            # Add final metrics to context WITHOUT double-counting input tokens/cost
+            incremental_cost = total_cost - input_cost_added if self.enable_cost_tracking else 0.0
             context.add_llm_metrics(
-                input_tokens, 
-                output_tokens, 
-                total_cost, 
-                model, 
-                context_window_size, 
-                context_usage_percentage
+                0,
+                output_tokens,
+                incremental_cost,
+                model,
+                context_window_size,
+                context_usage_percentage,
             )
             
             # Add primary metrics for frontend
@@ -575,25 +579,11 @@ class LiteLLMService:
 
         if response_format:
             litellm_params["response_format"] = response_format
-            
-            # OpenAI requires "json" in messages when using response_format: json_object
+            # When requesting a JSON object, always add a deterministic system hint (no scanning).
             if response_format.get("type") == "json_object":
-                messages_text = " ".join(
-                    str(m.get("content", "")) for m in normalized_messages
-                ).lower()
-                if "json" not in messages_text:
-                    # Inject "json" into the system message or add one
-                    json_hint = " Respond with valid json."
-                    for msg in litellm_params["messages"]:
-                        if msg.get("role") == "system":
-                            msg["content"] = str(msg.get("content", "")) + json_hint
-                            break
-                    else:
-                        # No system message, prepend one
-                        litellm_params["messages"].insert(0, {
-                            "role": "system",
-                            "content": "Respond with valid json."
-                        })
+                litellm_params["messages"].insert(
+                    0, {"role": "system", "content": "Return ONLY valid JSON."}
+                )
 
         # Generation controls (only include if provided)
         if max_tokens is not None:
@@ -791,8 +781,6 @@ class LiteLLMService:
         Returns:
             List of dicts
         """
-        import asyncio
-        
         if not message_sets:
             return []
         

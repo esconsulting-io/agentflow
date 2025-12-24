@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from framework.agents.agent import Agent
+from framework.registry import global_tool_registry
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 
@@ -245,8 +246,7 @@ class AgentFactory:
             if not db:
                 return
 
-            # Try to query agent_tools table
-            # This uses the PostgreSQL session directly for custom query
+            # Query agent_tools in the PostgreSQL session directly
             if hasattr(db, "async_session_factory"):
                 from sqlalchemy import text
 
@@ -259,15 +259,13 @@ class AgentFactory:
 
                     for row in tool_assignments:
                         tool_name = row[0]
-                        config = row[1] or {}
 
                         # Get tool from global registry
                         # Tools are registered globally, so we can look them up
-                        from framework.registry import global_tool_registry
-
                         tool = global_tool_registry.get_tool(tool_name)
                         if tool:
-                            agent.register_tool(tool, config)
+                            # Agent.register_tool does not accept per-assignment config today.
+                            agent.register_tool(tool)
                             logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")
                         else:
                             logger.warning(f"Tool '{tool_name}' not found in registry for agent '{agent.name}'")
@@ -313,7 +311,7 @@ class AgentFactory:
                         child_id = str(row[0])
 
                         try:
-                            # CRITICAL: Load the full sub-agent instance and register as tool
+                            # Load the full sub-agent instance and register as tool
                             # This ensures the master agent can call it via tool calling
                             sub_agent = await cls.create_from_db(child_id, llm_service=master_agent._llm_service)
 

@@ -19,6 +19,7 @@ from framework.models.executable import Event, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.conversation_store import ConversationStore, build_thread_key
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
 
@@ -44,8 +45,11 @@ class SubAgent(Agent):
             try:
                 from framework.context import context
                 await context.load_async()
-            except Exception:
-                pass
+            except ImportError:
+                # Optional dependency in some deployments.
+                logger.debug("framework.context not available; skipping prompt context load")
+            except Exception as e:
+                logger.debug(f"Failed to load prompt context: {e}")
             self._prompt_context_loaded = True
 
     def _auto_configure_as_tool(self) -> None:
@@ -234,16 +238,13 @@ class SubAgent(Agent):
                 logger.error(f"Failed to load conversation history for thread {thread_key}: {e}")
 
         message = input
-        if isinstance(input, str) and input.strip().startswith("{"):
-            try:
-                args = json.loads(input)
-                if isinstance(args, dict):
-                    message = args.get("message", "")
-                    additional_context = args.get("additional_context", "")
-                    if additional_context.strip():
-                        message = f"{message}\n\n{additional_context}"
-            except json.JSONDecodeError:
-                pass
+        if isinstance(input, str):
+            args = safe_json_loads(input, fallback=None, context="sub_agent_input")
+            if isinstance(args, dict):
+                message = args.get("message", "")
+                additional_context = args.get("additional_context", "")
+                if additional_context.strip():
+                    message = f"{message}\n\n{additional_context}"
 
         async for event in super()._do(message, context, **kwargs):
             yield event

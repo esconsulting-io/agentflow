@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
@@ -20,7 +21,16 @@ class EnrichmentCache:
         self.db = db if enable_postgres else None
         self.ttl_days = ttl_days
         self.ttl_seconds = ttl_days * 86400
-        self.stats = {"redis_hits": 0, "postgres_hits": 0, "misses": 0, "writes": 0}
+        self.stats = {
+            "redis_hits": 0,
+            "postgres_hits": 0,
+            "misses": 0,
+            "writes": 0,
+            "redis_get_errors": 0,
+            "redis_set_errors": 0,
+            "postgres_get_errors": 0,
+            "postgres_set_errors": 0,
+        }
 
     def _generate_cache_key(self, content: str, schema_dict: dict[str, Any]) -> str:
         """Generate deterministic cache key from content and schema."""
@@ -38,7 +48,7 @@ class EnrichmentCache:
                     self.stats["redis_hits"] += 1
                     return cached
             except Exception:
-                pass
+                self.stats["redis_get_errors"] += 1
         
         if self.db:
             try:
@@ -49,10 +59,10 @@ class EnrichmentCache:
                         try:
                             await self._set_in_redis(cache_key, cached)
                         except Exception:
-                            pass
+                            self.stats["redis_set_errors"] += 1
                     return cached
             except Exception:
-                pass
+                self.stats["postgres_get_errors"] += 1
         
         self.stats["misses"] += 1
         return None
@@ -65,13 +75,13 @@ class EnrichmentCache:
             try:
                 await self._set_in_redis(cache_key, enrichment_result)
             except Exception:
-                pass
+                self.stats["redis_set_errors"] += 1
         
         if self.db:
             try:
                 await self._set_in_postgres(cache_key, enrichment_result, content, schema_dict)
             except Exception:
-                pass
+                self.stats["postgres_set_errors"] += 1
         
         self.stats["writes"] += 1
 
@@ -79,18 +89,18 @@ class EnrichmentCache:
         """Get from Redis cache. API verified: redis-py v4.x"""
         if not self.redis:
             return None
-        import asyncio
         def get_sync():
             value = self.redis.get(cache_key)
             return json.loads(value) if value else None
-        return await asyncio.to_thread(get_sync)
+        return await run_with_timeout(get_sync, timeout_type="general", wrap_errors=False)
 
     async def _set_in_redis(self, cache_key: str, value: dict[str, Any]) -> None:
         """Set in Redis cache with TTL. API verified: redis-py v4.x"""
         if not self.redis:
             return
-        import asyncio
-        await asyncio.to_thread(lambda: self.redis.setex(cache_key, self.ttl_seconds, json.dumps(value)))
+        def set_sync():
+            return self.redis.setex(cache_key, self.ttl_seconds, json.dumps(value))
+        await run_with_timeout(set_sync, timeout_type="general", wrap_errors=False)
 
     async def _get_from_postgres(self, cache_key: str) -> dict[str, Any] | None:
         """Get from PostgreSQL cache. API verified: postgresql v14+"""

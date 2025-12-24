@@ -1282,9 +1282,15 @@ class KnowledgeBase:
         doc_map: dict[str, Document] = {}
         rrf_scores: dict[str, float] = defaultdict(float)
         
-        # Calculate RRF scores for each document across all queries
+        # Calculate RRF scores for each document across all queries (deterministic ordering)
         for query_results in query_groups.values():
-            for rank, (doc, score) in enumerate(sorted(query_results, key=lambda x: x[1], reverse=True), 1):
+            for rank, (doc, score) in enumerate(
+                sorted(
+                    query_results,
+                    key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))),
+                ),
+                1,
+            ):
                 doc_id = doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))
                 if doc_id not in doc_map:
                     doc_map[doc_id] = doc
@@ -1292,7 +1298,7 @@ class KnowledgeBase:
         
         # Sort by RRF score and return
         fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
-        fused_results.sort(key=lambda x: x[1], reverse=True)
+        fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
         return fused_results
 
     async def search(
@@ -1338,8 +1344,9 @@ class KnowledgeBase:
         """
         effective_filters = filters if filters is not None else metadata_filters
         
-        final_enable_surrounding_chunks = enable_surrounding_chunks
-        final_neighboring_chunks_count = neighboring_chunks_count if enable_surrounding_chunks else 0
+        # If a count is provided, treat it as enabling surrounding chunks.
+        final_enable_surrounding_chunks = bool(enable_surrounding_chunks or neighboring_chunks_count > 0)
+        final_neighboring_chunks_count = neighboring_chunks_count if final_enable_surrounding_chunks else 0
 
         request = SearchRequest(
             query=query,

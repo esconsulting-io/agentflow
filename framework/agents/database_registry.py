@@ -5,6 +5,7 @@ Replaces the in-memory AgentRegistry with database queries.
 All agent lookups go to the database, with optional caching for performance.
 """
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -403,17 +404,22 @@ class DatabaseBackedRegistry:
             raise RuntimeError("Registry not initialized. Call initialize() first.")
 
         agent_configs = await self.list_active_agents(tenant_id=tenant_id, include_system_agents=include_system_agents)
-        result = []
+        if not agent_configs:
+            return []
 
-        for config in agent_configs:
-            try:
-                agent = await self.get_agent_by_id(config.agent_id, use_cache=True)
-                if agent:
-                    result.append((config.agent_id, agent))
-            except Exception as e:
-                logger.error(f"Error loading agent {config.agent_id}: {e}")
+        sem = asyncio.Semaphore(10)
 
-        return result
+        async def load_one(cfg: AgentConfig) -> tuple[str, Agent] | None:
+            async with sem:
+                try:
+                    agent = await self.get_agent_by_id(cfg.agent_id, use_cache=True)
+                    return (cfg.agent_id, agent) if agent else None
+                except Exception as e:
+                    logger.error(f"Error loading agent {cfg.agent_id}: {e}")
+                    return None
+
+        loaded = await asyncio.gather(*(load_one(cfg) for cfg in agent_configs))
+        return [item for item in loaded if item is not None]
 
     async def get_by_id(self, agent_id: str) -> Agent | None:
         """Legacy sync-style method name for get_agent_by_id."""

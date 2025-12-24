@@ -1,6 +1,7 @@
 """
 Access control service for multi-tenant resource authorization.
 """
+import asyncio
 from typing import Any
 from fastapi import HTTPException, status
 
@@ -73,11 +74,20 @@ class AccessControlService:
         Returns:
             List of accessible conversation IDs
         """
-        accessible = []
-        for conv_id in conversation_ids:
-            if await AccessControlService.verify_conversation_access(conv_id, tenant_id, user_id):
-                accessible.append(conv_id)
-        return accessible
+        if not conversation_ids:
+            return []
+
+        sem = asyncio.Semaphore(20)
+
+        async def check_one(conv_id: str) -> tuple[str, bool]:
+            async with sem:
+                ok = await AccessControlService.verify_conversation_access(
+                    conv_id, tenant_id, user_id
+                )
+                return conv_id, ok
+
+        results = await asyncio.gather(*(check_one(cid) for cid in conversation_ids))
+        return [cid for cid, ok in results if ok]
 
     @staticmethod
     async def filter_accessible_kbs(
@@ -94,11 +104,18 @@ class AccessControlService:
         Returns:
             List of accessible KB IDs
         """
-        accessible = []
-        for kb_id in kb_ids:
-            if await AccessControlService.verify_kb_access(kb_id, tenant_id):
-                accessible.append(kb_id)
-        return accessible
+        if not kb_ids:
+            return []
+
+        sem = asyncio.Semaphore(20)
+
+        async def check_one(kb_id: str) -> tuple[str, bool]:
+            async with sem:
+                ok = await AccessControlService.verify_kb_access(kb_id, tenant_id)
+                return kb_id, ok
+
+        results = await asyncio.gather(*(check_one(kid) for kid in kb_ids))
+        return [kid for kid, ok in results if ok]
 
 
 # Convenience function for endpoints

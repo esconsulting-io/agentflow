@@ -1,6 +1,7 @@
 """
 Settings service for application, tenant, and user settings with hierarchical merge.
 """
+import copy
 from typing import Any
 from datetime import datetime
 import uuid
@@ -63,7 +64,7 @@ class SettingsService:
         if not self._db:
             await self.initialize()
         try:
-            merged = DEFAULT_SETTINGS.copy()
+            merged = copy.deepcopy(DEFAULT_SETTINGS)
             tenant_settings = await self._db.get_tenant_settings(tenant_id)
             if tenant_settings:
                 merged = self._deep_merge(merged, tenant_settings.settings)
@@ -73,7 +74,7 @@ class SettingsService:
             return merged
         except Exception as e:
             logger.error(f"Error getting settings for user {user_id}: {e}")
-            return DEFAULT_SETTINGS.copy()
+            return copy.deepcopy(DEFAULT_SETTINGS)
 
     async def update_user_settings(
         self, user_id: str, tenant_id: str, settings: dict[str, Any]
@@ -113,7 +114,7 @@ class SettingsService:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
-                merged = self._deep_merge(DEFAULT_SETTINGS.copy(), settings)
+                merged = self._deep_merge(copy.deepcopy(DEFAULT_SETTINGS), settings)
                 return merged
             logger.error(f"Error updating user settings for {user_id}: {e}")
             raise
@@ -135,7 +136,7 @@ class SettingsService:
 
     def get_default_settings(self) -> dict[str, Any]:
         """Get default application settings."""
-        return DEFAULT_SETTINGS.copy()
+        return copy.deepcopy(DEFAULT_SETTINGS)
 
     async def get_or_create_tenant(self, name: str, auth0_tenant_id: str | None = None) -> TenantData:
         """Get or create a tenant."""

@@ -1,0 +1,125 @@
+"""
+Pydantic models for Knowledge Base endpoints.
+
+These are kept in a small, router-free module so they can be reused across:
+- /api/knowledge-bases/*
+- /agent/*/kb/*
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+from framework.knowledge.search_config import get_global_default, get_global_mmr_lambda
+
+
+class KBSearchRequest(BaseModel):
+    """Request model for knowledge base search (strict validation)."""
+
+    query: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="Search query string",
+    )
+
+    search_type: Literal["semantic", "keyword", "hybrid"] = Field(
+        default_factory=lambda: str(get_global_default("search_type", "hybrid")),
+        description="Search type",
+    )
+
+    limit: int = Field(
+        default_factory=lambda: int(get_global_default("top_k", 10)),
+        ge=1,
+        le=100,
+        description="Maximum number of results to return (1-100)",
+    )
+
+    similarity_threshold: float | None = Field(
+        default_factory=lambda: float(get_global_default("similarity_threshold", 0.3)),
+        ge=0.0,
+        le=1.0,
+        description="Minimum similarity score for semantic results (0-1)",
+    )
+
+    # Query enhancement
+    enable_query_rewrite: bool = Field(default=False)
+    enable_query_expansion: bool = Field(default=False)
+    enable_hyde: bool = Field(default=False)
+
+    # Context expansion
+    enable_surrounding_chunks: bool = Field(default=False)
+    neighboring_chunks_count: int = Field(default=0, ge=0, le=10)
+
+    # Diversity control
+    enable_mmr: bool = Field(default=True)
+    mmr_lambda: float = Field(
+        default_factory=lambda: float(get_global_mmr_lambda(0.5)),
+        ge=0.0,
+        le=1.0,
+        description="MMR balance: 1.0=max relevance, 0.0=max diversity",
+    )
+
+    # Filtering
+    metadata_filters: dict[str, Any] | None = Field(default=None)
+    filters_sql: str | None = Field(default=None, max_length=1000)
+
+    # Fusion / scoring
+    alpha: float | None = Field(default=None, ge=0.0, le=1.0)
+    vector_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Alias for alpha (Agno-compatible)",
+    )
+    rrf_k: int | None = Field(default=None, ge=1)
+
+    # Freshness
+    freshness_boost: float | None = Field(default=None, ge=0.0)
+    freshness_half_life_days: float | None = Field(default=None, ge=1.0)
+
+    # Multi-vector fields
+    title_alpha: float | None = Field(default=None, ge=0.0, le=1.0)
+    field_alphas: dict[str, float] | None = Field(default=None)
+
+    # Reranking
+    rerank: bool | None = Field(default=None)
+    reranker_model: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _normalize_and_validate(self) -> "KBSearchRequest":
+        q = (self.query or "").strip()
+        if not q:
+            raise ValueError("query cannot be empty")
+        self.query = q
+
+        # Treat a non-zero neighboring_chunks_count as enabling surrounding chunks.
+        if self.neighboring_chunks_count > 0:
+            self.enable_surrounding_chunks = True
+
+        # alpha/vector_weight must agree if both are provided.
+        if self.alpha is not None and self.vector_weight is not None:
+            if abs(float(self.alpha) - float(self.vector_weight)) > 1e-9:
+                raise ValueError("alpha and vector_weight must match when both are provided")
+        elif self.alpha is None and self.vector_weight is not None:
+            self.alpha = float(self.vector_weight)
+        elif self.vector_weight is None and self.alpha is not None:
+            self.vector_weight = float(self.alpha)
+
+        return self
+
+
+class MultiKBSearchRequest(KBSearchRequest):
+    """Search across multiple KBs and return a single fused list of results."""
+
+    kb_ids: list[str] = Field(..., min_length=1, max_length=25)
+    per_kb_limit: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="Optional per-KB limit (defaults to limit)",
+    )
+
+

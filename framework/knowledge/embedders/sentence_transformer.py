@@ -97,7 +97,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool with timeout."""
-        return await run_with_timeout(func, timeout_type="knowledge_embedding", *args)
+        return await run_with_timeout(func, *args, timeout_type="knowledge_embedding")
 
     async def embed_documents(self, documents: list[str]) -> list[list[float]]:
         """

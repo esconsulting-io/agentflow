@@ -9,13 +9,16 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, TypedDict
 
 from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.exceptions import FrameworkError
 from framework.models.enums import ExecutionType
+from framework.utils.icon_resolver import IconResolver
+from framework.utils.serialization import safe_json_loads
 
 
 class EventType(str, Enum):
@@ -46,6 +49,7 @@ class EventMetadata:
     content_type: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
+    additional_data: dict[str, Any] = field(default_factory=dict)
 
     def with_content_type(self, content_type: str) -> "EventMetadata":
         """Return metadata with specified content_type."""
@@ -70,13 +74,18 @@ class ExecutionContext:
     bearer_token: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+    class LLMMetrics(TypedDict):
+        total_tokens: int
+        input_tokens: int
+        output_tokens: int
+        total_cost: float
+        llm_calls: int
+        models_used: set[str]
+        context_window_size: int | None
+        context_usage_percentage: float | None
 
-    def __post_init__(self):
-        if self.root_call_id is None:
-            self.root_call_id = self.call_id
-        if self.conversation_history is None:
-            self.conversation_history = []
-        self.metrics_collector = {
+    metrics_collector: "ExecutionContext.LLMMetrics" = field(
+        default_factory=lambda: {
             "total_tokens": 0,
             "input_tokens": 0,
             "output_tokens": 0,
@@ -86,7 +95,14 @@ class ExecutionContext:
             "context_window_size": None,
             "context_usage_percentage": None,
         }
-        self.custom_metrics = {}
+    )
+    custom_metrics: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.root_call_id is None:
+            self.root_call_id = self.call_id
+        if self.conversation_history is None:
+            self.conversation_history = []
 
     def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str,
                         context_window_size: int | None = None, context_usage_percentage: float | None = None):
@@ -138,13 +154,13 @@ class ExecutionMetrics:
     context_window_size: int | None = None
     context_usage_percentage: float | None = None
     custom_metrics: dict[str, Any] | None = None
+    timestamp: datetime = field(default_factory=datetime.utcnow)
 
     def __post_init__(self):
         if self.models_used is None:
             self.models_used = []
         if self.custom_metrics is None:
             self.custom_metrics = {}
-        self.timestamp = datetime.utcnow()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for event content."""
@@ -238,7 +254,7 @@ class Executable(ABC):
         self.icon = icon or getattr(self.__class__, "_default_icon", None)
         self.icon_type = icon_type or getattr(self, "icon_type", "heroicon")
         self.verbose = verbose
-        self.timeout = timeout or 300
+        self.timeout = 300 if timeout is None else timeout
         self.enable_metrics = enable_metrics
 
         self.request_count = 0
@@ -321,7 +337,7 @@ class Executable(ABC):
                 metadata=context.metadata,
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
         success = True
         final_result = None
 
@@ -372,25 +388,47 @@ class Executable(ABC):
             )
             return
 
+        except asyncio.CancelledError:
+            # Preserve cooperative cancellation semantics end-to-end.
+            raise
+
         except Exception as e:
             success = False
             final_result = None
             self.error_count += 1
 
-            yield Event.error(
+            error_info = None
+            if isinstance(e, FrameworkError):
+                try:
+                    error_info = e.to_error_info().model_dump()  # type: ignore[attr-defined]
+                except Exception:
+                    error_info = None
+
+            # Preserve stable keys (error_message/error_type) while adding minimal context
+            # for debugging and downstream handling.
+            yield Event(
+                type=EventType.ERROR,
                 call_id=call_id,
-                error_message=str(e),
-                error_type=type(e).__name__,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                metadata=context.metadata,
+                content={
+                    "error_message": str(e),
+                    "error_type": type(e).__name__,
+                    "error_info": error_info,
+                    "executable": {
+                        "name": self.name,
+                        "role": self.role.value,
+                        "class": f"{self.__class__.__module__}.{self.__class__.__name__}",
+                    },
+                },
+                metadata=(context.metadata or EventMetadata(content_type="json")).with_content_type("json"),
             )
             return
 
         finally:
             await deregister_call(call_id)
 
-            duration = time.time() - start_time
+            duration = time.perf_counter() - start_time
             self.request_count += 1
             self.total_duration += duration
 
@@ -441,8 +479,6 @@ class Executable(ABC):
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for API responses."""
-        from framework.utils.icon_resolver import IconResolver
-        
         # Resolve icon metadata
         icon_metadata = IconResolver.get_icon_metadata(
             icon=self.icon,
@@ -464,7 +500,8 @@ class Executable(ABC):
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Execute core business logic. Yield Event.delta() for results."""
         raise NotImplementedError("Subclasses must implement _do method")
-        yield
+        if False:  # pragma: no cover
+            yield Event.delta(call_id="noop", content=None)
     
     def _aggregate_deltas(self, full_result: list[Any]) -> Any:
         """Aggregate delta events into final result."""
@@ -473,8 +510,15 @@ class Executable(ABC):
         if len(full_result) == 1:
             return full_result[0]
         if all(isinstance(c, str) and c for c in full_result):
-            from framework.utils.serialization import safe_json_loads
-            return safe_json_loads("".join(full_result)) or "".join(full_result)
+            joined = "".join(full_result)
+            parsed = safe_json_loads(joined)
+            # Don't treat valid JSON "null"/"true"/"false"/numbers/strings as a failed parse.
+            if parsed is not None:
+                return parsed
+            stripped = joined.strip()
+            if stripped in {"null", "true", "false"}:
+                return parsed
+            return joined
         return next((r for r in reversed(full_result) if not isinstance(r, str)), full_result[-1])
 
 

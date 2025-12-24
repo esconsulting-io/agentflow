@@ -4,15 +4,16 @@ Agent base class with tool management, sub-agent support, and LLM integration.
 All execution follows the Executable protocol (run() → _do() → events).
 """
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from datetime import datetime
 from functools import cached_property
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 if TYPE_CHECKING:
     from ..llm.llm_protocol import LLMService
-    from .conversation_memory import ConversationMemoryManager
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
@@ -51,6 +52,12 @@ from ..utils.serialization import serialize_tool_result
 from framework.prompts import build_prompt
 from framework.prompts.api import build_prompt_preview
 from framework.prompts.templates import REFINEMENT_PROMPT
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
+from framework.services.prompt_config_store import get_prompt_config
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.tools.clean_validation import parse_tool_input_to_args
 
 logger = get_logger()
 
@@ -204,8 +211,9 @@ class Agent(Executable):
             for capability_name, tool in capability_tools.items():
                 if not self.tool_manager.has_tool_id(tool.id):
                     self.tool_manager.register_tool(tool)
-        except Exception:
-            pass
+        except Exception as e:
+            # Surface unexpected registry/tool issues without preventing agent startup.
+            logger.warning(f"Failed to register capability tools for '{self.name}': {e}")
         self._register_agent_specific_tools()
 
     def _register_agent_specific_tools(self) -> None:
@@ -223,8 +231,8 @@ class Agent(Executable):
                     tools_registered += 1
             if tools_registered > 0:
                 logger.info(f"Registered {tools_registered} tools for '{self.name}'")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Failed to register agent-specific tools for '{self.name}': {e}")
 
     def reload_tools_from_registry(self) -> int:
         """Reload agent-specific tools from global registry. Returns count of new tools."""
@@ -236,7 +244,8 @@ class Agent(Executable):
                     self.tool_manager.register_tool(tool)
                     count += 1
             return count
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Failed to reload tools for '{self.name}': {e}")
             return 0
 
     @cached_property
@@ -270,8 +279,6 @@ class Agent(Executable):
     @cached_property
     def memory_manager(self) -> "ConversationMemoryManager":
         """Get conversation memory manager with cached configuration."""
-        from .conversation_memory import ConversationMemoryManager, MemoryConfig
-
         memory_config = MemoryConfig(
             max_total_messages=getattr(self.config, "max_conversation_messages", 50),
             target_messages=getattr(self.config, "target_conversation_messages", 10),
@@ -299,11 +306,9 @@ class Agent(Executable):
             return self.config.system_prompt
 
         try:
-            from app.endpoints.prompts import _saved_configurations
-
             agent_config_key = self.identifier
-            if agent_config_key in _saved_configurations:
-                config = _saved_configurations[agent_config_key]
+            config = get_prompt_config(agent_config_key)
+            if config:
 
                 result = build_prompt_preview(
                     agent_name=self.name,
@@ -317,8 +322,8 @@ class Agent(Executable):
                 )
                 return result.get("full_prompt", result.get("preview", ""))
 
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Failed to load saved prompt configuration for '{self.name}': {e}")
         result = build_prompt(
             agent_name=self.name,
             context=self.config.additional_context,
@@ -376,9 +381,6 @@ class Agent(Executable):
         from ..agents.sub_agent import SubAgent
 
         if isinstance(agent, SubAgent):
-            from ..models.enums import ExecutionType
-            from ..tools.tool import Tool
-
             async def sub_agent_tool_wrapper(
                 message: str = "",
                 additional_context: str = "",
@@ -499,9 +501,6 @@ class Agent(Executable):
             return None
 
         except Exception as e:
-            from framework.logging.enhanced_logger import get_logger
-
-            logger = get_logger()
             logger.error(f"Failed to load sub-agent {agent_id}: {e}")
             return None
 
@@ -532,7 +531,6 @@ class Agent(Executable):
         """
         Register a knowledge base.
         """
-        from ..knowledge.knowledge_base import KnowledgeBase
         if not isinstance(knowledge_base, KnowledgeBase):
             raise ValueError(f"Expected KnowledgeBase instance, got {type(knowledge_base)}")
         if knowledge_base.name not in self._registered_knowledge_bases:
@@ -543,7 +541,6 @@ class Agent(Executable):
         if self._registered_knowledge_bases:
             return self._registered_knowledge_bases.copy()
         try:
-            from ..knowledge.knowledge_base import KnowledgeBase
             return [kb.name for kb in KnowledgeBase.list() if hasattr(kb, "name")]
         except (ImportError, Exception):
             return []
@@ -657,23 +654,19 @@ class Agent(Executable):
                 raise ValueError(f"Tool '{tool_or_name}' not found. Available tools: {self.list_tools()}")
         else:
             tool = tool_or_name
-        tool_name = tool.name if isinstance(tool_or_name, str) else tool.name
+        tool_name = tool.name
         if context is None:
             context = ExecutionContext(
-                call_id=build_call_id("tool"),
-                parent_call_id=None,
-                root_call_id=None,
+                call_id=build_call_id(f"tool_{tool_name}"),
                 stream=True,
                 verbose=False,
-                conversation_id=build_call_id("tool"),
-                message_id=build_call_id("tool"),
                 conversation_history=[],
             )
 
         async for event in tool.run(
             input=json.dumps(arguments),
-            call_id=build_call_id(f"tool_{tool_name}"),
-            parent_call_id=context.call_id,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             stream=context.stream,
             verbose=context.verbose,
@@ -761,7 +754,7 @@ class Agent(Executable):
             if not getattr(chunk, "choices", None):
                 continue
             choice = chunk.choices[0]
-            delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or type("D", (), {})()
+            delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
 
             if getattr(delta, "content", None):
                 content_buffer += delta.content
@@ -833,6 +826,13 @@ class Agent(Executable):
         if not tool_calls:
             return
 
+        def _record_context_error(op: str, exc: Exception) -> None:
+            errors = context.get_custom_metrics().get("persistence_errors", [])
+            if not isinstance(errors, list):
+                errors = []
+            errors.append({"op": op, "error_type": type(exc).__name__, "error_message": str(exc)})
+            context.add_custom_metric("persistence_errors", errors)
+
         context.conversation_history.append(
             {
                 "role": MessageRole.ASSISTANT,
@@ -843,7 +843,6 @@ class Agent(Executable):
         
         if context.conversation_id:
             try:
-                from framework.services.conversation_service import ConversationService
                 llm_params_snapshot = {
                     "model": model_override or self.config.llm_config.get("model", "unknown"),
                     "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
@@ -874,586 +873,170 @@ class Agent(Executable):
                         "timestamp": datetime.utcnow().isoformat(),
                     }
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                _record_context_error("ConversationService.add_assistant_message", e)
 
-        event_queue = asyncio.Queue()
-        tool_results = {}
-        completed_tools = set()
+        event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
+        tool_results: dict[str, dict[str, Any]] = {}
+        expected_tools = len(tool_calls)
+        completed_count = 0
         has_errors = False
-        error_details = []
+        error_details: list[dict[str, Any]] = []
         spawned_tasks: list[asyncio.Task[Any]] = []
 
-        async def execute_single_tool(tool_call):
-            nonlocal has_errors
-            tool_name = tool_call["function"]["name"]
-            tool_call_id = tool_call["id"]
+        async def execute_single_tool(tool_call: dict[str, Any]) -> None:
+            nonlocal has_errors, completed_count
+            tool_name = (tool_call.get("function") or {}).get("name")
+            tool_call_id = tool_call.get("id")
+            raw_args = (tool_call.get("function") or {}).get("arguments", "")
+            tool_args: dict[str, Any] = {}
+            had_error = False
+            final_result: Any = None
+
             try:
-                tool_args = json.loads(tool_call["function"]["arguments"])
-            except json.JSONDecodeError:
-                tool_args = {}
-            if context.conversation_id:
-                try:
-                    from framework.services.execution_service import ExecutionService
-                    is_sub_agent = tool_name in self._sub_agents
-                    exec_type = ExecutionType.SUB_AGENT if is_sub_agent else ExecutionType.TOOL
-                    tool_obj = self.tool_manager.get_tool(tool_name) if not is_sub_agent else self._sub_agents.get(tool_name)
-                    display_metadata = None
-                    if tool_obj:
-                        display_metadata = {
-                            "icon": getattr(tool_obj, "icon", None),
-                            "icon_color": getattr(tool_obj, "icon_color", None),
-                            "animation_type": getattr(tool_obj, "animation_type", None),
-                            "content_type": getattr(tool_obj, "inferred_content_type", None),
-                            "display_name": getattr(tool_obj, "name", tool_name),
-                            "description": getattr(tool_obj, "description", None),
-                        }
-                    await ExecutionService.start_execution(
-                        call_id=tool_call_id,
-                        conversation_id=context.conversation_id,
-                        tool_name=tool_name,
-                        execution_type=exec_type,
-                        input_data=tool_args,
-                        message_id=f"msg_asst_{context.call_id}",
-                        parent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
-                        call_depth=1,
-                        display_metadata=display_metadata,
-                    )
-                except Exception:
-                    pass
+                if not tool_name or not tool_call_id:
+                    raise ValueError("Malformed tool call (missing id or function.name)")
 
-            tool = self.tool_manager.get_tool(tool_name)
-            if tool is not None:
-                try:
-                    is_sub_agent_tool = tool_name in self._sub_agents
+                tool_obj = self.tool_manager.get_tool(tool_name)
+                tool_args = parse_tool_input_to_args(
+                    tool_name=tool_name,
+                    raw_input=raw_args,
+                    args_model=getattr(tool_obj, "args_schema", None) if tool_obj else None,
+                )
 
-                    if is_sub_agent_tool:
-                        async def execute_sub_agent_tool_with_retry():
-                            tool_result = ""
-                            tool_had_error = False
-                            subagent_end_metrics = None
-                            accumulated_content = ""
-                            args = json.loads(tool_call["function"]["arguments"])
-                            if not tool.func or not callable(tool.func):
-                                raise ValueError(f"Sub-agent tool {tool_name} has no callable function")
-
-                            try:
-                                sub_agent_icon = getattr(tool, "icon", None) or "cloud"
-
-                                subagent_meta = EventMetadata(
-                                    icon=sub_agent_icon,
-                                    display_name=tool_name,
-                                    description=f"Sub-agent: {tool_name}",
-                                    content_type="json",
-                                    icon_color=None,
-                                    animation_type=None,
-                                )
-                                if context.verbose:
-                                    await event_queue.put(
-                                        Event.start(
-                                            call_id=tool_call_id,
-                                            name=tool_name,
-                                            role=ExecutionType.SUB_AGENT,
-                                            input=args,
-                                            parent_call_id=context.call_id,
-                                            root_call_id=context.root_call_id,
-                                            metadata=subagent_meta,
-                                        )
-                                    )
-                            except Exception:
-                                pass
-
-                            subagent_inner_call_id = None
-                            subtree_call_ids = set()
-
-                            async for event in tool.func(
-                                **args,
-                                parent_call_id=tool_call_id,
-                                root_call_id=context.root_call_id,
-                                verbose=context.verbose,
-                                conversation_id=context.conversation_id,
-                                message_id=context.message_id,
-                            ):
-                                if isinstance(event, Event):
-                                    if event.type in (
-                                        EventType.APPROVAL_REQUIRED,
-                                        EventType.APPROVAL_PENDING,
-                                        EventType.APPROVAL_APPROVED,
-                                        EventType.APPROVAL_DENIED,
-                                        EventType.APPROVAL_TIMEOUT,
-                                        EventType.APPROVAL_BYPASSED,
-                                        EventType.APPROVAL_ESCALATED,
-                                    ):
-                                        try:
-                                            if context.verbose:
-                                                await event_queue.put(
-                                                    Event(
-                                                        type=event.type,
-                                                        call_id=tool_call_id,
-                                                        parent_call_id=context.call_id,
-                                                        root_call_id=context.root_call_id,
-                                                        content=event.content,
-                                                        metadata=event.metadata or context.metadata,
-                                                    )
-                                                )
-                                            else:
-                                                await event_queue.put(
-                                                    Event(
-                                                        type=event.type,
-                                                        call_id=context.call_id,
-                                                        parent_call_id=context.parent_call_id,
-                                                        root_call_id=context.root_call_id,
-                                                        content=event.content,
-                                                        metadata=event.metadata or context.metadata,
-                                                    )
-                                                )
-                                        except Exception:
-                                            pass
-                                        continue
-                                    if event.type == EventType.START:
-                                        try:
-                                            inner_role = None
-                                            if isinstance(event.content, dict):
-                                                inner_role = event.content.get("role")
-                                            if (inner_role == "sub_agent") and (event.parent_call_id == tool_call_id):
-                                                subagent_inner_call_id = event.call_id
-                                                subtree_call_ids.add(event.call_id)
-                                                continue
-                                        except Exception:
-                                            pass
-                                        if event.parent_call_id and (
-                                            event.parent_call_id == subagent_inner_call_id
-                                            or event.parent_call_id in subtree_call_ids
-                                        ):
-                                            subtree_call_ids.add(event.call_id)
-                                            if context.verbose:
-                                                await event_queue.put(
-                                                    Event.start(
-                                                        call_id=event.call_id,
-                                                        name=(event.content or {}).get("name", tool_name),
-                                                        role=(event.content or {}).get("role", ExecutionType.TOOL),
-                                                        input=(event.content or {}).get("input"),
-                                                        parent_call_id=tool_call_id,
-                                                        root_call_id=context.root_call_id,
-                                                        metadata=event.metadata or context.metadata,
-                                                    )
-                                                )
-                                            continue
-                                        if context.verbose:
-                                            await event_queue.put(event)
-                                        continue
-
-                                    if event.type == EventType.DELTA:
-                                        if event.call_id and (event.call_id == subagent_inner_call_id):
-                                            if isinstance(event.content, str):
-                                                accumulated_content += event.content
-                                            if context.verbose:
-                                                try:
-                                                    wrapper_delta_meta = EventMetadata(
-                                                        icon="cloud",
-                                                        display_name=tool_name,
-                                                        description=f"Sub-agent: {tool_name}",
-                                                        content_type=(
-                                                            "text" if isinstance(event.content, str) else "json"
-                                                        ),
-                                                        icon_color=None,
-                                                        animation_type=None,
-                                                    )
-                                                    await event_queue.put(
-                                                        Event.delta(
-                                                            call_id=tool_call_id,
-                                                            content=event.content,
-                                                            parent_call_id=context.call_id,
-                                                            root_call_id=context.root_call_id,
-                                                            metadata=wrapper_delta_meta,
-                                                        )
-                                                    )
-                                                except Exception:
-                                                    pass
-                                            continue
-                                        if context.verbose:
-                                            await event_queue.put(event)
-                                        else:
-                                            if isinstance(event.content, (dict, list)):
-                                                try:
-                                                    await event_queue.put(
-                                                        Event.delta(
-                                                            call_id=context.call_id,
-                                                            content=event.content,
-                                                            parent_call_id=context.parent_call_id,
-                                                            root_call_id=context.root_call_id,
-                                                            metadata=event.metadata or context.metadata,
-                                                        )
-                                                    )
-                                                except Exception:
-                                                    pass
-                                        continue
-
-                                    if event.type == EventType.END and isinstance(event.content, dict):
-                                        if subagent_inner_call_id and event.call_id == subagent_inner_call_id:
-                                            final_result = event.content.get("result", "")
-                                            if final_result:
-                                                tool_result = final_result
-                                            subagent_end_metrics = event.content
-                                            continue
-                                        if context.verbose:
-                                            await event_queue.put(event)
-                                        continue
-
-                                    if event.type == EventType.ERROR:
-                                        if subagent_inner_call_id and event.call_id == subagent_inner_call_id:
-                                            tool_had_error = True
-                                            tool_result = f"Sub-agent tool {tool_name} failed with error (see event stream)"
-                                            has_errors = True
-                                            error_details.append(
-                                                {
-                                                    "tool_name": tool_name,
-                                                    "error_message": (
-                                                        event.content.get(
-                                                            "error_message",
-                                                            "Unknown error",
-                                                        )
-                                                        if isinstance(event.content, dict)
-                                                        else str(event.content)
-                                                    ),
-                                                    "error_type": (
-                                                        event.content.get(
-                                                            "error_type",
-                                                            "SubAgentToolError",
-                                                        )
-                                                        if isinstance(event.content, dict)
-                                                        else "SubAgentToolError"
-                                                    ),
-                                                }
-                                            )
-                                            if context.verbose:
-                                                await event_queue.put(
-                                                    Event.error(
-                                                        call_id=tool_call_id,
-                                                        error_message=(
-                                                            event.content.get(
-                                                                "error_message",
-                                                                "Unknown error",
-                                                            )
-                                                            if isinstance(event.content, dict)
-                                                            else str(event.content)
-                                                        ),
-                                                        error_type=(
-                                                            event.content.get(
-                                                                "error_type",
-                                                                "SubAgentToolError",
-                                                            )
-                                                            if isinstance(event.content, dict)
-                                                            else "SubAgentToolError"
-                                                        ),
-                                                        parent_call_id=context.call_id,
-                                                        root_call_id=context.root_call_id,
-                                                        metadata=context.metadata,
-                                                    )
-                                                )
-                                            continue
-                                        if (event.call_id in subtree_call_ids) or (
-                                            event.parent_call_id in subtree_call_ids
-                                        ):
-                                            if context.verbose:
-                                                await event_queue.put(
-                                                    Event.error(
-                                                        call_id=event.call_id,
-                                                        error_message=(
-                                                            event.content.get(
-                                                                "error_message",
-                                                                "Unknown error",
-                                                            )
-                                                            if isinstance(event.content, dict)
-                                                            else str(event.content)
-                                                        ),
-                                                        error_type=(
-                                                            event.content.get(
-                                                                "error_type",
-                                                                "ToolError",
-                                                            )
-                                                            if isinstance(event.content, dict)
-                                                            else "ToolError"
-                                                        ),
-                                                        parent_call_id=tool_call_id,
-                                                        root_call_id=context.root_call_id,
-                                                        metadata=event.metadata or context.metadata,
-                                                    )
-                                                )
-                                            continue
-                                        if context.verbose:
-                                            await event_queue.put(event)
-                                        continue
-
-                                else:
-                                    if event and str(event).strip():
-                                        tool_result = str(event)
-
-                            try:
-                                metrics = None
-                                if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                    metrics = ExecutionMetrics(
-                                        total_tokens=subagent_end_metrics.get("total_tokens"),
-                                        input_tokens=subagent_end_metrics.get("input_tokens"),
-                                        output_tokens=subagent_end_metrics.get("output_tokens"),
-                                        total_cost=subagent_end_metrics.get("total_cost"),
-                                        llm_calls=subagent_end_metrics.get("llm_calls"),
-                                        models_used=subagent_end_metrics.get("models_used"),
-                                        context_window_size=subagent_end_metrics.get("context_window_size"),
-                                        context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
-                                        custom_metrics=subagent_end_metrics.get("custom_metrics") or {},
-                                    )
-                                wrapper_end_meta = EventMetadata(
-                                    icon="cloud",
-                                    display_name=tool_name,
-                                    description=f"Sub-agent: {tool_name}",
-                                    content_type="json",
-                                    icon_color=None,
-                                    animation_type=None,
-                                )
-                                if context.verbose:
-                                    await event_queue.put(
-                                        Event.end(
-                                            call_id=tool_call_id,
-                                            result=accumulated_content or tool_result,
-                                            metrics=metrics,
-                                            parent_call_id=context.call_id,
-                                            root_call_id=context.root_call_id,
-                                            metadata=wrapper_end_meta,
-                                        )
-                                    )
-                            except Exception:
-                                pass
-
-                            return tool_result, tool_had_error
-
-                        tool_result, tool_had_error = await asyncio.wait_for(
-                            RetryManager.execute_with_retry(
-                                execute_sub_agent_tool_with_retry,
-                                self.tool_retry_config,
-                            ),
-                            timeout=self._tool_timeout,
-                        )
-
-                        tool_results[tool_call_id] = {
-                            "tool_name": tool_name,
-                            "result": tool_result,
-                            "success": not tool_had_error,
-                        }
-
-                    else:
-                        async def execute_tool_with_retry():
-                            tool_result = ""
-                            tool_had_error = False
-                            async for event in tool.run(
-                                input=tool_call["function"]["arguments"],
-                                call_id=tool_call_id,  # Use OpenAI's call ID directly
-                                parent_call_id=context.call_id,
-                                root_call_id=context.root_call_id,
-                                stream=context.stream,
-                                conversation_id=context.conversation_id,
-                                message_id=context.message_id,
-                                verbose=context.verbose,
-                                model_override=model_override,
-                                temperature_override=temperature_override,
-                            ):
-                                await event_queue.put(event)
-
-                                if event.type == EventType.END and isinstance(event.content, dict):
-                                    final_result = event.content.get("result", "")
-                                    if final_result:
-                                        tool_result = str(final_result)
-                                elif event.type == EventType.ERROR:
-                                    tool_had_error = True
-                                    tool_result = f"Tool {tool_name} failed with error (see event stream)"
-                                    has_errors = True
-                                    error_details.append(
-                                        {
-                                            "tool_name": tool_name,
-                                            "error_message": (
-                                                event.content.get("error_message", "Unknown error")
-                                                if isinstance(event.content, dict)
-                                                else str(event.content)
-                                            ),
-                                            "error_type": (
-                                                event.content.get("error_type", "ToolError")
-                                                if isinstance(event.content, dict)
-                                                else "ToolError"
-                                            ),
-                                        }
-                                    )
-
-                            return tool_result, tool_had_error
-
-                        tool_result, tool_had_error = await asyncio.wait_for(
-                            RetryManager.execute_with_retry(execute_tool_with_retry, self.tool_retry_config),
-                            timeout=self._tool_timeout,
-                        )
-
-                        tool_results[tool_call_id] = {
-                            "tool_name": tool_name,
-                            "result": tool_result,
-                            "success": not tool_had_error,
-                        }
-
-                except Exception as e:
-                    has_errors = True
-                    error_msg = f"Tool '{tool_name}' execution failed: {str(e)}"
-                    error_details.append(
-                        {
-                            "tool_name": tool_name,
-                            "error_message": str(e),
-                            "error_type": type(e).__name__,
-                        }
-                    )
-                    tool_results[tool_call_id] = {
-                        "tool_name": tool_name,
-                        "result": error_msg,
-                        "success": False,
-                    }
+                if context.conversation_id:
                     try:
-                        await event_queue.put(
-                            Event.error(
-                                call_id=tool_call_id,
-                                error_message=error_msg,
-                                error_type=type(e).__name__,
-                                parent_call_id=context.call_id,
-                                root_call_id=context.root_call_id,
-                                metadata=context.metadata,
-                            )
-                        )
-                    except Exception:
-                        pass
-
-            elif tool_name in self._sub_agents:
-                try:
-                    args = json.loads(tool_call["function"]["arguments"])
-                    sub_agent = self._sub_agents[tool_name]
-
-                    async def execute_sub_agent_with_retry():
-                        sub_agent_result = ""
-                        sub_agent_had_error = False
-                        subagent_end_metrics = None
-                        async for event in sub_agent.run(
-                            input=tool_call["function"][
-                                "arguments"
-                            ],  # Pass full JSON like tools for consistent start events
-                            call_id=tool_call_id,  # Use OpenAI's call ID directly
+                        is_sub_agent = tool_name in self._sub_agents
+                        exec_type = ExecutionType.SUB_AGENT if is_sub_agent else ExecutionType.TOOL
+                        display_obj = tool_obj if tool_obj is not None else self._sub_agents.get(tool_name)
+                        display_metadata = None
+                        if display_obj:
+                            display_metadata = {
+                                "icon": getattr(display_obj, "icon", None),
+                                "icon_color": getattr(display_obj, "icon_color", None),
+                                "animation_type": getattr(display_obj, "animation_type", None),
+                                "content_type": getattr(display_obj, "inferred_content_type", None),
+                                "display_name": getattr(display_obj, "name", tool_name),
+                                "description": getattr(display_obj, "description", None),
+                            }
+                        await ExecutionService.start_execution(
+                            call_id=tool_call_id,
+                            conversation_id=context.conversation_id,
+                            tool_name=tool_name,
+                            execution_type=exec_type,
+                            input_data=tool_args,
+                            message_id=f"msg_asst_{context.call_id}",
                             parent_call_id=context.call_id,
                             root_call_id=context.root_call_id,
-                            stream=context.stream,
-                            verbose=context.verbose,
-                            conversation_id=context.conversation_id,
-                            message_id=context.message_id,
-                            conversation_history=context.conversation_history,
-                            model_override=model_override,
-                            temperature_override=temperature_override,
-                        ):
-                            await event_queue.put(event)
+                            call_depth=1,
+                            display_metadata=display_metadata,
+                        )
+                    except Exception as e:
+                        _record_context_error("ExecutionService.start_execution", e)
 
-                            if event.type == EventType.DELTA and event.content is not None:
-                                if isinstance(event.content, (dict, list)):
-                                    sub_agent_result = event.content
-                                elif isinstance(event.content, str) and event.content.strip():
-                                    if not isinstance(sub_agent_result, (dict, list)):
-                                        if isinstance(sub_agent_result, str):
-                                            sub_agent_result += event.content
-                                        else:
-                                            sub_agent_result = event.content
-                            elif event.type == EventType.END and isinstance(event.content, dict):
-                                final_result = event.content.get("result", "")
-                                if final_result:
-                                    if (
-                                        isinstance(final_result, (dict, list))
-                                        or isinstance(final_result, str)
-                                        and not isinstance(sub_agent_result, (dict, list))
-                                    ):
-                                        sub_agent_result = final_result
-                                subagent_end_metrics = event.content
-                            elif event.type == EventType.ERROR:
-                                sub_agent_had_error = True
-                                sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
-                                has_errors = True
-                                error_details.append(
-                                    {
-                                        "tool_name": tool_name,
-                                        "error_message": (
-                                            event.content.get("error_message", "Unknown error")
-                                            if isinstance(event.content, dict)
-                                            else str(event.content)
-                                        ),
-                                        "error_type": (
-                                            event.content.get("error_type", "SubAgentError")
-                                            if isinstance(event.content, dict)
-                                            else "SubAgentError"
-                                        ),
-                                    }
-                                )
-                                subagent_end_metrics = None
+                if tool_obj is not None:
+                    async for event in tool_obj.run(
+                        input=raw_args,
+                        call_id=tool_call_id,
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        stream=context.stream,
+                        verbose=context.verbose,
+                        conversation_id=context.conversation_id,
+                        message_id=context.message_id,
+                        model_override=model_override,
+                        temperature_override=temperature_override,
+                    ):
+                        await event_queue.put(event)
+                        if event.type == EventType.END and isinstance(event.content, dict):
+                            final_result = event.content.get("result")
+                        elif event.type == EventType.ERROR:
+                            had_error = True
+                            has_errors = True
+                            error_details.append(
+                                {
+                                    "tool_name": tool_name,
+                                    "error_message": (
+                                        event.content.get("error_message", "Unknown error")
+                                        if isinstance(event.content, dict)
+                                        else str(event.content)
+                                    ),
+                                    "error_type": (
+                                        event.content.get("error_type", "ToolError")
+                                        if isinstance(event.content, dict)
+                                        else "ToolError"
+                                    ),
+                                }
+                            )
 
-                        if not sub_agent_had_error:
-                            try:
-                                if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                    metrics = ExecutionMetrics(
-                                        total_tokens=subagent_end_metrics.get("total_tokens"),
-                                        input_tokens=subagent_end_metrics.get("input_tokens"),
-                                        output_tokens=subagent_end_metrics.get("output_tokens"),
-                                        total_cost=subagent_end_metrics.get("total_cost"),
-                                        llm_calls=subagent_end_metrics.get("llm_calls"),
-                                        models_used=subagent_end_metrics.get("models_used"),
-                                        context_window_size=subagent_end_metrics.get("context_window_size"),
-                                        context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
-                                        custom_metrics=subagent_end_metrics.get("custom_metrics") or {},
-                                    )
-                                    await event_queue.put(
-                                        Event.end(
-                                            call_id=tool_call_id,
-                                            result=sub_agent_result,
-                                            metrics=metrics,
-                                            parent_call_id=context.call_id,
-                                            root_call_id=context.root_call_id,
-                                            metadata=context.metadata,
-                                        )
-                                    )
-                            except Exception:
-                                pass
+                elif tool_name in self._sub_agents:
+                    sub_agent = self._sub_agents[tool_name]
+                    async for event in sub_agent.run(
+                        input=raw_args,
+                        call_id=tool_call_id,
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        stream=context.stream,
+                        verbose=context.verbose,
+                        conversation_id=context.conversation_id,
+                        message_id=context.message_id,
+                        conversation_history=context.conversation_history,
+                        model_override=model_override,
+                        temperature_override=temperature_override,
+                    ):
+                        await event_queue.put(event)
+                        if event.type == EventType.END and isinstance(event.content, dict):
+                            final_result = event.content.get("result")
+                        elif event.type == EventType.ERROR:
+                            had_error = True
+                            has_errors = True
+                            error_details.append(
+                                {
+                                    "tool_name": tool_name,
+                                    "error_message": (
+                                        event.content.get("error_message", "Unknown error")
+                                        if isinstance(event.content, dict)
+                                        else str(event.content)
+                                    ),
+                                    "error_type": (
+                                        event.content.get("error_type", "SubAgentError")
+                                        if isinstance(event.content, dict)
+                                        else "SubAgentError"
+                                    ),
+                                }
+                            )
+                else:
+                    raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
 
-                        return sub_agent_result, sub_agent_had_error
+                tool_results[tool_call_id] = {
+                    "tool_name": tool_name,
+                    "result": final_result if final_result is not None else "",
+                    "success": not had_error,
+                }
 
-                    sub_agent_result, sub_agent_had_error = await asyncio.wait_for(
-                        RetryManager.execute_with_retry(
-                            execute_sub_agent_with_retry,
-                            self.tool_retry_config,
-                        ),
-                        timeout=self._tool_timeout,
-                    )
-
-                    tool_results[tool_call_id] = {
-                        "tool_name": tool_name,
-                        "result": sub_agent_result,
-                        "success": not sub_agent_had_error,
+            except Exception as e:
+                has_errors = True
+                safe_call_id = tool_call_id or context.call_id
+                safe_tool_name = tool_name or "<unknown>"
+                error_msg = f"Tool call '{safe_tool_name}' failed to execute: {str(e)}"
+                error_details.append(
+                    {
+                        "tool_name": safe_tool_name,
+                        "error_message": str(e),
+                        "error_type": type(e).__name__,
                     }
-
-                except Exception as e:
-                    has_errors = True
-                    error_msg = f"Sub-agent '{tool_name}' execution failed: {str(e)}"
-                    error_details.append(
-                        {
-                            "tool_name": tool_name,
-                            "error_message": str(e),
-                            "error_type": type(e).__name__,
-                        }
-                    )
+                )
+                if tool_call_id:
                     tool_results[tool_call_id] = {
-                        "tool_name": tool_name,
+                        "tool_name": safe_tool_name,
                         "result": error_msg,
                         "success": False,
                     }
-                    try:
+                if context.verbose:
+                    with contextlib.suppress(Exception):
                         await event_queue.put(
                             Event.error(
-                                call_id=tool_call_id,
+                                call_id=safe_call_id,
                                 error_message=error_msg,
                                 error_type=type(e).__name__,
                                 parent_call_id=context.call_id,
@@ -1461,49 +1044,31 @@ class Agent(Executable):
                                 metadata=context.metadata,
                             )
                         )
-                    except Exception:
-                        pass
-
-            else:
-                has_errors = True
-                error_msg = f"Unknown tool or sub-agent: {tool_name}"
-                error_details.append(
-                    {
-                        "tool_name": tool_name,
-                        "error_message": error_msg,
-                        "error_type": "UnknownToolError",
-                    }
-                )
-                tool_results[tool_call_id] = {
-                    "tool_name": tool_name,
-                    "result": error_msg,
-                    "success": False,
-                }
-            if context.conversation_id:
-                try:
-                    from framework.services.execution_service import ExecutionService
-                    tool_result_data = tool_results.get(tool_call_id, {})
-                    result = tool_result_data.get("result")
-                    if isinstance(result, dict):
-                        output_data = result
-                    elif isinstance(result, str):
-                        output_data = {"result": result, "type": "string"}
-                    elif result is not None:
-                        output_data = {"result": str(result), "type": "other"}
-                    else:
-                        output_data = None
-                    await ExecutionService.complete_execution(
-                        call_id=tool_call_id,
-                        output_data=output_data,
-                        error_info={"error": str(result)} if not tool_result_data.get("success") else None,
-                        status="completed" if tool_result_data.get("success") else "failed",
-                    )
-                except Exception:
-                    pass
-
-            completed_tools.add(tool_call_id)
-            if len(completed_tools) == len(tool_calls):
-                await event_queue.put(None)
+            finally:
+                if context.conversation_id and tool_call_id:
+                    try:
+                        tool_result_data = tool_results.get(tool_call_id, {})
+                        result = tool_result_data.get("result")
+                        if isinstance(result, dict):
+                            output_data = result
+                        elif isinstance(result, str):
+                            output_data = {"result": result, "type": "string"}
+                        elif result is not None:
+                            output_data = {"result": str(result), "type": "other"}
+                        else:
+                            output_data = None
+                        await ExecutionService.complete_execution(
+                            call_id=tool_call_id,
+                            output_data=output_data,
+                            error_info={"error": str(result)} if not tool_result_data.get("success") else None,
+                            status="completed" if tool_result_data.get("success") else "failed",
+                        )
+                    except Exception as e:
+                        _record_context_error("ExecutionService.complete_execution", e)
+                completed_count += 1
+                if completed_count == expected_tools:
+                    with contextlib.suppress(Exception):
+                        await event_queue.put(None)
 
         try:
             for tool_call in tool_calls:
@@ -1521,7 +1086,9 @@ class Agent(Executable):
                     t.cancel()
 
         for tool_call in tool_calls:
-            tool_call_id = tool_call["id"]
+            tool_call_id = tool_call.get("id")
+            if not tool_call_id:
+                continue
             result = tool_results.get(tool_call_id)
             if result:
                 content_for_history = serialize_tool_result(result["result"], result["tool_name"])
@@ -1536,7 +1103,6 @@ class Agent(Executable):
                 )
                 if context.conversation_id:
                     try:
-                        from framework.services.conversation_service import ConversationService
                         await ConversationService.add_tool_message(
                             conversation_id=context.conversation_id,
                             content=content_for_history,
@@ -1549,8 +1115,8 @@ class Agent(Executable):
                                 "timestamp": datetime.utcnow().isoformat(),
                             }
                         )
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        _record_context_error("ConversationService.add_tool_message", e)
 
         if has_errors:
             yield Event.error(
@@ -1593,7 +1159,6 @@ class Agent(Executable):
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
         if context.conversation_id and context.message_id:
             try:
-                from framework.services.conversation_service import ConversationService
                 await ConversationService.add_user_message(
                     conversation_id=context.conversation_id,
                     content=input,
@@ -1610,6 +1175,7 @@ class Agent(Executable):
 
         max_turns = max_turns or self.config.max_turns
         turn = 0
+        completed = False
         reflection_attempts = 0
         max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
 
@@ -1667,7 +1233,7 @@ class Agent(Executable):
                 )
                 return
 
-        while turn <= max_turns:
+        while turn < max_turns:
             turn += 1
 
             content_buffer = ""
@@ -1719,7 +1285,6 @@ class Agent(Executable):
                 context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
                 if context.conversation_id:
                     try:
-                        from framework.services.conversation_service import ConversationService
                         final_messages = context.conversation_history.copy()
                         if not final_messages or final_messages[0].get("role") != MessageRole.SYSTEM:
                             final_messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
@@ -1803,6 +1368,7 @@ class Agent(Executable):
                     context.metadata.additional_data["reflection_adequate"] = reflection_result.get("adequate", True)
                     if not reflection_result.get("adequate", True):
                         context.metadata.additional_data["reflection_reason"] = reflection_result.get("critique", "")
+                completed = True
                 break
 
             else:
@@ -1812,11 +1378,10 @@ class Agent(Executable):
                     f"Model: {model_override or self.config.llm_config.get('model', 'unknown')}"
                 )
 
-        if turn > max_turns:
+        if not completed and turn >= max_turns:
             raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
         if context.conversation_id:
             try:
-                from framework.services.execution_service import ExecutionService
                 duration_ms = context.metrics_collector.get("duration_ms", 0)
                 metrics = ExecutionMetrics(
                     duration=duration_ms / 1000.0 if duration_ms else None,

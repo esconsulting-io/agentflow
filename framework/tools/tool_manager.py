@@ -11,6 +11,12 @@ from framework.logging.enhanced_logger import get_logger
 # Framework imports
 from framework.tools.tool import Tool
 
+try:
+    # Optional dependency (app layer). Kept here so framework can be imported without FastAPI app wiring.
+    from app.endpoints.shared import get_agent_registry  # type: ignore
+except Exception:  # pragma: no cover
+    get_agent_registry = None  # type: ignore
+
 logger = get_logger()
 
 
@@ -43,8 +49,13 @@ class ToolManager:
         # Store by ID (primary storage)
         self._tools_by_id[tool_id] = tool_instance
 
-        # Store by name (secondary index - may overwrite if same name)
-        # This maintains backward compatibility for name-based lookups
+        # Store by name (secondary index). Do not allow silent overwrites.
+        existing = self._tools_by_name.get(tool_name)
+        if existing is not None and existing.id != tool_id:
+            raise ValueError(
+                f"Duplicate tool name '{tool_name}' for agent '{self.agent_name}'. "
+                f"Existing ID: {existing.id}, new ID: {tool_id}"
+            )
         self._tools_by_name[tool_name] = tool_instance
 
         # Only log at debug level - batch summary logged elsewhere
@@ -97,25 +108,15 @@ class ToolManager:
         else:
             raise ValueError(f"Unsupported format for list_tools: {format}")
 
-    def list_agents(self, format: str = "internal") -> list[Any]:
+    async def list_agents(self, format: str = "internal") -> list[Any]:
         """Lists available sub-agents from the agent registry."""
         try:
-            from app.endpoints.shared import get_agent_registry
-            import asyncio
-            
+            if get_agent_registry is None:
+                raise RuntimeError("Agent registry not available")
             registry = get_agent_registry()
-            # Need to run async code - check if we're already in an event loop
-            try:
-                loop = asyncio.get_running_loop()
-                # Cannot use asyncio.run() in an existing event loop
-                # Return empty list for now - this is a legacy method not heavily used
-                return [] if format == "names" else []
-            except RuntimeError:
-                # No event loop - safe to use asyncio.run()
-                agents_list = asyncio.run(registry.list_all())
-                sub_agents = [agent for agent_id, agent in agents_list if agent.name != self.agent_name]
+            agents_list = await registry.list_all()
+            sub_agents = [agent for agent_id, agent in agents_list if agent.name != self.agent_name]
         except Exception:
-            # Registry not available or error occurred - return empty list
             sub_agents = []
 
         if format == "internal":

@@ -11,14 +11,50 @@ import json
 import time
 from collections.abc import AsyncIterator
 from typing import Any
+from typing import TYPE_CHECKING
 
 from fastapi.responses import StreamingResponse
 
 from ..logging.enhanced_logger import get_logger
-from ..models.executable import Event
 from ..utils.kwargs_utils import build_call_id
 
 logger = get_logger()
+
+if TYPE_CHECKING:  # pragma: no cover
+    from framework.models.executable import Event
+
+
+def event_to_base_dict(event: "Event") -> dict[str, Any]:
+    """
+    Convert an Event to a JSON-ready dict (shared between SSE + non-stream collection).
+
+    Intentionally excludes SSE-specific metadata enrichment (content_type normalization,
+    icon_color, derived metrics) so callers can extend as needed without changing
+    the base event contract.
+    """
+    return {
+        "type": event.type.value,
+        "call_id": event.call_id,
+        "parent_call_id": event.parent_call_id,
+        "root_call_id": event.root_call_id,
+        "content": safe_json_serialize(event.content),
+        "timestamp": event.timestamp.isoformat(),
+        "metadata": (
+            {
+                "icon": (event.metadata.icon if event.metadata else None),
+                "display_name": (event.metadata.display_name if event.metadata else None),
+                "description": (event.metadata.description if event.metadata else None),
+                # Include additional data (e.g., reflection metadata)
+                **(
+                    event.metadata.additional_data
+                    if event.metadata and hasattr(event.metadata, "additional_data")
+                    else {}
+                ),
+            }
+            if event.metadata
+            else None
+        ),
+    }
 
 
 def safe_json_serialize(
@@ -50,68 +86,66 @@ def safe_json_serialize(
     if obj_id in _seen:
         return f"<cycle:{type(obj).__name__}>"
     _seen.add(obj_id)
-
-    # Handle basic JSON-serializable containers first
-    if isinstance(obj, dict):
-        return {
-            k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-            for k, v in obj.items()
-        }
-    if isinstance(obj, (list, tuple, set)):
-        return [
-            safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-            for item in obj
-        ]
-
-    # Prefer Pydantic BaseModel serialization when available to avoid deep, non-serializable internals
     try:
-        # Pydantic v2
-        if hasattr(obj, "model_dump") and callable(obj.model_dump):
-            return obj.model_dump()
-        # Pydantic v1
-        if hasattr(obj, "dict") and callable(obj.dict):
-            return obj.dict()
-    except Exception:
-        # Fall through to generic handling below
-        pass
-
-    # Handle async generators and other async objects
-    if inspect.isasyncgen(obj):
-        return f"<async_generator: {type(obj).__name__}>"
-    elif inspect.iscoroutine(obj):
-        return f"<coroutine: {type(obj).__name__}>"
-    elif inspect.isgenerator(obj):
-        return f"<generator: {type(obj).__name__}>"
-    elif callable(obj):
-        return f"<callable: {type(obj).__name__}>"
-
-    # Handle complex objects
-    if hasattr(obj, "__dict__"):
-        try:
-            # Try to convert to dict
+        # Handle basic JSON-serializable containers first
+        if isinstance(obj, dict):
             return {
                 k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-                for k, v in obj.__dict__.items()
+                for k, v in obj.items()
             }
-        except (TypeError, ValueError, AttributeError):
-            return f"<object: {type(obj).__name__}>"
-
-    # Handle iterables (but not strings)
-    if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes)):
-        try:
+        if isinstance(obj, (list, tuple, set)):
             return [
                 safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
                 for item in obj
             ]
-        except (TypeError, ValueError, AttributeError):
+
+        # Prefer Pydantic BaseModel serialization when available to avoid deep, non-serializable internals
+        try:
+            # Pydantic v2
+            if hasattr(obj, "model_dump") and callable(obj.model_dump):
+                return obj.model_dump()
+            # Pydantic v1
+            if hasattr(obj, "dict") and callable(obj.dict):
+                return obj.dict()
+        except Exception:
+            # Fall through to generic handling below
+            pass
+
+        # Handle async generators and other async objects
+        if inspect.isasyncgen(obj):
+            return f"<async_generator: {type(obj).__name__}>"
+        elif inspect.iscoroutine(obj):
+            return f"<coroutine: {type(obj).__name__}>"
+        elif inspect.isgenerator(obj):
+            return f"<generator: {type(obj).__name__}>"
+        elif callable(obj):
+            return f"<callable: {type(obj).__name__}>"
+
+        # Handle complex objects
+        if hasattr(obj, "__dict__"):
+            try:
+                # Try to convert to dict
+                return {
+                    k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
+                    for k, v in obj.__dict__.items()
+                }
+            except (TypeError, ValueError, AttributeError):
+                return f"<object: {type(obj).__name__}>"
+
+        # Avoid exhausting arbitrary iterables (could be infinite, stateful, or expensive).
+        if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes, dict, list, tuple, set)):
             return f"<iterable: {type(obj).__name__}>"
 
-    # Try standard JSON serialization
-    try:
-        json.dumps(obj)
-        return obj
-    except (TypeError, ValueError):
-        return str(obj)
+        # Try standard JSON serialization
+        try:
+            json.dumps(obj)
+            return obj
+        except (TypeError, ValueError):
+            return str(obj)
+    finally:
+        # Treat _seen as a recursion stack, not a global visited set, so shared references
+        # across siblings don't get misclassified as cycles.
+        _seen.discard(obj_id)
 
 
 def create_error_event(error: Exception, call_id: str | None = None) -> dict[str, Any]:
@@ -172,24 +206,21 @@ def create_sse_response(
 
     async def sse_event_stream():
         """Convert events to proper SSE format."""
+        # Lazy import to avoid circular import at module import time:
+        # framework.models.executable -> framework.utils.serialization -> framework.utils.sse
+        from framework.models.executable import Event
+
         last_heartbeat = time.time()
 
         try:
             async for event in event_generator:
                 # Handle Event objects
                 if isinstance(event, Event):
-                    event_data = {
-                        "type": event.type.value,
-                        "call_id": event.call_id,
-                        "parent_call_id": event.parent_call_id,
-                        "root_call_id": event.root_call_id,
-                        "content": safe_json_serialize(event.content),
-                        "timestamp": event.timestamp.isoformat(),
-                        "metadata": (
+                    event_data = event_to_base_dict(event)
+                    if event.metadata:
+                        md = event_data.get("metadata") or {}
+                        md.update(
                             {
-                                "icon": event.metadata.icon if event.metadata else None,
-                                "display_name": (event.metadata.display_name if event.metadata else None),
-                                "description": (event.metadata.description if event.metadata else None),
                                 "content_type": _normalize_content_type(
                                     (event.metadata.content_type if event.metadata else None),
                                     event.content,
@@ -213,12 +244,6 @@ def create_sse_response(
                                     if isinstance(event.content, dict)
                                     else None
                                 ),
-                                # Include additional data (e.g., reflection metadata)
-                                **(
-                                    event.metadata.additional_data
-                                    if event.metadata and hasattr(event.metadata, "additional_data")
-                                    else {}
-                                ),
                                 "primary_model": (
                                     event.content.get("custom_metrics", {}).get("primary_model")
                                     if isinstance(event.content, dict)
@@ -235,10 +260,8 @@ def create_sse_response(
                                     else None
                                 ),
                             }
-                            if event.metadata
-                            else None
-                        ),
-                    }
+                        )
+                        event_data["metadata"] = md
 
                     # Send as SSE data event
                     yield f"data: {json.dumps(event_data)}\n\n"

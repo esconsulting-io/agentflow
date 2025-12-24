@@ -11,6 +11,7 @@ from framework.knowledge.chunking import (
     ChunkingConfig,
     DocumentSplitter,
 )
+from framework.utils.timeout_utils import run_with_timeout
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
@@ -105,9 +106,12 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             return content
         
         # Default: read as plain text
-        loop = asyncio.get_running_loop()
         with open(file_path, encoding="utf-8") as f:
-            return await loop.run_in_executor(None, f.read)
+            return await run_with_timeout(
+                f.read,
+                timeout_type="general",
+                wrap_errors=False,
+            )
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """Load and chunk files, yielding Documents with batch enrichment."""

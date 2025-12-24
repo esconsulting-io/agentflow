@@ -52,7 +52,11 @@ class ConversationService:
         if agent_config is not None:
             updates["agent_config"] = agent_config
         if metadata is not None:
-            updates["metadata"] = metadata
+            # Merge metadata rather than overwriting (metadata is used for incremental updates like last_message_at).
+            existing = await ConversationService.get_conversation(conversation_id)
+            merged = dict((existing.metadata or {}) if existing else {})
+            merged.update(metadata)
+            updates["metadata"] = merged
         if is_active is not None:
             updates["is_active"] = is_active
 

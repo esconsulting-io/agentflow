@@ -166,7 +166,10 @@ class ReciprocalRankFusion:
             ).materialized
             fused_results.append((doc, rrf_score))
 
-        fused_results.sort(key=lambda x: x[1], reverse=True)
+        # Deterministic sort: score desc, document id asc
+        fused_results.sort(
+            key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", "")))
+        )
         return fused_results
 
     def _get_doc_id(self, doc: Document) -> str:

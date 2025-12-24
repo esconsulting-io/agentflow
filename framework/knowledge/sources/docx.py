@@ -10,6 +10,7 @@ from framework.knowledge.chunking import (
     ChunkingConfig,
     DocumentSplitter,
 )
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +82,11 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
 
             return "\n".join(text_parts), metadata
 
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, read_sync)
+        return await run_with_timeout(
+            read_sync,
+            timeout_type="general",
+            wrap_errors=False,
+        )
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """

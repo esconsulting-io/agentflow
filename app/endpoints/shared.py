@@ -5,7 +5,7 @@ This module contains common models, utilities, and helper functions
 used across all agent endpoint modules.
 """
 
-import time
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -18,7 +18,7 @@ from framework.models.enums import SupportedModel
 from framework.models.executable import Event
 
 # Import centralized SSE utilities
-from framework.utils.sse import safe_json_serialize
+from framework.utils.sse import event_to_base_dict, safe_json_serialize
 
 logger = get_logger()
 
@@ -425,31 +425,7 @@ async def collect_events_to_json(event_generator):
         try:
             async for event in event_generator:
                 if isinstance(event, Event):
-                    events.append(
-                        {
-                            "type": event.type.value,
-                            "call_id": event.call_id,
-                            "parent_call_id": event.parent_call_id,
-                            "root_call_id": event.root_call_id,
-                            "content": safe_json_serialize(event.content),
-                            "timestamp": event.timestamp.isoformat(),
-                            "metadata": (
-                                {
-                                    "icon": (event.metadata.icon if event.metadata else None),
-                                    "display_name": (event.metadata.display_name if event.metadata else None),
-                                    "description": (event.metadata.description if event.metadata else None),
-                                    # Include additional data (e.g., reflection metadata)
-                                    **(
-                                        event.metadata.additional_data
-                                        if hasattr(event.metadata, "additional_data")
-                                        else {}
-                                    ),
-                                }
-                                if event.metadata
-                                else None
-                            ),
-                        }
-                    )
+                    events.append(event_to_base_dict(event))
                 else:
                     # Handle non-Event objects with safe serialization
                     events.append({"content": safe_json_serialize(event)})
@@ -462,7 +438,7 @@ async def collect_events_to_json(event_generator):
                         "error_message": str(e),
                         "error_type": type(e).__name__,
                     },
-                    "timestamp": time.time(),
+                    "timestamp": datetime.utcnow().isoformat(),
                 }
             )
         return events

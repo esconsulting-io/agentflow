@@ -102,7 +102,7 @@ def set_full_context(bearer_token: str | None, tenant_id: str | None, user_id: s
         tenant_id: Tenant UUID
         user_id: User UUID
     """
-    if bearer_token:
-        set_bearer_token(bearer_token)
-    if tenant_id or user_id:
-        set_tenant_context(tenant_id or "", user_id)
+    # Preserve None values (avoid empty-string tenant IDs which can look "present" downstream).
+    set_bearer_token(bearer_token)
+    current_tenant_id.set(tenant_id)
+    current_user_id.set(user_id)

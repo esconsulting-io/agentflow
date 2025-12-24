@@ -11,6 +11,7 @@ import boto3
 from botocore.exceptions import ClientError, NoCredentialsError
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
@@ -96,7 +97,7 @@ class S3Service:
                     ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata}
                 )
 
-        await asyncio.to_thread(upload_sync)
+        await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Uploaded to S3: {s3_key} ({os.path.getsize(local_file_path):,} bytes)")
         return s3_key
 
@@ -105,7 +106,7 @@ class S3Service:
         if return_content:
             def get_object_sync():
                 return self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
-            return await asyncio.to_thread(get_object_sync)
+            return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
 
         if local_file_path is None:
             temp_dir = "uploads/temp"
@@ -113,14 +114,18 @@ class S3Service:
             local_file_path = os.path.join(temp_dir, os.path.basename(s3_key))
 
         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
-        await asyncio.to_thread(lambda: self.s3_client.download_file(self.bucket_name, s3_key, local_file_path))
+        def download_sync():
+            return self.s3_client.download_file(self.bucket_name, s3_key, local_file_path)
+        await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Downloaded from S3: {s3_key}")
         return local_file_path
 
     async def delete_file(self, s3_key: str) -> bool:
         """Delete a file from S3. Returns True if deleted, False if not found."""
         try:
-            await asyncio.to_thread(lambda: self.s3_client.delete_object(Bucket=self.bucket_name, Key=s3_key))
+            def delete_sync():
+                return self.s3_client.delete_object(Bucket=self.bucket_name, Key=s3_key)
+            await run_with_timeout(delete_sync, timeout_type="general", wrap_errors=False)
             logger.info(f"Deleted from S3: {s3_key}")
             return True
         except ClientError as e:
@@ -134,7 +139,7 @@ class S3Service:
             response = self.s3_client.list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
             return response.get("Contents", [])
 
-        objects = await asyncio.to_thread(list_sync)
+        objects = await run_with_timeout(list_sync, timeout_type="general", wrap_errors=False)
         return [
             {
                 "key": obj["Key"],
@@ -148,7 +153,9 @@ class S3Service:
     async def file_exists(self, s3_key: str) -> bool:
         """Check if a file exists in S3."""
         try:
-            await asyncio.to_thread(lambda: self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key))
+            def head_sync():
+                return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+            await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
             return True
         except ClientError as e:
             if e.response["Error"]["Code"] == "404":
@@ -165,7 +172,9 @@ class S3Service:
 
     async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
         """Get metadata for a file in S3."""
-        response = await asyncio.to_thread(lambda: self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key))
+        def head_sync():
+            return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+        response = await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
         return {
             "key": s3_key,
             "size": response["ContentLength"],
@@ -185,7 +194,7 @@ class S3Service:
         )
         try:
             etag = (await self.get_file_metadata(s3_key)).get("etag", "")
-        except:
+        except Exception:
             etag = ""
         return (s3_key, etag)
 

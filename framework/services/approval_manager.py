@@ -73,7 +73,8 @@ class ApprovalManager:
         if self.redis:
             await self._store_request_in_redis(request)
 
-        future = asyncio.Future()
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
         self.response_futures[request.id] = future
         self.timeout_tasks[request.id] = asyncio.create_task(self._handle_request_timeout(request.id, request.timeout_seconds))
 
@@ -99,7 +100,7 @@ class ApprovalManager:
                 response_time_seconds=time.time() - start_time,
             )
             await self._update_statistics(request, response, time.time() - start_time)
-            raise ApprovalTimeoutError(request.id, request.timeout_seconds)
+            raise
 
         finally:
             # Always cleanup resources
