@@ -413,24 +413,20 @@ class TestKnowledgeBaseSearchIntegration:
 
             search_results = response.json()
             assert isinstance(search_results, dict)
-            assert "results" in search_results
+            assert "documents" in search_results
             assert "total_results" in search_results
             assert "search_metadata" in search_results
 
-            results = search_results["results"]
-            assert isinstance(results, list)
-            assert len(results) > 0, "Search returned no results"
-            assert len(results) <= 5, "Search returned too many results"
+            documents = search_results["documents"]
+            assert isinstance(documents, list)
+            assert len(documents) > 0, "Search returned no results"
+            assert len(documents) <= 5, "Search returned too many results"
 
             # Verify result structure
-            for result in results:
-                assert "chunk" in result
-                assert "score" in result
-
-                chunk = result["chunk"]
-                assert "content" in chunk
-                assert "metadata" in chunk
-                assert len(chunk["content"]) > 0
+            for doc in documents:
+                assert "content" in doc
+                assert "metadata" in doc
+                assert len(doc["content"]) > 0
 
     @pytest.mark.asyncio
     async def test_global_kb_configuration(self):

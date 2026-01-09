@@ -211,6 +211,347 @@ async def get_full_conversation(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/{conversation_id}/ui-view")
+async def get_conversation_ui_view(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """
+    Get a canonical UI-ready conversation view (opt-in, tenant-scoped).
+
+    This endpoint is intended to remove client-side reconstruction work by returning:
+    - user-visible messages
+    - timeline events (tool/sub-agent containers) already attached per assistant message
+
+    Existing endpoints remain unchanged; callers must explicitly opt into this view.
+    """
+    try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.tenant_id,
+            current_user.user_id,
+        )
+
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+
+        messages = await ConversationService.get_conversation_messages(
+            conversation_id, limit=1000
+        )
+        tool_calls = await ConversationService.list_tool_calls(
+            conversation_id, limit=1000
+        )
+
+        db = await get_database()
+        metrics = await db.get_conversation_metrics(conversation_id)
+
+        tool_calls_payload = [
+            {
+                "call_id": tc.call_id,
+                "tool_name": tc.tool_name,
+                "execution_type": tc.execution_type.value,
+                "input": tc.input_data,
+                "output": tc.output_data,
+                "error": tc.error_info,
+                "parent_call_id": tc.parent_call_id,
+                "root_call_id": tc.root_call_id,
+                "call_depth": tc.call_depth,
+                "started_at": tc.started_at.isoformat(),
+                "completed_at": tc.completed_at.isoformat() if tc.completed_at else None,
+                "duration_ms": tc.duration_ms,
+                "status": tc.status,
+                "display_metadata": tc.display_metadata,
+            }
+            for tc in tool_calls
+        ]
+
+        tool_call_by_id: dict[str, dict[str, Any]] = {tc["call_id"]: tc for tc in tool_calls_payload}
+
+        def _get_execution_root_id(msg: Any) -> str | None:
+            meta_call_id = None
+            if msg.metadata and isinstance(msg.metadata, dict):
+                meta_call_id = msg.metadata.get("call_id")
+            if isinstance(meta_call_id, str) and meta_call_id:
+                return meta_call_id
+
+            # Tool calls can be referenced on the assistant message (OpenAI-style list)
+            first_ref_id = None
+            if msg.tool_calls and isinstance(msg.tool_calls, list) and msg.tool_calls:
+                first_ref_id = msg.tool_calls[0].get("id")
+
+            if first_ref_id and first_ref_id in tool_call_by_id:
+                tc = tool_call_by_id[first_ref_id]
+                return tc.get("root_call_id") or tc.get("parent_call_id")
+            return None
+
+        # Group messages by visibility policy (mirror current frontend behavior)
+        grouped: list[Any] = []
+        skip_idxs: set[int] = set()
+        for i in range(len(messages)):
+            if i in skip_idxs:
+                continue
+
+            msg = messages[i]
+
+            if msg.role.value in ("user", "system"):
+                grouped.append(msg)
+                continue
+
+            if msg.role.value == "tool":
+                continue
+
+            # Skip nested assistant messages
+            if msg.role.value == "assistant" and (
+                (msg.call_depth and msg.call_depth > 0)
+                or msg.parent_call_id
+                or msg.tool_call_id
+            ):
+                continue
+
+            if msg.role.value == "assistant" and msg.tool_calls:
+                exec_root_id = _get_execution_root_id(msg)
+                final_response_content = None
+                for j in range(i + 1, len(messages)):
+                    nxt = messages[j]
+                    if (
+                        nxt.role.value == "assistant"
+                        and not nxt.tool_calls
+                        and exec_root_id
+                        and _get_execution_root_id(nxt) == exec_root_id
+                    ):
+                        final_response_content = nxt.content
+                        skip_idxs.add(j)
+                        break
+                    if nxt.role.value == "user":
+                        break
+
+                # Return a synthetic message that carries the final content and preserves tool_calls
+                merged_metadata = msg.metadata or {}
+                if not isinstance(merged_metadata, dict):
+                    merged_metadata = {}
+                merged_metadata = {
+                    **merged_metadata,
+                    "_initial_thinking": None,
+                    "_final_response": final_response_content,
+                }
+                msg.metadata = merged_metadata
+                msg.content = final_response_content or ""
+                grouped.append(msg)
+                continue
+
+            if msg.role.value == "assistant":
+                grouped.append(msg)
+
+        # Build a UI message list in the same shape as the frontend Message interface
+        ui_messages: list[dict[str, Any]] = []
+        metrics_by_call_id: dict[str, Any] = {m.call_id: m for m in metrics}
+
+        for msg in grouped:
+            role = msg.role.value
+            root_call_id = _get_execution_root_id(msg)
+            metric = metrics_by_call_id.get(root_call_id) if root_call_id else None
+
+            # Build timeline events from tool calls (only for assistant messages)
+            unified_events: list[dict[str, Any]] = []
+            if role == "assistant":
+                ref_call_ids = set()
+                if msg.tool_calls and isinstance(msg.tool_calls, list):
+                    for tc in msg.tool_calls:
+                        tc_id = tc.get("id") if isinstance(tc, dict) else None
+                        if isinstance(tc_id, str) and tc_id:
+                            ref_call_ids.add(tc_id)
+
+                tool_calls_for_message = []
+                if root_call_id:
+                    tool_calls_for_message.extend(
+                        [tc for tc in tool_calls_payload if tc.get("root_call_id") == root_call_id]
+                    )
+                for tc_id in ref_call_ids:
+                    tc = tool_call_by_id.get(tc_id)
+                    if tc and tc not in tool_calls_for_message:
+                        tool_calls_for_message.append(tc)
+
+                if tool_calls_for_message and root_call_id:
+                    earliest_started_at = None
+                    for tc in tool_calls_for_message:
+                        ts = tc.get("started_at")
+                        if not ts:
+                            continue
+                        if earliest_started_at is None or ts < earliest_started_at:
+                            earliest_started_at = ts
+
+                    agent_start_ts = earliest_started_at or msg.timestamp.isoformat()
+                    unified_events.append(
+                        {
+                            "type": "start",
+                            "call_id": root_call_id,
+                            "parent_call_id": None,
+                            "root_call_id": root_call_id,
+                            "content": {},
+                            "metadata": {"display_name": "Assistant"},
+                            "timestamp": agent_start_ts,
+                            "call_type": "agent",
+                            "call_name": "Assistant",
+                        }
+                    )
+
+                    # Tool/sub-agent containers
+                    for tc in tool_calls_for_message:
+                        dm = tc.get("display_metadata") or {}
+                        unified_events.append(
+                            {
+                                "type": "start",
+                                "call_id": tc["call_id"],
+                                "parent_call_id": tc.get("parent_call_id"),
+                                "root_call_id": tc.get("root_call_id") or tc["call_id"],
+                                "content": {"input": tc.get("input")},
+                                "display_config": {
+                                    "icon": dm.get("icon"),
+                                    "icon_color": dm.get("icon_color"),
+                                    "animation_type": dm.get("animation_type"),
+                                    "title": dm.get("display_name") or tc.get("tool_name"),
+                                },
+                                "metadata": {
+                                    "display_name": dm.get("display_name") or tc.get("tool_name"),
+                                    "content_type": dm.get("content_type"),
+                                },
+                                "timestamp": tc.get("started_at"),
+                                "call_type": tc.get("execution_type"),
+                                "call_name": tc.get("tool_name"),
+                            }
+                        )
+
+                        if tc.get("status") == "completed" and tc.get("completed_at"):
+                            unified_events.append(
+                                {
+                                    "type": "end",
+                                    "call_id": tc["call_id"],
+                                    "parent_call_id": tc.get("parent_call_id"),
+                                    "root_call_id": tc.get("root_call_id") or tc["call_id"],
+                                    "content": tc.get("output"),
+                                    "display_config": {
+                                        "icon": dm.get("icon"),
+                                        "icon_color": dm.get("icon_color"),
+                                        "animation_type": dm.get("animation_type"),
+                                        "title": dm.get("display_name") or tc.get("tool_name"),
+                                    },
+                                    "metadata": {
+                                        "display_name": dm.get("display_name") or tc.get("tool_name"),
+                                        "content_type": dm.get("content_type"),
+                                    },
+                                    "timestamp": tc.get("completed_at"),
+                                    "call_type": tc.get("execution_type"),
+                                    "call_name": tc.get("tool_name"),
+                                }
+                            )
+
+                        if tc.get("status") == "failed" and tc.get("error"):
+                            unified_events.append(
+                                {
+                                    "type": "error",
+                                    "call_id": tc["call_id"],
+                                    "parent_call_id": tc.get("parent_call_id"),
+                                    "root_call_id": tc.get("root_call_id") or tc["call_id"],
+                                    "content": tc.get("error"),
+                                    "display_config": {
+                                        "icon": "exclamation-circle",
+                                        "title": tc.get("tool_name"),
+                                    },
+                                    "metadata": {"display_name": tc.get("tool_name")},
+                                    "timestamp": tc.get("completed_at") or tc.get("started_at"),
+                                    "call_type": tc.get("execution_type"),
+                                    "call_name": tc.get("tool_name"),
+                                }
+                            )
+
+                    final_resp = None
+                    if msg.metadata and isinstance(msg.metadata, dict):
+                        final_resp = msg.metadata.get("_final_response")
+                    if final_resp:
+                        unified_events.append(
+                            {
+                                "type": "delta",
+                                "call_id": root_call_id,
+                                "parent_call_id": None,
+                                "root_call_id": root_call_id,
+                                "content": final_resp,
+                                "metadata": {"phase": "final"},
+                                "timestamp": msg.timestamp.isoformat(),
+                                "call_type": "agent",
+                                "call_name": "Assistant",
+                            }
+                        )
+
+                    unified_events.append(
+                        {
+                            "type": "end",
+                            "call_id": root_call_id,
+                            "parent_call_id": None,
+                            "root_call_id": root_call_id,
+                            "content": {"result": final_resp or msg.content},
+                            "metadata": {"display_name": "Assistant", "icon": "check_circle"},
+                            "timestamp": msg.timestamp.isoformat(),
+                            "call_type": "agent",
+                            "call_name": "Assistant",
+                        }
+                    )
+
+            # Convert to UI message shape
+            ts_ms = int(msg.timestamp.timestamp() * 1000)
+            md = msg.metadata if isinstance(msg.metadata, dict) else {}
+            llm_params = msg.llm_params or {}
+
+            ui_messages.append(
+                {
+                    "id": msg.message_id,
+                    "role": role,
+                    "content": msg.content,
+                    "timestamp": ts_ms,
+                    "tool_calls": msg.tool_calls,
+                    "metadata": {
+                        **md,
+                        "tokens": getattr(metric, "total_tokens", None) if metric else None,
+                        "cost": getattr(metric, "total_cost", None) if metric else None,
+                        "duration": getattr(metric, "duration_ms", None) if metric else None,
+                        "model": llm_params.get("model"),
+                        "context_window_size": llm_params.get("context_window_size")
+                        or (metric.custom_metrics.get("context_window_size") if metric and metric.custom_metrics else None),
+                        "context_usage_percentage": (
+                            metric.custom_metrics.get("context_usage_percentage")
+                            if metric and metric.custom_metrics
+                            else None
+                        ),
+                        "temperature": llm_params.get("temperature"),
+                        "reasoning_effort": llm_params.get("reasoning_effort"),
+                        "max_tokens": llm_params.get("max_tokens"),
+                        "top_p": llm_params.get("top_p"),
+                        "frequency_penalty": llm_params.get("frequency_penalty"),
+                        "presence_penalty": llm_params.get("presence_penalty"),
+                    },
+                    "unifiedEvents": unified_events,
+                }
+            )
+
+        return {
+            "conversation": {
+                "id": conversation.conversation_id,
+                "title": conversation.title,
+                "agent_id": conversation.agent_id,
+                "created_at": conversation.created_at.isoformat(),
+                "updated_at": conversation.updated_at.isoformat(),
+                "is_active": conversation.is_active,
+                "metadata": conversation.metadata,
+            },
+            "messages": ui_messages,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving UI view for conversation {conversation_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/{conversation_id}/messages")
 async def get_conversation_messages_endpoint(
     conversation_id: str = Path(..., description="The conversation ID"),

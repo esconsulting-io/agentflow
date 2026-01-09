@@ -305,7 +305,7 @@ class KnowledgeBase:
         # Create chunking config based on document type
         chunking_config = get_document_type_config(self.source_type)
 
-        # Override with current settings for backward compatibility
+        # Override with KB-level settings
         chunking_config.chunk_size = self.chunk_size
         chunking_config.overlap = self.chunk_overlap  # KB stores as chunk_overlap, config uses overlap
         # Override strategy if provided

@@ -7,16 +7,12 @@ Order is CRITICAL: Database → Implementations → Registry → Agents
 
 import os
 
-# Set tokenizers parallelism before any imports
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-
 from config.settings import settings
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, is_database_configured
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.services.postgresql_conversation_store import PostgreSQLConversationStore
 
 logger = get_logger()
 
@@ -155,14 +151,6 @@ class Application:
 
     async def _initialize_services(self) -> None:
         """Initialize additional services."""
-        # Register PostgreSQL-backed conversation store for sub-agent threads
-        try:
-            ServiceRegistry.register("conversation_store", PostgreSQLConversationStore())
-            logger.debug("PostgreSQL ConversationStore registered")
-        except Exception as e:
-            logger.error(f"Failed to register ConversationStore: {e}")
-            raise RuntimeError("ConversationStore is required for sub-agent functionality") from e
-
         # Initialize S3 service if available
         try:
             from framework.services.s3_service import get_s3_service
@@ -190,37 +178,19 @@ class Application:
     async def _load_application_tools(self) -> None:
         """Load application tools (both code-based and database-persisted)."""
         try:
-            import importlib
-            import pkgutil
-
             logger.info("Loading code-based tools...")
 
-            # Load code-based tools from tools/ directory
-            tools_package = importlib.import_module("tools")
-            if hasattr(tools_package, "__path__"):
-                package_path = tools_package.__path__[0]
-                count = 0
+            from framework.tools.discovery import (
+                import_internal_capability_modules,
+                import_tool_modules,
+            )
 
-                for _, name, is_pkg in pkgutil.iter_modules([package_path]):
-                    try:
-                        full_name = f"tools.{name}"
-                        importlib.import_module(full_name)
-                        count += 1
+            # Import core capability tools deterministically first.
+            import_internal_capability_modules()
 
-                        if is_pkg:
-                            # Recursively load submodules
-                            sub_package = importlib.import_module(full_name)
-                            if hasattr(sub_package, "__path__"):
-                                for _, sub_name, _ in pkgutil.iter_modules(sub_package.__path__):
-                                    try:
-                                        importlib.import_module(f"{full_name}.{sub_name}")
-                                        count += 1
-                                    except Exception:
-                                        pass
-                    except Exception as e:
-                        logger.debug(f"Could not load tool module {name}: {e}")
-
-                logger.info(f"Loaded {count} code-based tool modules")
+            # Best-effort import of the rest of the tools package.
+            discovery = import_tool_modules("tools")
+            logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
 
         except Exception as e:
             logger.warning(f"Error loading code-based tools: {e}")

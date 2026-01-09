@@ -8,7 +8,12 @@ Demonstrates:
 """
 
 import asyncio
-import agentflow as af
+import inspect
+import json
+import os
+import uuid
+
+import httpx
 
 
 # =============================================================================
@@ -80,171 +85,171 @@ async def search_documents(query: str, limit: int = 5) -> list[dict]:
 
 
 async def main():
-    af.Client(endpoint="http://localhost:8000")
-    
-    # =========================================================================
-    # FEATURE 1: QUICK CHAT (af.chat)
-    # =========================================================================
-    
+    base_url = os.getenv("AGENTFLOW_ENDPOINT", "http://localhost:8000")
+    token = os.getenv("AGENTFLOW_TOKEN")
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+
+    async def api_get(path: str, *, params: dict | None = None):
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_post(path: str, payload: dict | None = None):
+        r = await client.post(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_delete(path: str):
+        r = await client.delete(path)
+        r.raise_for_status()
+        return r.json()
+
+    def _extract_content(events: list[dict]) -> str:
+        return "".join(
+            e.get("content", "")
+            for e in events
+            if e.get("type") == "content" and isinstance(e.get("content"), str)
+        )
+
+    agents = await api_get("/agents")
+    root = next(
+        (a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")), None
+    )
+    if not root:
+        raise RuntimeError("No default agent found (expected MasterAgent or MainAgent).")
+    root_id = root["id"]
+
     print("=" * 70)
     print("FEATURE 1: QUICK CHAT WITH DEFAULT AGENT")
     print("=" * 70)
-    
-    # Chat with the default agent (MasterAgent) - no setup needed!
-    response = await af.chat("What can you help me with?")
-    print(f"Default agent: {response[:200]}...\n")
-    
-    # Chat with a specific agent by name
-    response = await af.chat("Hello!", agent="MasterAgent")
-    print(f"Specific agent: {response[:200]}...\n")
-    
-    # =========================================================================
-    # FEATURE 2: FUNCTION-BASED TOOL REGISTRATION
-    # =========================================================================
-    
+
+    r = await api_post(
+        f"/agent/{root_id}/chat",
+        {
+            "message": "What can you help me with?",
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4()),
+            "stream": False,
+        },
+    )
+    print(f"Default agent: {_extract_content(r.get('events', []))[:200]}...\n")
+
     print("=" * 70)
     print("FEATURE 2: FUNCTION-BASED TOOL REGISTRATION")
     print("=" * 70)
-    
-    # Create an agent
-    agent = await af.Agent.create(
-        name="ToolDemoAgent",
-        system_prompt="You are a helpful assistant with access to various tools.",
+
+    created = await api_post(
+        f"/agent/{root_id}/subagents",
+        {
+            "name": "ToolDemoAgent",
+            "description": "Demo agent for advanced features",
+            "system_prompt": "You are a helpful assistant with access to various tools.",
+        },
     )
-    
-    # OLD WAY (verbose):
-    # await agent.register_tool(
-    #     name="calculate",
-    #     description="Perform a mathematical calculation",
-    #     function_code='''async def calculate(operation, x, y): ...'''
-    # )
-    
-    # NEW WAY (pythonic): Just pass the function!
-    calc_tool = await agent.register_tool(calculate)
-    print(f"Registered: {calc_tool.name}")
-    print(f"  Description: {calc_tool.description}")
-    
-    weather_tool = await agent.register_tool(get_weather)
-    print(f"Registered: {weather_tool.name}")
-    print(f"  Description: {weather_tool.description}")
-    
-    search_tool = await agent.register_tool(search_documents)
-    print(f"Registered: {search_tool.name}")
-    print(f"  Description: {search_tool.description}")
-    
-    # You can still use the old way if you prefer
-    await agent.register_tool(
-        "custom_tool",
-        description="A manually defined tool",
-        function_code="async def custom_tool(x): return x * 2",
+    agent_id = created["id"]
+
+    calc_reg = await api_post(
+        f"/agent/{agent_id}/tools",
+        {
+            "name": "calculate",
+            "description": (calculate.__doc__ or "").strip() or "Perform a calculation",
+            "function_code": inspect.getsource(calculate),
+            "group": "Examples",
+        },
+    )
+    print(f"Registered: calculate (tool_id: {calc_reg['tool_id']})")
+
+    weather_reg = await api_post(
+        f"/agent/{agent_id}/tools",
+        {
+            "name": "get_weather",
+            "description": (get_weather.__doc__ or "").strip() or "Get weather",
+            "function_code": inspect.getsource(get_weather),
+            "group": "Examples",
+        },
+    )
+    print(f"Registered: get_weather (tool_id: {weather_reg['tool_id']})")
+
+    search_reg = await api_post(
+        f"/agent/{agent_id}/tools",
+        {
+            "name": "search_documents",
+            "description": (search_documents.__doc__ or "").strip() or "Search documents",
+            "function_code": inspect.getsource(search_documents),
+            "group": "Examples",
+        },
+    )
+    print(f"Registered: search_documents (tool_id: {search_reg['tool_id']})")
+
+    await api_post(
+        f"/agent/{agent_id}/tools",
+        {
+            "name": "custom_tool",
+            "description": "A manually defined tool",
+            "function_code": "async def custom_tool(x: int) -> int:\n    return x * 2",
+            "group": "Examples",
+        },
     )
     print("Registered: custom_tool (manual definition)\n")
-    
-    # List all registered tools
-    tools = await agent.list_tools()
+
+    tools = await api_get(f"/agent/{agent_id}/tools")
     print(f"Agent has {len(tools)} tools:")
     for t in tools:
-        print(f"  - {t.name}")
-    
-    # =========================================================================
-    # FEATURE 3: TYPED RESPONSES WITH PYDANTIC
-    # =========================================================================
-    
+        print(f"  - {t.get('name')}")
+
     print("\n" + "=" * 70)
     print("FEATURE 3: TYPED RESPONSES WITH PYDANTIC")
     print("=" * 70)
-    
-    # Import Pydantic for typed responses
+
     try:
         from pydantic import BaseModel, Field
+
+        class SentimentAnalysis(BaseModel):
+            sentiment: str = Field(description="positive, negative, or neutral")
+            confidence: float = Field(description="Confidence score 0-1")
+            key_phrases: list[str] = Field(description="Key phrases")
+
+        schema = (
+            SentimentAnalysis.model_json_schema()
+            if hasattr(SentimentAnalysis, "model_json_schema")
+            else SentimentAnalysis.schema()
+        )
+        prompt = (
+            "Analyze the sentiment: 'I absolutely love this new feature!'\n\n"
+            "Respond with valid JSON matching this schema:\n"
+            f"```json\n{json.dumps(schema, indent=2)}\n```"
+        )
+        raw = await api_post(
+            f"/agent/{agent_id}/chat",
+            {
+                "message": prompt,
+                "conversation_id": str(uuid.uuid4()),
+                "message_id": str(uuid.uuid4()),
+                "stream": False,
+            },
+        )
+        parsed = _extract_content(raw.get("events", []))
+        sentiment = (
+            SentimentAnalysis.model_validate_json(parsed)
+            if hasattr(SentimentAnalysis, "model_validate_json")
+            else SentimentAnalysis.parse_raw(parsed)
+        )
+        print(f"\nSentiment: {sentiment.sentiment} (confidence={sentiment.confidence})")
     except ImportError:
         print("Pydantic not installed. Skipping typed response examples.")
-        await agent.delete()
-        return
-    
-    # Define response models
-    class SentimentAnalysis(BaseModel):
-        """Analysis of text sentiment."""
-        sentiment: str = Field(description="positive, negative, or neutral")
-        confidence: float = Field(description="Confidence score 0-1")
-        key_phrases: list[str] = Field(description="Key phrases that influenced the analysis")
-    
-    class TaskExtraction(BaseModel):
-        """Extracted tasks from text."""
-        tasks: list[str] = Field(description="List of actionable tasks")
-        priority: str = Field(description="high, medium, or low")
-        deadline: str | None = Field(description="Deadline if mentioned")
-    
-    class WeatherReport(BaseModel):
-        """Structured weather report."""
-        temperature: int
-        conditions: str
-        recommendation: str
-    
-    # Get typed sentiment analysis
-    print("\n--- Sentiment Analysis ---")
-    sentiment = await agent.chat(
-        "Analyze the sentiment: 'I absolutely love this new feature! It makes everything so much easier.'",
-        response_model=SentimentAnalysis,
-    )
-    print(f"Sentiment: {sentiment.sentiment}")
-    print(f"Confidence: {sentiment.confidence}")
-    print(f"Key phrases: {sentiment.key_phrases}")
-    
-    # Get typed task extraction
-    print("\n--- Task Extraction ---")
-    tasks = await agent.chat(
-        "Extract tasks from: 'We need to finish the report by Friday, review the budget, and schedule a team meeting.'",
-        response_model=TaskExtraction,
-    )
-    print(f"Tasks: {tasks.tasks}")
-    print(f"Priority: {tasks.priority}")
-    print(f"Deadline: {tasks.deadline}")
-    
-    # Get typed weather report
-    print("\n--- Weather Report ---")
-    weather = await agent.chat(
-        "Give me a weather report for a sunny 75°F day.",
-        response_model=WeatherReport,
-    )
-    print(f"Temperature: {weather.temperature}°F")
-    print(f"Conditions: {weather.conditions}")
-    print(f"Recommendation: {weather.recommendation}")
-    
-    # =========================================================================
-    # COMBINING FEATURES
-    # =========================================================================
-    
-    print("\n" + "=" * 70)
-    print("COMBINING ALL FEATURES")
-    print("=" * 70)
-    
-    class CalculationResult(BaseModel):
-        """Result of a calculation."""
-        expression: str
-        result: float
-        explanation: str
-    
-    # Use quick chat with typed response
-    calc_result = await af.chat(
-        "Calculate 15 * 23 and explain the result",
-        agent=agent,  # Use our agent with the calculate tool
-        response_model=CalculationResult,
-    )
-    print(f"Expression: {calc_result.expression}")
-    print(f"Result: {calc_result.result}")
-    print(f"Explanation: {calc_result.explanation}")
-    
-    # =========================================================================
-    # CLEANUP
-    # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("CLEANUP")
     print("=" * 70)
-    
-    await agent.delete()
+
+    await api_delete(f"/agent/{agent_id}")
     print("Deleted agent")
+
+    await client.aclose()
 
 
 if __name__ == "__main__":

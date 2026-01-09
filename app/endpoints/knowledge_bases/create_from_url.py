@@ -18,7 +18,6 @@ from app.endpoints.knowledge_bases.processors import (
     parse_json_field,
     parse_multi_vector_fields,
     register_kb_in_registry,
-    save_kb_manifest,
     validate_kb_config,
 )
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
@@ -190,9 +189,6 @@ async def create_kb_from_url(
         
         # Register in runtime registry
         await register_kb_in_registry(kb)
-        
-        # Save manifest for backward compatibility
-        save_kb_manifest(kb, saved_files=None)
         
         logger.info(f"Created KB '{name}' from website: {website_url}")
         

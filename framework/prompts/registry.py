@@ -13,9 +13,11 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "ui_formatting",
         "tool_guidance",
         "error_handling",
+        "knowledge_bases",
     ],
     "MainAgent": [
         "role",
+        "background",
         "capabilities",
         "communication",
         "instructions",
@@ -23,6 +25,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "ui_formatting",
         "tool_guidance",
         "error_handling",
+        "knowledge_bases",
         "datetime",
     ],
     "SalesforceAgent": [

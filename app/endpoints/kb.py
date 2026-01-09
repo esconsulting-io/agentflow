@@ -154,14 +154,12 @@ async def search_agent_knowledge_base(
         reranker_model=request.reranker_model,
     )
 
-    documents, results = search_documents_payload(docs)
-
+    documents = search_documents_payload(docs)
     return {
         "agent_id": agent_id,
         "kb_id": kb_id,
         "query": request.query,
         "documents": documents,
-        "results": results,
         "total_results": len(documents),
         "search_params": {"limit": request.limit, "similarity_threshold": request.similarity_threshold},
     }

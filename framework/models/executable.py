@@ -326,7 +326,10 @@ class Executable(ABC):
             cancellation_token=cancellation_token,
         )
 
-        if verbose:
+        # Emit START for the root execution regardless of verbose so clients can
+        # reliably bind stream lifecycle to a call_id. Nested START events remain
+        # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
+        if verbose or parent_call_id is None:
             yield Event.start(
                 call_id=call_id,
                 name=self.name,

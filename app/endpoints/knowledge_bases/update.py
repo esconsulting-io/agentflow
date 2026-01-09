@@ -58,24 +58,7 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
             await kb.save_to_database()
             logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
         
-        # Also update manifest for backward compatibility
-        try:
-            from framework.knowledge.registry_persistence import save_kb_manifest_entry
-
-            save_kb_manifest_entry(
-                kb.name,
-                {
-                    "description": kb.description,
-                    "group": kb.group,
-                    "tags": kb.tags,
-                    "vector_db_type": kb.vector_db_type,
-                    "chunk_size": kb.chunk_size,
-                    "chunk_overlap": kb.chunk_overlap,
-                    "files": kb.source_paths,
-                },
-            )
-        except Exception:
-            pass
+        # No manifest persistence (database is the source of truth)
 
         result = {
             "message": f"Knowledge base '{id}' updated successfully",
@@ -166,23 +149,7 @@ async def update_kb_files(
         from datetime import datetime, timezone
 
         kb.updated_at = datetime.now(timezone.utc)
-        try:
-            from framework.knowledge.registry_persistence import save_kb_manifest_entry
-
-            save_kb_manifest_entry(
-                kb.name,
-                {
-                    "description": kb.description,
-                    "group": kb.group,
-                    "tags": kb.tags,
-                    "vector_db_type": kb.vector_db_type,
-                    "chunk_size": kb.chunk_size,
-                    "chunk_overlap": kb.chunk_overlap,
-                    "files": kb.source_paths,
-                },
-            )
-        except Exception:
-            pass
+        # No manifest persistence (database is the source of truth)
         stats = await kb.get_stats()
         return {
             "message": f"KB '{kb.name}' {action} completed",
@@ -297,25 +264,7 @@ async def update_kb_files_json(
         # Save changes to database (critical - this was missing!)
         await kb.save_to_database()
         logger.info(f"Saved KB '{id}' file updates to database")
-        
-        # Also update manifest for backward compatibility
-        try:
-            from framework.knowledge.registry_persistence import save_kb_manifest_entry
-
-            save_kb_manifest_entry(
-                kb.name,
-                {
-                    "description": kb.description,
-                    "group": kb.group,
-                    "tags": kb.tags,
-                    "vector_db_type": kb.vector_db_type,
-                    "chunk_size": kb.chunk_size,
-                    "chunk_overlap": kb.chunk_overlap,
-                    "files": kb.source_paths,
-                },
-            )
-        except Exception:
-            pass
+        # No manifest persistence (database is the source of truth)
 
         stats = await kb.get_stats()
         return {

@@ -88,6 +88,66 @@ async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
 </sfdc_context>"""
 
 
+async def get_sfdc_entity_contexts(
+    context_ids: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """
+    Fetch SFDC context as per-entity payloads suitable for context aggregation.
+
+    Returns a list of dicts:
+      { system: "salesforce", type: "...", id: "...", name: "...", content: "..." }
+    """
+    if not context_ids:
+        return []
+
+    sf_client = await get_salesforce_client()
+    if not sf_client or not sf_client.sf:
+        logger.warning("Salesforce client not available for context fetching")
+        return []
+
+    if not await sf_client.ensure_valid_token():
+        logger.warning("Failed to ensure valid Salesforce token for context")
+        return []
+
+    entities: list[dict[str, Any]] = []
+    for item in context_ids:
+        record_type = item.get("type", "").lower()
+        record_id = item.get("id", "")
+        record_name = item.get("name", "") or ""
+
+        if not record_type or not record_id:
+            continue
+
+        try:
+            if record_type == "account":
+                content = await _fetch_account_context(sf_client, record_id)
+            elif record_type == "opportunity":
+                content = await _fetch_opportunity_context(sf_client, record_id)
+            elif record_type == "contact":
+                content = await _fetch_contact_context(sf_client, record_id)
+            else:
+                logger.warning(f"Unknown SFDC context type: {record_type}")
+                continue
+
+            if not content:
+                continue
+
+            entities.append(
+                {
+                    "system": "salesforce",
+                    "type": record_type,
+                    "id": record_id,
+                    "name": record_name,
+                    "content": content,
+                }
+            )
+        except Exception as e:
+            logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
+            continue
+
+    return entities
+
+
 async def _fetch_account_context(sf_client, account_id: str) -> str | None:
     """Fetch and format account context."""
     fields = ", ".join(ACCOUNT_FIELDS)

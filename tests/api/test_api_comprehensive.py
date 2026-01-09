@@ -291,8 +291,7 @@ class ComprehensiveAPITests:
         content_issues = []
 
         for i, result in enumerate(results):
-            chunk = result.get("chunk", {})
-            content = chunk.get("content", "").lower()
+            content = (result.get("content", "") or "").lower()
 
             # Check content integrity
             if not content:
@@ -329,7 +328,7 @@ class ComprehensiveAPITests:
         ranking_quality = "good"
         relevant_positions = []
         for i, result in enumerate(results):
-            content = result.get("chunk", {}).get("content", "").lower()
+            content = (result.get("content", "") or "").lower()
             if any(keyword.lower() in content for keyword in relevant_keywords):
                 relevant_positions.append(i)
 
@@ -493,7 +492,7 @@ class ComprehensiveAPITests:
 
         # COMPREHENSIVE ACCURACY VALIDATION
         data_json = search_result.response_data or {}
-        results = data_json.get("results", [])
+        results = data_json.get("documents", [])
         assert isinstance(results, list)
 
         # Validate search result accuracy with quantitative metrics

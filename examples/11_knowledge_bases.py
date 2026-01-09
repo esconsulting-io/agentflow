@@ -6,12 +6,41 @@ Demonstrates how to integrate knowledge bases with agents.
 """
 
 import asyncio
-import agentflow as af
+import os
+import uuid
+
+import httpx
 
 
 async def main():
-    af.Client(endpoint="http://localhost:8000")
-    
+    base_url = os.getenv("AGENTFLOW_ENDPOINT", "http://localhost:8000")
+    token = os.getenv("AGENTFLOW_TOKEN")
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+
+    async def api_get(path: str, *, params: dict | None = None):
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_post(path: str, payload: dict | None = None):
+        r = await client.post(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_put(path: str, payload: dict | None = None):
+        r = await client.put(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_delete(path: str):
+        r = await client.delete(path)
+        r.raise_for_status()
+        return r.json()
+
     # =========================================================================
     # LIST KNOWLEDGE BASES
     # =========================================================================
@@ -21,11 +50,10 @@ async def main():
     print("=" * 70)
     
     # List all available knowledge bases
-    all_kbs = await af.KnowledgeBase.list()
+    all_kbs = await api_get("/knowledge-bases")
     print(f"Found {len(all_kbs)} knowledge bases:")
     for kb in all_kbs:
-        print(f"  - {kb.name} (ID: {kb.id})")
-        print(f"    Files: {kb.file_count}, Chunks: {kb.chunk_count}")
+        print(f"  - {kb.get('name')} (ID: {kb.get('id')})")
     
     # =========================================================================
     # GET A KNOWLEDGE BASE
@@ -35,21 +63,17 @@ async def main():
     print("GETTING A KNOWLEDGE BASE")
     print("=" * 70)
     
+    kb = None
     if all_kbs:
-        # Get by name or ID
-        kb = await af.KnowledgeBase.get(all_kbs[0].name)
-        print(f"Retrieved: {kb.name}")
-        print(f"  Description: {kb.description}")
-        print(f"  Tags: {kb.tags}")
-        print(f"  File count: {kb.file_count}")
-        print(f"  Chunk count: {kb.chunk_count}")
-        
-        # Get detailed stats
-        stats = await kb.get_stats()
-        print(f"  Stats: {stats}")
+        kb_id = all_kbs[0].get("id")
+        if kb_id:
+            kb = await api_get(f"/knowledge-bases/{kb_id}")
+            print(f"Retrieved: {kb.get('name')}")
+            print(f"  Description: {kb.get('description')}")
+            print(f"  File count: {kb.get('file_count')}")
+            print(f"  Chunk count: {kb.get('chunk_count')}")
     else:
         print("No knowledge bases found. Create one first!")
-        kb = None
     
     # =========================================================================
     # SEARCH A KNOWLEDGE BASE
@@ -59,33 +83,20 @@ async def main():
     print("SEARCHING A KNOWLEDGE BASE")
     print("=" * 70)
     
-    if kb:
-        # Basic search
-        results = await kb.search(
-            query="What are the main features?",
-            limit=5,
+    if kb and kb.get("id"):
+        kb_id = kb["id"]
+        results = await api_post(
+            f"/knowledge-bases/{kb_id}/search",
+            {"query": "What are the main features?", "limit": 5, "search_type": "hybrid"},
         )
-        
-        print(f"Found {len(results)} results:")
-        for i, result in enumerate(results, 1):
-            print(f"\n  Result {i} (score: {result.score:.3f}):")
-            print(f"    Source: {result.source_file}")
-            print(f"    Content: {result.content[:150]}...")
-        
-        # Advanced search with options
-        print("\n--- Advanced Search ---")
-        results = await kb.search(
-            query="How does the system work?",
-            limit=3,
-            search_type="hybrid",  # semantic, keyword, or hybrid
-            similarity_threshold=0.2,
-            enable_mmr=True,  # Maximal Marginal Relevance for diversity
-            mmr_lambda=0.7,  # Balance: 1.0=relevance, 0.0=diversity
-        )
-        
-        print(f"Found {len(results)} results with hybrid search:")
-        for result in results:
-            print(f"  - Score: {result.score:.3f} | {result.content[:80]}...")
+        documents = results.get("documents", [])
+        print(f"Found {len(documents)} results:")
+        for i, doc in enumerate(documents, 1):
+            chunk = doc.get("chunk", doc)
+            content = (chunk.get("content") if isinstance(chunk, dict) else "") or ""
+            score = doc.get("score", 0.0)
+            print(f"\n  Result {i} (score: {score}):")
+            print(f"    Content: {content[:150]}...")
     
     # =========================================================================
     # REGISTER KB WITH AGENT
@@ -95,36 +106,44 @@ async def main():
     print("REGISTERING KB WITH AGENT")
     print("=" * 70)
     
-    # Create an agent
-    agent = await af.Agent.create(
-        name="KBDemoAgent",
-        system_prompt="You are a helpful assistant with access to company knowledge bases.",
+    # This server does not expose POST /agents. Create a demo agent as a sub-agent.
+    agents = await api_get("/agents")
+    master = next((a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")), None)
+    if not master:
+        raise RuntimeError("MasterAgent not found. Is the server seeded/started?")
+    parent_agent_id = master["id"]
+
+    created = await api_post(
+        f"/agent/{parent_agent_id}/subagents",
+        {
+            "name": "KBDemoAgent",
+            "description": "Demo agent for KB-backed chat",
+            "system_prompt": "You are a helpful assistant with access to company knowledge bases.",
+            "enable_retrieval": True,
+        },
     )
-    print(f"Created agent: {agent.name}")
-    
-    if kb:
-        # Register the knowledge base with the agent
-        await agent.register_knowledge_base(kb)
-        print(f"Registered '{kb.name}' with agent")
-        
-        # List agent's knowledge bases
-        agent_kbs = await agent.list_knowledge_bases()
-        print(f"Agent has {len(agent_kbs)} knowledge bases:")
-        for akb in agent_kbs:
-            print(f"  - {akb.name}")
-        
-        # Search through the agent's KB
-        print("\n--- Searching via Agent ---")
-        results = await agent.search_knowledge_base(
-            kb_name=kb.name,
-            query="main features",
-            limit=3,
+    agent_id = created["id"]
+    print(f"Created agent: KBDemoAgent (ID: {agent_id})")
+
+    # The real chat route supports knowledge_base_ids directly on the request.
+    if kb and kb.get("id"):
+        r = await api_post(
+            f"/agent/{agent_id}/chat",
+            {
+                "message": "Using the knowledge base, summarize the main features.",
+                "conversation_id": str(uuid.uuid4()),
+                "message_id": str(uuid.uuid4()),
+                "knowledge_base_ids": [kb["id"]],
+                "stream": False,
+            },
         )
-        print(f"Found {len(results)} results via agent")
-        
-        # Unregister the KB
-        await agent.unregister_knowledge_base(kb)
-        print(f"Unregistered '{kb.name}' from agent")
+        events = r.get("events", [])
+        content = "".join(
+            e.get("content", "")
+            for e in events
+            if e.get("type") == "content" and isinstance(e.get("content"), str)
+        )
+        print(f"\nKB-backed chat response (preview): {content[:300]}...")
     
     # =========================================================================
     # UPDATE KNOWLEDGE BASE
@@ -134,35 +153,22 @@ async def main():
     print("UPDATING KNOWLEDGE BASE")
     print("=" * 70)
     
-    if kb:
-        # Update KB properties
-        await kb.update(
-            description="Updated description for the knowledge base",
-            tags=["updated", "demo"],
+    if kb and kb.get("id"):
+        kb_id = kb["id"]
+
+        await api_put(
+            f"/knowledge-bases/{kb_id}",
+            {"description": "Updated description for the knowledge base", "tags": ["updated", "demo"]},
         )
-        print(f"Updated KB description and tags")
-        
-        # Get files in KB
-        files = await kb.get_files()
+        print("Updated KB description and tags")
+
+        files = await api_get(f"/knowledge-bases/{kb_id}/files")
         print(f"KB contains {len(files)} files:")
-        for f in files[:5]:  # Show first 5
-            print(f"  - {f.get('filename', f.get('document_id', 'unknown'))}")
-        
-        # Get documents
-        docs = await kb.get_documents()
+        for f in files[:5]:
+            print(f"  - {f.get('filename') or f.get('document_id')}")
+
+        docs = await api_get(f"/knowledge-bases/{kb_id}/documents")
         print(f"KB contains {len(docs)} documents")
-    
-    # =========================================================================
-    # USING KB ALIAS
-    # =========================================================================
-    
-    print("\n" + "=" * 70)
-    print("USING KB ALIAS (SHORT NAME)")
-    print("=" * 70)
-    
-    # af.KB is an alias for af.KnowledgeBase
-    kbs_via_alias = await af.KB.list()
-    print(f"Listed {len(kbs_via_alias)} KBs using af.KB alias")
     
     # =========================================================================
     # CREATE KB FROM URL (if supported)
@@ -172,19 +178,8 @@ async def main():
     print("CREATE KB FROM URL")
     print("=" * 70)
     
-    # Note: This requires the URL crawling feature to be enabled
-    # Uncomment to test:
-    # 
-    # new_kb = await af.KnowledgeBase.create_from_url(
-    #     name="Docs KB",
-    #     url="https://example.com/docs",
-    #     description="Documentation from website",
-    # )
-    # print(f"Created KB from URL: {new_kb.name}")
-    # await new_kb.delete()
-    
-    print("URL-based KB creation available via:")
-    print("  await af.KnowledgeBase.create_from_url(name='...', url='...')")
+    print("URL-based KB creation is available via the REST endpoint:")
+    print("  POST /knowledge-bases/create-from-url")
     
     # =========================================================================
     # CLEANUP
@@ -194,8 +189,10 @@ async def main():
     print("CLEANUP")
     print("=" * 70)
     
-    await agent.delete()
+    await api_delete(f"/agent/{agent_id}")
     print("Deleted demo agent")
+
+    await client.aclose()
 
 
 if __name__ == "__main__":

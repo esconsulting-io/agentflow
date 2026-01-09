@@ -5,11 +5,62 @@ Complete guide to creating, reading, updating, and deleting agents.
 """
 
 import asyncio
-import agentflow as af
+import os
+import uuid
+
+import httpx
 
 
 async def main():
-    af.Client(endpoint="http://localhost:8000")
+    base_url = os.getenv("AGENTFLOW_ENDPOINT", "http://localhost:8000")
+    token = os.getenv("AGENTFLOW_TOKEN")
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+
+    async def api_get(path: str, *, params: dict | None = None):
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_post(path: str, payload: dict | None = None):
+        r = await client.post(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_patch(path: str, payload: dict | None = None):
+        r = await client.patch(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_delete(path: str):
+        r = await client.delete(path)
+        r.raise_for_status()
+        return r.json()
+
+    def _extract_content(events: list[dict]) -> str:
+        return "".join(
+            e.get("content", "")
+            for e in events
+            if e.get("type") == "content" and isinstance(e.get("content"), str)
+        )
+
+    async def _resolve_agent_id(name: str) -> str:
+        agents = await api_get("/agents")
+        if name == "MasterAgent":
+            match = next(
+                (a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")),
+                None,
+            )
+        else:
+            match = next((a for a in agents if a.get("name") == name), None)
+        if not match:
+            raise RuntimeError(f"Agent not found: {name}")
+        return match["id"]
+
+    parent_agent_id = await _resolve_agent_id("MasterAgent")
     
     # =========================================================================
     # CREATE
@@ -19,22 +70,30 @@ async def main():
     print("CREATING AGENTS")
     print("=" * 60)
     
-    # Basic agent
-    agent = await af.Agent.create(
-        name="ResearchAssistant",
-        system_prompt="You are a research assistant specializing in technology.",
-        description="Helps with tech research and analysis",
+    # NOTE: This server does not expose POST /agents (top-level agent create).
+    # Instead, create dynamic agents via POST /agent/{agent_id}/subagents.
+    created = await api_post(
+        f"/agent/{parent_agent_id}/subagents",
+        {
+            "name": "ResearchAssistant",
+            "description": "Helps with tech research and analysis",
+            "system_prompt": "You are a research assistant specializing in technology.",
+        },
     )
-    print(f"Created: {agent.name} (ID: {agent.id})")
-    
-    # af.Agent with capabilities enabled
-    smart_agent = await af.Agent.create(
-        name="SmartAnalyst",
-        system_prompt="You are an analytical assistant with advanced reasoning.",
-        enable_planning=True,
-        enable_reasoning=True,
+    agent_id = created["id"]
+    print(f"Created: ResearchAssistant (ID: {agent_id})")
+
+    created2 = await api_post(
+        f"/agent/{parent_agent_id}/subagents",
+        {
+            "name": "SmartAnalyst",
+            "description": "Analytical assistant with planning enabled",
+            "system_prompt": "You are an analytical assistant with advanced reasoning.",
+            "enable_planning": True,
+        },
     )
-    print(f"Created: {smart_agent.name} with planning and reasoning enabled")
+    smart_agent_id = created2["id"]
+    print(f"Created: SmartAnalyst (ID: {smart_agent_id}) with planning enabled")
     
     # =========================================================================
     # READ
@@ -45,18 +104,14 @@ async def main():
     print("=" * 60)
     
     # Get by ID
-    fetched = await af.Agent.get(agent.id)
-    print(f"Fetched by ID: {fetched.name}")
-    
-    # Get by name
-    fetched_by_name = await af.Agent.get("ResearchAssistant")
-    print(f"Fetched by name: {fetched_by_name.name}")
+    fetched = await api_get(f"/agent/{agent_id}")
+    print(f"Fetched by ID: {fetched.get('name')} ({fetched.get('id')})")
     
     # List all agents
-    all_agents = await af.Agent.list(limit=10)
+    all_agents = await api_get("/agents")
     print(f"Total agents: {len(all_agents)}")
     for a in all_agents[:3]:
-        print(f"  - {a.name}")
+        print(f"  - {a.get('name')} ({a.get('id')})")
     
     # =========================================================================
     # UPDATE
@@ -66,34 +121,24 @@ async def main():
     print("UPDATING AGENTS")
     print("=" * 60)
     
-    # Method 1: Direct update call
-    await agent.update(
-        system_prompt="You are a senior research assistant with expertise in AI.",
-        description="Expert AI research assistant",
+    await api_patch(
+        f"/agent/{agent_id}/config",
+        {
+            "system_prompt": "You are a senior research assistant with expertise in AI.",
+            "enable_retrieval": True,
+            "enable_reflection": True,
+            "llm_config": {
+                "model": "openai/gpt-4o",
+                "temperature": 0.7,
+                "max_tokens": 800,
+            },
+        },
     )
-    print(f"Updated via update(): {agent.description}")
-    
-    # Method 2: Modify properties then save
-    agent.system_prompt = "You are a world-class research assistant."
-    await agent.save()
-    print(f"Updated via save(): prompt now starts with '{agent.system_prompt[:40]}...'")
-    
-    # Update capabilities
-    await agent.update(
-        enable_retrieval=True,
-        enable_reflection=True,
+    updated = await api_get(f"/agent/{agent_id}/config")
+    print(
+        "Updated via PATCH /agent/{id}/config: "
+        f"retrieval={updated.get('enable_retrieval')}, reflection={updated.get('enable_reflection')}"
     )
-    print(f"Enabled retrieval and reflection")
-    
-    # Update LLM configuration
-    await agent.update(
-        llm_config={
-            "model": "openai/gpt-4o",
-            "temperature": 0.7,
-            "max_tokens": 2000,
-        }
-    )
-    print(f"Updated LLM config")
     
     # =========================================================================
     # RUN / CHAT
@@ -103,13 +148,28 @@ async def main():
     print("RUNNING AGENTS")
     print("=" * 60)
     
-    # Simple chat
-    response = await agent.chat("What are the latest trends in AI?")
-    print(f"Response: {response[:100]}...")
-    
-    # run() is an alias for chat()
-    response = await agent.run("Summarize that in one sentence.")
-    print(f"Summary: {response[:100]}...")
+    conversation_id = str(uuid.uuid4())
+    r1 = await api_post(
+        f"/agent/{agent_id}/chat",
+        {
+            "message": "What are the latest trends in AI?",
+            "conversation_id": conversation_id,
+            "message_id": str(uuid.uuid4()),
+            "stream": False,
+        },
+    )
+    print(f"Response: {_extract_content(r1.get('events', []))[:120]}...")
+
+    r2 = await api_post(
+        f"/agent/{agent_id}/chat",
+        {
+            "message": "Summarize that in one sentence.",
+            "conversation_id": conversation_id,
+            "message_id": str(uuid.uuid4()),
+            "stream": False,
+        },
+    )
+    print(f"Summary: {_extract_content(r2.get('events', []))[:120]}...")
     
     # =========================================================================
     # DELETE
@@ -119,11 +179,13 @@ async def main():
     print("CLEANUP")
     print("=" * 60)
     
-    await agent.delete()
-    print(f"Deleted: ResearchAssistant")
-    
-    await smart_agent.delete()
-    print(f"Deleted: SmartAnalyst")
+    await api_delete(f"/agent/{agent_id}")
+    print("Deleted: ResearchAssistant")
+
+    await api_delete(f"/agent/{smart_agent_id}")
+    print("Deleted: SmartAnalyst")
+
+    await client.aclose()
 
 
 if __name__ == "__main__":

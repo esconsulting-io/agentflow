@@ -176,7 +176,7 @@ async def ingest_file(file_path: str, original_filename: str, agent_id: str, con
             "uploaded_at": datetime.utcnow().isoformat(),
             "estimated_tokens": estimated_tokens,
             "summary": parsed_content["summary"],
-            "file_path": file_path,  # Keep local path for backward compatibility
+            "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
         }
 

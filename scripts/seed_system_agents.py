@@ -13,6 +13,7 @@ This should be run during deployment, after database migrations.
 """
 
 import asyncio
+import argparse
 import importlib
 import os
 import pkgutil
@@ -33,23 +34,24 @@ logger = get_logger()
 # Stable agent IDs from migration 002 - these are the source of truth
 # New agents should generate new UUIDs
 AGENT_IDS = {
-    "MasterAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",  # Alias
+    "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
-    "SecretAgent": "d7908fea-8020-4832-be39-7e329947662e",
-    "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",  # Alias
+    "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
     "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
-    "TasksAgent": "b9e4d632-0e5f-5g3b-c9d8-2f7e6b5c0g4d",  # New agent
+}
+
+# Some code classes intentionally map to a different persisted DB agent name.
+# Example: SecretAgent implements the WordOfTheDayAgent record in the DB.
+AGENT_NAME_ALIASES: dict[str, str] = {
+    "SecretAgent": "WordOfTheDayAgent",
 }
 
 # Agent type mappings for AgentFactory
 AGENT_TYPE_MAP = {
-    "MasterAgent": "master",
     "MainAgent": "master",
     "MeetingsAgent": "meetings",
     "SalesforceAgent": "salesforce",
-    "SecretAgent": "secret",
     "WordOfTheDayAgent": "secret",
     "EmailsAgent": "emails",
     "TasksAgent": "tasks",
@@ -57,11 +59,9 @@ AGENT_TYPE_MAP = {
 
 # Default icons for agents without explicit icons
 DEFAULT_ICONS = {
-    "MasterAgent": "command-line",
     "MainAgent": "command-line",
     "MeetingsAgent": "google_calendar",
     "SalesforceAgent": "salesforce",
-    "SecretAgent": "📚",
     "WordOfTheDayAgent": "📚",
     "EmailsAgent": "envelope",
     "TasksAgent": "clipboard-document-list",
@@ -116,11 +116,11 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     Returns:
         Dictionary ready for database upsert
     """
-    agent_name = config.get("name", cls.__name__)
-    
-    # Get stable agent ID if exists, otherwise generate new one
-    import uuid
-    agent_id = AGENT_IDS.get(agent_name) or str(uuid.uuid4())
+    raw_name = config.get("name") or cls.__name__
+    agent_name = AGENT_NAME_ALIASES.get(raw_name, raw_name)
+
+    # Prefer stable IDs when known. Otherwise rely on name-based upsert.
+    agent_id = AGENT_IDS.get(agent_name)
     
     # Get agent type for factory mapping
     agent_type = AGENT_TYPE_MAP.get(agent_name, config.get("agent_type", "generic"))
@@ -128,8 +128,7 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     # Get icon with fallback
     icon = config.get("icon") or DEFAULT_ICONS.get(agent_name, "cog")
     
-    return {
-        "agent_id": agent_id,
+    agent_data: dict[str, Any] = {
         "name": agent_name,
         "description": config.get("description", f"System agent: {agent_name}"),
         "icon": icon,
@@ -158,6 +157,100 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", 3),
     }
+    if agent_id:
+        agent_data["agent_id"] = agent_id
+    return agent_data
+
+
+async def _sync_mainagent_relationships(
+    *,
+    db: Any,
+    child_agent_names: list[str],
+    dry_run: bool,
+    rebuild: bool,
+) -> dict[str, int]:
+    """
+    Ensure MainAgent has 'sub_agent' relationships to the provided child agents.
+    Only touches relationships where the child is a system/code agent.
+    """
+    if not hasattr(db, "async_session_factory"):
+        raise RuntimeError("Database does not support async_session_factory; cannot sync relationships.")
+
+    from sqlalchemy import text
+
+    async with db.async_session_factory() as session:
+        parent_id = await session.scalar(
+            text(
+                """
+                SELECT agent_id
+                FROM agents
+                WHERE name = :name AND is_system_agent = true AND is_active = true
+                LIMIT 1
+                """
+            ),
+            {"name": "MainAgent"},
+        )
+        if not parent_id:
+            raise RuntimeError("MainAgent not found (system agent). Run migrations first.")
+
+        # Resolve desired child IDs (system/code agents only)
+        desired_child_ids: list[str] = []
+        for child_name in child_agent_names:
+            child_id = await session.scalar(
+                text(
+                    """
+                    SELECT agent_id
+                    FROM agents
+                    WHERE name = :name AND is_system_agent = true AND implementation_type = 'code'
+                    LIMIT 1
+                    """
+                ),
+                {"name": child_name},
+            )
+            if child_id:
+                desired_child_ids.append(str(child_id))
+
+        deleted = 0
+        created = 0
+
+        if rebuild:
+            # Delete existing system/code sub-agent relationships for MainAgent, then reinsert desired.
+            if not dry_run:
+                result = await session.execute(
+                    text(
+                        """
+                        DELETE FROM agent_relationships ar
+                        USING agents a
+                        WHERE ar.parent_id = :parent_id
+                          AND ar.relationship_type = 'sub_agent'
+                          AND ar.child_id = a.agent_id
+                          AND a.is_system_agent = true
+                          AND a.implementation_type = 'code'
+                        """
+                    ),
+                    {"parent_id": parent_id},
+                )
+                deleted = result.rowcount or 0
+
+        for child_id in desired_child_ids:
+            if dry_run:
+                continue
+            result = await session.execute(
+                text(
+                    """
+                    INSERT INTO agent_relationships (parent_id, child_id, relationship_type)
+                    VALUES (:parent_id, :child_id, 'sub_agent')
+                    ON CONFLICT (parent_id, child_id) DO NOTHING
+                    """
+                ),
+                {"parent_id": parent_id, "child_id": child_id},
+            )
+            created += result.rowcount or 0
+
+        if not dry_run:
+            await session.commit()
+
+        return {"relationships_created": created, "relationships_deleted": deleted}
 
 
 def _build_planning_config(config: dict[str, Any]) -> dict[str, Any] | None:
@@ -211,7 +304,12 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
     return llm_config
 
 
-async def seed_agents() -> dict[str, Any]:
+async def seed_agents(
+    *,
+    dry_run: bool = False,
+    sync_relationships: bool = False,
+    rebuild_relationships: bool = False,
+) -> dict[str, Any]:
     """
     Main function to discover and seed all system agents.
     
@@ -248,21 +346,52 @@ async def seed_agents() -> dict[str, Any]:
             agent_data = build_agent_data(cls, config)
             agent_name = agent_data["name"]
             
-            # Check if agent exists
-            existing = await db.get_agent(agent_data["agent_id"])
-            
+            # Safety: never overwrite non-system agents via name collision.
+            existing_by_name = await db.get_agent_by_name(agent_name)
+            if existing_by_name and not getattr(existing_by_name, "is_system_agent", False):
+                logger.warning(
+                    f"Skipping '{agent_name}': existing agent with same name is not a system agent."
+                )
+                continue
+
+            # Check if agent exists (prefer ID when known, else by name)
+            existing = None
+            if agent_data.get("agent_id"):
+                existing = await db.get_agent(agent_data["agent_id"])
+            else:
+                existing = existing_by_name
+
             # Upsert to database
-            result = await db.upsert_agent(agent_data)
+            if dry_run:
+                logger.info(f"[dry-run] Would upsert agent: {agent_name}")
+                result = None
+            else:
+                result = await db.upsert_agent(agent_data)
             
             if existing:
                 results["updated"] += 1
-                logger.info(f"✓ Updated agent: {agent_name} (ID: {agent_data['agent_id']})")
+                logger.info(f"✓ Updated agent: {agent_name}")
             else:
                 results["seeded"] += 1
-                logger.info(f"✓ Created agent: {agent_name} (ID: {agent_data['agent_id']})")
+                logger.info(f"✓ Created agent: {agent_name}")
                 
         except Exception as e:
             error_msg = f"Failed to seed {cls.__name__}: {e}"
+            results["errors"].append(error_msg)
+            logger.error(f"✗ {error_msg}")
+
+    if sync_relationships:
+        try:
+            child_names = [build_agent_data(cls, cfg)["name"] for _, cls, cfg in discovered]
+            rel_stats = await _sync_mainagent_relationships(
+                db=db,
+                child_agent_names=child_names,
+                dry_run=dry_run,
+                rebuild=rebuild_relationships,
+            )
+            results.update(rel_stats)
+        except Exception as e:
+            error_msg = f"Failed to sync agent relationships: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
     
@@ -284,6 +413,26 @@ async def main():
     # Load environment variables
     from dotenv import load_dotenv
     load_dotenv()
+
+    parser = argparse.ArgumentParser(
+        description="Seed/sync system agents from code (@sub_agent configs)."
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would change without writing to DB.",
+    )
+    parser.add_argument(
+        "--sync-relationships",
+        action="store_true",
+        help="Ensure MainAgent has sub_agent relationships to discovered system/code agents.",
+    )
+    parser.add_argument(
+        "--rebuild-relationships",
+        action="store_true",
+        help="When syncing relationships, prune MainAgent's system/code sub_agent relationships first.",
+    )
+    args = parser.parse_args()
     
     # Check for DATABASE_URL
     database_url = os.environ.get("DATABASE_URL")
@@ -293,7 +442,15 @@ async def main():
         sys.exit(1)
     
     try:
-        results = await seed_agents()
+        if args.rebuild_relationships and not args.sync_relationships:
+            logger.error("--rebuild-relationships requires --sync-relationships")
+            sys.exit(1)
+
+        results = await seed_agents(
+            dry_run=args.dry_run,
+            sync_relationships=args.sync_relationships,
+            rebuild_relationships=args.rebuild_relationships,
+        )
         
         # Exit with error code if there were failures
         if results["errors"]:

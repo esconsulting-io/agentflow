@@ -4,7 +4,6 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 import os
-from pathlib import Path
 from typing import Any
 
 # Set this as early as possible in the application lifecycle
@@ -14,7 +13,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Using LiteLLM format for multi-provider support
 DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5.1"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
-DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default; 20480 is too high for some models like gpt-4o-mini
+DEFAULT_AGENT_MAX_TOKENS = 4096
 
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
@@ -159,26 +158,6 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {
 # ============ MASTER AGENT ============
 MASTER_AGENT_NAME = "MainAgent"
 
-# ============ GLOBAL KNOWLEDGE BASE CONFIGURATIONS ============
-# 
-# DEPRECATED: Knowledge bases are now seeded via migration 017 and loaded from PostgreSQL.
-# This constant is kept for backward compatibility with tests but is no longer used in production.
-# 
-# To add new knowledge bases:
-# - Use the POST /knowledge-bases API endpoint
-# - Or create a new migration following the pattern in 017_seed_default_knowledge_bases.py
-#
-# Default KBs seeded via migration 017:
-# - Customer Success Playbook (migration ID: 9c18a2ad-e919-4051-9b81-100d13af29bc)
-# - Mariana Tek Product Guide (migration ID: a1b2c3d4-e5f6-7890-abcd-ef1234567890)
-# ============================================================================
-
-# Resolve absolute paths relative to the agentflow package root
-_AGENTFLOW_ROOT = Path(__file__).resolve().parent.parent
-
-# Kept for backward compatibility with tests only
-GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = []
-
 # ============ LLM CONFIGURATIONS ============
 DEFAULT_AGENT_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_AGENT_LLM_MODEL,
@@ -311,7 +290,6 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Master agent and knowledge bases
     "MASTER_AGENT_NAME",
-    "GLOBAL_KNOWLEDGE_BASES",
     # Settings instance
     "settings",
 ]

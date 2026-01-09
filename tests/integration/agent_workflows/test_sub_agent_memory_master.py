@@ -15,6 +15,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
     pytest.mark.sub_agents,
+    pytest.mark.skip(reason="Sub-agent threaded memory persistence has been disabled (clean transcript + tool_calls model)."),
 ]
 
 from framework.agents.agent import Agent
@@ -108,7 +109,6 @@ async def test_memory_persists_via_tool_calls():
                 "arguments": json.dumps(
                     {
                         "message": "What is the word of the day?",
-                        "additional_context": "",
                     }
                 ),
             },
@@ -135,7 +135,6 @@ async def test_memory_persists_via_tool_calls():
                 "arguments": json.dumps(
                     {
                         "message": "Please tell me the word of the day.",
-                        "additional_context": "",
                     }
                 ),
             },

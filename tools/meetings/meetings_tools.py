@@ -180,7 +180,6 @@ query Meeting($uuid: ID!) {
     }
     note {
       uuid
-      content
       __typename
     }
     agenda {
@@ -206,15 +205,18 @@ query Meeting($uuid: ID!) {
     }
     meetingSummary {
       uuid
-      content
-      createdAt
+      createdBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
       __typename
     }
     assets {
       uuid
       name
-      type
-      url
       __typename
     }
     rating {

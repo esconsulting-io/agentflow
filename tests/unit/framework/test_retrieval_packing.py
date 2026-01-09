@@ -1,4 +1,5 @@
-from framework.prompts.retrieval_packing import pack_retrieval_context
+from framework.prompts.context_aggregation import add_prompt_context
+import uuid
 
 
 def test_pack_kb_only_context_includes_expected_tags_and_content():
@@ -17,10 +18,11 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
             },
         ],
     }
-    packed = pack_retrieval_context(user_message="Tell me about widgets", kb_results=kb_results)
-    assert "<knowledge_base_context>" in packed.message
-    assert "KB fact about widgets" in packed.message
-    assert "<cite file=" in packed.message
+    packed = add_prompt_context(message="Tell me about widgets", kb_results=kb_results)
+    assert "<KB" in packed.llm_input
+    assert 'name="AcmeKB"' in packed.llm_input
+    assert "KB fact about widgets" in packed.llm_input
+    assert "query=" not in packed.llm_input
 
 
 def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
@@ -40,15 +42,16 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
             "content": {"text": "col1,col2\n1,2"},
         }
     ]
-    packed = pack_retrieval_context(
-        user_message="Cross-reference file and KB",
+    packed = add_prompt_context(
+        message="Cross-reference file and KB",
         kb_results=kb_results,
         file_contents=file_contents,
     )
-    assert "<combined_context>" in packed.message
-    assert "Uploaded Documents" in packed.message
-    assert "data.csv" in packed.message
-    assert "KB content here" in packed.message
+    assert "<KB" in packed.llm_input
+    assert "<DOCUMENT" in packed.llm_input
+    assert 'filename="data.csv"' in packed.llm_input
+    assert 'uuid="fileA"' in packed.llm_input
+    assert "KB content here" in packed.llm_input
 
 
 def test_pack_files_only_includes_uploaded_documents_block():
@@ -58,8 +61,21 @@ def test_pack_files_only_includes_uploaded_documents_block():
             "content": {"text": "hello world"},
         }
     ]
-    packed = pack_retrieval_context(user_message="Use my file", file_contents=file_contents)
-    assert "<uploaded_documents" in packed.message
-    assert "notes.txt" in packed.message
+    packed = add_prompt_context(message="Use my file", file_contents=file_contents)
+    assert "<DOCUMENT" in packed.llm_input
+    assert 'filename="notes.txt"' in packed.llm_input
+
+
+def test_pack_document_middle_truncation_includes_truncated_marker():
+    file_id = str(uuid.uuid4())
+    long_text = "A" * 120_000
+    file_contents = [
+        {
+            "metadata": {"file_id": file_id, "original_name": "long.txt", "file_type": ".txt"},
+            "content": {"text": long_text},
+        }
+    ]
+    packed = add_prompt_context(message="Use my long file", file_contents=file_contents)
+    assert "(truncated " in packed.llm_input
 
 

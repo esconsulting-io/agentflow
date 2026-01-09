@@ -36,7 +36,7 @@ from framework.prompts.api import (
     validate_prompt_configuration,
 )
 from framework.prompts.builder import PromptBuilder
-from framework.prompts.retrieval_packing import pack_retrieval_context
+from framework.prompts.context_aggregation import add_prompt_context
 from framework.vision import create_vision_message
 from tools.internal.retrieval import search_knowledge_bases
 from framework.services.prompt_config_store import delete_prompt_config, get_prompt_config, set_prompt_config
@@ -126,7 +126,7 @@ def _save_config(config_key: str, agent_name: str, request: PromptConfigurationR
     }
     # Persist to framework store (source of truth)
     set_prompt_config(config_key, config)
-    # Keep module-level alias updated for backward compatibility/testing
+    # Keep module-level alias updated for in-process access/testing
     _saved_configurations[config_key] = config
 
     return PromptConfigurationResponse(
@@ -253,12 +253,12 @@ async def preview_system_prompt(
         # 3. Combine contexts into final message (shared packing)
         final_context_message = ""
         if kb_results or file_contents:
-            packed = pack_retrieval_context(
-                user_message=enhanced_message,
+            packed = add_prompt_context(
+                message=enhanced_message,
                 kb_results=kb_results,
                 file_contents=file_contents,
             )
-            final_context_message = packed.message
+            final_context_message = packed.llm_input
         else:
             final_context_message = enhanced_message
 

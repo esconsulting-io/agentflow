@@ -24,7 +24,7 @@ from framework.models.agent_models import DeepResearchOutcome
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
-from framework.tools.exceptions import ToolError
+from framework.exceptions import ToolError
 from tools.research.search_web import search_web
 
 logger = get_logger()

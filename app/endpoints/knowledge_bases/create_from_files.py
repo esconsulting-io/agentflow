@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from fastapi import Depends, File, Form, HTTPException, UploadFile
+from fastapi import File, Form, HTTPException, UploadFile
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.endpoints.knowledge_bases import logger, router
@@ -26,7 +26,6 @@ from app.endpoints.knowledge_bases.processors import (
     parse_multi_vector_fields,
     process_and_index_kb,
     register_kb_in_registry,
-    save_kb_manifest,
     validate_kb_config,
 )
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
@@ -281,9 +280,6 @@ async def create_kb_from_files(
         
         # Register in runtime registry
         await register_kb_in_registry(kb)
-        
-        # Save manifest
-        save_kb_manifest(kb, saved_files)
         
         logger.info(f"Created KB '{name}' from {len(saved_files)} files")
         

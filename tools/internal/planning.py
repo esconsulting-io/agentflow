@@ -56,19 +56,19 @@ async def planning(
 
     # Extract agent name from framework context if available
     agent_name = kwargs.get("agent_name")
-    agent = await registry.get_by_name(agent_name) if agent_name else None
+    agent = await registry.get_agent_by_name(agent_name) if agent_name else None
 
     # Fallback 1 → MASTER_AGENT_NAME from settings (allows env override)
     if not agent and settings and settings.MASTER_AGENT_NAME:
-        agent = await registry.get_by_name(settings.MASTER_AGENT_NAME)
+        agent = await registry.get_agent_by_name(settings.MASTER_AGENT_NAME)
 
     # Fallback 2 → If exactly one agent is registered, use that (helpful in unit tests or minimal setups)
     if not agent:
         agent_count = await registry.get_agent_count()
         if agent_count == 1:
-            all_agents = await registry.list_all()
-            if all_agents:
-                agent = all_agents[0][1]  # Get the agent from (id, agent) tuple
+            agent_configs = await registry.list_active_agents()
+            if len(agent_configs) == 1:
+                agent = await registry.get_agent_by_id(agent_configs[0].agent_id, use_cache=True)
 
     # Abort if we still don't have an agent reference
     # Note: Capability enable/disable settings only affect automatic execution in

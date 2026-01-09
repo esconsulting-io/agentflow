@@ -101,7 +101,7 @@ class FakeAgent:
 @pytest.mark.asyncio
 async def test_text_only_attachments_injected(monkeypatch):
     # Arrange backend dependencies
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
     monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
@@ -161,7 +161,7 @@ async def test_text_only_attachments_injected(monkeypatch):
 @pytest.mark.asyncio
 async def test_text_only_docx_attachments_injected(monkeypatch):
     # Arrange backend dependencies
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
     monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
@@ -216,7 +216,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_processing_placeholder_injection(monkeypatch):
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
     monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
@@ -267,7 +267,7 @@ async def test_kb_only_context_injected(monkeypatch):
     import shutil
     import tempfile
 
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -337,7 +337,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     import shutil
     import tempfile
 
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -421,7 +421,7 @@ This ensures combined context formatting includes a knowledge_base_context block
 
 @pytest.mark.asyncio
 async def test_image_attachment_uses_vision_parts(monkeypatch):
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
     monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: fake_agent)
@@ -511,7 +511,7 @@ async def test_llm_receives_combined_context(monkeypatch):
     agent = Agent(name="CombinedCtxAgent")
 
     # Patch agent lookup to return our agent instance
-    from agentflow.app.endpoints import execution as exec_mod
+    from app.endpoints import execution as exec_mod
 
     monkeypatch.setattr(exec_mod, "get_agent_by_id", lambda agent_id: agent)
 

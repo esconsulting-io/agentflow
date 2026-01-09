@@ -473,46 +473,6 @@ async def register_kb_in_registry(kb: KnowledgeBase) -> None:
         logger.warning(f"Failed to register KB in registry: {e}")
 
 
-def save_kb_manifest(kb: KnowledgeBase, saved_files: list[str] | None = None) -> None:
-    """
-    Save KB manifest for backward compatibility and debugging.
-    
-    Args:
-        kb: KnowledgeBase instance
-        saved_files: Optional list of saved files
-    """
-    try:
-        from framework.knowledge.registry_persistence import save_kb_manifest_entry
-        
-        manifest_data = {
-            "description": kb.description,
-            "group": kb.group,
-            "tags": kb.tags,
-            "vector_db_type": kb.vector_db_type,
-            "source_type": kb.source_type,
-            # Chunking config
-            "chunk_size": kb.chunk_size,
-            "chunk_overlap": kb.chunk_overlap,
-            "overlap_percentage": kb.overlap_percentage,
-            "chunking_strategy": kb.chunking_strategy,
-            # Advanced features
-            "enrichment_enabled": bool(kb.enrichment_schema),
-            "contextual_retrieval_enabled": bool(kb.contextual_model),
-            "reranking_enabled": bool(kb.reranker_model),
-            "multi_vector_enabled": bool(kb.multi_vector_fields),
-        }
-        
-        if saved_files:
-            manifest_data["files"] = saved_files
-            manifest_data["file_count"] = len(saved_files)
-        
-        save_kb_manifest_entry(kb.name, manifest_data)
-        logger.debug(f"Saved KB manifest for '{kb.name}'")
-    
-    except Exception as e:
-        logger.warning(f"Failed to persist KB manifest: {e}")
-
-
 __all__ = [
     "validate_kb_config",
     "apply_adaptive_chunking_defaults",
@@ -523,6 +483,5 @@ __all__ = [
     "parse_field_alphas",
     "generate_kb_description_if_missing",
     "register_kb_in_registry",
-    "save_kb_manifest",
 ]
 

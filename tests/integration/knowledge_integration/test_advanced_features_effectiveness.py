@@ -141,7 +141,7 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_results = baseline_data["results"]
+            baseline_results = baseline_data["documents"]
             baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with query expansion
@@ -158,7 +158,7 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_results = enhanced_data["results"]
+            enhanced_results = enhanced_data["documents"]
             enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Verify query expansion is actually working by checking processing time
@@ -202,7 +202,7 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_results = baseline_data["results"]
+            baseline_results = baseline_data["documents"]
             baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Semantic search with HyDE
@@ -219,7 +219,7 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_results = enhanced_data["results"]
+            enhanced_results = enhanced_data["documents"]
             enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Verify HyDE is actually working by checking processing time
@@ -262,7 +262,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Search with surrounding chunks
             enhanced_search = {
@@ -278,7 +278,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify surrounding chunks effectiveness
             comparison = self.compare_search_results(baseline_results, enhanced_results, "surrounding_chunks")
@@ -332,7 +332,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Search with metadata filtering
             enhanced_search = {
@@ -347,7 +347,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify filtering effectiveness
             comparison = self.compare_search_results(baseline_results, enhanced_results, "metadata_filtering")
@@ -386,7 +386,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Semantic-heavy hybrid search (alpha=0.9)
             enhanced_search = {
@@ -401,7 +401,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify alpha weighting effectiveness
             comparison = self.compare_search_results(baseline_results, enhanced_results, "alpha_weighting")
@@ -439,7 +439,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Different RRF parameter
             enhanced_search = {
@@ -454,7 +454,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify RRF parameter effectiveness
             baseline_scores = [r.get("score", 0) for r in baseline_results]
@@ -500,7 +500,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: With freshness boosting
             enhanced_search = {
@@ -516,7 +516,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             print("📊 Freshness Boosting Test Results:")
             print(f"   Without boosting: {len(baseline_results)} results")
@@ -552,7 +552,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: High threshold (fewer results)
             enhanced_search = {
@@ -567,7 +567,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             baseline_count = len(baseline_results)
             enhanced_count = len(enhanced_results)
@@ -722,7 +722,7 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 assert response.status_code == 200, f"Comprehensive search failed on KB {i+1}"
 
                 result_data = response.json()
-                results = result_data.get("results", [])
+            results = result_data.get("documents", [])
                 metadata = result_data.get("search_metadata", {})
                 features = metadata.get("advanced_features", {})
 

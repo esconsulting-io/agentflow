@@ -22,23 +22,13 @@ class AgentFactory:
     Factory for creating agent instances from database records.
 
     This factory maintains a mapping between database agent_type values
-    (or name for backward compatibility) and Python implementation classes.
+    and Python implementation classes.
     It ensures all agents are created with proper database-backed configuration.
     """
 
     # Mapping of agent_type (from DB) to implementation class
     # This replaces the decorator-based registration
     _implementations: dict[str, type[Agent]] = {}
-
-    # Cache name-to-type mappings for backward compatibility
-    _name_to_type: dict[str, str] = {
-        "MainAgent": "master",
-        "MasterAgent": "master",
-        "SalesforceAgent": "salesforce",
-        "MeetingsAgent": "meetings",
-        "WordOfTheDayAgent": "secret",
-        "SecretAgent": "secret",
-    }
 
     @classmethod
     def register_implementation(cls, agent_type: str, implementation_class: type[Agent]) -> None:
@@ -202,11 +192,9 @@ class AgentFactory:
         """
         Determine agent type from agent data.
 
-        Checks multiple sources in order:
+        Checks:
         1. agent_type field (from database column)
-        2. metadata.agent_type (backward compatibility)
-        3. Name-based mapping (backward compatibility)
-        4. Default to 'generic'
+        2. Default to 'generic'
 
         Args:
             agent_data: Agent configuration from database
@@ -217,14 +205,6 @@ class AgentFactory:
         # Check agent_type field first (most direct)
         if hasattr(agent_data, "agent_type") and agent_data.agent_type:
             return agent_data.agent_type
-
-        # Check metadata for agent_type (backward compatibility)
-        if agent_data.metadata and "agent_type" in agent_data.metadata:
-            return agent_data.metadata["agent_type"]
-
-        # Check name-based mapping for backward compatibility
-        if agent_data.name in cls._name_to_type:
-            return cls._name_to_type[agent_data.name]
 
         # Default to generic
         return "generic"

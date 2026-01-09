@@ -5,8 +5,8 @@ This module contains endpoints for executing agents, tools, and sub-agents
 """
 
 import asyncio
-import inspect
 import json
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -32,32 +32,31 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 
-# Import execution utilities directly (only used by this module)
+# Import execution utilities directly
 from framework.utils.kwargs_utils import (
     build_capability_overrides,
     build_execution_kwargs,
     extract_client_ids,
 )
-from framework.attachments import get_attachment_content
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.enums import FileType
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.prompts.retrieval_packing import pack_retrieval_context
+from framework.prompts.context_aggregation import add_prompt_context
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.sfdc_context_service import get_sfdc_context
+from framework.services.sfdc_context_service import get_sfdc_entity_contexts
 from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
-from framework.vision import (
-    create_vision_message,
-    get_default_vision_model,
-    supports_vision_model,
-)
+from framework.vision import get_default_vision_model
 from framework.llm.tool_context import set_full_context
 from framework.llm.model_registry import get_model_context_window
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from tools.internal.retrieval import search_knowledge_bases
+from app.execution.attachments import (
+    format_message_with_attachments,
+    gather_attachment_contents,
+)
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -157,7 +156,7 @@ async def chat_with_agent(
             settings_service = await get_settings_service()
             user_settings = await settings_service.get_settings(
                 user_id=current_user.user_id,
-                tenant_id=current_user.tenant_id
+                tenant_id=current_user.tenant_id,
             )
             if selected_model := user_settings.get("model", {}).get("selectedModel"):
                 request.model_override = selected_model
@@ -188,18 +187,13 @@ async def chat_with_agent(
 
         # Conversation history used for execution context
         conversation_history = request.conversation_history or []
-        enhanced_message = request.message
+        llm_input = request.message
         vision_message_parts = None
 
         # Process attachments
-        file_contents = []
-        if request.attachment_ids:
-            for file_id in request.attachment_ids:
-                if content := await get_attachment_content(file_id):
-                    file_contents.append(content)
-            
-            if not file_contents:
-                raise HTTPException(status_code=400, detail="No valid attachments found")
+        file_contents = await gather_attachment_contents(request.attachment_ids)
+        if request.attachment_ids and not file_contents:
+            raise HTTPException(status_code=400, detail="No valid attachments found")
 
         # Auto-select vision model if images present
         has_images = any(
@@ -211,20 +205,18 @@ async def chat_with_agent(
 
         # Format message with attachments
         if file_contents:
-            using_vision = request.model_override and supports_vision_model(request.model_override)
-            enhanced_content = create_vision_message(
-                request.message, file_contents, using_vision, request.image_detail or "auto"
+            llm_input, vision_message_parts = format_message_with_attachments(
+                message=request.message,
+                file_contents=file_contents,
+                model_override=request.model_override,
+                image_detail=request.image_detail,
+                has_images=has_images,
             )
 
-            if isinstance(enhanced_content, list):
-                vision_message_parts = enhanced_content
-                # Inline text extraction
-                text_parts = [p["text"] for p in enhanced_content if isinstance(p, dict) and p.get("type") == "text"]
-                enhanced_message = "\n".join(text_parts)
-                if has_images:
-                    enhanced_message += "\n\n[Note: This message includes image attachments]"
-            else:
-                enhanced_message = enhanced_content
+        # Entity context (e.g. Salesforce @ mentions)
+        sfdc_entities: list[dict[str, Any]] = []
+        if request.sfdc_context_ids:
+            sfdc_entities = await get_sfdc_entity_contexts(request.sfdc_context_ids)
 
         # Knowledge base search
         kb_results = None
@@ -241,32 +233,40 @@ async def chat_with_agent(
             if search_result.get("results") and search_result["total_results"] > 0:
                 kb_results = search_result
 
-        # Retrieval packing (KB + attachments) into final user message
-        if kb_results or file_contents:
-            packed = pack_retrieval_context(
-                user_message=enhanced_message,
+        # Context aggregation (entities + KB + attachments) into final LLM input
+        if kb_results or file_contents or sfdc_entities:
+            packed = add_prompt_context(
+                message=llm_input,
                 kb_results=kb_results,
                 file_contents=file_contents,
+                entities=sfdc_entities,
             )
-            enhanced_message = packed.message
+            llm_input = packed.llm_input
 
-        # Inject SFDC context if present
-        if request.sfdc_context_ids:
-            sfdc_context = await get_sfdc_context(request.sfdc_context_ids)
-            if sfdc_context:
-                enhanced_message = f"""{sfdc_context}
+        # Ensure token validation uses the same vision payload we will send to the LLM.
+        if vision_message_parts:
+            updated_parts: list[dict[str, Any]] = []
+            text_part_updated = False
+            for part in vision_message_parts:
+                if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
+                    updated_parts.append({"type": "text", "text": llm_input})
+                    text_part_updated = True
+                else:
+                    updated_parts.append(part)
+            if not text_part_updated:
+                updated_parts.insert(0, {"type": "text", "text": llm_input})
+            vision_message_parts = updated_parts
 
-{enhanced_message}"""
-
-        # Final token validation for the complete enhanced message
+        # Final token validation for the complete LLM input
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
         max_context_tokens = get_model_context_window(token_count_model) or 100_000
-        # Count tokens based on the *actual message structure* we will send to the model.
+
         if vision_message_parts:
             messages_for_count = [{"role": "user", "content": vision_message_parts}]
         else:
-            messages_for_count = [{"role": "user", "content": enhanced_message}]
+            messages_for_count = [{"role": "user", "content": llm_input}]
         total_tokens = litellm.token_counter(model=token_count_model, messages=messages_for_count)
+        
         if total_tokens > max_context_tokens:
             context_details = []
             if request.attachment_ids and file_contents:
@@ -313,23 +313,40 @@ async def chat_with_agent(
 
         # Prepare input
         if vision_message_parts:
-            # For vision messages, merge enhanced_message with image parts
+            # For vision messages, merge llm_input with image parts
             updated_vision_parts = []
             text_part_updated = False
             for part in vision_message_parts:
                 if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
-                    updated_vision_parts.append({"type": "text", "text": enhanced_message})
+                    updated_vision_parts.append({"type": "text", "text": llm_input})
                     text_part_updated = True
                 else:
                     updated_vision_parts.append(part)
 
             if not text_part_updated:
-                updated_vision_parts.insert(0, {"type": "text", "text": enhanced_message})
+                updated_vision_parts.insert(0, {"type": "text", "text": llm_input})
 
             conversation_history.append({"role": "user", "content": updated_vision_parts})
-            agent_input = enhanced_message
+            agent_input = llm_input
         else:
-            agent_input = enhanced_message
+            agent_input = llm_input
+
+        # Persist the raw user message (without any context tags) exactly once.
+        # This preserves a clean conversation history for the UI while allowing the LLM
+        # to receive `agent_input` (which may include <DOCUMENT>/<KB>/<ENTITY> tags).
+        if conversation_id and message_id:
+            try:
+                await ConversationService.add_user_message(
+                    conversation_id=conversation_id,
+                    content=request.message,
+                    message_id=message_id,
+                    metadata={
+                        "call_id": request.call_id,
+                        "timestamp": datetime.utcnow().isoformat(),
+                    },
+                )
+            except Exception:
+                pass
 
         event_generator = agent.run(
             input=agent_input,
@@ -337,7 +354,9 @@ async def chat_with_agent(
             verbose=request.verbose,
             call_id=request.call_id,
             conversation_id=conversation_id,
-            message_id=message_id,
+            # Persist the raw user message (without context tags) in the endpoint.
+            # We intentionally pass message_id=None so the Agent does not persist the LLM-facing input.
+            message_id=None,
             conversation_history=conversation_history,
             **kwargs,
         )
@@ -383,7 +402,11 @@ async def run_tool_directly(
         )
         
         agent = await get_agent_by_id(agent_id)
-        tool = agent.tool_manager.get_tool_by_identifier(tool_id)
+        try:
+            uuid.UUID(tool_id)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found") from None
+        tool = agent.tool_manager.get_tool_by_id(tool_id)
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
@@ -447,8 +470,6 @@ async def run_sub_agent_directly(
         kwargs.pop("verbose", None)
         kwargs.pop("conversation_history", None)
 
-        if request.additional_context:
-            kwargs["additional_context"] = request.additional_context
         if getattr(request, "reset_conversation_history", None) is not None:
             kwargs["reset_conversation_history"] = request.reset_conversation_history
 
@@ -510,7 +531,7 @@ async def get_all_conversation_titles(current_user: Auth0User = Depends(get_curr
             offset=0,
         )
         
-        # Return as dict for backward compatibility
+        # Return as dict keyed by conversation_id
         titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
         return {"titles": titles}
     except Exception as e:
@@ -624,7 +645,7 @@ async def update_conversation_title(
         # Persist to database
         await ConversationService.update_conversation(conversation_id, title=new_title)
         
-        # Update in-memory cache for backward compatibility
+        # Update in-memory cache
         await title_service.set_title(conversation_id, new_title)
         
         return {"conversation_id": conversation_id, "title": new_title}

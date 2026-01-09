@@ -17,8 +17,12 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.blocks import BLOCKS, DYNAMIC_BLOCKS
+from framework.prompts.builder.prompt import Prompt
 from framework.prompts.models import BlockInfo, PromptBlock, PromptResult
 from framework.prompts.registry import get_agent_blocks
+
+import litellm
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 
 logger = get_logger()
 
@@ -30,6 +34,7 @@ def build_prompt(
     custom_instructions: str | None = None,
     include_datetime: bool = True,
     block_overrides: dict[str, dict[str, Any]] | None = None,
+    token_count_model: str | None = None,
 ) -> PromptResult:
     """
     Build a system prompt from blocks.
@@ -54,27 +59,24 @@ def build_prompt(
     context = context or {}
     block_overrides = block_overrides or {}
     
-    parts = []
-    blocks_used = []
+    prompt = Prompt()
+    blocks_used: list[str] = []
     
     for block_id in blocks:
         content = _render_block(block_id, context, block_overrides.get(block_id))
         if content:
-            if not (content.strip().startswith(f"<{block_id}>") and 
-                    content.strip().endswith(f"</{block_id}>")):
-                content = f"<{block_id}>\n{content}\n</{block_id}>"
-            parts.append(content)
+            prompt.add_block(block_id, content)
             blocks_used.append(block_id)
     
     if custom_instructions:
-        parts.append(f"<custom_instructions>\n{custom_instructions}\n</custom_instructions>")
+        prompt.add_block("custom_instructions", custom_instructions)
         blocks_used.append("custom_instructions")
     
-    prompt = "\n\n".join(parts).strip()
-    token_count = _estimate_tokens(prompt)
+    prompt_text = prompt.render()
+    token_count = _estimate_tokens(prompt_text, model=token_count_model)
     
     return PromptResult(
-        prompt=prompt,
+        prompt=prompt_text,
         blocks_used=blocks_used,
         token_count=token_count,
         metadata={
@@ -109,12 +111,10 @@ def _render_block(block_id: str, context: dict[str, Any], override: dict[str, An
     return ""
 
 
-def _estimate_tokens(text: str) -> int | None:
+def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
     """Estimate token count for text. Returns None if estimation fails."""
     try:
-        import litellm
-        from config.settings import DEFAULT_AGENT_LLM_MODEL
-        return litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=text)
+        return litellm.token_counter(model=model or DEFAULT_AGENT_LLM_MODEL, text=text)
     except Exception as e:
         logger.warning(f"Token estimation failed: {e}")
         return None
@@ -245,6 +245,7 @@ class PromptBuilder:
         examples: list[dict[str, Any]] | None = None,
         additional_context: dict[str, Any] | None = None,
         tool_manager: Any | None = None,
+        token_count_model: str | None = None,
         **_ignored_kwargs: Any,
     ) -> PromptResult:
         """Build the final prompt."""
@@ -274,36 +275,40 @@ class PromptBuilder:
             ordered.extend([b for b in enabled_blocks if b.id not in set(self.block_order)])
             enabled_blocks = ordered
         
-        parts = []
-        blocks_used = []
+        prompt = Prompt()
+        blocks_used: list[str] = []
         
         for block in enabled_blocks:
             content = self._render_block(block, context)
             if content:
-                content_stripped = content.strip()
-                if content_stripped.startswith(f"<{block.id}>") and content_stripped.endswith(f"</{block.id}>"):
-                    parts.append(content)
-                else:
-                    parts.append(f"<{block.id}>\n{content}\n</{block.id}>")
+                prompt.add_block(block.id, content)
                 blocks_used.append(block.id)
+
+        if self.include_datetime and "datetime" not in blocks_used and "datetime" in DYNAMIC_BLOCKS:
+            try:
+                dt_content = DYNAMIC_BLOCKS["datetime"]()
+                prompt.add_block("datetime", dt_content)
+                blocks_used.append("datetime")
+            except Exception:
+                pass
         
         if examples:
             from framework.prompts.blocks import get_examples_context
             examples_content = get_examples_context(examples)
             if examples_content:
-                parts.append(examples_content)
+                prompt.add(examples_content)
                 blocks_used.append("examples_context")
         
         if self.custom_instructions:
-            parts.append(f"<custom_instructions>\n{self.custom_instructions}\n</custom_instructions>")
+            prompt.add_block("custom_instructions", self.custom_instructions)
             blocks_used.append("custom_instructions")
         
-        prompt = "\n\n".join(parts).strip()
+        prompt_text = prompt.render()
         
         return PromptResult(
-            prompt=prompt,
+            prompt=prompt_text,
             blocks_used=blocks_used,
-            token_count=_estimate_tokens(prompt),
+            token_count=_estimate_tokens(prompt_text, model=token_count_model),
             metadata={
                 "agent_name": self.agent_name,
                 "total_blocks": len(enabled_blocks),

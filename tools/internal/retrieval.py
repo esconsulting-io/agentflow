@@ -13,7 +13,7 @@ from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
-from framework.tools.exceptions import ToolError
+from framework.exceptions import ToolError
 
 logger = get_logger()
 
@@ -437,6 +437,7 @@ async def search_knowledge_bases(
         final_documents = filtered_documents[:limit]
 
         # Prepare results in KnowledgeBaseSearchResponse format
+        kb_name_to_id = {kb.name: kb.id for kb in available_kbs} if available_kbs else {}
         formatted_results = []
         for i, doc in enumerate(final_documents):
             raw_metadata = getattr(doc, "metadata", {}) or {}
@@ -476,7 +477,20 @@ async def search_knowledge_bases(
                 "word_count": word_count,
             }
 
-            formatted_results.append({"chunk": chunk_data, "score": float(score)})
+            fusion_sources = metadata.get("fusion_sources")
+            kb_name = metadata.get("kb_name")
+            if not kb_name and isinstance(fusion_sources, list) and fusion_sources:
+                kb_name = fusion_sources[0]
+            kb_id = metadata.get("kb_id") or (kb_name_to_id.get(kb_name) if kb_name else None)
+
+            formatted_results.append(
+                {
+                    "kb_id": kb_id,
+                    "kb_name": kb_name or "",
+                    "chunk": chunk_data,
+                    "score": float(score),
+                }
+            )
 
         # Sort by score desc
         formatted_results.sort(key=lambda x: x["score"], reverse=True)

@@ -6,4 +6,6 @@ from framework.prompts.builder.prompt_builder import (
     list_available_blocks,
 )
 
-__all__ = ["PromptBuilder", "build_prompt", "list_available_blocks"]
+from framework.prompts.builder.prompt import Prompt
+
+__all__ = ["Prompt", "PromptBuilder", "build_prompt", "list_available_blocks"]

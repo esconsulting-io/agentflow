@@ -56,7 +56,12 @@ from framework.prompts.templates import (
 )
 
 # Formatters
-from framework.prompts.formatters import format_documents, format_file_documents
+from framework.prompts.formatters import (
+    format_documents,
+    format_file_attachments,
+    format_file_documents,
+    format_single_file_attachment,
+)
 
 # Utilities
 from framework.prompts.utils import format_conversation_history, truncate_text, extract_text_from_content
@@ -120,6 +125,8 @@ __all__ = [
     # Formatters
     "format_documents",
     "format_file_documents",
+    "format_file_attachments",
+    "format_single_file_attachment",
     # Utilities
     "format_conversation_history",
     "truncate_text",

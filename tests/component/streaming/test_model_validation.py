@@ -34,7 +34,7 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 from app.endpoints.shared import BaseAgentRequest
-from framework.models.enums import SupportedModel
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 
 
 class TestSupportedModelEnum:
@@ -53,11 +53,11 @@ class TestSupportedModelEnum:
             "openai/gpt-4.5-preview",
         ]
 
-        supported_models = SupportedModel.get_supported_models()
+        supported_models = get_supported_model_ids()
 
         for model in expected_models:
             assert model in supported_models, f"Expected model '{model}' not in supported models"
-            assert SupportedModel.is_valid(model), f"Model '{model}' should be valid"
+            assert is_supported_model(model), f"Model '{model}' should be valid"
 
     def test_invalid_claude_models_rejected(self):
         """Test that invalid Claude model names (without provider prefixes) are properly rejected."""
@@ -71,7 +71,7 @@ class TestSupportedModelEnum:
         ]
 
         for model in invalid_claude_models:
-            assert not SupportedModel.is_valid(model), f"Invalid Claude model '{model}' should be rejected"
+            assert not is_supported_model(model), f"Invalid Claude model '{model}' should be rejected"
 
     def test_invalid_models_rejected(self):
         """Test that completely invalid model names are rejected."""
@@ -88,18 +88,18 @@ class TestSupportedModelEnum:
 
         for model in invalid_models:
             if model is not None:  # Skip None for is_valid check
-                assert not SupportedModel.is_valid(model), f"Invalid model '{model}' should be rejected"
+                assert not is_supported_model(model), f"Invalid model '{model}' should be rejected"
 
     def test_enum_values_access(self):
-        """Test direct enum value access."""
-        assert SupportedModel.OPENAI_GPT_4O.value == "openai/gpt-4o"
-        assert SupportedModel.OPENAI_GPT_4O_MINI.value == "openai/gpt-4o-mini"
-        assert SupportedModel.OPENAI_O3.value == "openai/o3"
-        assert SupportedModel.OPENAI_O4_MINI.value == "openai/o4-mini"
+        """Sanity check the canonical model strings."""
+        assert "openai/gpt-4o" in get_supported_model_ids()
+        assert "openai/gpt-4o-mini" in get_supported_model_ids()
+        assert "openai/o3" in get_supported_model_ids()
+        assert "openai/o4-mini" in get_supported_model_ids()
 
     def test_get_supported_models_returns_list(self):
         """Test that get_supported_models returns proper list."""
-        models = SupportedModel.get_supported_models()
+        models = get_supported_model_ids()
         assert isinstance(models, list)
         assert len(models) > 0
         assert all(isinstance(model, str) for model in models)
@@ -165,7 +165,7 @@ class TestModelValidationErrorMessages:
         error_message = str(exc_info.value)
 
         # Check that all supported models are mentioned in error
-        supported_models = SupportedModel.get_supported_models()
+        supported_models = get_supported_model_ids()
         for model in supported_models:
             assert model in error_message, f"Supported model '{model}' not in error message"
 

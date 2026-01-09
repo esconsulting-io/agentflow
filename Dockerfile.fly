@@ -84,7 +84,7 @@ RUN mkdir -p /data/knowledge_bases \
     /data/logs \
     && chown -R agentflow:agentflow /data
 
-# Create symlinks for backward compatibility if needed (ignore if they exist)
+# Create symlinks for expected runtime data directories (ignore if they exist)
 RUN ln -sf /data/knowledge_bases /app/knowledge_bases || true && \
     ln -sf /data/uploads /app/uploads || true && \
     ln -sf /data/logs /app/logs || true

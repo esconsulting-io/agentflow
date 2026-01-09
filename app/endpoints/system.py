@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
@@ -24,10 +25,17 @@ async def root():
 async def list_agents():
     response_agents = []
     registry = get_agent_registry()
-    for agent_id, agent in registry.list_all():
+    agent_configs = await registry.list_active_agents()
+    loaded_agents = await asyncio.gather(
+        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+        return_exceptions=True,
+    )
+    for cfg, agent in zip(agent_configs, loaded_agents):
+        if isinstance(agent, Exception) or agent is None:
+            continue
         try:
             agent_dict = agent.to_dict()
-            agent_dict["id"] = agent_id
+            agent_dict["id"] = cfg.agent_id
             agent_dict["status"] = "active"
             response_agents.append(agent_dict)
         except Exception as e:
@@ -88,7 +96,14 @@ async def list_all_tools():
         
         all_tools = []
         registry = get_agent_registry()
-        for agent_id, agent in registry.list_all():
+        agent_configs = await registry.list_active_agents()
+        loaded_agents = await asyncio.gather(
+            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+            return_exceptions=True,
+        )
+        for cfg, agent in zip(agent_configs, loaded_agents):
+            if isinstance(agent, Exception) or agent is None:
+                continue
             try:
                 tools_internal = agent.tool_manager.list_tools(format="internal")
                 for tool_dict in tools_internal:
@@ -115,7 +130,7 @@ async def list_all_tools():
                         "icon_variant": tool_dict.get("icon_variant", None),
                         "icon_color": tool_dict.get("icon_color", None),
                         "animation_type": tool_dict.get("animation_type", None),
-                        "agent_id": agent_id,
+                        "agent_id": cfg.agent_id,
                         "agent_name": agent.name,
                     }
                     all_tools.append(tool_with_agent)
@@ -131,14 +146,21 @@ async def get_system_info():
         registry = get_agent_registry()
         agent_count = len(registry)
         agents_info = []
-        for agent_id, agent in registry.list_all():
+        agent_configs = await registry.list_active_agents()
+        loaded_agents = await asyncio.gather(
+            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+            return_exceptions=True,
+        )
+        for cfg, agent in zip(agent_configs, loaded_agents):
+            if isinstance(agent, Exception) or agent is None:
+                continue
             try:
                 agent_dict = agent.to_dict()
-                agent_dict["id"] = agent_id
+                agent_dict["id"] = cfg.agent_id
                 agent_dict["status"] = "active"
                 agents_info.append(agent_dict)
             except Exception as e:
-                logger.warning(f"Error getting info for agent {agent_id}: {e}")
+                logger.warning(f"Error getting info for agent {cfg.agent_id}: {e}")
         try:
             from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
@@ -234,9 +256,15 @@ async def health_check():
         try:
             # Master agent optional; if not present, mark degraded
             registry = get_agent_registry()
-            master_agent = registry.get_by_name("MasterAgent")
+            master_agent = await registry.get_agent_by_name("MasterAgent")
             if master_agent:
-                master_agent_id = registry.get_id_by_name("MasterAgent")
+                # Resolve ID via DB lookup (no legacy cache helpers)
+                master_agent_id = None
+                try:
+                    agent_data = await registry._db.get_agent_by_name("MasterAgent")  # type: ignore[attr-defined]
+                    master_agent_id = getattr(agent_data, "agent_id", None)
+                except Exception:
+                    master_agent_id = None
                 health_status["checks"]["master_agent"] = {
                     "status": "healthy",
                     "agent_id": master_agent_id,

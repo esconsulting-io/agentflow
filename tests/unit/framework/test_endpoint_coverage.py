@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 # Import endpoint modules to test - using correct imports
 from app.endpoints.shared import BaseAgentRequest, CapabilityRequest, ToolCallRequest
-from framework.models.enums import SupportedModel
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 
 
 class TestSharedEndpoints:
@@ -121,11 +121,11 @@ class TestSharedEndpoints:
 
 
 class TestSupportedModels:
-    """Test the SupportedModel enum and validation."""
+    """Test model validation and supported-model listing."""
 
     def test_supported_model_enum_values(self):
-        """Test that SupportedModel has expected values."""
-        supported_models = SupportedModel.get_supported_models()
+        """Test that supported model listing has expected values."""
+        supported_models = get_supported_model_ids()
 
         # Should have GPT-4 variants
         assert "openai/gpt-4o" in supported_models
@@ -140,11 +140,11 @@ class TestSupportedModels:
         valid_models = ["openai/gpt-4o", "openai/gpt-4o-mini"]
 
         for model in valid_models:
-            result = SupportedModel.is_valid(model)
+            result = is_supported_model(model)
             assert result is True, f"Model {model} should be valid"
 
         # Test invalid model - should return False, not None
-        result = SupportedModel.is_valid("invalid-model-xyz-123")
+        result = is_supported_model("invalid-model-xyz-123")
         assert result is False, "Invalid model should return False"
 
 

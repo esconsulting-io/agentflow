@@ -36,7 +36,6 @@ class CreateTaskInput(BaseModel):
     source: str = Field("syncly", description="Source identifier")
     description: str | None = None
     dueAt: str | None = Field(None, description="ISO datetime for due date")
-    status: str | None = Field(None, description="Status value")
     assignees: list[AssigneeInput] | None = None
     record: RecordInput | None = None
 
@@ -46,7 +45,6 @@ class UpdateTaskInput(BaseModel):
     name: str | None = None
     description: str | None = None
     dueAt: str | None = None
-    status: str | None = None
     order: int | None = None
     assignees: list[AssigneeInput] | None = None
     record: RecordInput | None = None

@@ -174,11 +174,6 @@ class ConversationTitleService:
 
         return None
 
-    def get_title_sync(self, conversation_id: str) -> str | None:
-        """Synchronous version of get_title for backward compatibility."""
-        # For database titles, use the async get_title method
-        return self._conversation_titles.get(conversation_id)
-
     async def set_title(self, conversation_id: str, title: str) -> None:
         """Manually set a title for a conversation (database-backed)."""
         # Update in-memory cache

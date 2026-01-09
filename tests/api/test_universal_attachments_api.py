@@ -287,55 +287,6 @@ def test_universal_chat_integration():
         raise AssertionError() from e  # Test failed
 
 
-def test_universal_backward_compatibility():
-    """Test that universal attachments don't break agent-specific endpoints"""
-    print("\n🧪 Testing backward compatibility with agent-specific endpoints...")
-
-    try:
-        # Get an agent
-        agents_response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
-        if agents_response.status_code != 200 or not agents_response.json():
-            print("❌ No agents available for compatibility test")
-            raise AssertionError()  # Test failed
-        agent_id = agents_response.json()[0]["id"]
-
-        # Test agent-specific listing still works
-        agent_attachments_response = requests.get(f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT)
-
-        if agent_attachments_response.status_code == 200:
-            print("✅ Agent-specific attachment listing still works")
-
-            # Test agent-specific upload still works
-            files = {
-                "file": (
-                    "agent_test.txt",
-                    io.StringIO("agent test content"),
-                    "text/plain",
-                )
-            }
-            data = {"conversation_id": "agent_compatibility_test"}
-
-            upload_response = requests.post(
-                f"{BASE_URL}/agents/{agent_id}/attachments",
-                files=files,
-                data=data,
-                timeout=TIMEOUT,
-            )
-
-            if upload_response.status_code in [200, 201]:
-                print("✅ Agent-specific attachment upload still works")
-                assert True  # Test passed
-            else:
-                print(f"⚠️  Agent-specific upload status: {upload_response.status_code}")
-                assert True  # Test passed
-        else:
-            print(f"❌ Agent-specific attachments failed: {agent_attachments_response.status_code}")
-            raise AssertionError()  # Test failed
-    except Exception as e:
-        print(f"❌ Error testing backward compatibility: {e}")
-        raise AssertionError() from e  # Test failed
-
-
 def _test_universal_cleanup(file_id: str):
     """Test universal file deletion"""
     print(f"\n🧪 Testing universal file cleanup for {file_id}...")

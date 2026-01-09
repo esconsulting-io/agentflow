@@ -16,12 +16,9 @@ EMAILS_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
-    description="""Specialized agent for email operations including:
-- Email searches and queries
-- Thread analysis and management
-- Email data analysis and insights
-- Integration with Gmail and other email providers""",
+    description="""Specialized agent for email operations that returns the user's recent emails""",
     system_prompt=EMAILS_PROMPT,
+    icon="gmail",
 )
 class EmailsAgent(SubAgent):
     pass

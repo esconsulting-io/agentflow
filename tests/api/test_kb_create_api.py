@@ -58,20 +58,19 @@ def validate_kb_creation_accuracy(kb_response: dict, expected_config: dict, test
             search_resp = client.post(f"/knowledge-bases/{kb_id}/search", json=search_body)
             if search_resp.status_code == 200:
                 search_data = search_resp.json()
-                results = search_data.get("results", [])
+                documents = search_data.get("documents", [])
 
                 # Check if search returns content related to our test content
                 found_relevant = False
-                for result in results:
-                    chunk = result.get("chunk", {})
-                    content = chunk.get("content", "").lower()
+                for doc in documents:
+                    content = (doc.get("content", "") or "").lower()
                     if test_content.lower() in content:
                         found_relevant = True
                         break
 
                 if found_relevant:
                     search_accuracy = 1.0
-                elif results:  # Has results but not relevant
+                elif documents:  # Has results but not relevant
                     search_accuracy = 0.5  # Partial credit for working search
                 else:  # No results
                     search_accuracy = 0.0
@@ -361,7 +360,7 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
     sr = client.post(f"/knowledge-bases/{kb_name}/search", json=search_body)
     assert sr.status_code == 200, sr.text
     res = sr.json()
-    assert isinstance(res.get("results"), list)
+    assert isinstance(res.get("documents"), list)
 
     # filters_sql (FAISS path uses DuckDB prefilter)
     search_body_sql = {
@@ -373,7 +372,7 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
     sr2 = client.post(f"/knowledge-bases/{kb_name}/search", json=search_body_sql)
     assert sr2.status_code == 200, sr2.text
     res2 = sr2.json()
-    assert isinstance(res2.get("results"), list)
+    assert isinstance(res2.get("documents"), list)
 
     # Cleanup
     del_resp = client.delete(f"/knowledge-bases/{kb_name}")

@@ -45,7 +45,7 @@ async def reflection(
     from app.endpoints.shared import get_agent_registry
 
     registry = get_agent_registry()
-    agent = await registry.get_by_name(agent_name) if agent_name else None
+    agent = await registry.get_agent_by_name(agent_name) if agent_name else None
 
     # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
     # When tools are called directly by LLM, they should always be available

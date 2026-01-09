@@ -108,12 +108,11 @@ async def search_knowledge_base(
         logger.error(f"Search failed for KB '{kb.name}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
 
-    documents, results = search_documents_payload(search_results)
+    documents = search_documents_payload(search_results)
     return {
-        # New/consistent key (matches docs + e2e tests) — keep `results` for backward compat.
+        # Search results as UI-friendly chunks.
         "documents": documents,
-        "results": results,
-        "total_results": len(search_results),
+        "total_results": len(documents),
         "search_metadata": {
             "query": search_request.query,
             "search_type": search_request.search_type,
@@ -192,11 +191,10 @@ async def search_multiple_knowledge_bases(
     all_docs.sort(key=_doc_key)
     all_docs = all_docs[: search_request.limit]
 
-    documents, results = search_documents_payload(all_docs)
+    documents = search_documents_payload(all_docs)
     return {
         "documents": documents,
-        "results": results,
-        "total_results": len(all_docs),
+        "total_results": len(documents),
         "search_metadata": {
             "query": search_request.query,
             "search_type": search_request.search_type,

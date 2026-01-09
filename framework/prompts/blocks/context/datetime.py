@@ -2,7 +2,9 @@
 Datetime context block - provides current date and time information.
 """
 
-from datetime import datetime
+from __future__ import annotations
+
+from datetime import datetime, timezone
 
 
 def get_datetime_context() -> str:
@@ -12,8 +14,10 @@ def get_datetime_context() -> str:
     Returns:
         Formatted datetime block
     """
-    now = datetime.now()
+    # Always use UTC for consistency and to avoid relying on server-local timezone.
+    now = datetime.now(timezone.utc)
     datetime_info = {
+        "timezone": "UTC",
         "current_date": now.strftime("%Y-%m-%d"),
         "current_time": now.strftime("%H:%M:%S"),
         "day_of_week": now.strftime("%A"),
@@ -27,3 +31,6 @@ def get_datetime_context() -> str:
         section += f"  {key.replace('_', ' ').capitalize()}: {value}\n"
     section += "</datetime>"
     return section
+
+
+__all__ = ["get_datetime_context"]

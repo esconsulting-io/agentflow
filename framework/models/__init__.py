@@ -39,7 +39,6 @@ from framework.models.enums import (
     IconVariant,
     MessageRole,
     RetryStrategy,
-    SupportedModel,
     VisionDetailLevel,
     VisualTreatment,
 )
@@ -76,7 +75,6 @@ __all__ = [
     "AnimationType",
     "RetryStrategy",
     "FileType",
-    "SupportedModel",
     "VisionDetailLevel",
     # Executable Protocol & Event System
     "Executable",

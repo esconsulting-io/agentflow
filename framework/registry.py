@@ -8,9 +8,10 @@ It maintains shared instances to prevent duplication and provides capability con
 import threading
 import uuid
 from collections import defaultdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from framework.agents.sub_agent import SubAgent
+if TYPE_CHECKING:
+    from framework.agents.sub_agent import SubAgent
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.tool import Tool
 
@@ -173,7 +174,7 @@ class SubAgentRegistrationManager:
 
     def register_for_auto_registration(
         self,
-        sub_agent_class: type[SubAgent],
+        sub_agent_class: type["SubAgent"],
         master_agent_names: list[str],
         config: dict[str, Any],
     ) -> None:
@@ -286,7 +287,7 @@ def get_tools_for_agent_globally(agent_name: str) -> list[Tool]:
 
 
 def register_sub_agent_for_auto_registration(
-    sub_agent_class: type[SubAgent],
+    sub_agent_class: type["SubAgent"],
     master_agent_names: list[str],
     config: dict[str, Any],
 ) -> None:

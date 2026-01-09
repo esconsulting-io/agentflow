@@ -89,7 +89,27 @@ def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int 
     return "\n".join(formatted)
 
 
+def format_file_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
+    """
+    Backward-compatible wrapper used by vision fallback paths.
+
+    Returns a single text string that includes the user's message plus a formatted
+    representation of any file attachments.
+    """
+    files_block = format_file_documents(file_contents)
+    if text:
+        return f"{text}\n\n{files_block}"
+    return files_block
+
+
+def format_single_file_attachment(file_content: dict[str, Any], text: str) -> str:
+    """Single-file convenience wrapper for `format_file_attachments`."""
+    return format_file_attachments([file_content], text)
+
+
 __all__ = [
     "format_documents",
     "format_file_documents",
+    "format_file_attachments",
+    "format_single_file_attachment",
 ]

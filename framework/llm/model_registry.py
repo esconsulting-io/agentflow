@@ -9,6 +9,22 @@ import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 
+VISION_PATTERNS: tuple[str, ...] = (
+    "gpt-4o",
+    "gpt-4-turbo",
+    "gpt-4-vision",
+    "o3",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-5",
+    "grok-",  # All Grok models support vision
+    "claude-3",  # Claude 3 series
+    "claude-sonnet-4",
+    "claude-opus-4",
+    "gemini-pro-vision",
+    "gemini-1.5",
+)
+
 
 class ReasoningEffort(str, Enum):
     """
@@ -65,6 +81,20 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "openai/o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
     "o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"]),
     "openai/o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"]),
+    "o4-mini": ModelSpec(
+        "o4-mini",
+        200000,
+        "openai",
+        "Smaller o4 reasoning model",
+        ["low", "medium", "high"],
+    ),
+    "openai/o4-mini": ModelSpec(
+        "o4-mini",
+        200000,
+        "openai",
+        "Smaller o4 reasoning model",
+        ["low", "medium", "high"],
+    ),
     "o3-mini": ModelSpec("o3-mini", 200000, "openai", "Smaller o3 model", ["low", "medium", "high"]),
     "openai/o3-mini": ModelSpec("o3-mini", 200000, "openai", "Smaller o3 model", ["low", "medium", "high"]),
     "gpt-4.1": ModelSpec("GPT-4.1", 400000, "openai", "Enhanced GPT-4 model"),
@@ -130,6 +160,28 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model"),
     "google/gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model"),
 }
+
+
+def get_supported_model_ids() -> list[str]:
+    """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
+    return [key for key in MODEL_REGISTRY.keys() if "/" in key]
+
+
+def is_supported_model(model: object) -> bool:
+    """True iff model is a non-empty provider-qualified string and is in MODEL_REGISTRY."""
+    if not isinstance(model, str):
+        return False
+    if not model or model != model.strip():
+        return False
+    if "/" not in model:
+        return False
+    return model in MODEL_REGISTRY
+
+
+def supports_vision(model: str) -> bool:
+    """Check if a model supports vision/image input using stable string patterns."""
+    model_name = model.split("/")[-1] if "/" in model else model
+    return any(pattern in model_name for pattern in VISION_PATTERNS)
 
 
 def get_model_context_window(model: str) -> int | None:

@@ -150,7 +150,7 @@ class KnowledgeConfig(BaseModel):
 class AgentConfig(BaseAgentInfo):
     """Configuration for an agent with optional database persistence support."""
 
-    # Database fields (optional for backward compatibility)
+    # Database fields (optional)
     agent_id: str | None = None  # UUID, optional for creation, required for persistence
     agent_type: str | None = None  # Agent type (master, salesforce, meetings, etc.)
     

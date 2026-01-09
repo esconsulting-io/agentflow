@@ -675,7 +675,7 @@ class Agent:
                 "threshold": threshold,
             }
         )
-        return response.get("results", [])
+        return response.get("documents", [])
     
     # === Execution ===
     

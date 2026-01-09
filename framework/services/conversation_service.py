@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.database.base import AttachmentData, ConversationData, MessageData
 from framework.database.connection import get_database
+from framework.database.base import ToolCallData
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import HistoryMessage
 from framework.models.enums import MessageRole
@@ -109,7 +110,7 @@ class ConversationService:
         return await (await get_database()).get_message(message_id)
 
     @staticmethod
-    async def create_tool_call(tool_call_data: dict[str, Any]) -> Any | None:
+    async def create_tool_call(tool_call_data: ToolCallData) -> Any | None:
         """Create a new tool call record."""
         return await (await get_database()).create_tool_call(tool_call_data)
 

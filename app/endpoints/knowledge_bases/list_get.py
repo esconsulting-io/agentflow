@@ -3,6 +3,11 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_optional_user
+from framework.database.connection import get_database
+from framework.database.migration_models import KnowledgeBaseModel
+
+import asyncio
+import sqlalchemy as sa
 
 
 @router.get("")
@@ -10,11 +15,7 @@ async def list_knowledge_bases(
     current_user: Auth0User | None = Depends(get_optional_user)
 ):
     try:
-        # Load KBs from database first (PGVector migration requirement)
-        from framework.database.connection import get_database
-        from framework.database.migration_models import KnowledgeBaseModel
-        import sqlalchemy as sa
-        
+        # Load KBs from database first
         db = await get_database()
         async with db.async_session_factory() as session:
             # If user is authenticated, filter by tenant; otherwise show only public KBs
@@ -70,7 +71,14 @@ async def list_knowledge_bases(
                 from app.endpoints.shared import get_agent_registry
 
                 registry = get_agent_registry()
-                for _agent_id, agent in await registry.list_all():
+                agent_configs = await registry.list_active_agents()
+                loaded_agents = await asyncio.gather(
+                    *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+                    return_exceptions=True,
+                )
+                for agent in loaded_agents:
+                    if isinstance(agent, Exception) or agent is None:
+                        continue
                     if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                         kb_list = getattr(agent, "knowledge_bases", [])
                         if kb.name in kb_list:
@@ -88,7 +96,6 @@ async def list_knowledge_bases(
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
                     "agents_using": agents_using,
                     "agent_access": agent_access,
-                    # Multi-tenancy fields
                     "tenant_id": kb.tenant_id,
                     "is_public": kb.is_public,
                     "created_by_user_id": kb.created_by_user_id,
@@ -183,7 +190,14 @@ async def get_knowledge_base(
             from app.endpoints.shared import get_agent_registry
 
             registry = get_agent_registry()
-            for _agent_id, agent in await registry.list_all():
+            agent_configs = await registry.list_active_agents()
+            loaded_agents = await asyncio.gather(
+                *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+                return_exceptions=True,
+            )
+            for agent in loaded_agents:
+                if isinstance(agent, Exception) or agent is None:
+                    continue
                 if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                     kb_list = getattr(agent, "knowledge_bases", [])
                     if kb.name in kb_list:
@@ -209,7 +223,6 @@ async def get_knowledge_base(
                     "total_words": total_size // 5,
                     "avg_chunk_size": kb_stats.get("avg_chunk_size", 500),
                 },
-                # Multi-tenancy fields
                 "tenant_id": kb.tenant_id,
                 "is_public": kb.is_public,
                 "created_by_user_id": kb.created_by_user_id,

@@ -1,6 +1,8 @@
-# AgentFlow SDK Examples
+# AgentFlow Examples (SDK + Real REST Routes)
 
-This directory contains examples demonstrating how to use the AgentFlow SDK to create, configure, and run agents and tools.
+This directory contains runnable examples that call the **actual REST routes that exist** in this repo using `httpx` directly.
+
+Important: the current server does **not** expose `POST /agents` (top-level agent creation). Where an example needs an “agent lifecycle”, it creates a **dynamic sub-agent** via `POST /agent/{agent_id}/subagents` and then treats that sub-agent like a normal agent for chat/config/tools/delete.
 
 ## Prerequisites
 
@@ -16,32 +18,36 @@ This directory contains examples demonstrating how to use the AgentFlow SDK to c
    export AGENTFLOW_ENDPOINT="http://localhost:8000"
    ```
 
+3. Authentication:
+   - Local dev easiest: set `DEV_AUTH_BYPASS=true` (see `framework/middleware/auth0_middleware.py`).
+   - Otherwise, set `AGENTFLOW_TOKEN` to a valid bearer token; the examples will send it as `Authorization: Bearer ...`.
+
 ## Examples
 
 ### Quick Start
-- **[01_quickstart.py](01_quickstart.py)** - Basic agent creation and usage in under 20 lines
+- **[01_quickstart.py](01_quickstart.py)** - Resolve an existing agent and chat via `POST /agent/{id}/chat`
 
 ### Core Concepts
-- **[02_agents.py](02_agents.py)** - Complete guide to agent lifecycle: create, read, update, delete
-- **[03_tools.py](03_tools.py)** - Tool creation, registration, and execution
-- **[04_sub_agents.py](04_sub_agents.py)** - Building agent hierarchies with sub-agents
+- **[02_agents.py](02_agents.py)** - Dynamic sub-agent lifecycle via real routes (`/agent/*`, `/agent/{id}/subagents`)
+- **[03_tools.py](03_tools.py)** - Tool registration + approval + dry-run via `/agent/{id}/tools/*`
+- **[04_sub_agents.py](04_sub_agents.py)** - Agent hierarchies via `/agent/{id}/subagents`
 
 ### Advanced Patterns
-- **[05_agent_configuration.py](05_agent_configuration.py)** - LLM config, capabilities, knowledge bases
-- **[06_streaming.py](06_streaming.py)** - Streaming responses for real-time output
-- **[07_conversations.py](07_conversations.py)** - Multi-turn conversations with context
+- **[05_agent_configuration.py](05_agent_configuration.py)** - Config updates via `PATCH /agent/{id}/config`
+- **[06_streaming.py](06_streaming.py)** - SSE streaming via `POST /agent/{id}/chat` with `stream=true`
+- **[07_conversations.py](07_conversations.py)** - Conversation listing/retrieval via `/agent/conversations/*`
 
 ### Complete Example
 - **[08_complete_workflow.py](08_complete_workflow.py)** - Full customer support system with tools and sub-agents
 
 ### Discovery and System
-- **[09_system_and_discovery.py](09_system_and_discovery.py)** - System health, listing all agents/tools, conversations
+- **[09_system_and_discovery.py](09_system_and_discovery.py)** - System health + `/agents` + `/tools` + conversations
 
 ### Advanced Features
-- **[10_advanced_features.py](10_advanced_features.py)** - Quick chat, function-based tools, typed responses
+- **[10_advanced_features.py](10_advanced_features.py)** - Quick chat, tool registration, typed responses (parsing events)
 
 ### Knowledge Bases
-- **[11_knowledge_bases.py](11_knowledge_bases.py)** - KB creation, search, and agent integration
+- **[11_knowledge_bases.py](11_knowledge_bases.py)** - KB list/search + chat with `knowledge_base_ids`
 
 ### Design Documentation
 - **[API_DESIGN_NOTES.md](API_DESIGN_NOTES.md)** - API design observations and improvement recommendations

@@ -9,6 +9,10 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime
+import uuid
+
 from fastapi import APIRouter, HTTPException, Path, Depends
 from pydantic import BaseModel
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -38,6 +42,14 @@ router = APIRouter(
     tags=["agent-management"],
     dependencies=[Depends(get_current_user)]
 )
+
+def _config_to_dict(config_obj: object) -> dict:
+    """Convert config object to dict, handling both dict and object types (no functional change)."""
+    if isinstance(config_obj, dict):
+        return config_obj
+    if hasattr(config_obj, "__dict__"):
+        return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
+    return {}
 
 
 # =============================================================================
@@ -100,7 +112,16 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
     try:
         registry = get_agent_registry()
         agents_info = []
-        for agent_id, agent in registry.list_all():
+        agent_configs = await registry.list_active_agents(
+            tenant_id=current_user.tenant_id, include_system_agents=True
+        )
+        loaded_agents = await asyncio.gather(
+            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+            return_exceptions=True,
+        )
+        for cfg, agent in zip(agent_configs, loaded_agents):
+            if isinstance(agent, Exception) or agent is None:
+                continue
             tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
             sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
             capabilities = {
@@ -111,7 +132,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
             }
             agents_info.append(
                 AgentInfo(
-                    id=agent_id,
+                    id=cfg.agent_id,
                     name=agent.name,
                     description=getattr(agent, "description", None),
                     icon=getattr(agent, "icon", None),
@@ -139,7 +160,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
         from app.endpoints.shared import get_agent_registry
         from framework.database.connection import get_database
 
-        # System agent UUIDs (from migration 002) - protected from deletion
+        # System agent UUIDs
         SYSTEM_AGENT_IDS = [
             '314c9222-262c-4110-822f-f81e34b7859f',  # MainAgent
             '038f1be6-fe25-4fc2-af2b-6c9666705ec1',  # MeetingsAgent
@@ -190,20 +211,11 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
     """Get complete agent configuration."""
     agent = await get_agent_by_id(agent_id)
 
-    def config_to_dict(config_obj):
-        """Convert config object to dict, handling both dict and object types."""
-        if isinstance(config_obj, dict):
-            return config_obj
-        elif hasattr(config_obj, "__dict__"):
-            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-        else:
-            return {}
-
     return AgentConfigResponse(
         name=agent.name,
         description=getattr(agent, "description", None),
         icon=getattr(agent, "icon", None),
-        llm_config=config_to_dict(getattr(agent, "llm_config", {})),
+        llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
         system_prompt=getattr(agent, "system_prompt", ""),
         custom_instructions=getattr(agent, "custom_instructions", None),
         additional_context=getattr(agent, "additional_context", None),
@@ -214,10 +226,10 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
         enable_reflection=getattr(agent, "enable_reflection", False),
         enable_retrieval=getattr(agent, "enable_retrieval", False),
         max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-        planning_config=config_to_dict(getattr(agent, "planning_config", {})),
-        reasoning_config=config_to_dict(getattr(agent, "reasoning_config", {})),
-        reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
-        retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
+        planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
+        reasoning_config=_config_to_dict(getattr(agent, "reasoning_config", {})),
+        reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
+        retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
         knowledge_bases=getattr(agent, "knowledge_bases", None),
         tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
         sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
@@ -247,7 +259,7 @@ async def patch_agent_config(
             updates[key] = value
         
         # Add timestamp
-        updates['updated_at'] = __import__('datetime').datetime.utcnow()
+        updates["updated_at"] = datetime.utcnow()
         
         # Update in database
         updated = await db.update_agent(agent_id, updates)
@@ -262,19 +274,11 @@ async def patch_agent_config(
         # Return updated config
         agent = await get_agent_by_id(agent_id)
         
-        def config_to_dict(config_obj):
-            if isinstance(config_obj, dict):
-                return config_obj
-            elif hasattr(config_obj, "__dict__"):
-                return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-            else:
-                return {}
-        
         return AgentConfigResponse(
             name=agent.name,
             description=getattr(agent, "description", None),
             icon=getattr(agent, "icon", None),
-            llm_config=config_to_dict(getattr(agent, "llm_config", {})),
+            llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
             system_prompt=getattr(agent, "system_prompt", ""),
             custom_instructions=getattr(agent, "custom_instructions", None),
             additional_context=getattr(agent, "additional_context", None),
@@ -285,10 +289,10 @@ async def patch_agent_config(
             enable_reflection=getattr(agent, "enable_reflection", False),
             enable_retrieval=getattr(agent, "enable_retrieval", False),
             max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-            planning_config=config_to_dict(getattr(agent, "planning_config", {})),
-            reasoning_config=config_to_dict(getattr(agent, "reasoning_config", {})),
-            reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
-            retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
+            planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
+            reasoning_config=_config_to_dict(getattr(agent, "reasoning_config", {})),
+            reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
+            retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
             knowledge_bases=getattr(agent, "knowledge_bases", None),
             tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
             sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
@@ -312,8 +316,7 @@ async def update_agent_config(
     This endpoint now persists changes to the database, matching PATCH behavior.
     Requires authentication. All provided fields will be updated.
     
-    Note: This is now equivalent to PATCH but kept for backward compatibility.
-    Consider using PATCH for partial updates.
+    Note: This is now equivalent to PATCH. Consider using PATCH for partial updates.
     """
     try:
         from framework.database.connection import get_database
@@ -328,7 +331,7 @@ async def update_agent_config(
             updates[key] = value
         
         # Add timestamp
-        updates['updated_at'] = __import__('datetime').datetime.utcnow()
+        updates["updated_at"] = datetime.utcnow()
         
         # Update in database
         updated = await db.update_agent(agent_id, updates)
@@ -344,20 +347,11 @@ async def update_agent_config(
         # Return updated config
         agent = await get_agent_by_id(agent_id)
 
-        def config_to_dict(config_obj):
-            """Convert config object to dict, handling both dict and object types."""
-            if isinstance(config_obj, dict):
-                return config_obj
-            elif hasattr(config_obj, "__dict__"):
-                return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-            else:
-                return {}
-
         return AgentConfigResponse(
             name=agent.name,
             description=getattr(agent, "description", None),
             icon=getattr(agent, "icon", None),
-            llm_config=config_to_dict(getattr(agent, "llm_config", {})),
+            llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
             system_prompt=getattr(agent, "system_prompt", ""),
             custom_instructions=getattr(agent, "custom_instructions", None),
             additional_context=getattr(agent, "additional_context", None),
@@ -368,10 +362,10 @@ async def update_agent_config(
             enable_reflection=getattr(agent, "enable_reflection", False),
             enable_retrieval=getattr(agent, "enable_retrieval", False),
             max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-            planning_config=config_to_dict(getattr(agent, "planning_config", {})),
-            reasoning_config=config_to_dict(getattr(agent, "reasoning_config", {})),
-            reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
-            retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
+            planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
+            reasoning_config=_config_to_dict(getattr(agent, "reasoning_config", {})),
+            reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
+            retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
             knowledge_bases=getattr(agent, "knowledge_bases", None),
             tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
             sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
@@ -381,118 +375,6 @@ async def update_agent_config(
     except Exception as e:
         logger.error(f"Error updating agent config: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.put("/{agent_id}/config/runtime", response_model=AgentConfigResponse)
-async def update_agent_config_runtime(
-    config_update: AgentConfigUpdate,
-    agent_id: str = Path(..., description="The agent ID"),
-) -> AgentConfigResponse:
-    """
-    Update agent configuration at runtime only (does NOT persist to database).
-    
-    DEPRECATED: This endpoint modifies runtime state without persisting.
-    Use PATCH /agent/{agent_id}/config for persistent updates.
-    This endpoint is kept for backward compatibility with runtime-only updates.
-    """
-    agent = await get_agent_by_id(agent_id)
-
-    def config_to_dict(config_obj):
-        """Convert config object to dict, handling both dict and object types."""
-        if isinstance(config_obj, dict):
-            return config_obj
-        elif hasattr(config_obj, "__dict__"):
-            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-        else:
-            return {}
-
-    # Update agent configuration dynamically
-    try:
-        # Update LLM config if provided
-        if config_update.llm_config is not None:
-            if hasattr(agent, "config") and hasattr(agent.config, "llm_config"):
-                # Merge with existing config to preserve other settings
-                existing_llm_config = config_to_dict(agent.config.llm_config)
-                existing_llm_config.update(config_update.llm_config)
-                agent.config.llm_config = existing_llm_config
-                logger.info(f"Updated LLM config for agent '{agent.name}': {config_update.llm_config}")
-
-        # Update other config fields if provided
-        if config_update.system_prompt is not None:
-            agent.config.system_prompt = config_update.system_prompt
-
-        if config_update.custom_instructions is not None:
-            agent.config.custom_instructions = config_update.custom_instructions
-
-        if config_update.additional_context is not None:
-            agent.config.additional_context = config_update.additional_context
-
-        if config_update.examples is not None:
-            agent.config.examples = config_update.examples
-
-        if config_update.max_turns is not None:
-            agent.config.max_turns = config_update.max_turns
-
-        if config_update.enable_planning is not None:
-            agent.config.enable_planning = config_update.enable_planning
-
-        if config_update.enable_reasoning is not None:
-            agent.config.enable_reasoning = config_update.enable_reasoning
-
-        if config_update.enable_reflection is not None:
-            agent.config.enable_reflection = config_update.enable_reflection
-
-        if config_update.enable_retrieval is not None:
-            agent.config.enable_retrieval = config_update.enable_retrieval
-
-        if config_update.max_reflection_attempts is not None:
-            agent.config.max_reflection_attempts = config_update.max_reflection_attempts
-
-        if config_update.planning_config is not None:
-            agent.config.planning_config = config_update.planning_config
-
-        if config_update.reasoning_config is not None:
-            agent.config.reasoning_config = config_update.reasoning_config
-
-        if config_update.reflection_config is not None:
-            agent.config.reflection_config = config_update.reflection_config
-
-        if config_update.retrieval_config is not None:
-            agent.config.retrieval_config = config_update.retrieval_config
-
-        if config_update.knowledge_bases is not None:
-            agent.config.knowledge_bases = config_update.knowledge_bases
-
-        logger.info(f"Successfully updated configuration for agent '{agent.name}'")
-
-    except Exception as e:
-        logger.error(f"Failed to update agent configuration: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to update agent configuration: {str(e)}") from e
-
-    # Return updated configuration
-    return AgentConfigResponse(
-        name=agent.name,
-        description=getattr(agent, "description", None),
-        icon=getattr(agent, "icon", None),
-        llm_config=config_to_dict(getattr(agent, "llm_config", {})),
-        system_prompt=getattr(agent, "system_prompt", ""),
-        custom_instructions=getattr(agent, "custom_instructions", None),
-        additional_context=getattr(agent, "additional_context", None),
-        examples=getattr(agent, "examples", None),
-        max_turns=getattr(agent, "max_turns", 10),
-        enable_planning=getattr(agent, "enable_planning", False),
-        enable_reasoning=getattr(agent, "enable_reasoning", False),
-        enable_reflection=getattr(agent, "enable_reflection", False),
-        enable_retrieval=getattr(agent, "enable_retrieval", False),
-        max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-        planning_config=config_to_dict(getattr(agent, "planning_config", {})),
-        reasoning_config=config_to_dict(getattr(agent, "reasoning_config", {})),
-        reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
-        retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
-        knowledge_bases=getattr(agent, "knowledge_bases", None),
-        tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-        sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
-    )
 
 
 # =============================================================================
@@ -546,14 +428,17 @@ async def list_tools(
 @router.get("/{agent_id}/tools/{tool_identifier}")
 async def get_tool_info(
     agent_id: str = Path(..., description="The agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name"),
+    tool_identifier: str = Path(..., description="The tool ID"),
 ):
     """Get detailed information about a specific tool."""
     try:
         agent = await get_agent_by_id(agent_id)
 
-        # Get the tool object using either ID or name
-        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        try:
+            uuid.UUID(tool_identifier)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found") from None
+        tool = agent.tool_manager.get_tool_by_id(tool_identifier)
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
@@ -589,7 +474,11 @@ class ToolApprovalUpdate(BaseModel):
 async def update_tool_approval(agent_id: str, tool_identifier: str, update: ToolApprovalUpdate):
     try:
         agent = await get_agent_by_id(agent_id)
-        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        try:
+            uuid.UUID(tool_identifier)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found") from None
+        tool = agent.tool_manager.get_tool_by_id(tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
         if update.enabled:
@@ -605,11 +494,6 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
     except Exception as e:
         logger.error(f"Failed to update tool approval: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-# =============================================================================
-# NOTE: Sub-agent management moved to app/endpoints/subagents.py
-# =============================================================================
 
 
 # =============================================================================
@@ -694,7 +578,7 @@ async def register_tool(
             registry = get_agent_registry()
             for target_id in request.target_agent_ids:
                 try:
-                    target_agent = registry.get_by_id(target_id)
+                    target_agent = await registry.get_agent_by_id(target_id)
                     if target_agent and target_agent is not agent:
                         target_agent.register_tool(tool)
                 except Exception:
@@ -977,14 +861,18 @@ async def persist_tool(
 @router.delete("/{agent_id}/tools/{tool_identifier}")
 async def unregister_tool(
     agent_id: str = Path(..., description="The agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name"),
+    tool_identifier: str = Path(..., description="The tool ID"),
 ):
     """Unregister a tool from an agent."""
     try:
         agent = await get_agent_by_id(agent_id)
 
         # Get the tool first to find its name for removal
-        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        try:
+            uuid.UUID(tool_identifier)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found") from None
+        tool = agent.tool_manager.get_tool_by_id(tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
@@ -1000,10 +888,3 @@ async def unregister_tool(
     except Exception as e:
         logger.error(f"Error unregistering tool: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-# =============================================================================
-# NOTE: Sub-agent endpoints removed - use dedicated subagents.py router
-# All sub-agent CRUD operations are now handled by app/endpoints/subagents.py
-# This includes: create, list, get, update, delete sub-agents and their tools
-# =============================================================================

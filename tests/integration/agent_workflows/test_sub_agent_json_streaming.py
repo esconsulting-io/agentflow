@@ -316,7 +316,7 @@ class TestSubAgentJSONStreaming:
                 "type": "function",
                 "function": {
                     "name": "MockSalesforceAgent",
-                    "arguments": json.dumps({"message": "Get first account", "additional_context": ""}),
+                    "arguments": json.dumps({"message": "Get first account"}),
                 },
             }
         ]

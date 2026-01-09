@@ -816,7 +816,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
 
     async for event in sub_agent_tool.run(
-        input='{"message": "Please multiply 7 by 6 using the calculator", "additional_context": "Use regression_calculator tool"}',
+        input='{"message": "Please multiply 7 by 6 using the calculator. Use the regression_calculator tool."}',
         call_id=build_call_id("regression_test"),
         parent_call_id=None,
         root_call_id=None,

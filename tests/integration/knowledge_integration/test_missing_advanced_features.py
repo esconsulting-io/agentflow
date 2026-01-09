@@ -124,7 +124,7 @@ class TestMissingAdvancedFeatures:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_results = baseline_data["results"]
+            baseline_results = baseline_data["documents"]
             baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with reranking
@@ -142,7 +142,7 @@ class TestMissingAdvancedFeatures:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_results = enhanced_data["results"]
+            enhanced_results = enhanced_data["documents"]
             enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             time_increase = enhanced_time - baseline_time
@@ -156,8 +156,8 @@ class TestMissingAdvancedFeatures:
 
             # Check if result order changed (proof of reranking)
             if baseline_results and enhanced_results and len(baseline_results) >= 2 and len(enhanced_results) >= 2:
-                baseline_order = [r.get("chunk", {}).get("id", "") for r in baseline_results[:3]]
-                enhanced_order = [r.get("chunk", {}).get("id", "") for r in enhanced_results[:3]]
+                baseline_order = [r.get("id", "") for r in baseline_results[:3]]
+                enhanced_order = [r.get("id", "") for r in enhanced_results[:3]]
 
                 order_changed = baseline_order != enhanced_order
                 print(f"   Result order changed: {order_changed}")
@@ -193,7 +193,7 @@ class TestMissingAdvancedFeatures:
 
             if sql_response.status_code == 200:
                 sql_data = sql_response.json()
-                results = sql_data.get("results", [])
+                results = sql_data.get("documents", [])
                 processing_time = sql_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
                 print(f"   Results: {len(results)}")
@@ -205,7 +205,7 @@ class TestMissingAdvancedFeatures:
                     compliant_results = sum(
                         1
                         for r in results
-                        if "customer" in r.get("chunk", {}).get("metadata", {}).get("source_file", "").lower()
+                        if "customer" in r.get("metadata", {}).get("source_file", "").lower()
                     )
                     print(f"   Filter compliance: {compliant_results}/{len(results)} results match filter")
             else:
@@ -243,13 +243,13 @@ class TestMissingAdvancedFeatures:
 
                 if response.status_code == 200:
                     data = response.json()
-                    results = data.get("results", [])
+                    documents = data.get("documents", [])
                     processing_time = data.get("search_metadata", {}).get("processing_time_ms", 0)
 
                     results_by_config[config["mmr_lambda"]] = {
-                        "results": len(results),
+                        "results": len(documents),
                         "time": processing_time,
-                        "first_result": (results[0].get("chunk", {}).get("content", "")[:50] if results else ""),
+                        "first_result": (documents[0].get("content", "")[:50] if documents else ""),
                     }
 
             print("📊 MMR Test Results:")
@@ -654,7 +654,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
 
             if response.status_code == 200:
                 data = response.json()
-                results = data.get("results", [])
+                results = data.get("documents", [])
                 metadata = data.get("search_metadata", {})
                 features = metadata.get("advanced_features", {})
                 processing_time = metadata.get("processing_time_ms", 0)

@@ -5,12 +5,24 @@ System health, info, and listing all agents/tools.
 """
 
 import asyncio
-import agentflow as af
+import os
+import httpx
 
 
 async def main():
-    af.Client(endpoint="http://localhost:8000")
-    
+    base_url = os.getenv("AGENTFLOW_ENDPOINT", "http://localhost:8000")
+    token = os.getenv("AGENTFLOW_TOKEN")
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+
+    async def api_get(path: str, *, params: dict | None = None):
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        return r.json()
+
     # =========================================================================
     # SYSTEM HEALTH AND INFO
     # =========================================================================
@@ -20,32 +32,22 @@ async def main():
     print("=" * 60)
     
     # Check if API is reachable
-    is_up = await af.System.ping()
-    print(f"API reachable: {is_up}")
-    
-    if not is_up:
-        print("API is not running. Start the server first.")
-        return
-    
-    # Get API version
-    version = await af.System.version()
-    print(f"API version: {version}")
-    
-    # Get detailed health status
-    health = await af.System.health()
-    print(f"\nHealth Status: {health.status}")
-    print(f"Timestamp: {health.timestamp}")
+    root = await api_get("/")
+    print(f"API reachable: {root.get('status') == 'ok'}")
+    print(f"API version: {root.get('version')}")
+
+    health = await api_get("/health")
+    print(f"\nHealth Status: {health.get('status')}")
+    print(f"Timestamp: {health.get('timestamp')}")
     print("Component Checks:")
-    for component, status in health.checks.items():
-        status_str = status.get("status", "unknown")
-        print(f"  - {component}: {status_str}")
+    for component, status in (health.get("checks") or {}).items():
+        if isinstance(status, dict):
+            print(f"  - {component}: {status.get('status', 'unknown')}")
+        else:
+            print(f"  - {component}: {status}")
     
-    # Get system info
-    info = await af.System.info()
-    print(f"\nSystem Info:")
-    print(f"  Agents: {info.agent_count}")
-    print(f"  Knowledge Bases: {info.kb_count}")
-    print(f"  Capabilities: {list(info.capabilities.keys())}")
+    # Note: /system/info is not currently mounted in the main FastAPI app.
+    # Use concrete endpoints instead.
     
     # =========================================================================
     # LIST ALL AGENTS
@@ -55,26 +57,12 @@ async def main():
     print("ALL AGENTS")
     print("=" * 60)
     
-    # List all agents in the system
-    agents = await af.Agent.list()
+    agents = await api_get("/agents")
     print(f"Found {len(agents)} agents:\n")
-    
-    for agent in agents:
-        capabilities = []
-        if agent.config.enable_planning:
-            capabilities.append("planning")
-        if agent.config.enable_reasoning:
-            capabilities.append("reasoning")
-        if agent.config.enable_reflection:
-            capabilities.append("reflection")
-        if agent.config.enable_retrieval:
-            capabilities.append("retrieval")
-        
-        cap_str = ", ".join(capabilities) if capabilities else "none"
-        print(f"  {agent.name}")
-        print(f"    ID: {agent.id}")
-        print(f"    Description: {agent.description or 'N/A'}")
-        print(f"    Capabilities: {cap_str}")
+
+    for agent in agents[:10]:
+        print(f"  {agent.get('name')}")
+        print(f"    ID: {agent.get('id')}")
         print()
     
     # =========================================================================
@@ -85,25 +73,10 @@ async def main():
     print("ALL TOOLS (GLOBAL)")
     print("=" * 60)
     
-    # List ALL tools across all agents
-    all_tools = await af.Tool.list_all()
+    all_tools = await api_get("/tools")
     print(f"Found {len(all_tools)} tools:\n")
-    
-    # Group by agent
-    tools_by_agent: dict[str, list] = {}
-    for tool in all_tools:
-        agent_name = tool.agent_id or "Global"
-        if agent_name not in tools_by_agent:
-            tools_by_agent[agent_name] = []
-        tools_by_agent[agent_name].append(tool)
-    
-    for agent_name, tools in sorted(tools_by_agent.items()):
-        print(f"  {agent_name}:")
-        for tool in tools:
-            tags = ", ".join(tool.config.tags) if tool.config.tags else "none"
-            print(f"    - {tool.name}: {tool.description or 'N/A'}")
-            print(f"      Tags: {tags}")
-        print()
+    for tool in all_tools[:15]:
+        print(f"  - {tool.get('name')}: {tool.get('description')}")
     
     # =========================================================================
     # LIST TOOLS FOR SPECIFIC AGENT
@@ -114,12 +87,11 @@ async def main():
     print("=" * 60)
     
     if agents:
-        # Get tools for the first agent
-        first_agent = agents[0]
-        agent_tools = await af.Tool.list(first_agent.id)
-        print(f"Tools for {first_agent.name}: {len(agent_tools)}")
-        for tool in agent_tools:
-            print(f"  - {tool.name}")
+        first = agents[0]
+        agent_tools = await api_get(f"/agent/{first.get('id')}/tools")
+        print(f"Tools for {first.get('name')}: {len(agent_tools)}")
+        for tool in agent_tools[:10]:
+            print(f"  - {tool.get('name')}")
     
     # =========================================================================
     # LIST CONVERSATIONS
@@ -129,38 +101,39 @@ async def main():
     print("CONVERSATIONS")
     print("=" * 60)
     
-    # List all conversations
-    conversations = await af.Conversation.list(limit=10)
-    print(f"Found {len(conversations)} conversations:\n")
-    
-    for conv in conversations[:5]:  # Show first 5
-        title = conv.title or "Untitled"
-        print(f"  {title}")
-        print(f"    ID: {conv.id}")
-        print(f"    Messages: {conv.message_count}")
+    conversations = await api_get("/agent/conversations", params={"limit": 10, "offset": 0})
+    convs = conversations.get("conversations", [])
+    print(f"Found {len(convs)} conversations:\n")
+
+    for conv in convs[:5]:
+        print(f"  {conv.get('title') or 'Untitled'}")
+        print(f"    ID: {conv.get('conversation_id')}")
         print()
     
     # =========================================================================
     # DETAILED CONVERSATION VIEW
     # =========================================================================
     
-    if conversations:
+    if convs:
         print("=" * 60)
         print("CONVERSATION DETAILS")
         print("=" * 60)
-        
-        # Get full conversation with messages
-        conv = await af.Conversation.get(conversations[0].id)
-        print(f"Conversation: {conv.title or 'Untitled'}")
-        print(f"Messages: {conv.message_count}\n")
-        
-        for msg in conv.messages[:5]:  # Show first 5 messages
-            role = msg.role.upper()
-            content = msg.content[:100] + "..." if len(msg.content) > 100 else msg.content
-            print(f"  [{role}]: {content}")
-        
-        if conv.message_count > 5:
-            print(f"  ... and {conv.message_count - 5} more messages")
+
+        conv_id = convs[0].get("conversation_id")
+        if conv_id:
+            full = await api_get(f"/agent/conversations/{conv_id}")
+            msgs = full.get("messages", [])
+            print(
+                f"Conversation: {full.get('conversation', {}).get('title') or 'Untitled'}"
+            )
+            print(f"Messages: {len(msgs)}\n")
+            for msg in msgs[:5]:
+                role = (msg.get("role") or "").upper()
+                content = msg.get("content") or ""
+                content = content[:100] + "..." if len(content) > 100 else content
+                print(f"  [{role}]: {content}")
+
+    await client.aclose()
 
 
 if __name__ == "__main__":

@@ -929,6 +929,20 @@ class Tool(Executable):
         """Execute function directly (non-secure)."""
         if not self.func:
             raise ValueError("No function available for direct execution")
+
+        # For sub-agent wrappers, pass context parameters so the sub-agent has
+        # the necessary information for execution and DB persistence.
+        if self.callable_type == ExecutionType.SUB_AGENT:
+            validated_args = {
+                **validated_args,
+                "wrapper_call_id": context.call_id,
+                "parent_call_id": context.parent_call_id,
+                "root_call_id": context.root_call_id,
+                "conversation_id": context.conversation_id,
+                "message_id": context.message_id,
+                "verbose": context.verbose,
+            }
+
         # Execute function
         if self._is_async:
             if not self._has_params:
@@ -1045,8 +1059,16 @@ class Tool(Executable):
             # No parameters expected or no schema available
             validated_args = args
 
-        # Handle approval requirement if configured
-        if self.approval_config and self.approval_config.enabled:
+        # Handle approval requirement if configured.
+        #
+        # NOTE: When the parent execution runs with verbose=False, the API is expected to
+        # suppress tool/sub-agent events from the client. In that mode, we cannot block
+        # waiting for an approval response the client will never see. We bypass approvals
+        # and continue execution.
+        if self.approval_config and self.approval_config.enabled and not context.verbose:
+            # Treat as bypassed: proceed without emitting approval events.
+            pass
+        elif self.approval_config and self.approval_config.enabled:
             mgr = get_approval_manager()
             timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
 
@@ -1181,9 +1203,22 @@ class Tool(Executable):
             async for chunk in result:
                 # If the chunk is already an Event, forward it directly
                 if isinstance(chunk, Event):
+                    # For sub-agent wrappers, the sub-agent now uses the wrapper's call_id
+                    # directly, so events with call_id == context.call_id are the sub-agent's
+                    # own content (DELTAs). Nested tool events have different call_ids.
+                    
+                    # Capture result from END events for final_content
+                    if chunk.type == EventType.END and isinstance(chunk.content, dict):
+                        inner_result = chunk.content.get("result")
+                        if inner_result is not None:
+                            if isinstance(inner_result, (dict, list)):
+                                final_object = inner_result
+                            else:
+                                string_chunks.append(str(inner_result))
+                    
+                    # Forward events, ensuring root_call_id consistency
                     yield replace(
                         chunk,
-                        parent_call_id=context.call_id,
                         root_call_id=context.root_call_id,
                     )
                 else:

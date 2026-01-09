@@ -45,8 +45,7 @@ def validate_search_result_accuracy(
     content_issues = []
 
     for i, result in enumerate(results):
-        chunk = result.get("chunk", {})
-        content = chunk.get("content", "").lower()
+        content = (result.get("content", "") or "").lower()
 
         # Check content integrity
         if not content:
@@ -137,10 +136,10 @@ def test_search_with_metadata_filters():
     resp = client.post(f"/knowledge-bases/{name}/search", json=body)
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert "results" in data
+    assert "documents" in data
 
     # COMPREHENSIVE ACCURACY VALIDATION
-    results = data.get("results", [])
+    results = data.get("documents", [])
 
     # For metadata filters test, we expect results from both docs since metadata_filters
     # should match the user_metadata "general" at KB level
@@ -187,10 +186,10 @@ def test_search_with_filters_sql():
     resp = client.post(f"/knowledge-bases/{name}/search", json=body)
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert "results" in data
+    assert "documents" in data
 
     # COMPREHENSIVE ACCURACY VALIDATION
-    results = data.get("results", [])
+    results = data.get("documents", [])
 
     # For filters_sql test, we expect results from both docs since filters_sql
     # should match the user_metadata "general" at KB level

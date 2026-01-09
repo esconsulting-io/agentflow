@@ -71,28 +71,17 @@ def document_to_chunk(doc: Any) -> dict[str, Any]:
     }
 
 
-def search_documents_payload(docs: list[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def search_documents_payload(docs: list[Any]) -> list[dict[str, Any]]:
     """
-    Return both:
-    - `documents`: flattened chunks list
-    - `results`: legacy wrapper list: [{chunk, score}]
+    Convert a list of backend `Document` objects (or dict-like) into the API's
+    `documents` payload (a flattened list of UI-friendly chunks).
     """
 
     documents: list[dict[str, Any]] = []
-    results: list[dict[str, Any]] = []
 
     for doc in docs or []:
         chunk = document_to_chunk(doc)
-        score = 0.0
-        md = chunk.get("metadata") or {}
-        if isinstance(md, dict) and md.get("score") is not None:
-            try:
-                score = float(md["score"])
-            except Exception:
-                score = 0.0
-        results.append({"chunk": chunk, "score": score})
         documents.append(chunk)
-
-    return documents, results
+    return documents
 
 

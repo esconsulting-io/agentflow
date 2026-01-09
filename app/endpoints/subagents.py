@@ -5,6 +5,7 @@ Provides CRUD operations for tenant-scoped dynamic sub-agents.
 System sub-agents (code-based) are read-only.
 """
 
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
@@ -330,7 +331,6 @@ async def get_sub_agent_config(
             "llm_config": config_to_dict(getattr(sub_agent, "llm_config", {})),
             "system_prompt": getattr(sub_agent, "system_prompt", ""),
             "custom_instructions": getattr(sub_agent, "custom_instructions", None),
-            "additional_context": getattr(sub_agent, "additional_context", None),
             "examples": getattr(sub_agent, "examples", None),
             "max_turns": getattr(sub_agent, "max_turns", 10),
             "enable_planning": getattr(sub_agent, "enable_planning", False),
@@ -519,7 +519,7 @@ async def list_subagent_tools(
 
 class ToolAssignmentRequest(BaseModel):
     """Request to assign a tool to a sub-agent."""
-    tool_identifier: str = Field(..., description="Tool name or ID to assign")
+    tool_identifier: str = Field(..., description="Tool ID to assign")
 
 
 @router.post("/{subagent_id}/tools")
@@ -548,8 +548,14 @@ async def assign_tool_to_subagent(
                 detail=f"Sub-agent {subagent_id} not found"
             )
         
-        # Look up tool from parent agent
-        tool = agent.tool_manager.get_tool_by_identifier(request.tool_identifier)
+        try:
+            uuid.UUID(request.tool_identifier)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tool '{request.tool_identifier}' not found on parent agent",
+            ) from None
+        tool = agent.tool_manager.get_tool_by_id(request.tool_identifier)
         if not tool:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -594,7 +600,7 @@ async def assign_tool_to_subagent(
 async def remove_tool_from_subagent(
     agent_id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    tool_identifier: str = Path(..., description="Tool name or ID"),
+    tool_identifier: str = Path(..., description="Tool ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
@@ -616,8 +622,14 @@ async def remove_tool_from_subagent(
                 detail=f"Sub-agent {subagent_id} not found"
             )
         
-        # Get the tool
-        tool = sub_agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        try:
+            uuid.UUID(tool_identifier)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tool '{tool_identifier}' not found on sub-agent",
+            ) from None
+        tool = sub_agent.tool_manager.get_tool_by_id(tool_identifier)
         if not tool:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

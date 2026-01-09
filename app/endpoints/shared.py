@@ -9,12 +9,12 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Import framework components
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import SupportedModel
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.models.executable import Event
 
 # Import centralized SSE utilities
@@ -37,14 +37,13 @@ class ToolInfo(BaseModel):
     group: str | None = None
     tags: list[str] = Field(default_factory=list)
     icon: str | None = None
-    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
-    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
-    icon_display: str | None = None  # Display value for the icon
+    icon_type: str | None = None
+    icon_url: str | None = None
+    icon_display: str | None = None
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
     requires_approval: bool | None = None
-    # Agent context (for agent-scoped tool listings)
     agent_id: str | None = None
     agent_name: str | None = None
 
@@ -55,9 +54,9 @@ class BaseAgentRequest(BaseModel):
     model_config = {"protected_namespaces": ()}
 
     message: str
-    conversation_id: str  # Required for conversation tracking
-    message_id: str  # Required for message tracking
-    call_id: str | None = None  # Optional call_id for tracing
+    conversation_id: str
+    message_id: str
+    call_id: str | None = None
     conversation_history: list[dict[str, Any]] | None = None
 
     # File attachments
@@ -76,6 +75,7 @@ class BaseAgentRequest(BaseModel):
     # LLM overrides
     model_override: str | None = None
     temperature_override: float | None = None
+
     # Fine-grained generation overrides
     max_tokens_override: int | None = None
     top_p_override: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -103,8 +103,8 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_model_override(cls, v):
         """Validate that model_override is a supported model."""
-        if v is not None and not SupportedModel.is_valid(v):
-            supported_models = SupportedModel.get_supported_models()
+        if v is not None and not is_supported_model(v):
+            supported_models = get_supported_model_ids()
             raise ValueError(f"Unsupported model '{v}'. " f"Supported models are: {', '.join(supported_models)}")
         return v
 
@@ -130,7 +130,8 @@ class ToolCallRequest(BaseModel):
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
 
-    additional_context: str = ""
+    # Hard-breaking: reject legacy/unknown fields like `additional_context`
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
     reset_conversation_history: bool | None = None
 
 
@@ -185,7 +186,7 @@ class ToolGenerationRequest(BaseModel):
     specification: str
     # Optional structured inputs definition from UI
     inputs: list[dict[str, Any]] | None = None  # [{name, type, required, description}]
-    output_structure: dict[str, Any] | None = None  # optional JSON schema
+    output_structure: dict[str, Any] | None = None
     system_prompt: str | None = None
     model_override: str | None = None
     temperature_override: float | None = None
@@ -394,7 +395,7 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
     registry = get_agent_registry()
     
-    agent = await registry.get_by_id(agent_id)
+    agent = await registry.get_agent_by_id(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
@@ -425,6 +426,17 @@ async def collect_events_to_json(event_generator):
         try:
             async for event in event_generator:
                 if isinstance(event, Event):
+                    # Filter internal orchestration marker events from outbound responses:
+                    # root delta with {final_response, tool_calls}
+                    if (
+                        event.type.value == "delta"
+                        and event.parent_call_id is None
+                        and isinstance(event.content, dict)
+                        and "final_response" in event.content
+                        and "tool_calls" in event.content
+                    ):
+                        continue
+
                     events.append(event_to_base_dict(event))
                 else:
                     # Handle non-Event objects with safe serialization

@@ -2,7 +2,9 @@
 # This must be set before importing torch-based libraries
 import os
 
-os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# Ensure env defaults are applied from the centralized config module.
+# `config.settings` sets KMP_DUPLICATE_LIB_OK before any torch-based imports.
+from config import settings as _settings  # noqa: F401
 
 try:
     from sentence_transformers import SentenceTransformer  # type: ignore

@@ -98,10 +98,14 @@ class SearchResult:
     def from_api_response(cls, data: dict[str, Any]) -> "SearchResult":
         """Create SearchResult from API response."""
         chunk = data.get("chunk", data)
+        metadata = chunk.get("metadata", {}) if isinstance(chunk, dict) else {}
+        score = data.get("score")
+        if score is None and isinstance(metadata, dict):
+            score = metadata.get("score", 0.0)
         return cls(
             id=chunk.get("id", ""),
             content=chunk.get("content", ""),
-            score=data.get("score", 0.0),
+            score=float(score or 0.0),
             source_file=chunk.get("source_file") or chunk.get("metadata", {}).get("source_file"),
             chunk_index=chunk.get("chunk_index", 0),
             metadata=chunk.get("metadata", {}),
@@ -443,8 +447,8 @@ class KnowledgeBase:
         
         response = await self._client.post(f"/knowledge-bases/{self.id}/search", payload)
         
-        results = response.get("results", [])
-        return [SearchResult.from_api_response(r) for r in results]
+        documents = response.get("documents", [])
+        return [SearchResult.from_api_response(d) for d in documents]
     
     async def update(
         self,

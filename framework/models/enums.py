@@ -25,128 +25,13 @@ class MessageRole(str, Enum):
 class ExecutionType(str, Enum):
     """Simple call type identification."""
 
-    AGENT = "agent"  # Agent execution (master or regular)
+    AGENT = "agent"  # Agent execution
     SUB_AGENT = "sub_agent"  # Sub-agent execution
     TOOL = "tool"  # Tool execution
-    SUB_TOOL = "sub_tool"  # Sub-tool execution (e.g., progress updates)
+    SUB_TOOL = "sub_tool"  # Sub-tool execution
 
 
 # === LLM MODEL ENUMS ===
-
-
-class SupportedModel:
-    """
-    Supported LLM models - delegates to MODEL_REGISTRY for single source of truth.
-    
-    This class provides validation and utility methods while MODEL_REGISTRY
-    in framework.llm.model_registry maintains the actual model specifications.
-    """
-
-    @classmethod
-    def is_valid(cls, model: str) -> bool:
-        """Check if a model string is supported."""
-        from framework.llm.model_registry import MODEL_REGISTRY
-        
-        # Check direct match
-        if model in MODEL_REGISTRY:
-            return True
-        
-        # Check without provider prefix
-        if "/" in model:
-            without_prefix = model.split("/", 1)[1]
-            if without_prefix in MODEL_REGISTRY:
-                return True
-        
-        # Check with provider prefix
-        for registry_key in MODEL_REGISTRY:
-            if "/" not in registry_key and registry_key == model:
-                return True
-            if "/" in registry_key and registry_key.endswith("/" + model):
-                return True
-        
-        return False
-
-    @classmethod
-    def get_supported_models(cls) -> list[str]:
-        """Get list of all supported model strings (with provider prefix)."""
-        from framework.llm.model_registry import MODEL_REGISTRY
-        
-        # Return only models with provider/ prefix for consistency
-        return [key for key in MODEL_REGISTRY.keys() if "/" in key]
-
-    @classmethod
-    def supports_vision(cls, model: str) -> bool:
-        """Check if a model supports vision/image input."""
-        # Vision-capable model patterns
-        vision_patterns = [
-            "gpt-4o",
-            "gpt-4-turbo",
-            "gpt-4-vision",
-            "o3",
-            "gpt-4.1",
-            "gpt-4.5",
-            "gpt-5",
-            "grok-",  # All Grok models support vision
-            "claude-3",  # Claude 3 series
-            "claude-sonnet-4",
-            "claude-opus-4",
-            "gemini-pro-vision",
-            "gemini-1.5",
-        ]
-        
-        # Normalize model name (remove provider prefix)
-        model_name = model.split("/")[-1] if "/" in model else model
-        
-        return any(pattern in model_name for pattern in vision_patterns)
-
-    @classmethod
-    def is_text_only(cls, model: str) -> bool:
-        """Check if a model only supports text input."""
-        return not cls.supports_vision(model)
-
-    @classmethod
-    def get_vision_models(cls) -> list[str]:
-        """Get list of models that support vision."""
-        return [model for model in cls.get_supported_models() if cls.supports_vision(model)]
-
-    @classmethod
-    def get_text_only_models(cls) -> list[str]:
-        """Get list of models that only support text."""
-        return [model for model in cls.get_supported_models() if cls.is_text_only(model)]
-
-    @classmethod
-    def get_default_vision_model(cls) -> str:
-        """Get the default vision model to use when images are detected."""
-        return "openai/gpt-4o"
-
-    @classmethod
-    def get_default_text_model(cls) -> str:
-        """Get the default text-only model for non-vision tasks."""
-        return "openai/gpt-4o-mini"
-
-    @classmethod
-    def get_provider_models(cls, provider: str) -> list[str]:
-        """Get all models for a specific provider."""
-        from framework.llm.model_registry import MODEL_REGISTRY
-        
-        return [key for key in MODEL_REGISTRY.keys() if key.startswith(f"{provider}/")]
-
-    @classmethod
-    def normalize_model_name(cls, model: str) -> str:
-        """Ensure model name is in LiteLLM format (provider/model)."""
-        # Already has provider prefix
-        if "/" in model:
-            return model
-
-        # Try to find in registry with provider prefix
-        from framework.llm.model_registry import MODEL_REGISTRY
-        
-        for registry_key in MODEL_REGISTRY:
-            if "/" in registry_key and registry_key.endswith("/" + model):
-                return registry_key
-        
-        # Fallback: assume OpenAI
-        return f"openai/{model}"
 
 
 # === VISUAL & UI ENUMS ===

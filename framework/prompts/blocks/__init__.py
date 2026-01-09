@@ -5,6 +5,7 @@ Contains modular prompt blocks that can be composed to create system prompts.
 """
 
 from typing import Any
+from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Core blocks
 from framework.prompts.blocks.core import (
@@ -41,6 +42,53 @@ from framework.prompts.blocks.context.salesforce import (
     get_salesforce_rep_hierarchy_context,
 )
 
+# --- Inline dynamic block: knowledge_bases (kept tiny; avoid extra module file) ---
+def _truncate_kb_desc(text: str, max_chars: int) -> str:
+    s = (text or "").strip()
+    if max_chars <= 0 or len(s) <= max_chars:
+        return s
+    return s[: max_chars - 1].rstrip() + "…"
+
+
+def get_knowledge_bases_context(context: dict[str, Any] | None = None) -> str:
+    """
+    Render a compact catalog of available knowledge bases.
+
+    Context keys (optional):
+      - tenant_id: str
+      - max_kbs: int (default 15)
+      - max_desc_chars: int (default 180)
+    """
+    context = context or {}
+    tenant_id = context.get("tenant_id")
+    max_kbs = int(context.get("max_kbs") or 15)
+    max_desc_chars = int(context.get("max_desc_chars") or 180)
+
+    try:
+        kbs = KnowledgeBase.list(tenant_id=tenant_id) if tenant_id else KnowledgeBase.list()
+    except Exception:
+        kbs = []
+
+    if not kbs:
+        return "No knowledge bases are currently registered."
+
+    lines: list[str] = []
+    for kb in kbs[: max(0, max_kbs)]:
+        name = getattr(kb, "name", None) or "Unnamed"
+        desc = getattr(kb, "description", "") or ""
+        desc = _truncate_kb_desc(str(desc), max_desc_chars)
+        if desc:
+            lines.append(f"- {name}: {desc}")
+        else:
+            lines.append(f"- {name}")
+
+    remaining = len(kbs) - len(lines)
+    if remaining > 0:
+        lines.append(f"- (and {remaining} more)")
+
+    lines.append("Use retrieval/search to query these knowledge bases when needed.")
+    return "\n".join(lines).strip()
+
 # Block dictionaries for easy lookup
 BLOCKS: dict[str, str] = {
     "role": ROLE,
@@ -63,6 +111,7 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
     "datetime": get_datetime_context,
     "examples": get_examples_context,
     "custom": get_custom_context,
+    "knowledge_bases": get_knowledge_bases_context,
     "salesforce_mappings": get_salesforce_mappings_context,
     "salesforce_user_summary": get_salesforce_user_summary_context,
     "salesforce_fiscal_quarters": get_salesforce_fiscal_quarters_context,
@@ -91,6 +140,7 @@ __all__ = [
     "get_datetime_context",
     "get_examples_context",
     "get_custom_context",
+    "get_knowledge_bases_context",
     "get_salesforce_agent_context",
     "get_salesforce_mappings_context",
     "get_salesforce_user_summary_context",

@@ -5,201 +5,152 @@ Building agent hierarchies with parent and child agents.
 """
 
 import asyncio
-import agentflow as af
+import os
+import uuid
+
+import httpx
 
 
 async def main():
-    af.Client(endpoint="http://localhost:8000")
-    
-    # =========================================================================
-    # CREATE PARENT AGENT (ORCHESTRATOR)
-    # =========================================================================
-    
+    base_url = os.getenv("AGENTFLOW_ENDPOINT", "http://localhost:8000")
+    token = os.getenv("AGENTFLOW_TOKEN")
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+
+    async def api_get(path: str, *, params: dict | None = None):
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_post(path: str, payload: dict | None = None):
+        r = await client.post(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_patch(path: str, payload: dict | None = None):
+        r = await client.patch(path, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def api_delete(path: str):
+        r = await client.delete(path)
+        r.raise_for_status()
+        return r.json()
+
+    def _extract_content(events: list[dict]) -> str:
+        return "".join(
+            e.get("content", "")
+            for e in events
+            if e.get("type") == "content" and isinstance(e.get("content"), str)
+        )
+
+    agents = await api_get("/agents")
+    master = next((a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")), None)
+    if not master:
+        raise RuntimeError("MasterAgent not found. Is the server seeded/started?")
+    root_parent_id = master["id"]
+
     print("=" * 60)
-    print("CREATING AGENT HIERARCHY")
+    print("CREATING AGENT HIERARCHY (REAL ROUTES)")
     print("=" * 60)
-    
-    # Create a main orchestrator agent
-    orchestrator = await af.Agent.create(
-        name="ProjectManager",
-        system_prompt="""You are a project manager that coordinates work between 
-specialized assistants. Delegate tasks to the appropriate sub-agent based on 
-the type of request: research tasks go to the Researcher, writing tasks go to 
-the Writer, and data analysis goes to the Analyst.""",
-        description="Orchestrates work between specialized sub-agents",
-        enable_planning=True,
+
+    orchestrator = await api_post(
+        f"/agent/{root_parent_id}/subagents",
+        {
+            "name": "ProjectManager",
+            "description": "Orchestrates work between specialized sub-agents",
+            "system_prompt": "You coordinate work between specialized assistants.",
+            "enable_planning": True,
+        },
     )
-    print(f"Created orchestrator: {orchestrator.name}")
-    
-    # =========================================================================
-    # CREATE SUB-AGENTS
-    # =========================================================================
-    
-    print("\n" + "=" * 60)
-    print("CREATING SUB-AGENTS")
-    print("=" * 60)
-    
-    # Method 1: Create sub-agent via parent.create_sub_agent() - RECOMMENDED
-    researcher = await orchestrator.create_sub_agent(
-        name="Researcher",
-        system_prompt="""You are a research specialist. Your job is to:
-- Find and synthesize information on any topic
-- Provide well-sourced, factual responses
-- Highlight key findings and uncertainties""",
-        description="Specializes in research and information gathering",
-        enable_retrieval=True,
+    orchestrator_id = orchestrator["id"]
+    print(f"Created orchestrator: ProjectManager (ID: {orchestrator_id})")
+
+    researcher = await api_post(
+        f"/agent/{orchestrator_id}/subagents",
+        {
+            "name": "Researcher",
+            "description": "Specializes in research",
+            "system_prompt": "You are a research specialist.",
+            "enable_retrieval": True,
+        },
     )
-    print(f"Created sub-agent: {researcher.name}")
-    
-    writer = await orchestrator.create_sub_agent(
-        name="Writer",
-        system_prompt="""You are a writing specialist. Your job is to:
-- Create clear, engaging content
-- Adapt tone and style to the audience
-- Edit and improve existing text""",
-        description="Specializes in writing and editing",
+    researcher_id = researcher["id"]
+
+    writer = await api_post(
+        f"/agent/{orchestrator_id}/subagents",
+        {
+            "name": "Writer",
+            "description": "Specializes in writing",
+            "system_prompt": "You are a writing specialist.",
+        },
     )
-    print(f"Created sub-agent: {writer.name}")
-    
-    # Method 2: Create via af.Agent.create() with parent_agent_id
-    analyst = await af.Agent.create(
-        name="Analyst",
-        system_prompt="""You are a data analyst. Your job is to:
-- Analyze data and identify patterns
-- Create summaries and insights
-- Make data-driven recommendations""",
-        description="Specializes in data analysis",
-        parent_agent_id=orchestrator.id,  # Explicitly specify parent
-        enable_reasoning=True,
+    writer_id = writer["id"]
+
+    analyst = await api_post(
+        f"/agent/{orchestrator_id}/subagents",
+        {
+            "name": "Analyst",
+            "description": "Specializes in analysis",
+            "system_prompt": "You are a data analyst.",
+            "enable_reasoning": True,
+        },
     )
-    print(f"Created sub-agent: {analyst.name}")
-    
-    # =========================================================================
-    # LIST SUB-AGENTS
-    # =========================================================================
-    
+    analyst_id = analyst["id"]
+
     print("\n" + "=" * 60)
     print("LISTING SUB-AGENTS")
     print("=" * 60)
-    
-    sub_agents = await orchestrator.list_sub_agents()
+
+    sub_agents = await api_get(f"/agent/{orchestrator_id}/subagents")
     print(f"Orchestrator has {len(sub_agents)} sub-agents:")
     for sa in sub_agents:
-        print(f"  - {sa.name}: {sa.description}")
-    
-    # =========================================================================
-    # UPDATE SUB-AGENTS
-    # =========================================================================
-    
+        print(f"  - {sa.get('name')}: {sa.get('description')}")
+
     print("\n" + "=" * 60)
     print("UPDATING SUB-AGENTS")
     print("=" * 60)
-    
-    # Update sub-agent's system prompt
-    await researcher.update(
-        system_prompt="""You are a senior research specialist with expertise in:
-- Academic and scientific research
-- Market and competitive analysis
-- Technology trends and innovations
 
-Always cite your sources and indicate confidence levels."""
+    await api_patch(
+        f"/agent/{analyst_id}/config",
+        {"llm_config": {"model": "openai/gpt-4o", "temperature": 0.3}},
     )
-    print(f"Updated {researcher.name}'s system prompt")
-    
-    # Update sub-agent's LLM config
-    await analyst.update(
-        llm_config={
-            "model": "openai/gpt-4o",
-            "temperature": 0.3,  # Lower temperature for analytical tasks
-        }
-    )
-    print(f"Updated {analyst.name}'s LLM config")
-    
-    # Enable additional capabilities
-    await writer.update(enable_reflection=True)
-    print(f"Enabled reflection for {writer.name}")
-    
-    # =========================================================================
-    # ADD TOOLS TO SUB-AGENTS
-    # =========================================================================
-    
-    print("\n" + "=" * 60)
-    print("ADDING TOOLS TO SUB-AGENTS")
-    print("=" * 60)
-    
-    # Give the researcher a search tool
-    await researcher.register_tool(
-        name="web_search",
-        description="Search the web for information",
-        function_code="""
-async def search(query: str, num_results: int = 5) -> list[dict]:
-    '''Search the web (mock implementation).'''
-    return [{"title": f"Result for {query}", "url": "https://example.com"}]
-""",
-    )
-    print(f"Added web_search tool to {researcher.name}")
-    
-    # Give the analyst a data tool
-    await analyst.register_tool(
-        name="run_analysis",
-        description="Run statistical analysis on data",
-        function_code="""
-async def analyze(data: list[float], analysis_type: str = "summary") -> dict:
-    '''Analyze numerical data (mock implementation).'''
-    return {"mean": sum(data)/len(data), "count": len(data)}
-""",
-    )
-    print(f"Added run_analysis tool to {analyst.name}")
-    
-    # =========================================================================
-    # RUN SUB-AGENTS DIRECTLY
-    # =========================================================================
-    
+    print("Updated Analyst LLM config")
+
     print("\n" + "=" * 60)
     print("RUNNING SUB-AGENTS")
     print("=" * 60)
-    
-    # You can chat with sub-agents directly
-    research_response = await researcher.chat(
-        "What are the key trends in renewable energy for 2024?"
+
+    response = await api_post(
+        f"/agent/{researcher_id}/chat",
+        {
+            "message": "Give me 3 trends in renewable energy.",
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4()),
+            "stream": False,
+        },
     )
-    print(f"Researcher: {research_response[:150]}...")
-    
-    writing_response = await writer.chat(
-        "Write a one-paragraph summary of the benefits of solar energy."
-    )
-    print(f"Writer: {writing_response[:150]}...")
-    
-    # =========================================================================
-    # RUN ORCHESTRATOR (DELEGATES TO SUB-AGENTS)
-    # =========================================================================
-    
-    print("\n" + "=" * 60)
-    print("RUNNING ORCHESTRATOR")
-    print("=" * 60)
-    
-    # The orchestrator can delegate to sub-agents
-    orchestrator_response = await orchestrator.chat(
-        "I need a brief report on AI trends. First research the topic, then write a summary."
-    )
-    print(f"Orchestrator: {orchestrator_response[:200]}...")
-    
-    # =========================================================================
-    # CLEANUP
-    # =========================================================================
-    
+    print(f"Researcher: {_extract_content(response.get('events', []))[:150]}...")
+
     print("\n" + "=" * 60)
     print("CLEANUP")
     print("=" * 60)
-    
-    # Delete sub-agents first (or they'll be orphaned)
-    for sa in [researcher, writer, analyst]:
-        await sa.delete()
-        print(f"Deleted sub-agent: {sa.name}")
-    
-    # Then delete the orchestrator
-    await orchestrator.delete()
-    print(f"Deleted orchestrator: {orchestrator.name}")
+
+    for sub_id, sub_name in [
+        (researcher_id, "Researcher"),
+        (writer_id, "Writer"),
+        (analyst_id, "Analyst"),
+    ]:
+        await api_delete(f"/agent/{sub_id}")
+        print(f"Deleted sub-agent: {sub_name}")
+
+    await api_delete(f"/agent/{orchestrator_id}")
+    print("Deleted orchestrator: ProjectManager")
+
+    await client.aclose()
 
 
 if __name__ == "__main__":

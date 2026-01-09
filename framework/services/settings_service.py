@@ -18,7 +18,7 @@ DEFAULT_SETTINGS = {
         "streamingEnabled": True,
         "verboseEnabled": True,
         "reasoningEffort": "minimal",
-        "titleRegenerationInterval": 10
+        "titleRegenerationInterval": 10,
     },
     "appearance": {
         "chatBackgroundCss": ""

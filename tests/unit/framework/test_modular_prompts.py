@@ -10,7 +10,7 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.api import build_prompt_preview, list_prompt_blocks, validate_prompt_configuration
-from framework.prompts.builder import PromptBuilder
+from framework.prompts.builder import Prompt, PromptBuilder
 from framework.prompts.models import PromptResult, UserContext
 
 
@@ -184,6 +184,35 @@ class TestErrorHandling:
         
         result = builder.build(tool_manager=tool_manager)
         assert isinstance(result, PromptResult)
+
+
+class TestTinyPrompt:
+    def test_add_blocks_with_renderer_preserves_order(self):
+        p = Prompt()
+
+        def render(block_id: str) -> str:
+            return f"content:{block_id}"
+
+        p.add_blocks(["a", "b", "c"], render=render)
+        out = p.render()
+
+        assert out.index("<a>") < out.index("<b>") < out.index("<c>")
+        assert "<a>\ncontent:a\n</a>" in out
+        assert "<b>\ncontent:b\n</b>" in out
+        assert "<c>\ncontent:c\n</c>" in out
+
+    def test_add_blocks_with_tuples(self):
+        p = Prompt()
+        p.add_blocks([("x", "X"), ("y", "Y")])
+        out = p.render()
+        assert "<x>\nX\n</x>" in out
+        assert "<y>\nY\n</y>" in out
+
+
+class TestKnowledgeBasesBlock:
+    def test_build_prompt_includes_knowledge_bases_block(self):
+        result = build_prompt(agent_name="MainAgent", include_datetime=False)
+        assert "knowledge_bases" in result.blocks_used
 
 
 if __name__ == "__main__":

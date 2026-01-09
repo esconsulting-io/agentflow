@@ -216,6 +216,17 @@ def create_sse_response(
             async for event in event_generator:
                 # Handle Event objects
                 if isinstance(event, Event):
+                    # Filter internal orchestration marker events from outbound stream:
+                    # root delta with {final_response, tool_calls}
+                    if (
+                        event.type.value == "delta"
+                        and event.parent_call_id is None
+                        and isinstance(event.content, dict)
+                        and "final_response" in event.content
+                        and "tool_calls" in event.content
+                    ):
+                        continue
+
                     event_data = event_to_base_dict(event)
                     if event.metadata:
                         md = event_data.get("metadata") or {}

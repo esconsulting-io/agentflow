@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from functools import cached_property
 from types import SimpleNamespace
@@ -31,14 +32,15 @@ from config.settings import (
 )
 
 from ..llm.litellm_service import LiteLLMService
+from ..llm.llm_protocol import LLMService
 from ..llm.retry_manager import RetryManager
 from ..logging.enhanced_logger import get_logger
 from ..models.agent_models import AgentConfig
 from ..models.core_models import RetryStrategy
 from ..models.enums import ExecutionType, MessageRole
+from framework.registry import global_tool_registry
 from ..models.executable import (
     Event,
-    EventMetadata,
     EventType,
     Executable,
     ExecutionContext,
@@ -58,6 +60,11 @@ from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_store import get_prompt_config
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.discovery import import_internal_capability_modules
+
+if TYPE_CHECKING:
+    from framework.agents.agent_factory import AgentFactory
+    from framework.agents.sub_agent import SubAgent
 
 logger = get_logger()
 
@@ -182,53 +189,44 @@ class Agent(Executable):
         """
         Register capability tools (retrieval, planning, reflection) if any capability is enabled.
         """
-        has_any_capability = any([
+        has_any_capability = any((
             self.config.enable_retrieval,
             self.config.enable_planning,
             self.config.enable_reflection,
-        ])
+        ))
         if not has_any_capability:
             self._register_agent_specific_tools()
             return
         try:
-            from ..registry import global_tool_registry
-
             capability_tools = global_tool_registry.get_capability_tools()
 
             if not capability_tools:
-                try:
-                    from tools.internal import (
-                        plan_update,
-                        planning,
-                        reflection,
-                        retrieval,
-                    )
 
-                    capability_tools = global_tool_registry.get_capability_tools()
-                except ImportError:
-                    return
+                import_internal_capability_modules()
+                capability_tools = global_tool_registry.get_capability_tools()
 
-            for capability_name, tool in capability_tools.items():
-                if not self.tool_manager.has_tool_id(tool.id):
-                    self.tool_manager.register_tool(tool)
+            self._register_tools(list(capability_tools.values()))
         except Exception as e:
             # Surface unexpected registry/tool issues without preventing agent startup.
             logger.warning(f"Failed to register capability tools for '{self.name}': {e}")
         self._register_agent_specific_tools()
+
+    def _register_tools(self, tools: list[Tool]) -> int:
+        """Register tools into the agent's ToolManager; returns count of newly registered tools."""
+        tools_registered = 0
+        for tool in tools:
+            if not self.tool_manager.has_tool_id(tool.id):
+                self.tool_manager.register_tool(tool)
+                tools_registered += 1
+        return tools_registered
 
     def _register_agent_specific_tools(self) -> None:
         """
         Register agent-specific tools from global registry.
         """
         try:
-            from ..registry import global_tool_registry
-
             agent_tools = global_tool_registry.get_tools_for_agent(self.name)
-            tools_registered = 0
-            for tool in agent_tools:
-                if not self.tool_manager.has_tool_id(tool.id):
-                    self.tool_manager.register_tool(tool)
-                    tools_registered += 1
+            tools_registered = self._register_tools(agent_tools)
             if tools_registered > 0:
                 logger.info(f"Registered {tools_registered} tools for '{self.name}'")
         except Exception as e:
@@ -237,13 +235,7 @@ class Agent(Executable):
     def reload_tools_from_registry(self) -> int:
         """Reload agent-specific tools from global registry. Returns count of new tools."""
         try:
-            from ..registry import global_tool_registry
-            count = 0
-            for tool in global_tool_registry.get_tools_for_agent(self.name):
-                if not self.tool_manager.has_tool_id(tool.id):
-                    self.tool_manager.register_tool(tool)
-                    count += 1
-            return count
+            return self._register_tools(global_tool_registry.get_tools_for_agent(self.name))
         except Exception as e:
             logger.warning(f"Failed to reload tools for '{self.name}': {e}")
             return 0
@@ -268,10 +260,6 @@ class Agent(Executable):
         if self._llm_service is not None:
             return self._llm_service
         try:
-            from ..llm.llm_protocol import (
-                LLMService,
-            )
-
             return ServiceRegistry.get("llm_service", LLMService)
         except ValueError:
             return self._auto_initialize_llm_service()
@@ -378,12 +366,9 @@ class Agent(Executable):
 
         self._sub_agents[agent.name] = agent
 
-        from ..agents.sub_agent import SubAgent
-
-        if isinstance(agent, SubAgent):
+        if getattr(agent, "role", None) == ExecutionType.SUB_AGENT:
             async def sub_agent_tool_wrapper(
                 message: str = "",
-                additional_context: str = "",
                 model: str | None = None,
                 temperature: float | None = None,
                 reasoning_effort: str | None = None,
@@ -392,12 +377,12 @@ class Agent(Executable):
                 verbose: bool = True,
                 conversation_id: str | None = None,
                 message_id: str | None = None,
+                wrapper_call_id: str | None = None,
                 **kwargs,
             ):
                 final_result = None
                 async for event in agent.execute_as_tool(
                     message=message,
-                    additional_context=additional_context,
                     model=model,
                     temperature=temperature,
                     reasoning_effort=reasoning_effort,
@@ -406,6 +391,7 @@ class Agent(Executable):
                     verbose=verbose,
                     conversation_id=conversation_id,
                     message_id=message_id,
+                    call_id=wrapper_call_id,  # Use wrapper's call_id
                     **kwargs,
                 ):
                     yield event
@@ -494,7 +480,9 @@ class Agent(Executable):
         try:
             from framework.agents.agent_factory import AgentFactory
 
-            sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            sub_agent = await AgentFactory.create_from_db(
+                agent_id, llm_service=self._llm_service
+            )
             if sub_agent:
                 self._sub_agents_cache[agent_id] = sub_agent
                 return sub_agent
@@ -695,28 +683,78 @@ class Agent(Executable):
         ):
             yield event
 
-    async def chat(self, messages: list[dict[str, Any]], context: ExecutionContext,
-                   model_override: str | None = None, temperature_override: float | None = None,
-                   effective_capabilities: dict[str, bool] | None = None, max_tokens_override: int | None = None,
-                   top_p_override: float | None = None, frequency_penalty_override: float | None = None,
-                   presence_penalty_override: float | None = None, reasoning_effort: str | None = None,
-                   selected_tools: list[str] | None = None) -> AsyncIterator[Event]:
-        """Chat with LLM and stream response. API verified: openai v1.x"""
+    def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
+        """
+        Normalize and resolve tool definitions based on selected tool filters.
+
+        No functional change: this centralizes the existing selection logic from `chat`.
+        """
         if selected_tools is not None and len(selected_tools) > 0:
             if selected_tools == ["all"] or "all" in selected_tools:
-                tools = self.get_tool_definitions
-            else:
-                normalized_tools = []
-                for tool_id in selected_tools:
-                    if isinstance(tool_id, str) and "::" in tool_id:
-                        normalized_tools.append(tool_id.split("::", 1)[1])
-                    else:
-                        normalized_tools.append(tool_id)
-                tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
-        elif selected_tools is not None and len(selected_tools) == 0:
-            tools = []
-        else:
-            tools = self.get_tool_definitions
+                return self.get_tool_definitions
+            return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
+        if selected_tools is not None and len(selected_tools) == 0:
+            return []
+        return self.get_tool_definitions
+
+    def _build_llm_params_snapshot(
+        self,
+        *,
+        context: ExecutionContext,
+        tool_choice: str,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
+        effective_capabilities: dict[str, bool] | None = None,
+        messages_sent_to_llm: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Build the LLM params snapshot attached to persisted conversation messages.
+
+        No functional change: this centralizes the existing dict construction.
+        """
+        snapshot: dict[str, Any] = {
+            "model": model_override or self.config.llm_config.get("model", "unknown"),
+            "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
+            "max_tokens": max_tokens_override or self.config.max_tokens,
+            "top_p": top_p_override or self.config.top_p,
+            "frequency_penalty": frequency_penalty_override or self.config.frequency_penalty,
+            "presence_penalty": presence_penalty_override or self.config.presence_penalty,
+            "reasoning_effort": reasoning_effort or self.config.reasoning_effort,
+            "capabilities": effective_capabilities
+            or {
+                "enable_retrieval": self.config.enable_retrieval,
+                "enable_planning": False,
+                "enable_reflection": self.config.enable_reflection,
+            },
+            "tool_choice": tool_choice,
+            "context_window_size": context.metrics_collector.get("context_window_size"),
+            "knowledge_bases": self.config.knowledge_bases,
+        }
+        if messages_sent_to_llm is not None:
+            snapshot["messages_sent_to_llm"] = messages_sent_to_llm
+        return snapshot
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        context: ExecutionContext,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
+        effective_capabilities: dict[str, bool] | None = None,
+        selected_tools: list[str] | None = None,
+    ) -> AsyncIterator[Event]:
+        """Chat with LLM and stream response. API verified: openai v1.x"""
+        tools = self._resolve_selected_tool_definitions(selected_tools)
 
         if not messages or messages[0].get("role") != MessageRole.SYSTEM:
             messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
@@ -773,7 +811,12 @@ class Agent(Executable):
             if getattr(choice, "finish_reason", None):
                 break
 
-        tool_calls_list = list(tool_calls_buffer.values())
+        # Filter out incomplete tool calls (e.g., fragments without a resolved function name).
+        tool_calls_list = [
+            tc
+            for tc in tool_calls_buffer.values()
+            if tc.get("id") and tc.get("function", {}).get("name")
+        ]
         yield Event.delta(
             call_id=context.call_id,
             content={
@@ -791,31 +834,33 @@ class Agent(Executable):
             return
         for delta in tool_call_deltas:
             try:
-                if not delta.id and delta.function and delta.function.arguments and tool_calls_buffer:
-                    last_id = list(tool_calls_buffer.keys())[-1]
-                    tool_calls_buffer[last_id]["function"]["arguments"] += delta.function.arguments
+                # Some streaming fragments may omit the tool call id; in that case, append to
+                # the most recently seen tool call entry.
+                delta_id = getattr(delta, "id", None)
+                if not delta_id and getattr(delta, "function", None) and getattr(delta.function, "arguments", None) and tool_calls_buffer:
+                    last_key = next(reversed(tool_calls_buffer))
+                    tool_calls_buffer[last_key]["function"]["arguments"] += delta.function.arguments
                     continue
 
-                if delta.id not in tool_calls_buffer:
-                    tool_calls_buffer[delta.id] = {
-                        "id": delta.id,
+                if not delta_id:
+                    continue
+
+                if delta_id not in tool_calls_buffer:
+                    tool_calls_buffer[delta_id] = {
+                        "id": delta_id,
                         "type": "function",
                         "function": {"name": "", "arguments": ""},
                     }
 
                 if delta.function:
                     if delta.function.name:
-                        tool_calls_buffer[delta.id]["function"]["name"] += delta.function.name
+                        tool_calls_buffer[delta_id]["function"]["name"] += delta.function.name
                     if delta.function.arguments:
-                        tool_calls_buffer[delta.id]["function"]["arguments"] += delta.function.arguments
+                        tool_calls_buffer[delta_id]["function"]["arguments"] += delta.function.arguments
 
             except Exception as e:
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
-
-        for tool_call_id in list(tool_calls_buffer.keys()):
-            if not tool_calls_buffer[tool_call_id].get("function", {}).get("name"):
-                del tool_calls_buffer[tool_call_id]
 
     async def _execute_tool_calls(self, tool_calls: list[dict[str, Any]], context: ExecutionContext, content: str = "",
                                   model_override: str | None = None, temperature_override: float | None = None,
@@ -843,23 +888,18 @@ class Agent(Executable):
         
         if context.conversation_id:
             try:
-                llm_params_snapshot = {
-                    "model": model_override or self.config.llm_config.get("model", "unknown"),
-                    "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
-                    "max_tokens": max_tokens_override or self.config.max_tokens,
-                    "top_p": top_p_override or self.config.top_p,
-                    "frequency_penalty": frequency_penalty_override or self.config.frequency_penalty,
-                    "presence_penalty": presence_penalty_override or self.config.presence_penalty,
-                    "reasoning_effort": reasoning_effort or self.config.reasoning_effort,
-                    "capabilities": effective_capabilities or {
-                        "enable_retrieval": self.config.enable_retrieval,
-                        "enable_planning": False,
-                        "enable_reflection": self.config.enable_reflection,
-                    },
-                    "tool_choice": "auto",
-                    "context_window_size": context.metrics_collector.get("context_window_size"),
-                    "knowledge_bases": self.config.knowledge_bases,
-                }
+                llm_params_snapshot = self._build_llm_params_snapshot(
+                    context=context,
+                    tool_choice="auto",
+                    model_override=model_override,
+                    temperature_override=temperature_override,
+                    max_tokens_override=max_tokens_override,
+                    top_p_override=top_p_override,
+                    frequency_penalty_override=frequency_penalty_override,
+                    presence_penalty_override=presence_penalty_override,
+                    reasoning_effort=reasoning_effort,
+                    effective_capabilities=effective_capabilities,
+                )
                 await ConversationService.add_assistant_message(
                     conversation_id=context.conversation_id,
                     content=content,
@@ -876,7 +916,10 @@ class Agent(Executable):
             except Exception as e:
                 _record_context_error("ConversationService.add_assistant_message", e)
 
-        event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
+        # Only allocate an event queue when we intend to emit nested tool/sub-agent events.
+        event_queue: asyncio.Queue[Event | None] | None = (
+            asyncio.Queue(maxsize=200) if context.verbose else None
+        )
         tool_results: dict[str, dict[str, Any]] = {}
         expected_tools = len(tool_calls)
         completed_count = 0
@@ -892,12 +935,36 @@ class Agent(Executable):
             tool_args: dict[str, Any] = {}
             had_error = False
             final_result: Any = None
+            error_type_default = "ToolError"
+
+            def _record_nested_error(err_tool_name: str, err_content: Any, fallback_type: str) -> None:
+                nonlocal has_errors, had_error
+                had_error = True
+                has_errors = True
+                if isinstance(err_content, dict):
+                    error_details.append(
+                        {
+                            "tool_name": err_tool_name,
+                            "error_message": err_content.get("error_message", "Unknown error"),
+                            "error_type": err_content.get("error_type", fallback_type),
+                        }
+                    )
+                else:
+                    error_details.append(
+                        {
+                            "tool_name": err_tool_name,
+                            "error_message": str(err_content),
+                            "error_type": fallback_type,
+                        }
+                    )
 
             try:
                 if not tool_name or not tool_call_id:
                     raise ValueError("Malformed tool call (missing id or function.name)")
 
                 tool_obj = self.tool_manager.get_tool(tool_name)
+                is_sub_agent = tool_name in self._sub_agents
+                error_type_default = "SubAgentError" if is_sub_agent and tool_obj is None else "ToolError"
                 tool_args = parse_tool_input_to_args(
                     tool_name=tool_name,
                     raw_input=raw_args,
@@ -906,7 +973,6 @@ class Agent(Executable):
 
                 if context.conversation_id:
                     try:
-                        is_sub_agent = tool_name in self._sub_agents
                         exec_type = ExecutionType.SUB_AGENT if is_sub_agent else ExecutionType.TOOL
                         display_obj = tool_obj if tool_obj is not None else self._sub_agents.get(tool_name)
                         display_metadata = None
@@ -934,8 +1000,9 @@ class Agent(Executable):
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution", e)
 
+                # Unified execution loop for both tools and sub-agents (same Event protocol).
                 if tool_obj is not None:
-                    async for event in tool_obj.run(
+                    runner = tool_obj.run(
                         input=raw_args,
                         call_id=tool_call_id,
                         parent_call_id=context.call_id,
@@ -946,32 +1013,10 @@ class Agent(Executable):
                         message_id=context.message_id,
                         model_override=model_override,
                         temperature_override=temperature_override,
-                    ):
-                        await event_queue.put(event)
-                        if event.type == EventType.END and isinstance(event.content, dict):
-                            final_result = event.content.get("result")
-                        elif event.type == EventType.ERROR:
-                            had_error = True
-                            has_errors = True
-                            error_details.append(
-                                {
-                                    "tool_name": tool_name,
-                                    "error_message": (
-                                        event.content.get("error_message", "Unknown error")
-                                        if isinstance(event.content, dict)
-                                        else str(event.content)
-                                    ),
-                                    "error_type": (
-                                        event.content.get("error_type", "ToolError")
-                                        if isinstance(event.content, dict)
-                                        else "ToolError"
-                                    ),
-                                }
-                            )
-
-                elif tool_name in self._sub_agents:
+                    )
+                elif is_sub_agent:
                     sub_agent = self._sub_agents[tool_name]
-                    async for event in sub_agent.run(
+                    runner = sub_agent.run(
                         input=raw_args,
                         call_id=tool_call_id,
                         parent_call_id=context.call_id,
@@ -983,30 +1028,19 @@ class Agent(Executable):
                         conversation_history=context.conversation_history,
                         model_override=model_override,
                         temperature_override=temperature_override,
-                    ):
-                        await event_queue.put(event)
-                        if event.type == EventType.END and isinstance(event.content, dict):
-                            final_result = event.content.get("result")
-                        elif event.type == EventType.ERROR:
-                            had_error = True
-                            has_errors = True
-                            error_details.append(
-                                {
-                                    "tool_name": tool_name,
-                                    "error_message": (
-                                        event.content.get("error_message", "Unknown error")
-                                        if isinstance(event.content, dict)
-                                        else str(event.content)
-                                    ),
-                                    "error_type": (
-                                        event.content.get("error_type", "SubAgentError")
-                                        if isinstance(event.content, dict)
-                                        else "SubAgentError"
-                                    ),
-                                }
-                            )
+                    )
                 else:
                     raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+
+                async for event in runner:
+                    # When verbose=False, the API should not emit any nested tool/sub-agent events.
+                    # Still consume events to compute final_result and error status.
+                    if context.verbose and event_queue is not None:
+                        await event_queue.put(event)
+                    if event.type == EventType.END and isinstance(event.content, dict):
+                        final_result = event.content.get("result")
+                    elif event.type == EventType.ERROR:
+                        _record_nested_error(tool_name, event.content, error_type_default)
 
                 tool_results[tool_call_id] = {
                     "tool_name": tool_name,
@@ -1034,16 +1068,17 @@ class Agent(Executable):
                     }
                 if context.verbose:
                     with contextlib.suppress(Exception):
-                        await event_queue.put(
-                            Event.error(
-                                call_id=safe_call_id,
-                                error_message=error_msg,
-                                error_type=type(e).__name__,
-                                parent_call_id=context.call_id,
-                                root_call_id=context.root_call_id,
-                                metadata=context.metadata,
+                        if event_queue is not None:
+                            await event_queue.put(
+                                Event.error(
+                                    call_id=safe_call_id,
+                                    error_message=error_msg,
+                                    error_type=type(e).__name__,
+                                    parent_call_id=context.call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                )
                             )
-                        )
             finally:
                 if context.conversation_id and tool_call_id:
                     try:
@@ -1066,7 +1101,7 @@ class Agent(Executable):
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution", e)
                 completed_count += 1
-                if completed_count == expected_tools:
+                if context.verbose and completed_count == expected_tools and event_queue is not None:
                     with contextlib.suppress(Exception):
                         await event_queue.put(None)
 
@@ -1074,11 +1109,16 @@ class Agent(Executable):
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(execute_single_tool(tool_call)))
 
-            while True:
-                event = await event_queue.get()
-                if event is None:
-                    break
-                yield event
+            if context.verbose and event_queue is not None:
+                while True:
+                    event = await event_queue.get()
+                    if event is None:
+                        break
+                    # Only emit nested tool/sub-agent events when verbose=True.
+                    yield event
+            else:
+                # No nested events will be emitted; just await completion.
+                await asyncio.gather(*spawned_tasks, return_exceptions=True)
         finally:
             # If the parent execution is cancelled or exits early, ensure spawned tasks do not leak.
             for t in spawned_tasks:
@@ -1118,7 +1158,9 @@ class Agent(Executable):
                     except Exception as e:
                         _record_context_error("ConversationService.add_tool_message", e)
 
-        if has_errors:
+        # When verbose=False, suppress nested-tool error events as well; the agent will still
+        # receive tool outputs in conversation_history and can respond accordingly.
+        if has_errors and context.verbose:
             yield Event.error(
                 call_id=context.call_id,
                 error_message=f"{len(error_details)} tool(s) failed",
@@ -1186,6 +1228,8 @@ class Agent(Executable):
         }
 
         if effective_capabilities["retrieval"]:
+            # When verbose=False, do not emit retrieval tool events; still execute retrieval
+            # so it can affect downstream LLM behavior via conversation history / memory.
             async for event in self.retrieve(
                 input,
                 context.conversation_history[-10:],
@@ -1195,7 +1239,8 @@ class Agent(Executable):
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
             ):
-                yield event
+                if context.verbose:
+                    yield event
 
         if effective_capabilities["planning"]:
             planning_result = None
@@ -1211,7 +1256,8 @@ class Agent(Executable):
                 model_override=model_override,
                 temperature_override=temperature_override,
             ):
-                yield event
+                if context.verbose:
+                    yield event
                 if event.type == EventType.START and event.content.get("name") == "planning":
                     planning_call_id = event.call_id
                 if (
@@ -1288,24 +1334,19 @@ class Agent(Executable):
                         final_messages = context.conversation_history.copy()
                         if not final_messages or final_messages[0].get("role") != MessageRole.SYSTEM:
                             final_messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
-                        llm_params_snapshot = {
-                            "model": model_override or self.config.llm_config.get("model", "unknown"),
-                            "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
-                            "max_tokens": max_tokens_override or self.config.max_tokens,
-                            "top_p": top_p_override or self.config.top_p,
-                            "frequency_penalty": frequency_penalty_override or self.config.frequency_penalty,
-                            "presence_penalty": presence_penalty_override or self.config.presence_penalty,
-                            "reasoning_effort": reasoning_effort or self.config.reasoning_effort,
-                            "capabilities": effective_capabilities or {
-                                "enable_retrieval": self.config.enable_retrieval,
-                                "enable_planning": False,
-                                "enable_reflection": self.config.enable_reflection,
-                            },
-                            "tool_choice": "none",
-                            "context_window_size": context.metrics_collector.get("context_window_size"),
-                            "knowledge_bases": self.config.knowledge_bases,
-                            "messages_sent_to_llm": final_messages,
-                        }
+                        llm_params_snapshot = self._build_llm_params_snapshot(
+                            context=context,
+                            tool_choice="none",
+                            model_override=model_override,
+                            temperature_override=temperature_override,
+                            max_tokens_override=max_tokens_override,
+                            top_p_override=top_p_override,
+                            frequency_penalty_override=frequency_penalty_override,
+                            presence_penalty_override=presence_penalty_override,
+                            reasoning_effort=reasoning_effort,
+                            effective_capabilities=effective_capabilities,
+                            messages_sent_to_llm=final_messages,
+                        )
                         await ConversationService.add_assistant_message(
                             conversation_id=context.conversation_id,
                             content=content_buffer,

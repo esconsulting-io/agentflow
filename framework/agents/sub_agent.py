@@ -9,15 +9,13 @@ from collections.abc import AsyncIterator
 from functools import cached_property
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType, SupportedModel
+from framework.llm.model_registry import get_supported_model_ids
+from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext
-from framework.services import ServiceRegistry
-from framework.services.conversation_store import ConversationStore, build_thread_key
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
 
@@ -74,22 +72,12 @@ class SubAgent(Agent):
     @cached_property
     def tool_schema(self) -> type[BaseModel]:
         """Generate Pydantic schema for tool calling."""
-        return self._create_tool_schema()
+        return self._create_tool_schema
 
     @cached_property
-    def conversation_store(self) -> ConversationStore:
-        """Get conversation store from service registry."""
-        return ServiceRegistry.get("conversation_store", ConversationStore)
-
     def _create_tool_schema(self) -> type[BaseModel]:
         """Create tool schema for this sub-agent."""
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
-        context_desc = (
-            "Relevant background or situational awareness from the broader "
-            "user conversation that could help this specialized agent perform its task "
-            "more effectively. This agent has no memory of prior turns beyond what's "
-            "provided here and in the message."
-        )
         fields = {
             "message": (
                 str,
@@ -97,10 +85,6 @@ class SubAgent(Agent):
                     ...,
                     description="The specific task, request, or question to delegate to this specialized agent.",
                 ),
-            ),
-            "additional_context": (
-                str,
-                Field(default="", description=context_desc),
             ),
             "model": (
                 Optional[str],
@@ -126,7 +110,8 @@ class SubAgent(Agent):
                 ),
             ),
         }
-        return create_model(schema_model_name, **fields)
+        # Hard-break on unknown keys (e.g., legacy 'additional_context')
+        return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return OpenAI function calling format. API verified: openai v1.x"""
@@ -162,23 +147,31 @@ class SubAgent(Agent):
                 },
             }
 
-    async def execute_as_tool(self, message: str, additional_context: str = "", conversation_id: str | None = None,
+    async def execute_as_tool(self, message: str, conversation_id: str | None = None,
                               model: str | None = None, temperature: float | None = None, reasoning_effort: str | None = None,
                               parent_call_id: str | None = None, message_id: str | None = None,
                               conversation_history: list[dict[str, Any]] | None = None,
-                              reset_conversation_history: bool | None = None, **kwargs) -> AsyncIterator[Event]:
-        """Execute as a tool and yield events."""
+                              reset_conversation_history: bool | None = None,
+                              call_id: str | None = None, **kwargs) -> AsyncIterator[Event]:
+        """Execute as a tool and yield events.
+        
+        Args:
+            call_id: The call_id to use. When called from a tool wrapper, this should
+                     be the wrapper's call_id so nested tool calls have correct parent.
+        """
         if 'selected_tools' not in kwargs or kwargs['selected_tools'] is None:
             kwargs['selected_tools'] = ['all']
         if model is not None:
-            supported_models = set(SupportedModel.get_supported_models())
+            supported_models = set(get_supported_model_ids())
             if model not in supported_models:
                 raise ValueError(
                     f"Unsupported model override '{model}'. "
                     f"Supported models: {sorted(supported_models)}"
                 )
-        call_id = build_call_id("sub_agent")
-        request = f"{message}\n\n{additional_context}" if additional_context.strip() else message
+        # Use provided call_id (from wrapper) or generate one as fallback
+        if call_id is None:
+            call_id = build_call_id("sub_agent")
+        request = message
         async for event in self.run(
             input=request,
             call_id=call_id,
@@ -215,48 +208,24 @@ class SubAgent(Agent):
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to handle JSON input and conversation store."""
         await self._load_prompt_context()
-        reset_requested = kwargs.pop("reset_conversation_history", None)
-        thread_key = build_thread_key(context.conversation_id, self.identifier)
-        if thread_key:
-            try:
-                store = self.conversation_store
-                if reset_requested:
-                    await store.reset_thread_async(thread_key)
-                prior_messages = await store.load_messages_async(thread_key)
-                if prior_messages:
-                    context.conversation_history = prior_messages
-                    memory_manager = ConversationMemoryManager(
-                        MemoryConfig(
-                            max_total_messages=self.config.max_conversation_messages,
-                            target_messages=self.config.target_conversation_messages,
-                            preserve_recent_turns=self.config.preserve_recent_turns,
-                        ),
-                        llm_service=self.llm_service
-                    )
-                    context.conversation_history = await memory_manager.manage_conversation_history(context.conversation_history)
-            except Exception as e:
-                logger.error(f"Failed to load conversation history for thread {thread_key}: {e}")
+        # NOTE: Sub-agent threaded memory persistence has been intentionally disabled.
+        # We rely on `tool_calls` for deterministic UI reconstruction and do not persist
+        # per-sub-agent conversation history across refresh/restart.
+        kwargs.pop("reset_conversation_history", None)
 
         message = input
         if isinstance(input, str):
             args = safe_json_loads(input, fallback=None, context="sub_agent_input")
             if isinstance(args, dict):
+                if "additional_context" in args:
+                    raise ValueError(
+                        "Sub-agent calls no longer support 'additional_context'. "
+                        "Include any context inside the 'message' field instead."
+                    )
                 message = args.get("message", "")
-                additional_context = args.get("additional_context", "")
-                if additional_context.strip():
-                    message = f"{message}\n\n{additional_context}"
 
         async for event in super()._do(message, context, **kwargs):
             yield event
-
-        thread_key = build_thread_key(context.conversation_id, self.identifier)
-        if thread_key:
-            try:
-                store = self.conversation_store
-                await store.store_messages_async(thread_key, context.conversation_history)
-                await store.apply_memory_management_async(thread_key)
-            except Exception as e:
-                logger.error(f"Failed to store conversation history for thread {thread_key}: {e}")
 
     def to_dict(self) -> dict[str, Any]:
         """Convert sub-agent to dictionary."""
