@@ -154,6 +154,9 @@ class Message(Base):
     timestamp = Column(DateTime, default=func.now(), nullable=False)
     extra_metadata = Column(JSON)
     llm_params = Column(JSON)  # LLM configuration snapshot for this message
+    seq = Column(Integer, nullable=False)  # Monotonically increasing within conversation
+    call_id = Column(String(255))  # This execution's ID (NULL for user messages)
+    root_call_id = Column(String(255))  # Links to root execution (same as call_id for root messages)
 
     # Relationships
     conversation = relationship("Conversation", back_populates="messages")
@@ -168,6 +171,8 @@ class Message(Base):
         Index("idx_messages_role", "role"),
         Index("idx_messages_tool_call_id", "tool_call_id"),
         Index("idx_messages_parent_call_id", "parent_call_id"),
+        Index("idx_messages_conversation_seq", "conversation_id", "seq"),
+        Index("idx_messages_root_call_id", "root_call_id"),
     )
 
 
@@ -196,6 +201,7 @@ class ToolCall(Base):
     duration_ms = Column(Integer)
     status = Column(String(50), default="running", nullable=False)  # running, completed, failed, cancelled
     display_metadata = Column(JSON)  # Stores icon, icon_color, animation_type, etc. for UI rendering
+    seq = Column(Integer, nullable=False)  # Monotonically increasing within conversation
 
     # Relationships
     conversation = relationship("Conversation", back_populates="tool_calls")
@@ -221,6 +227,7 @@ class ToolCall(Base):
         Index("idx_tool_calls_parent_call_id", "parent_call_id"),
         Index("idx_tool_calls_root_call_id", "root_call_id"),
         Index("idx_tool_calls_execution_type", "execution_type"),
+        Index("idx_tool_calls_conversation_seq", "conversation_id", "seq"),
     )
 
 

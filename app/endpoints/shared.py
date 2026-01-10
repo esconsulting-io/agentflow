@@ -423,6 +423,7 @@ async def collect_events_to_json(event_generator):
 
     async def collect():
         events = []
+        seq = 0
         try:
             async for event in event_generator:
                 if isinstance(event, Event):
@@ -437,10 +438,14 @@ async def collect_events_to_json(event_generator):
                     ):
                         continue
 
-                    events.append(event_to_base_dict(event))
+                    event_data = event_to_base_dict(event)
+                    event_data["seq"] = seq
+                    seq += 1
+                    events.append(event_data)
                 else:
                     # Handle non-Event objects with safe serialization
-                    events.append({"content": safe_json_serialize(event)})
+                    events.append({"content": safe_json_serialize(event), "seq": seq})
+                    seq += 1
         except Exception as e:
             logger.error(f"Error collecting events: {e}")
             events.append(

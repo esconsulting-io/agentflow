@@ -10,6 +10,7 @@ import inspect
 import json
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 from typing import TYPE_CHECKING
 
@@ -39,6 +40,7 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
         "root_call_id": event.root_call_id,
         "content": safe_json_serialize(event.content),
         "timestamp": event.timestamp.isoformat(),
+        "seq": event.seq,  # Sequence number for deterministic ordering
         "metadata": (
             {
                 "icon": (event.metadata.icon if event.metadata else None),
@@ -163,7 +165,9 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
         "type": "error",
         "call_id": call_id or build_call_id("error"),
         "content": {"error_message": str(error), "error_type": type(error).__name__},
-        "timestamp": time.time(),
+        # Keep ISO8601 as primary to match Event.timestamp; also include unix for debugging.
+        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp_unix": time.time(),
     }
 
 
@@ -211,6 +215,7 @@ def create_sse_response(
         from framework.models.executable import Event
 
         last_heartbeat = time.time()
+        seq = 0
 
         try:
             async for event in event_generator:
@@ -228,6 +233,8 @@ def create_sse_response(
                         continue
 
                     event_data = event_to_base_dict(event)
+                    event_data["seq"] = seq
+                    seq += 1
                     if event.metadata:
                         md = event_data.get("metadata") or {}
                         md.update(
@@ -280,6 +287,10 @@ def create_sse_response(
                 else:
                     # Handle non-Event objects with safe serialization
                     safe_event = safe_json_serialize(event)
+                    if isinstance(safe_event, dict):
+                        safe_event = dict(safe_event)
+                        safe_event.setdefault("seq", seq)
+                    seq += 1
                     yield f"data: {json.dumps(safe_event)}\n\n"
 
                 # Send heartbeat if enabled and interval passed

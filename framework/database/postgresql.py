@@ -236,6 +236,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                     timestamp=message.timestamp,
                     extra_metadata=message.metadata,
                     llm_params=message.llm_params,
+                    seq=message.seq,
+                    call_id=message.call_id,
+                    root_call_id=message.root_call_id,
                 )
                 session.add(db_message)
                 try:
@@ -291,6 +294,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     status=tool_call_data.status,
                     duration_ms=tool_call_data.duration_ms,
                     display_metadata=tool_call_data.display_metadata,
+                    seq=tool_call_data.seq,
                 )
                 call_id_for_log = tool_call_data.call_id
 
@@ -356,11 +360,11 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def list_tool_calls(self, conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
-        """List tool calls for a conversation."""
+        """List tool calls for a conversation, ordered by seq."""
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ToolCall).where(ToolCall.conversation_id == conversation_id)
-                stmt = stmt.order_by(desc(ToolCall.started_at)).limit(limit).offset(offset)
+                stmt = stmt.order_by(ToolCall.seq).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 tool_calls = result.scalars().all()
 
@@ -402,12 +406,13 @@ class PostgreSQLDatabase(DatabaseInterface):
             "duration_ms": db_tool_call.duration_ms,
             "status": db_tool_call.status,
             "display_metadata": db_tool_call.display_metadata,
+            "seq": db_tool_call.seq if db_tool_call.seq is not None else 0,
         }
 
     async def get_conversation_messages(
         self, conversation_id: str, limit: int = 100, offset: int = 0
     ) -> list[MessageData]:
-        """Get messages for a conversation."""
+        """Get messages for a conversation, ordered by seq."""
         try:
             async with self.async_session_factory() as session:
                 stmt = (
@@ -415,7 +420,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .where(
                         Message.conversation_id == conversation_id,
                     )
-                    .order_by(Message.timestamp)
+                    .order_by(Message.seq)
                     .limit(limit)
                     .offset(offset)
                 )
@@ -1788,6 +1793,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             timestamp=db_message.timestamp,
             metadata=db_message.extra_metadata,
             llm_params=db_message.llm_params,
+            seq=db_message.seq if db_message.seq is not None else 0,
+            call_id=db_message.call_id,
+            root_call_id=db_message.root_call_id,
         )
 
     def _tool_call_to_data(self, db_tool_call: ToolCall) -> ToolCallData:
@@ -1811,6 +1819,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             duration_ms=db_tool_call.duration_ms,
             status=db_tool_call.status,
             display_metadata=db_tool_call.display_metadata,
+            seq=db_tool_call.seq if db_tool_call.seq is not None else 0,
         )
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:

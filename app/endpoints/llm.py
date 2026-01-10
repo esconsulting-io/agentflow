@@ -25,8 +25,11 @@ from config.settings import (
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.models.executable import Event, EventMetadata
+from framework.models.enums import ExecutionType
 from framework.services import ServiceRegistry
 from framework.services.tenant_llm_service import TenantLLMService
+from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response
 
 # Router with authentication required for all routes
@@ -80,15 +83,24 @@ class AutocompleteResponse(BaseModel):
     model: str = Field(..., description="Model used for completion")
 
 
-def _build_messages(req: LLMChatRequest) -> list[dict[str, Any]]:
+def _build_messages(req: LLMChatRequest, current_user: Auth0User) -> list[dict[str, Any]]:
     if req.messages and isinstance(req.messages, list) and len(req.messages) > 0:
-        return req.messages
-    if not req.prompt:
-        raise HTTPException(status_code=400, detail="Either 'messages' or 'prompt' must be provided")
-    messages: list[dict[str, Any]] = []
-    if req.system_prompt:
-        messages.append({"role": "system", "content": req.system_prompt})
-    messages.append({"role": "user", "content": req.prompt})
+        messages = req.messages
+    else:
+        if not req.prompt:
+            raise HTTPException(status_code=400, detail="Either 'messages' or 'prompt' must be provided")
+        messages = []
+        if req.system_prompt:
+            messages.append({"role": "system", "content": req.system_prompt})
+        messages.append({"role": "user", "content": req.prompt})
+
+    # Inject request-scoped user identity as a system hint (does not require DB persistence).
+    # This allows the model to answer "what is my name" and to use signatures reliably.
+    display_name = (getattr(current_user, "name", None) or "").strip()
+    if not display_name:
+        display_name = (getattr(current_user, "email", None) or "").strip()
+    if display_name:
+        messages.insert(0, {"role": "system", "content": f"<current_user>\nname: {display_name}\n</current_user>"})
     return messages
 
 
@@ -141,7 +153,7 @@ async def llm_chat(
     model = request.model or DEFAULT_AGENT_LLM_MODEL
     temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
-    messages = _build_messages(request)
+    messages = _build_messages(request, current_user)
     reasoning_effort = (
         request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
@@ -246,30 +258,69 @@ async def llm_chat(
             )
 
         async def normalized_stream():
+            call_id = build_call_id("llm_chat")
+            metadata = EventMetadata(
+                icon="sparkles",
+                display_name="LLM Chat",
+                description=f"Streaming response from {model}",
+                content_type="text",
+            )
+
+            # Emit START event
+            yield Event.start(
+                call_id=call_id,
+                name="llm_chat",
+                role=ExecutionType.TOOL,
+                input={"model": model, "message_count": len(messages)},
+                metadata=metadata,
+            )
+
             llm_start = time.perf_counter()
             first_logged = False
+            accumulated_content = ""
+            finish_reason = None
+
             try:
                 async for chunk in stream_iter:
                     if not first_logged:
                         ttft_ms = (time.perf_counter() - llm_start) * 1000.0
                         logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
                         first_logged = True
-                    
+
                     content_delta = _extract_chunk_content(chunk)
+                    finish_reason = _extract_finish_reason(chunk) or finish_reason
 
-                    data = {
-                        "model": model,
-                        "delta": content_delta,
-                        "finish_reason": _extract_finish_reason(chunk),
-                    }
+                    if content_delta:
+                        accumulated_content += content_delta
+                        yield Event.delta(
+                            call_id=call_id,
+                            content=content_delta,
+                            metadata=metadata,
+                        )
 
-                    yield data
             except Exception as e:
-                # Surface a simple error payload; SSE utility will wrap it
-                yield {"error": str(e)}
+                yield Event.error(
+                    call_id=call_id,
+                    error_message=str(e),
+                    error_type=type(e).__name__,
+                    metadata=metadata,
+                )
+                return
+
             finally:
                 total_ms = (time.perf_counter() - llm_start) * 1000.0
                 logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
+
+            # Emit END event with result
+            yield Event.end(
+                call_id=call_id,
+                result={
+                    "content": accumulated_content,
+                    "model": model,
+                    "finish_reason": finish_reason,
+                },
+                metadata=metadata,
+            )
 
         resp = create_sse_response(normalized_stream())
         with contextlib.suppress(Exception):

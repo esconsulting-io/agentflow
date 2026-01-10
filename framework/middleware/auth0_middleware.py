@@ -89,6 +89,7 @@ class Auth0User(BaseModel):
     tenant_id: str  # Internal database tenant ID
     auth0_user_id: str  # Auth0 user ID (e.g., "auth0|...")
     email: str
+    name: str | None = None
     tenant_name: str  # Tenant name from Auth0 app_metadata
     auth0_tenant_id: str | None = None  # Auth0 tenant ID if available
 
@@ -315,12 +316,16 @@ def _get_dev_user() -> Auth0User:
     
     Returns a consistent dev user for local testing and integration tests.
     Uses valid UUIDs (must be exactly 36 characters).
+    
+    Override DEV_USER_NAME and DEV_USER_EMAIL environment variables to customize.
     """
+    import os
     return Auth0User(
         user_id="00000000-0000-0000-0000-000000000001",  # Dev user
         tenant_id="00000000-0000-0000-0000-000000000000",  # Dev tenant
         auth0_user_id="dev|local-dev-user",
-        email="dev@localhost",
+        email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
+        name=os.environ.get("DEV_USER_NAME", "Dev User"),
         tenant_name="dev-tenant",
         auth0_tenant_id=None
     )
@@ -413,6 +418,17 @@ async def get_current_user(
     
     # Extract user information
     email = user_info.get("email") or user_info.get("name") or auth0_user_id
+    name = (
+        user_info.get("name")
+        or " ".join(
+            [
+                (user_info.get("given_name") or "").strip(),
+                (user_info.get("family_name") or "").strip(),
+            ]
+        ).strip()
+        or user_info.get("nickname")
+        or None
+    )
     
     # Extract tenant from syncly custom claims (matches Syncly API)
     syncly_data = user_info.get("syncly", {})
@@ -441,6 +457,7 @@ async def get_current_user(
             tenant_id=tenant.id,
             auth0_user_id=auth0_user_id,
             email=email,
+            name=name,
             tenant_name=tenant.name,
             auth0_tenant_id=auth0_tenant_id
         )

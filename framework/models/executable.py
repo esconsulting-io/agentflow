@@ -97,12 +97,23 @@ class ExecutionContext:
         }
     )
     custom_metrics: dict[str, Any] = field(default_factory=dict)
+    seq_counter: int = field(default=0)  # Monotonically increasing sequence for ordering
+    initial_seq: int | None = field(default=None)  # Starting seq from DB (if loading existing conversation)
 
     def __post_init__(self):
+        # Initialize seq_counter from initial_seq if provided (continuing existing conversation)
+        if self.initial_seq is not None:
+            self.seq_counter = self.initial_seq
         if self.root_call_id is None:
             self.root_call_id = self.call_id
         if self.conversation_history is None:
             self.conversation_history = []
+
+    def next_seq(self) -> int:
+        """Get the next sequence number and increment the counter."""
+        current = self.seq_counter
+        self.seq_counter += 1
+        return current
 
     def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str,
                         context_window_size: int | None = None, context_usage_percentage: float | None = None):
@@ -192,44 +203,53 @@ class Event:
     content: Any | None = None
     metadata: EventMetadata | None = None
     timestamp: datetime | None = None
+    seq: int | None = None  # Sequence number for deterministic ordering
 
     def __post_init__(self):
         if self.timestamp is None:
             self.timestamp = datetime.utcnow()
+        # Ensure root_call_id is always set for timeline reconstruction.
+        if self.root_call_id is None:
+            self.root_call_id = self.call_id
 
     @classmethod
     def start(cls, call_id: str, name: str, role: ExecutionType | str, input: Any,
               parent_call_id: str | None = None, root_call_id: str | None = None,
-              metadata: EventMetadata | None = None) -> "Event":
+              metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
         """Create a start event."""
         role_value = role.value if hasattr(role, "value") else str(role)
         return cls(EventType.START, call_id, parent_call_id, root_call_id,
                    {"name": name, "role": role_value, "input": input},
-                   (metadata or EventMetadata(content_type="json")).with_content_type("json"))
+                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                   seq=seq)
 
     @classmethod
     def delta(cls, call_id: str, content: Any, parent_call_id: str | None = None,
-              root_call_id: str | None = None, metadata: EventMetadata | None = None) -> "Event":
+              root_call_id: str | None = None, metadata: EventMetadata | None = None,
+              seq: int | None = None) -> "Event":
         """Create a delta event."""
-        return cls(EventType.DELTA, call_id, parent_call_id, root_call_id, content, metadata)
+        return cls(EventType.DELTA, call_id, parent_call_id, root_call_id, content, metadata,
+                   seq=seq)
 
     @classmethod
     def end(cls, call_id: str, result: Any = None, metrics: ExecutionMetrics | None = None,
             parent_call_id: str | None = None, root_call_id: str | None = None,
-            metadata: EventMetadata | None = None) -> "Event":
+            metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
         """Create an end event."""
         content = {"result": result, **(metrics.to_dict() if metrics else {})}
         return cls(EventType.END, call_id, parent_call_id, root_call_id, content,
-                   (metadata or EventMetadata(content_type="json")).with_content_type("json"))
+                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                   seq=seq)
 
     @classmethod
     def error(cls, call_id: str, error_message: str, error_type: str = "ExecutionError",
               parent_call_id: str | None = None, root_call_id: str | None = None,
-              metadata: EventMetadata | None = None) -> "Event":
+              metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
         """Create an error event."""
         return cls(EventType.ERROR, call_id, parent_call_id, root_call_id,
                    {"error_message": error_message, "error_type": error_type},
-                   (metadata or EventMetadata(content_type="json")).with_content_type("json"))
+                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                   seq=seq)
 
 
 class Executable(ABC):
@@ -285,6 +305,7 @@ class Executable(ABC):
         conversation_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
+        initial_seq: int | None = None,
         **kwargs,
     ) -> AsyncGenerator[Event, None]:
         """
@@ -301,6 +322,7 @@ class Executable(ABC):
             conversation_id: Conversation context ID
             message_id: Message context ID
             conversation_history: Thread-safe conversation history
+            initial_seq: Starting sequence number (for continuing existing conversations)
 
         Yields:
             Event: Stream of execution events
@@ -324,6 +346,7 @@ class Executable(ABC):
             message_id=message_id,
             conversation_history=conversation_history,
             cancellation_token=cancellation_token,
+            initial_seq=initial_seq,
         )
 
         # Emit START for the root execution regardless of verbose so clients can
@@ -336,8 +359,9 @@ class Executable(ABC):
                 role=self.role,
                 input=input,
                 parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
+                root_call_id=context.root_call_id,
                 metadata=context.metadata,
+                seq=context.next_seq(),
             )
 
         start_time = time.perf_counter()
@@ -386,8 +410,9 @@ class Executable(ABC):
                 error_message="Operation cancelled by user request",
                 error_type="OperationCancelled",
                 parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
+                root_call_id=context.root_call_id,
                 metadata=context.metadata,
+                seq=context.next_seq(),
             )
             return
 
@@ -413,7 +438,7 @@ class Executable(ABC):
                 type=EventType.ERROR,
                 call_id=call_id,
                 parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
+                root_call_id=context.root_call_id,
                 content={
                     "error_message": str(e),
                     "error_type": type(e).__name__,
@@ -425,6 +450,7 @@ class Executable(ABC):
                     },
                 },
                 metadata=(context.metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                seq=context.next_seq(),
             )
             return
 
@@ -464,8 +490,9 @@ class Executable(ABC):
                     result=final_result,
                     metrics=metrics,
                     parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
+                    root_call_id=context.root_call_id,
                     metadata=context.metadata,
+                    seq=context.next_seq(),
                 )
 
     def get_performance_stats(self) -> dict[str, Any]:

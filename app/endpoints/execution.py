@@ -331,6 +331,16 @@ async def chat_with_agent(
         else:
             agent_input = llm_input
 
+        # Build per-request context (user info from auth) for system prompt injection
+        request_context = {
+            "user_name": current_user.name or current_user.email,
+            "user_email": current_user.email,
+        }
+
+        # Get the next seq number for continuing existing conversations
+        # Must be done BEFORE persisting user message so seq values are correct
+        initial_seq = await ConversationService.get_max_seq(conversation_id) if not is_new_conversation else 0
+
         # Persist the raw user message (without any context tags) exactly once.
         # This preserves a clean conversation history for the UI while allowing the LLM
         # to receive `agent_input` (which may include <DOCUMENT>/<KB>/<ENTITY> tags).
@@ -341,10 +351,11 @@ async def chat_with_agent(
                     content=request.message,
                     message_id=message_id,
                     metadata={
-                        "call_id": request.call_id,
                         "timestamp": datetime.utcnow().isoformat(),
                     },
+                    seq=initial_seq,  # User message gets current seq
                 )
+                initial_seq += 1  # Increment for agent events
             except Exception:
                 pass
 
@@ -358,6 +369,8 @@ async def chat_with_agent(
             # We intentionally pass message_id=None so the Agent does not persist the LLM-facing input.
             message_id=None,
             conversation_history=conversation_history,
+            request_context=request_context,
+            initial_seq=initial_seq,  # Agent starts after user message seq
             **kwargs,
         )
 
@@ -473,6 +486,9 @@ async def run_sub_agent_directly(
         if getattr(request, "reset_conversation_history", None) is not None:
             kwargs["reset_conversation_history"] = request.reset_conversation_history
 
+        # Get the next seq number for continuing existing conversations
+        initial_seq = await ConversationService.get_max_seq(conversation_id) if conversation_id else 0
+
         event_generator = sub_agent.run(
             input=request.message,
             stream=request.stream,
@@ -480,6 +496,7 @@ async def run_sub_agent_directly(
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=request.conversation_history or [],
+            initial_seq=initial_seq,
             **kwargs,
         )
 

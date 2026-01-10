@@ -20,7 +20,8 @@ class ExecutionService:
     @staticmethod
     async def start_execution(call_id: str, conversation_id: str, tool_name: str, execution_type: ExecutionType,
                               input_data: dict[str, Any], message_id: str | None = None, parent_call_id: str | None = None,
-                              root_call_id: str | None = None, call_depth: int = 0, display_metadata: dict[str, Any] | None = None) -> ToolCallData | None:
+                              root_call_id: str | None = None, call_depth: int = 0, display_metadata: dict[str, Any] | None = None,
+                              seq: int = 0) -> ToolCallData | None:
         """Start tracking a new execution."""
         return await (await get_database()).create_tool_call(ToolCallData(
             call_id=call_id,
@@ -39,6 +40,7 @@ class ExecutionService:
             duration_ms=None,
             status="running",
             display_metadata=display_metadata,
+            seq=seq,
         ))
 
     @staticmethod

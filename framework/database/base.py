@@ -58,6 +58,9 @@ class MessageData(BaseModel):
     timestamp: datetime
     metadata: dict[str, Any] | None = None
     llm_params: dict[str, Any] | None = None
+    seq: int = 0  # Monotonically increasing within conversation
+    call_id: str | None = None  # This execution's ID (NULL for user messages)
+    root_call_id: str | None = None  # Links to root execution (same as call_id for root messages)
 
 
 class ToolCallData(BaseModel):
@@ -79,6 +82,7 @@ class ToolCallData(BaseModel):
     duration_ms: int | None = None
     status: str = "running"  # running, completed, failed, cancelled
     display_metadata: dict[str, Any] | None = None  # icon, icon_color, animation_type, content_type, etc.
+    seq: int = 0  # Monotonically increasing within conversation
 
 
 class ExecutionMetricData(BaseModel):

@@ -752,12 +752,25 @@ class Agent(Executable):
         reasoning_effort: str | None = None,
         effective_capabilities: dict[str, bool] | None = None,
         selected_tools: list[str] | None = None,
+        request_context: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response. API verified: openai v1.x"""
         tools = self._resolve_selected_tool_definitions(selected_tools)
 
+        # Build system prompt with optional per-request context
+        effective_system_prompt = self.system_prompt
+        if request_context:
+            # Append request-scoped context (e.g., current user info)
+            context_lines = []
+            if request_context.get("user_name"):
+                context_lines.append(f"Current user name: {request_context['user_name']}")
+            if request_context.get("user_email"):
+                context_lines.append(f"Current user email: {request_context['user_email']}")
+            if context_lines:
+                effective_system_prompt = f"{effective_system_prompt}\n\n<request_context>\n" + "\n".join(context_lines) + "\n</request_context>"
+
         if not messages or messages[0].get("role") != MessageRole.SYSTEM:
-            messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
+            messages.insert(0, {"role": MessageRole.SYSTEM, "content": effective_system_prompt})
 
         llm_config = self.config.llm_config.copy()
         if model_override:
@@ -803,6 +816,7 @@ class Agent(Executable):
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
+                    seq=context.next_seq(),
                 )
 
             if getattr(delta, "tool_calls", None):
@@ -826,6 +840,7 @@ class Agent(Executable):
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             metadata=context.metadata,
+            seq=context.next_seq(),
         )
 
     def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: dict[str, dict]) -> None:
@@ -886,7 +901,10 @@ class Agent(Executable):
             }
         )
         
-        if context.conversation_id:
+        # Persist a single canonical assistant message per root call_id.
+        # Tool/sub-agent executions are captured via tool_calls (and optional tool result messages),
+        # not as standalone assistant chat bubbles.
+        if context.conversation_id and context.parent_call_id is None:
             try:
                 llm_params_snapshot = self._build_llm_params_snapshot(
                     context=context,
@@ -900,19 +918,39 @@ class Agent(Executable):
                     reasoning_effort=reasoning_effort,
                     effective_capabilities=effective_capabilities,
                 )
-                await ConversationService.add_assistant_message(
-                    conversation_id=context.conversation_id,
-                    content=content,
-                    message_id=f"msg_asst_{context.call_id}",
-                    tool_calls=tool_calls,
-                    llm_params=llm_params_snapshot,
-                    metadata={
-                        "call_id": context.call_id,
-                        "parent_call_id": context.parent_call_id,
+                msg_id = f"msg_asst_{context.call_id}"
+                existing = await ConversationService.get_message(msg_id)
+                if existing is None:
+                    await ConversationService.add_message(
+                        conversation_id=context.conversation_id,
+                        role=MessageRole.ASSISTANT,
+                        content=content,
+                        message_id=msg_id,
+                        tool_calls=tool_calls,
+                        parent_call_id=None,
+                        call_depth=0,
+                        metadata={
+                            "has_tool_calls": True,
+                            "timestamp": datetime.utcnow().isoformat(),
+                        },
+                        llm_params=llm_params_snapshot,
+                        seq=context.next_seq(),
+                        call_id=context.call_id,
+                        root_call_id=context.call_id,
+                    )
+                else:
+                    merged_meta = existing.metadata if isinstance(existing.metadata, dict) else {}
+                    merged_meta = {
+                        **merged_meta,
                         "has_tool_calls": True,
-                        "timestamp": datetime.utcnow().isoformat(),
                     }
-                )
+                    await ConversationService.update_message(
+                        message_id=msg_id,
+                        content=content,
+                        tool_calls=tool_calls,
+                        metadata=merged_meta,
+                        llm_params=llm_params_snapshot,
+                    )
             except Exception as e:
                 _record_context_error("ConversationService.add_assistant_message", e)
 
@@ -996,6 +1034,7 @@ class Agent(Executable):
                             root_call_id=context.root_call_id,
                             call_depth=1,
                             display_metadata=display_metadata,
+                            seq=context.next_seq(),
                         )
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution", e)
@@ -1141,22 +1180,6 @@ class Agent(Executable):
                         "content": content_for_history,
                     }
                 )
-                if context.conversation_id:
-                    try:
-                        await ConversationService.add_tool_message(
-                            conversation_id=context.conversation_id,
-                            content=content_for_history,
-                            tool_call_id=tool_call_id,
-                            message_id=f"msg_tool_{tool_call_id}",
-                            parent_call_id=context.call_id,
-                            call_depth=1,
-                            metadata={
-                                "tool_name": result["tool_name"],
-                                "timestamp": datetime.utcnow().isoformat(),
-                            }
-                        )
-                    except Exception as e:
-                        _record_context_error("ConversationService.add_tool_message", e)
 
         # When verbose=False, suppress nested-tool error events as well; the agent will still
         # receive tool outputs in conversation_history and can respond accordingly.
@@ -1168,6 +1191,7 @@ class Agent(Executable):
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,
+                seq=context.next_seq(),
             )
 
         context.conversation_history = await self.memory_manager.manage_conversation_history(context.conversation_history)
@@ -1179,6 +1203,7 @@ class Agent(Executable):
                   reasoning_effort: str | None = None,
                   enable_retrieval: bool | None = None, enable_planning: bool | None = None,
                   enable_reflection: bool | None = None, selected_tools: list[str] | None = None,
+                  request_context: dict[str, Any] | None = None,
                   **kwargs) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
@@ -1193,6 +1218,7 @@ class Agent(Executable):
                 error_type="ServiceUnavailableError",
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
+                seq=context.next_seq(),
                 metadata=context.metadata,
             )
             return
@@ -1206,9 +1232,9 @@ class Agent(Executable):
                     content=input,
                     message_id=context.message_id,
                     metadata={
-                        "call_id": context.call_id,
                         "timestamp": datetime.utcnow().isoformat(),
-                    }
+                    },
+                    seq=context.next_seq(),
                 )
             except Exception:
                 pass
@@ -1276,6 +1302,7 @@ class Agent(Executable):
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
+                    seq=context.next_seq(),
                 )
                 return
 
@@ -1296,11 +1323,17 @@ class Agent(Executable):
                 presence_penalty_override=presence_penalty_override,
                 reasoning_effort=reasoning_effort,
                 selected_tools=selected_tools,
+                request_context=request_context,
             ):
                 if event.type == EventType.DELTA:
                     if isinstance(event.content, dict) and "tool_calls" in event.content:
-                        content_buffer = event.content.get("final_response", "")
-                        tool_calls = event.content.get("tool_calls", [])
+                        # Some LLM providers emit the terminal delta with an empty final_response
+                        # even though we already received streamed text deltas. Never clobber the
+                        # accumulated buffer with an empty final_response.
+                        final_response = event.content.get("final_response", "")
+                        if isinstance(final_response, str) and final_response:
+                            content_buffer = final_response
+                        tool_calls = event.content.get("tool_calls", []) or []
                         break
                     elif isinstance(event.content, str):
                         content_buffer += event.content
@@ -1328,41 +1361,9 @@ class Agent(Executable):
 
                 continue
             elif content_buffer:
-                context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
-                if context.conversation_id:
-                    try:
-                        final_messages = context.conversation_history.copy()
-                        if not final_messages or final_messages[0].get("role") != MessageRole.SYSTEM:
-                            final_messages.insert(0, {"role": MessageRole.SYSTEM, "content": self.system_prompt})
-                        llm_params_snapshot = self._build_llm_params_snapshot(
-                            context=context,
-                            tool_choice="none",
-                            model_override=model_override,
-                            temperature_override=temperature_override,
-                            max_tokens_override=max_tokens_override,
-                            top_p_override=top_p_override,
-                            frequency_penalty_override=frequency_penalty_override,
-                            presence_penalty_override=presence_penalty_override,
-                            reasoning_effort=reasoning_effort,
-                            effective_capabilities=effective_capabilities,
-                            messages_sent_to_llm=final_messages,
-                        )
-                        await ConversationService.add_assistant_message(
-                            conversation_id=context.conversation_id,
-                            content=content_buffer,
-                            message_id=f"msg_final_{context.call_id}_{turn}",
-                            tool_calls=None,
-                            llm_params=llm_params_snapshot,
-                            metadata={
-                                "call_id": context.call_id,
-                                "turn": turn,
-                                "is_final_response": True,
-                                "timestamp": datetime.utcnow().isoformat(),
-                            }
-                        )
-                    except Exception:
-                        pass
-
+                # If reflection is enabled, don't persist/commit the assistant response until
+                # reflection approves it. This avoids multiple "final" assistant rows for the
+                # same root call_id when reflection retries.
                 reflection_result = None
                 if effective_capabilities["reflection"] and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
@@ -1402,6 +1403,71 @@ class Agent(Executable):
                                 }
                             )
                         continue
+
+                if context.conversation_id and context.parent_call_id is None:
+                    try:
+                        # Capture the messages that produced this assistant response (exclude the
+                        # assistant response itself). This is used for debugging / reconstruction.
+                        messages_sent_to_llm = context.conversation_history.copy()
+                        if not messages_sent_to_llm or messages_sent_to_llm[0].get("role") != MessageRole.SYSTEM:
+                            messages_sent_to_llm.insert(
+                                0, {"role": MessageRole.SYSTEM, "content": self.system_prompt}
+                            )
+
+                        llm_params_snapshot = self._build_llm_params_snapshot(
+                            context=context,
+                            tool_choice="none",
+                            model_override=model_override,
+                            temperature_override=temperature_override,
+                            max_tokens_override=max_tokens_override,
+                            top_p_override=top_p_override,
+                            frequency_penalty_override=frequency_penalty_override,
+                            presence_penalty_override=presence_penalty_override,
+                            reasoning_effort=reasoning_effort,
+                            effective_capabilities=effective_capabilities,
+                            messages_sent_to_llm=messages_sent_to_llm,
+                        )
+                        msg_id = f"msg_asst_{context.call_id}"
+                        existing = await ConversationService.get_message(msg_id)
+                        existing_tool_calls = existing.tool_calls if existing is not None else None
+                        existing_meta = existing.metadata if (existing and isinstance(existing.metadata, dict)) else {}
+                        merged_meta = {
+                            **existing_meta,
+                            "turn": turn,
+                            "is_final_response": True,
+                        }
+                        if existing is None:
+                            await ConversationService.add_message(
+                                conversation_id=context.conversation_id,
+                                role=MessageRole.ASSISTANT,
+                                content=content_buffer,
+                                message_id=msg_id,
+                                tool_calls=existing_tool_calls,
+                                parent_call_id=None,
+                                call_depth=0,
+                                metadata={
+                                    **merged_meta,
+                                    "timestamp": datetime.utcnow().isoformat(),
+                                },
+                                llm_params=llm_params_snapshot,
+                                seq=context.next_seq(),
+                                call_id=context.call_id,
+                                root_call_id=context.call_id,
+                            )
+                        else:
+                            await ConversationService.update_message(
+                                message_id=msg_id,
+                                content=content_buffer,
+                                tool_calls=existing_tool_calls,
+                                metadata=merged_meta,
+                                llm_params=llm_params_snapshot,
+                            )
+                    except Exception:
+                        pass
+
+                # Commit the assistant response to in-memory conversation history only after
+                # it passes reflection (or reflection is disabled).
+                context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
 
                 if reflection_result:
                     if not hasattr(context.metadata, "additional_data"):

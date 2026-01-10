@@ -1118,6 +1118,7 @@ class Tool(Executable):
                     description="Waiting for approval…",
                     content_type="approval",
                 ),
+                seq=context.next_seq(),
             )
 
             # Await decision
@@ -1141,6 +1142,7 @@ class Tool(Executable):
                             description="Approval denied",
                             content_type="approval",
                         ),
+                        seq=context.next_seq(),
                     )
                 raise ToolExecutionError(
                     message=f"Approval denied for tool '{self.name}' by {getattr(response, 'approver', 'Unknown')}",
@@ -1185,6 +1187,7 @@ class Tool(Executable):
                             description="Approval granted",
                             content_type="approval",
                         ),
+                        seq=context.next_seq(),
                     )
 
         # Execute function with retry logic and security
@@ -1234,6 +1237,7 @@ class Tool(Executable):
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
+                        seq=context.next_seq(),
                     )
 
             # Use final object if we have one, otherwise concatenate strings
@@ -1256,6 +1260,7 @@ class Tool(Executable):
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,
+                seq=context.next_seq(),
             )
 
     def to_dict(self) -> dict[str, Any]:

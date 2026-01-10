@@ -85,7 +85,8 @@ class ConversationService:
     async def add_message(conversation_id: str, role: MessageRole, content: str, message_id: str | None = None,
                           tool_calls: list[dict[str, Any]] | None = None, tool_call_id: str | None = None,
                           parent_call_id: str | None = None, call_depth: int = 0, metadata: dict[str, Any] | None = None,
-                          llm_params: dict[str, Any] | None = None) -> MessageData | None:
+                          llm_params: dict[str, Any] | None = None, seq: int = 0,
+                          call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
         """Add a message to a conversation."""
         message = MessageData(
             message_id=message_id or f"msg_{uuid.uuid4().hex[:12]}",
@@ -99,6 +100,9 @@ class ConversationService:
             timestamp=datetime.utcnow(),
             metadata=metadata,
             llm_params=llm_params,
+            seq=seq,
+            call_id=call_id,
+            root_call_id=root_call_id,
         )
         created_message = await (await get_database()).create_message(message)
         await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()})
@@ -135,10 +139,32 @@ class ConversationService:
         return await (await get_database()).get_conversation_messages(conversation_id, limit, offset)
 
     @staticmethod
+    async def get_max_seq(conversation_id: str) -> int:
+        """Get the maximum sequence number for a conversation (for continuing existing conversations)."""
+        db = await get_database()
+        if hasattr(db, 'get_max_seq'):
+            return await db.get_max_seq(conversation_id)
+        # Fallback: query messages and tool_calls to find max seq
+        messages = await db.get_conversation_messages(conversation_id, limit=1000)
+        tool_calls = await db.list_tool_calls(conversation_id, limit=1000)
+        max_msg_seq = max((m.seq for m in messages), default=-1)
+        max_tc_seq = max((tc.seq for tc in tool_calls), default=-1)
+        return max(max_msg_seq, max_tc_seq, -1) + 1  # Return next seq to use
+
+    @staticmethod
     async def update_message(message_id: str, content: str | None = None, tool_calls: list[dict[str, Any]] | None = None,
-                             metadata: dict[str, Any] | None = None) -> MessageData | None:
+                             metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None) -> MessageData | None:
         """Update a message."""
-        updates = {k: v for k, v in {"content": content, "tool_calls": tool_calls, "metadata": metadata}.items() if v is not None}
+        updates = {
+            k: v
+            for k, v in {
+                "content": content,
+                "tool_calls": tool_calls,
+                "metadata": metadata,
+                "llm_params": llm_params,
+            }.items()
+            if v is not None
+        }
         if not updates:
             return await ConversationService.get_message(message_id)
         return await (await get_database()).update_message(message_id, updates)
@@ -176,23 +202,18 @@ class ConversationService:
 
     @staticmethod
     async def add_user_message(conversation_id: str, content: str, message_id: str | None = None,
-                               metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None) -> MessageData | None:
+                               metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None,
+                               seq: int = 0) -> MessageData | None:
         """Add a user message."""
-        return await ConversationService.add_message(conversation_id, MessageRole.USER, content, message_id, metadata=metadata, llm_params=llm_params)
+        return await ConversationService.add_message(conversation_id, MessageRole.USER, content, message_id, metadata=metadata, llm_params=llm_params, seq=seq)
 
     @staticmethod
     async def add_assistant_message(conversation_id: str, content: str, message_id: str | None = None,
                                     tool_calls: list[dict[str, Any]] | None = None, metadata: dict[str, Any] | None = None,
-                                    llm_params: dict[str, Any] | None = None) -> MessageData | None:
+                                    llm_params: dict[str, Any] | None = None, seq: int = 0,
+                                    call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
         """Add an assistant message."""
-        return await ConversationService.add_message(conversation_id, MessageRole.ASSISTANT, content, message_id, tool_calls, metadata=metadata, llm_params=llm_params)
-
-    @staticmethod
-    async def add_tool_message(conversation_id: str, content: str, tool_call_id: str, message_id: str | None = None,
-                               parent_call_id: str | None = None, call_depth: int = 0, metadata: dict[str, Any] | None = None) -> MessageData | None:
-        """Add a tool message."""
-        return await ConversationService.add_message(conversation_id, MessageRole.TOOL, content, message_id,
-                                                      tool_call_id=tool_call_id, parent_call_id=parent_call_id, call_depth=call_depth, metadata=metadata)
+        return await ConversationService.add_message(conversation_id, MessageRole.ASSISTANT, content, message_id, tool_calls, metadata=metadata, llm_params=llm_params, seq=seq, call_id=call_id, root_call_id=root_call_id)
 
     @staticmethod
     async def bulk_add_messages(conversation_id: str, messages: list[dict[str, Any]]) -> list[MessageData]:
@@ -210,6 +231,9 @@ class ConversationService:
                 timestamp=datetime.utcnow(),
                 metadata=msg.get("metadata"),
                 llm_params=msg.get("llm_params"),
+                seq=msg.get("seq", 0),
+                call_id=msg.get("call_id"),
+                root_call_id=msg.get("root_call_id"),
             )
             for msg in messages
         ]
