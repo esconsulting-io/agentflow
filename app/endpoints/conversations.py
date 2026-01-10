@@ -312,6 +312,7 @@ async def get_conversation_ui_view(
             if msg.role.value == "assistant" and msg.tool_calls:
                 exec_root_id = _get_execution_root_id(msg)
                 final_response_content = None
+                final_response_timestamp = None
                 for j in range(i + 1, len(messages)):
                     nxt = messages[j]
                     if (
@@ -320,9 +321,14 @@ async def get_conversation_ui_view(
                         and exec_root_id
                         and _get_execution_root_id(nxt) == exec_root_id
                     ):
+                        # Merge ALL matching final assistant messages for this execution root.
+                        # We pick the latest content/timestamp and skip every matching row to avoid duplicates.
                         final_response_content = nxt.content
+                        final_response_timestamp = (
+                            nxt.timestamp.isoformat() if getattr(nxt, "timestamp", None) else None
+                        )
                         skip_idxs.add(j)
-                        break
+                        continue
                     if nxt.role.value == "user":
                         break
 
@@ -334,6 +340,7 @@ async def get_conversation_ui_view(
                     **merged_metadata,
                     "_initial_thinking": None,
                     "_final_response": final_response_content,
+                    "_final_response_timestamp": final_response_timestamp,
                 }
                 msg.metadata = merged_metadata
                 msg.content = final_response_content or ""
@@ -466,9 +473,16 @@ async def get_conversation_ui_view(
                             )
 
                     final_resp = None
+                    final_resp_ts = None
                     if msg.metadata and isinstance(msg.metadata, dict):
                         final_resp = msg.metadata.get("_final_response")
+                        final_resp_ts = msg.metadata.get("_final_response_timestamp")
                     if final_resp:
+                        final_ts = (
+                            final_resp_ts
+                            if isinstance(final_resp_ts, str) and final_resp_ts
+                            else msg.timestamp.isoformat()
+                        )
                         unified_events.append(
                             {
                                 "type": "delta",
@@ -477,7 +491,7 @@ async def get_conversation_ui_view(
                                 "root_call_id": root_call_id,
                                 "content": final_resp,
                                 "metadata": {"phase": "final"},
-                                "timestamp": msg.timestamp.isoformat(),
+                                "timestamp": final_ts,
                                 "call_type": "agent",
                                 "call_name": "Assistant",
                             }
@@ -491,7 +505,11 @@ async def get_conversation_ui_view(
                             "root_call_id": root_call_id,
                             "content": {"result": final_resp or msg.content},
                             "metadata": {"display_name": "Assistant", "icon": "check_circle"},
-                            "timestamp": msg.timestamp.isoformat(),
+                            "timestamp": (
+                                final_resp_ts
+                                if isinstance(final_resp_ts, str) and final_resp_ts
+                                else msg.timestamp.isoformat()
+                            ),
                             "call_type": "agent",
                             "call_name": "Assistant",
                         }
