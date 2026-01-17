@@ -17,11 +17,19 @@ MEETINGS_PROMPT = _prompt_result.prompt
 
 @sub_agent(
     description="""Specialized agent for meetings operations including:
-- Calendar searches and meeting queries
+- Meeting queries and detailed meeting lookups
 - Meeting analysis and pattern recognition
 - Attendee and relationship tracking
 - Rating and feedback analysis
 - Purpose-based categorization""",
+    custom_instructions=(
+        "Use meeting_purposes to map purpose names to purpose UUIDs. "
+        "Use search_integration_records to resolve account/record names (e.g., Apple) "
+        "to record UUIDs for recordId/recordIds filters (closestRecordUuid). "
+        "Use meetings for time-based queries and filters. "
+        "Use get_meeting (by uuid) for full details. "
+        "Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified."
+    ),
     system_prompt=MEETINGS_PROMPT,
 )
 class MeetingsAgent(SubAgent):

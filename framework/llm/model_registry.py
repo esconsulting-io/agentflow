@@ -112,6 +112,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     # GPT-5.1: supports none, low, medium, high (NOT minimal) - confirmed by API error
     "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
     "openai/gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
+    # GPT-5.2: supports none, minimal, low, medium, high
+    "gpt-5.2": ModelSpec("GPT-5.2", 400000, "openai", "Latest GPT-5 series model", ["none", "minimal", "low", "medium", "high"]),
+    "openai/gpt-5.2": ModelSpec("GPT-5.2", 400000, "openai", "Latest GPT-5 series model", ["none", "minimal", "low", "medium", "high"]),
     # GPT-5-mini: supports none, minimal, low, medium, high
     "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
     "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),

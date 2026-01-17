@@ -35,8 +35,9 @@ DEFAULT_SETTINGS = {
         "presencePenaltyOverride": None
     },
     "model": {
-        "selectedModel": "openai/gpt-5.1",
-        "pinnedDefaultModel": None
+        "selectedModel": "openai/gpt-5.2",
+        "pinnedDefaultModel": None,
+        "backgroundModel": "openai/gpt-5-nano",
     },
     "tools": {
         "selectedTools": []

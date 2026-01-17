@@ -1029,7 +1029,7 @@ class Agent(Executable):
                             tool_name=tool_name,
                             execution_type=exec_type,
                             input_data=tool_args,
-                            message_id=f"msg_asst_{context.call_id}",
+                            message_id=context.message_id,
                             parent_call_id=context.call_id,
                             root_call_id=context.root_call_id,
                             call_depth=1,

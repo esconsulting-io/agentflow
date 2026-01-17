@@ -126,19 +126,6 @@ class MeetingsQueryInput(BaseModel):
     responseStatus: str | None = None
 
 
-class CalendarSearchInput(BaseModel):
-    startDateTime: str = Field(..., description="ISO datetime for search start")
-    endDateTime: str = Field(..., description="ISO datetime for search end")
-    purposeUuids: list[str] | None = None
-    fullDay: bool = Field(default=False)
-    externalOnly: bool = Field(default=False)
-    internalOnly: bool = Field(default=False)
-    isAttendee: bool | None = None
-    isAccepted: bool | None = None
-    isLinked: bool = Field(default=True)
-    repIds: list[str] | None = None
-
-
 # ---------- GraphQL documents ----------
 
 
@@ -317,183 +304,24 @@ query Meetings($query: MeetingsQueryInput) {
 }
 """
 
-
-CALENDAR_SEARCH_QUERY = """
-query CalendarSearch($query: CalendarSearchInput!) {
-  calendarSearch(query: $query) {
+PURPOSES_QUERY = """
+query Purposes {
+  purposes {
     uuid
     name
-    description
-    meetingGoal
-    timezone
-    startDateTime
-    endDateTime
-    isRecurring
-    purpose {
-      uuid
-      name
-      color
-      __typename
-    }
-    stage
-    closestRecord {
-      id
-      name
-      type
-      __typename
-    }
-    attendees {
-      uuid
-      name
-      email
-      hasAttended
-      responseStatus
-      isInternal
-      __typename
-    }
-    rating {
-      uuid
-      rating
-      __typename
-    }
-    source
-    createdBy {
-      userId
-      email
-      firstName
-      lastName
-      __typename
-    }
-    createdAt
+    color
+    keywords
     __typename
   }
 }
 """
 
-
-MEETINGS_PAGINATION_QUERY = """
-query MeetingsPagination($query: PaginatedMeetingsInput) {
-  paginatedMeetings(query: $query) {
-    data {
-      uuid
-      name
-      description
-      nextSteps
-      meetingGoal
-      timezone
-      startDateTime
-      endDateTime
-      isRecurring
-      purpose {
-        uuid
-        name
-        color
-        __typename
-      }
-      stage
-      closestRecord {
-        id
-        name
-        type
-        __typename
-      }
-      attendees {
-        uuid
-        name
-        email
-        hasAttended
-        responseStatus
-        isInternal
-        __typename
-      }
-      dueTasksSummary {
-        total
-        completed
-        pending
-        overdue
-        __typename
-      }
-      rating {
-        uuid
-        rating
-        updatedBy {
-          userId
-          email
-          firstName
-          lastName
-          __typename
-        }
-        __typename
-      }
-      source
-      createdBy {
-        userId
-        email
-        firstName
-        lastName
-        __typename
-      }
-      createdAt
-      updatedAt
-      __typename
-    }
-    pagination {
-      offset
-      limit
-      total
-      __typename
-    }
-    __typename
-  }
-}
-"""
-
-
-MEETINGS_CADENCE_QUERY = """
-query MeetingsCadence($input: MeetingsCadenceInput!) {
-  meetingsCadence(input: $input) {
-    uuid
+SEARCH_INTEGRATION_RECORDS_QUERY = """
+query SearchIntegrationRecords($input: SearchIntegrationRecordsInput!) {
+  searchIntegrationRecords(input: $input) {
+    id
     name
-    description
-    timezone
-    startDateTime
-    endDateTime
-    isRecurring
-    purpose {
-      uuid
-      name
-      color
-      __typename
-    }
-    stage
-    closestRecord {
-      id
-      name
-      type
-      __typename
-    }
-    attendees {
-      uuid
-      name
-      email
-      hasAttended
-      responseStatus
-      isInternal
-      __typename
-    }
-    rating {
-      uuid
-      rating
-      __typename
-    }
-    createdBy {
-      userId
-      email
-      firstName
-      lastName
-      __typename
-    }
-    createdAt
+    type
     __typename
   }
 }
@@ -734,8 +562,71 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="get_meeting")
-    data = await client.execute("Meeting", MEETING_QUERY, {"uuid": uuid}, profile="default")
+    bearer_token = get_bearer_token()
+    data = await client.execute(
+        "Meeting",
+        MEETING_QUERY,
+        {"uuid": uuid},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
     return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="meeting_purposes",
+    description="List meeting purpose types (meeting categories) available in the tenant. Use this to map human purpose names to purpose UUIDs before filtering meetings by purposeUuid/purposeUuids.",
+    tags=["meetings", "purpose", "lookup", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def meeting_purposes() -> dict[str, Any]:
+    """List available meeting purposes (types) for the current tenant."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="meeting_purposes")
+    bearer_token = get_bearer_token()
+    data = await client.execute(
+        "Purposes",
+        PURPOSES_QUERY,
+        variables=None,
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    purposes = data.get("purposes", []) if isinstance(data, dict) else []
+    return {"count": len(purposes), "purposes": purposes}
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="search_integration_records",
+    description="Search for CRM/integration records (Accounts, Opportunities, Leads, Contacts) by name so you can get the record UUID (id) to use for meetings recordId/recordIds filters (closestRecordUuid).",
+    tags=["meetings", "records", "lookup", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def search_integration_records(query: str, limit: int = 10) -> dict[str, Any]:
+    """Resolve human record names (e.g., Apple) to IntegrationRecord IDs."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="search_integration_records")
+    bearer_token = get_bearer_token()
+    data = await client.execute(
+        "SearchIntegrationRecords",
+        SEARCH_INTEGRATION_RECORDS_QUERY,
+        variables={"input": {"query": query}},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    records = data.get("searchIntegrationRecords", []) if isinstance(data, dict) else []
+    if isinstance(limit, int) and limit > 0:
+        records = records[:limit]
+    return {"count": len(records), "records": records}
 
 
 @depends_on_client("graphql")
@@ -771,7 +662,7 @@ async def meetings(
     """
     Query meetings with various filtering options.
     Returns simplified format with attendee preview (first 5 names only).
-    For full attendee details, use get_meeting_attendees tool.
+    For full attendee details, use get_meeting (by uuid).
     """
     client = await get_graphql_client()
 
@@ -831,177 +722,6 @@ async def meetings(
         'count': len(formatted),
         'meetings': formatted
     }
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="calendar_search",
-    description="Search meetings within a specific date range. Returns simplified, LLM-friendly meeting data. Use get_meeting_attendees for detailed attendee info.",
-    tags=["meetings", "calendar", "date", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def calendar_search(
-    startDateTime: str,
-    endDateTime: str,
-    purposeUuids: list[str] | None = None,
-    fullDay: bool = False,
-    externalOnly: bool = False,
-    internalOnly: bool = False,
-    isAttendee: bool | None = None,
-    isAccepted: bool | None = None,
-    isLinked: bool = True,
-    repIds: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    Search meetings within a calendar date range.
-    Returns simplified format with attendee preview (first 5 names only).
-    For full attendee details, use get_meeting_attendees tool.
-    """
-    client = await get_graphql_client()
-
-    # Build query payload
-    query_payload = {
-        "startDateTime": startDateTime,
-        "endDateTime": endDateTime,
-        "fullDay": fullDay,
-        "externalOnly": externalOnly,
-        "internalOnly": internalOnly,
-        "isLinked": isLinked,
-    }
-    if purposeUuids is not None:
-        query_payload["purposeUuids"] = purposeUuids
-    if isAttendee is not None:
-        query_payload["isAttendee"] = isAttendee
-    if isAccepted is not None:
-        query_payload["isAccepted"] = isAccepted
-    if repIds is not None:
-        query_payload["repIds"] = repIds
-
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="calendar_search")
-    bearer_token = get_bearer_token()
-    data = await client.execute(
-        "CalendarSearch",
-        CALENDAR_SEARCH_QUERY,
-        {"query": query_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
-    )
-    
-    # Transform to LLM-friendly format
-    raw_meetings = data.get('calendarSearch', [])
-    if not raw_meetings:
-        return {
-            'count': 0,
-            'meetings': []
-        }
-    
-    formatted = [_format_meeting(m) for m in raw_meetings]
-    
-    return {
-        'count': len(formatted),
-        'meetings': formatted
-    }
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="paginated_meetings",
-    description="Get meetings with pagination support for large result sets.",
-    tags=["meetings", "pagination", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def paginated_meetings(
-    startDateTime: str | None = None,
-    recordId: str | None = None,
-    endDateTime: str | None = None,
-    purposeUuids: list[str] | None = None,
-    fullDay: bool | None = None,
-    externalOnly: bool = False,
-    internalOnly: bool = False,
-    isAttendee: bool | None = None,
-    isAccepted: bool | None = None,
-    repIds: list[str] | None = None,
-    attendeeEmail: str | None = None,
-    inverse: bool | None = None,
-    responseStatus: str | None = None,
-    offset: int = 0,
-) -> dict[str, Any]:
-    """Get paginated meetings with filtering options."""
-    client = await get_graphql_client()
-
-    # Build query payload
-    query_payload = {
-        "externalOnly": externalOnly,
-        "internalOnly": internalOnly,
-        "offset": offset,
-    }
-    if startDateTime is not None:
-        query_payload["startDateTime"] = startDateTime
-    if recordId is not None:
-        query_payload["recordId"] = recordId
-    if endDateTime is not None:
-        query_payload["endDateTime"] = endDateTime
-    if purposeUuids is not None:
-        query_payload["purposeUuids"] = purposeUuids
-    if fullDay is not None:
-        query_payload["fullDay"] = fullDay
-    if isAttendee is not None:
-        query_payload["isAttendee"] = isAttendee
-    if isAccepted is not None:
-        query_payload["isAccepted"] = isAccepted
-    if repIds is not None:
-        query_payload["repIds"] = repIds
-    if attendeeEmail is not None:
-        query_payload["attendeeEmail"] = attendeeEmail
-    if inverse is not None:
-        query_payload["inverse"] = inverse
-    if responseStatus is not None:
-        query_payload["responseStatus"] = responseStatus
-
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="paginated_meetings")
-    data = await client.execute(
-        "MeetingsPagination",
-        MEETINGS_PAGINATION_QUERY,
-        {"query": query_payload},
-        profile="default",
-    )
-    return data
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="meetings_cadence",
-    description="Get meetings cadence for a specific record to analyze meeting frequency patterns.",
-    tags=["meetings", "cadence", "analytics", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def meetings_cadence(recordId: str, purposeUuid: str) -> dict[str, Any]:
-    """Get meetings cadence for a record and purpose combination."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="meetings_cadence")
-
-    input_payload = {"recordId": recordId, "purposeUuid": purposeUuid}
-    bearer_token = get_bearer_token()
-    data = await client.execute(
-        "MeetingsCadence",
-        MEETINGS_CADENCE_QUERY,
-        {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
-    )
-    return data
 
 
 @depends_on_client("graphql")
@@ -1306,64 +1026,6 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
         bearer_token_override=bearer_token,
     )
     return data
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="get_meeting_attendees",
-    description="Get detailed attendee information for a specific meeting including names, emails, response status, and whether they're internal/external.",
-    tags=["meetings", "attendees", "details", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def get_meeting_attendees(uuid: str) -> dict[str, Any]:
-    """
-    Get detailed attendee information for a meeting.
-    Use this when user asks specifically about who attended, email addresses, or response statuses.
-    """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="get_meeting_attendees")
-    
-    # Query for meeting with full attendee details
-    bearer_token = get_bearer_token()
-    data = await client.execute("Meeting", MEETING_QUERY, {"uuid": uuid}, profile="default", bearer_token_override=bearer_token)
-    
-    meeting = data.get('meeting')
-    if not meeting:
-        return {'error': 'Meeting not found', 'uuid': uuid}
-    
-    attendees = meeting.get('attendees', [])
-    
-    # Format attendees for LLM
-    formatted_attendees = []
-    for a in attendees:
-        formatted_attendees.append({
-            'name': a.get('name') or a.get('email', '').split('@')[0],
-            'email': a.get('email'),
-            'response': a.get('responseStatus'),  # accepted, declined, tentative, needsAction
-            'is_internal': a.get('isInternal', False),
-            'is_organizer': a.get('isOrganizer', False),
-            'has_attended': a.get('hasAttended', False),
-        })
-    
-    # Summary stats
-    return {
-        'meeting_uuid': uuid,
-        'meeting_name': meeting.get('name'),
-        'total_attendees': len(formatted_attendees),
-        'stats': {
-            'internal': sum(1 for a in formatted_attendees if a['is_internal']),
-            'external': sum(1 for a in formatted_attendees if not a['is_internal']),
-            'accepted': sum(1 for a in formatted_attendees if a['response'] == 'accepted'),
-            'declined': sum(1 for a in formatted_attendees if a['response'] == 'declined'),
-            'tentative': sum(1 for a in formatted_attendees if a['response'] == 'tentative'),
-            'no_response': sum(1 for a in formatted_attendees if a['response'] == 'needsAction'),
-        },
-        'attendees': formatted_attendees
-    }
 
 
 @depends_on_client("graphql")

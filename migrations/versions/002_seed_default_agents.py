@@ -39,7 +39,7 @@ DEFAULT_AGENTS = [
         'name': 'MeetingsAgent',
         'description': 'A specialized AI assistant for querying and analyzing meeting data. Call this agent when you need to search meetings, analyze meeting patterns, find meetings by attendees or purpose, check ratings and feedback, or track follow-up tasks, agendas, and action items.',
         'icon': 'google_calendar',
-        'custom_instructions': 'When answering questions about meetings: Bias toward answering directly using available data. Use calendar_search for time-based queries; use meetings for filters. Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified. Ask a clarifying question only when a required field is missing to proceed. Return concise, scannable results with name, time, attendees, and key details.',
+        'custom_instructions': 'When answering questions about meetings: Bias toward answering directly using available data. Use meeting_purposes to map purpose names to purpose UUIDs. Use search_integration_records to resolve account names (e.g., Apple) to record UUIDs for recordId/recordIds filters. Use meetings for time-based queries and filters. Use get_meeting (by uuid) for full details. Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified. Ask a clarifying question only when a required field is missing to proceed. Return concise, scannable results with name, time, attendees, and key details.',
         'enable_planning': False,
         'enable_reasoning': False,
         'enable_reflection': False,

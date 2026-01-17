@@ -573,7 +573,7 @@ class TestNestedToolCalls:
     def test_subagent_has_specialized_tools(self, agents):
         """Each sub-agent should have domain-specific tools."""
         subagent_expectations = {
-            "MeetingsAgent": ["meeting", "calendar"],
+            "MeetingsAgent": ["meeting"],
             "SalesforceAgent": ["salesforce", "soql", "query"],
             "EmailsAgent": ["email", "inbox", "gmail"],
         }

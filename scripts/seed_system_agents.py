@@ -63,7 +63,8 @@ DEFAULT_ICONS = {
     "MeetingsAgent": "google_calendar",
     "SalesforceAgent": "salesforce",
     "WordOfTheDayAgent": "📚",
-    "EmailsAgent": "envelope",
+    # EmailsAgent should use the branded Gmail icon
+    "EmailsAgent": "gmail",
     "TasksAgent": "clipboard-document-list",
 }
 
@@ -127,12 +128,17 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     
     # Get icon with fallback
     icon = config.get("icon") or DEFAULT_ICONS.get(agent_name, "cog")
+
+    # Set icon_type with minimal, brand-correct defaults
+    icon_type = config.get("icon_type", "heroicon")
+    if agent_name == "EmailsAgent" and icon == "gmail" and icon_type == "heroicon":
+        icon_type = "custom"
     
     agent_data: dict[str, Any] = {
         "name": agent_name,
         "description": config.get("description", f"System agent: {agent_name}"),
         "icon": icon,
-        "icon_type": config.get("icon_type", "heroicon"),
+        "icon_type": icon_type,
         "agent_type": agent_type,
         "system_prompt": config.get("system_prompt"),
         "custom_instructions": config.get("custom_instructions"),

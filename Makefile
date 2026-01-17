@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all
+.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker
 
 # Default target
 .DEFAULT_GOAL := help
@@ -17,6 +17,8 @@ NC := \033[0m
 # Variables
 DOCKER_COMPOSE := docker-compose
 SCRIPT_DIR := ./scripts
+# When running scripts in Docker, force DB host to the compose service name
+DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
 
 help: ## Show this help message
 	@echo -e "$(BLUE)AgentFlow Docker Commands$(NC)\n"
@@ -119,6 +121,11 @@ db-migrate: ## Run database migrations
 	@echo -e "$(BLUE)Running database migrations...$(NC)"
 	@source .venv/bin/activate 2>/dev/null || true && python scripts/db_migrate.py
 
+db-migrate-docker: ## Run database migrations inside Docker (compose Postgres)
+	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/db_migrate.py
+
 db-check: ## Verify database setup and health
 	@echo -e "$(BLUE)Checking database setup...$(NC)"
 	@source .venv/bin/activate 2>/dev/null || true && python scripts/check_database.py
@@ -172,12 +179,25 @@ seed-agents: ## Seed system agents from decorated classes to database
 	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
 	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
 
+seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
+	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py
+
 seed-tools: ## Validate and report on system tools
 	@echo -e "$(BLUE)Validating system tools...$(NC)"
 	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed_system_tools.py
 
+seed-tools-docker: ## Seed system tools inside Docker (compose Postgres)
+	@echo -e "$(BLUE)Seeding system tools in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_tools.py
+
 seed-all: seed-agents seed-tools ## Seed all system agents and validate tools
 	@echo -e "$(GREEN)✅ System seeding complete!$(NC)"
+
+seed-all-docker: seed-agents-docker seed-tools-docker ## Seed all system agents/tools inside Docker
+	@echo -e "$(GREEN)✅ Docker system seeding complete!$(NC)"
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
