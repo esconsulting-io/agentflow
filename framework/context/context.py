@@ -10,10 +10,9 @@ from typing import Any
 
 from framework.context.models import SalesforceContext, UserContext
 from framework.context.salesforce import (
-    get_salesforce_context_sync,
     load_salesforce_context,
 )
-from framework.context.user import get_user_context_sync, load_user_context
+from framework.context.user import load_user_context
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -58,33 +57,31 @@ class PromptContext:
     @property
     def user(self) -> UserContext:
         """
-        Get user context (sync - returns cached or default).
+        Get user context.
 
-        For import-time f-strings, this returns cached data or defaults.
-        Call load_async() first to populate with real data.
+        No synchronous defaults/fallbacks: call load_async() first.
 
         Returns:
             UserContext with name, role, email
         """
         if "user" not in self._cache:
-            # Synchronous load - returns defaults
-            self._cache["user"] = get_user_context_sync(self._user_id)
+            raise RuntimeError("User context not loaded; call await context.load_async() first")
         return self._cache["user"]
 
     @property
     def salesforce(self) -> SalesforceContext:
         """
-        Get Salesforce context (sync - returns cached or default).
+        Get Salesforce context.
 
-        For import-time f-strings, this returns cached data or defaults.
-        Call load_async() first to populate with real data.
+        No synchronous defaults/fallbacks: call load_async() first.
 
         Returns:
             SalesforceContext with org, accounts, ARR, mappings
         """
         if "salesforce" not in self._cache:
-            # Synchronous load - returns defaults
-            self._cache["salesforce"] = get_salesforce_context_sync(self._user_id)
+            raise RuntimeError(
+                "Salesforce context not loaded; call await context.load_async() first"
+            )
         return self._cache["salesforce"]
 
     async def load_async(self) -> None:
@@ -127,13 +124,8 @@ class PromptContext:
             if key in self._cache:
                 return
 
-            try:
-                result = await load_user_context(self._user_id)
-                self._cache[key] = result
-            except Exception as e:
-                logger.error(f"Failed to load user context: {e}")
-                # Cache default on error
-                self._cache[key] = get_user_context_sync(self._user_id)
+            result = await load_user_context(self._user_id)
+            self._cache[key] = result
 
     async def _load_salesforce_async(self) -> None:
         """Load Salesforce context with locking to prevent duplicate fetches."""
@@ -152,13 +144,8 @@ class PromptContext:
             if key in self._cache:
                 return
 
-            try:
-                result = await load_salesforce_context(self._user_id)
-                self._cache[key] = result
-            except Exception as e:
-                logger.error(f"Failed to load Salesforce context: {e}")
-                # Cache default on error
-                self._cache[key] = get_salesforce_context_sync(self._user_id)
+            result = await load_salesforce_context(self._user_id)
+            self._cache[key] = result
 
     def clear_cache(self) -> None:
         """Clear all cached context data."""

@@ -12,6 +12,10 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.services.access_control_service import require_conversation_access
+from framework.services.source_derivation import (
+    derive_sources_from_tool_calls as _derive_sources_from_tool_calls,
+    merge_sources as _merge_sources,
+)
 
 logger = get_logger()
 
@@ -86,6 +90,7 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
         metric = metrics_by_call_id.get(root_call_id) if root_call_id else None
 
         unified_events: list[dict[str, Any]] = []
+        tool_calls_for_message: list[dict[str, Any]] = []
         if role == "assistant":
             ref_call_ids = set()
             if msg.tool_calls and isinstance(msg.tool_calls, list):
@@ -94,7 +99,6 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
                     if isinstance(tc_id, str) and tc_id:
                         ref_call_ids.add(tc_id)
 
-            tool_calls_for_message: list[dict[str, Any]] = []
             if root_call_id:
                 tool_calls_for_message.extend(
                     [tc for tc in tool_calls_payload if tc.get("root_call_id") == root_call_id]
@@ -226,6 +230,12 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
         md = msg.metadata if isinstance(msg.metadata, dict) else {}
         llm_params = msg.llm_params or {}
 
+        # Lift citations/sources to top-level API fields (stable contract).
+        base_sources = md.get("sources") if isinstance(md, dict) else None
+        derived_sources = _derive_sources_from_tool_calls(tool_calls_for_message) if tool_calls_for_message else {}
+        sources = _merge_sources(base_sources, derived_sources) if (base_sources or derived_sources) else None
+        citations = md.get("citations") if isinstance(md, dict) else None
+
         ui_messages.append(
             {
                 "id": msg.message_id,
@@ -234,6 +244,8 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
                 "timestamp": ts_ms,
                 "seq": msg.seq,
                 "tool_calls": msg.tool_calls,
+                "sources": sources,
+                "citations": citations,
                 "metadata": {
                     **md,
                     "tokens": getattr(metric, "total_tokens", None) if metric else None,
@@ -430,8 +442,9 @@ async def get_conversation_llm_format(
                 msg_dict["tool_calls"] = msg.tool_calls
             if msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
-            if hasattr(msg, 'name') and msg.name:
-                msg_dict["name"] = msg.name
+            name = getattr(msg, "name", None)
+            if name:
+                msg_dict["name"] = name
             if msg.llm_params:
                 msg_dict["llm_params"] = msg.llm_params
             if msg.metadata:
@@ -537,7 +550,7 @@ async def delete_conversation(conversation_id: str = Path(..., description="The 
 @router.put("/{conversation_id}")
 async def update_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    updates: dict[str, Any] = None,
+    updates: dict[str, Any] | None = None,
 ):
     """
     Update conversation metadata.

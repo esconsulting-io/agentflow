@@ -2,10 +2,8 @@
 User context loading for prompt variable resolution.
 
 This module provides user information for use in agent prompts,
-pulled from Salesforce user data.
+pulled from Auth0 (per-request) when available.
 """
-
-from functools import lru_cache
 
 from framework.context.models import UserContext
 from framework.logging.enhanced_logger import get_logger
@@ -13,108 +11,53 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-@lru_cache(maxsize=128)
-def _get_cached_default() -> UserContext:
-    """
-    Get default user context (cached).
-
-    Used as fallback when async loading fails or for initial loads.
-    """
-    return UserContext(
-        name="John Doe",
-        role="Sales Manager",
-        email="john@syncly.com",
-        title="Sales Manager",
-        department="Sales",
-    )
-
-
 async def load_user_context(user_id: str | None = None) -> UserContext:
     """
-    Load user context from Salesforce tools.
-
-    Uses the user information fetched by get_current_user_business_summary_from_mappings()
-    to populate real user data.
+    Load user context from Auth0 (preferred).
 
     Args:
-        user_id: User ID for fetching user-specific data (currently unused,
-                 tools determine user from auth context)
+        user_id: User ID (currently unused; identity is derived from request bearer token)
 
     Returns:
-        UserContext with real data, or defaults if loading fails
+        UserContext from Auth0 /userinfo. No fallbacks.
 
     Note:
-        This function calls async tools that require Salesforce authentication.
-        If tools fail (no auth, network issues), returns default values.
+        This function uses the request-scoped bearer token (if present) to call Auth0 /userinfo.
+        If required claims are missing, this raises.
     """
-    try:
-        # Import here to avoid circular dependencies
-        from tools.salesforce.context_tools import (
-            get_current_user_business_summary_from_mappings,
-            get_salesforce_field_mappings,
-        )
+    _ = user_id
+    # Import here to avoid circular dependencies
+    from framework.llm.tool_context import get_bearer_token
+    from framework.middleware.auth0_middleware import (
+        get_user_info_from_auth0,
+        parse_special_keys,
+    )
 
-        # Get mappings first (required by summary function)
-        mappings_result = await get_salesforce_field_mappings()
-        mappings = mappings_result.get("mappings", {}) if isinstance(mappings_result, dict) else {}
+    bearer = get_bearer_token()
+    if not isinstance(bearer, str) or not bearer.strip():
+        raise RuntimeError("Missing bearer token; cannot load Auth0 user context")
 
-        # Get user summary which includes user info
-        summary = await get_current_user_business_summary_from_mappings(mappings)
+    user_info = await get_user_info_from_auth0(bearer)
+    user_info = parse_special_keys(user_info)
 
-        # Extract user info
-        user_info = summary.get("user", {})
+    email = user_info.get("email")
+    name = user_info.get("name")
+    if not isinstance(email, str) or not email.strip():
+        raise RuntimeError("Auth0 /userinfo missing required 'email'")
 
-        if not user_info:
-            logger.debug("No user info in summary, using defaults")
-            return _get_cached_default()
-
-        # Map to UserContext
-        name = user_info.get("name", "Unknown User")
-        
-        # Determine role from title or default
-        title = user_info.get("title")
-        role = title if title else "User"
-        
-        # If title contains manager/director/vp, use that as role
-        if title:
-            title_lower = title.lower()
-            if "manager" in title_lower:
-                role = "Manager"
-            elif "director" in title_lower:
-                role = "Director"
-            elif "vp" in title_lower or "vice president" in title_lower:
-                role = "VP"
-            elif "sales" in title_lower:
-                role = "Sales"
-            else:
-                role = title
-
-        return UserContext(
-            name=name,
-            role=role,
-            email=user_info.get("email", ""),
-            title=title,
-            department=user_info.get("department"),
-        )
-
-    except Exception as e:
-        logger.debug(f"Failed to load user context, using defaults: {e}")
-        return _get_cached_default()
+    return UserContext(
+        name=name.strip() if isinstance(name, str) and name.strip() else None,
+        role="User",
+        email=email.strip(),
+        title=None,
+        department=None,
+    )
 
 
 def get_user_context_sync(user_id: str | None = None) -> UserContext:
     """
-    Get user context synchronously (returns cached defaults).
-
-    This is used for module-level f-strings that can't await async functions.
-    For real-time data, agents should call load_user_context() async
-    during initialization.
-
-    Args:
-        user_id: User ID (unused in sync version)
-
-    Returns:
-        UserContext with default values
+    Synchronous user context is not supported (no fallbacks).
     """
-    return _get_cached_default()
+    _ = user_id
+    raise RuntimeError("Synchronous user context is not supported; call load_user_context()")
 

@@ -28,6 +28,7 @@ from config.settings import (
 )
 from framework.attachments import get_attachment_content
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.settings_service import get_settings_service
 from framework.prompts.api import (
     build_prompt_preview,
     get_agent_defaults,
@@ -210,6 +211,7 @@ async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest)
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
     agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Get the complete, finalized system prompt for an agent, including all
@@ -262,8 +264,28 @@ async def preview_system_prompt(
         else:
             final_context_message = enhanced_message
 
-        # 4. Get the base system prompt
-        base_system_prompt = agent.system_prompt
+        # 4. Get the base system prompt (including per-user personalization)
+        settings_service = await get_settings_service()
+        user_settings = await settings_service.get_settings(
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_id,
+        )
+        request_context: dict[str, Any] = {
+            "user_name": current_user.name,
+            "user_email": current_user.email,
+        }
+        personalization = user_settings.get("personalization", {})
+        if isinstance(personalization, dict):
+            request_context["personalization"] = {
+                "baseStyleTone": personalization.get("baseStyleTone", "default"),
+                "customInstructions": personalization.get("customInstructions", ""),
+                "aboutUser": personalization.get("aboutUser", ""),
+            }
+
+        system_messages = agent._build_system_messages(request_context=request_context)
+        base_system_prompt = "\n\n".join(
+            [m.get("content", "") for m in system_messages if isinstance(m, dict)]
+        ).strip()
 
         # 5. Combine base prompt with dynamic context
         # We place the dynamic context *after* the main system prompt.

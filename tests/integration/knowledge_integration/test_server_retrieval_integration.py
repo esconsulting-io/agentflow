@@ -162,7 +162,7 @@ class ServerIntegrationTest:
                 "bash",
                 "-c",
                 f"cd {self.agentflow_dir} && "
-                f". .venv/bin/activate && "
+                f". venv/bin/activate && "
                 f"python3 -m uvicorn main:app --host 0.0.0.0 --port {self.server_port}",
             ]
 

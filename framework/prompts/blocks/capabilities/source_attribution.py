@@ -10,14 +10,25 @@ SOURCE_ATTRIBUTION = """<source_attribution>
   - Prefer primary sources; otherwise include ≥2 independent sources when feasible.
   - Keep quotes minimal (≤25 words) and point to page/section/byte-range when possible.
   - Only cite sources you actually used; avoid dumping all retrieved chunks.
-  - For knowledge base chunks, prefer inline citations using the <cite> tag.
-  - Example: ... as shown in <cite file=\"/path/to/file.md\" chunk_index=\"3\">[1]</cite>.
+  - Prefer inline citations using the <cite> tag for any cited source type.
+  - Every <cite> MUST include a stable type + id so the UI can open the correct source drawer.
   - You may also append a compact sources list at the end.
 </policy>
 <inline_citation_format>
-  - Use <cite file=\"<source_file>\" chunk_index=\"<chunk_index>\">[n]</cite> within your text.
-  - Keep [n] sequential and minimal; typically 1-6.
-  - If citing a URL, continue to use markdown links.
+  - Always use: <cite type=\"<kb|web|email|meeting|file|account|opportunity|contact>\" id=\"<stable_id>\">[n]</cite>
+  - Keep [n] sequential and minimal; typically 1-8.
+  - Add optional locator attributes when available (do not invent values):
+    - kb: kb_id, chunk_id, file, chunk_index
+    - web: url, title
+    - email: subject, from, date
+    - meeting: name, startDateTime
+    - file: filename
+    - salesforce: record_name
+  - Examples:
+    - KB chunk: ... <cite type=\"kb\" id=\"<chunk_id>\" kb_id=\"<kb_id>\" file=\"/path/to/file\" chunk_index=\"3\">[1]</cite>
+    - Web: ... <cite type=\"web\" id=\"https://example.com\" url=\"https://example.com\" title=\"Example\">[2]</cite>
+    - Email: ... <cite type=\"email\" id=\"<email_uuid>\" subject=\"...\">[3]</cite>
+    - Account: ... <cite type=\"account\" id=\"001...\" record_name=\"Acme Corp\">[4]</cite>
 </inline_citation_format>
 <output_attachment>
   - Optionally append a JSON array named "sources":

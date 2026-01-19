@@ -237,8 +237,18 @@ class Event:
             metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
         """Create an end event."""
         content = {"result": result, **(metrics.to_dict() if metrics else {})}
+        if metadata and metadata.content_type:
+            resolved_metadata = metadata
+        else:
+            if isinstance(result, (dict, list)):
+                inferred = "json"
+            elif isinstance(result, str):
+                inferred = "markdown"
+            else:
+                inferred = "text"
+            resolved_metadata = (metadata or EventMetadata()).with_content_type(inferred)
         return cls(EventType.END, call_id, parent_call_id, root_call_id, content,
-                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                   resolved_metadata,
                    seq=seq)
 
     @classmethod
@@ -348,6 +358,12 @@ class Executable(ABC):
             cancellation_token=cancellation_token,
             initial_seq=initial_seq,
         )
+
+        # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
+        # Tools already provide an explicit content_type via Tool.run().
+        if context.metadata and not context.metadata.content_type:
+            if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
+                context.metadata = context.metadata.with_content_type("markdown")
 
         # Emit START for the root execution regardless of verbose so clients can
         # reliably bind stream lifecycle to a call_id. Nested START events remain

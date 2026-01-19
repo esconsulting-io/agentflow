@@ -1,6 +1,6 @@
 """Update tenant default model to GPT-5.2
 
-Revision ID: 025_update_tenant_default_model_to_gpt_5_2
+Revision ID: 025_default_model_gpt_5_2
 Revises: 024_fix_emails_agent_gmail_icon
 Create Date: 2026-01-13
 
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision = "025_update_tenant_default_model_to_gpt_5_2"
+revision = "025_default_model_gpt_5_2"
 down_revision = "024_fix_emails_agent_gmail_icon"
 branch_labels = None
 depends_on = None

@@ -290,13 +290,6 @@ query Meetings($query: MeetingsQueryInput) {
       __typename
     }
     source
-    createdBy {
-      userId
-      email
-      firstName
-      lastName
-      __typename
-    }
     createdAt
     updatedAt
     __typename
@@ -556,6 +549,7 @@ mutation DeleteMeeting($uuid: ID!) {
     group="Meetings",
     icon="google_calendar",
     icon_type="custom",
+    source_type="meetings",
 )
 async def get_meeting(uuid: str) -> dict[str, Any]:
     """Get a meeting by UUID with complete details."""
@@ -638,6 +632,7 @@ async def search_integration_records(query: str, limit: int = 10) -> dict[str, A
     group="Meetings",
     icon="google_calendar",
     icon_type="custom",
+    source_type="meetings",
 )
 async def meetings(
     name: str | None = None,

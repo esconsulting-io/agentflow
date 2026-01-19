@@ -90,7 +90,7 @@ async for event in sub_agent_instance.execute_as_tool(
 ```bash
 # Run basic verification
 cd agentflow
-source .venv/bin/activate
+source venv/bin/activate
 python -c "
 from tests.core.test_verbose_fix_verification import TestVerboseFixVerification
 import asyncio

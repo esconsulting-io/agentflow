@@ -563,6 +563,7 @@ async def search_knowledge_bases(
     group="Agent Capabilities",
     icon="circle_stack",
     description="Search configured knowledge bases for relevant information",
+    source_type="knowledge",
 )
 async def retrieval(
     query: str,

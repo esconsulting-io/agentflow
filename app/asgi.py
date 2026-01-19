@@ -213,13 +213,10 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
         except ValueError:
             pass
 
-        providers_with_svgs = {"openai", "xai", "anthropic", "google"}
         available_models = []
 
         for model_str in get_supported_model_ids():
             provider = model_str.split("/")[0] if "/" in model_str else "unknown"
-            if provider not in providers_with_svgs:
-                continue
 
             spec = get_model_spec(model_str)
             if not spec:
@@ -240,8 +237,13 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
                     "supportsTools": True,
                     "supportsReasoning": spec.supported_reasoning_efforts is not None,
                 },
+                "supportedReasoningEfforts": spec.supported_reasoning_efforts,
                 "available": True,
             }
+            if spec.cost_per_1k_tokens is not None:
+                model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
+            if spec.max_tokens is not None:
+                model_info["maxTokens"] = spec.max_tokens
 
             if "/" in model_str:
                 available_models.append(model_info)

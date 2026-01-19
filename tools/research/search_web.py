@@ -22,6 +22,7 @@ class SearchWebInput(BaseModel):
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
+    source_type="web",
 )
 async def search_web(
     query: str,

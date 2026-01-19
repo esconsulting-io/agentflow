@@ -381,6 +381,8 @@ class Tool(Executable):
         max_retry_time: float | None = None,
         # Approval configuration
         approval_config: Optional["ApprovalConfig"] = None,
+        # Source type for UI sidebar derivation
+        source_type: str | None = None,
         **kwargs,
     ):
         """
@@ -409,6 +411,8 @@ class Tool(Executable):
             retry_on_exceptions: Specific exceptions that trigger retries
             max_retry_time: Maximum total time to spend retrying
             approval_config: Configuration for human approval requirements
+            source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
+                Used by the conversation timeline builder to derive sources from tool outputs.
             **kwargs: Additional arguments passed to Executable
         """
         # Extract tool-specific kwargs before passing to parent
@@ -448,6 +452,9 @@ class Tool(Executable):
 
         # Approval configuration
         self.approval_config = approval_config
+
+        # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
+        self.source_type = source_type
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -1303,6 +1310,7 @@ class Tool(Executable):
             "execution_timeout": getattr(self, "execution_timeout", 10.0),
             "retry_strategy": getattr(self, "retry_strategy", None),
             "max_retries": getattr(self, "max_retries", 3),
+            "source_type": getattr(self, "source_type", None),
         }
 
 

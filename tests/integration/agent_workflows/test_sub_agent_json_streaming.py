@@ -135,6 +135,7 @@ class TestSubAgentJSONStreaming:
             agent_name="MockSalesforceAgent",
             message="Get the first account",
             context=context,
+            request_context={"salesforce_defaults": "<salesforce_defaults>\naccounts.revenueKey: AnnualRevenue\n</salesforce_defaults>"},
         ):
             events.append(event)
 

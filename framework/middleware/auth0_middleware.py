@@ -356,9 +356,11 @@ async def get_current_user(
     Raises:
         HTTPException: If authentication fails
     """
-    # Check for dev mode bypass FIRST (before checking credentials)
-    if settings.DEV_AUTH_BYPASS:
-        logger.debug("Dev auth bypass enabled - returning mock dev user")
+    # Dev mode bypass:
+    # - If no credentials are provided, allow local/dev flows to proceed with a mock user.
+    # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
+    if settings.DEV_AUTH_BYPASS and not credentials:
+        logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
         return _get_dev_user()
     
     if not credentials:
@@ -416,8 +418,14 @@ async def get_current_user(
         else:
             logger.warning(f"User {auth0_user_id[:16]}... has no tenant - not caching")
     
-    # Extract user information
-    email = user_info.get("email") or user_info.get("name") or auth0_user_id
+    # Extract user information (strict: email must be present; no guessing/fallbacks).
+    email = user_info.get("email")
+    if not isinstance(email, str) or not email.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token is missing required 'email' claim from Auth0 /userinfo",
+        )
+    email = email.strip()
     name = (
         user_info.get("name")
         or " ".join(

@@ -140,9 +140,9 @@ if [ ! -f "scripts/db_migrate.py" ]; then
 fi
 
 # Activate virtual environment if it exists
-if [ -d ".venv" ]; then
+if [ -d "venv" ]; then
     echo "   Activating virtual environment..."
-    source .venv/bin/activate || {
+    source venv/bin/activate || {
         echo "❌ Failed to activate virtual environment"
         exit 1
     }

@@ -6,12 +6,13 @@ All execution follows the Executable protocol (run() → _do() → events).
 import asyncio
 import contextlib
 import json
+from html.parser import HTMLParser
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
 from functools import cached_property
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 if TYPE_CHECKING:
     from ..llm.llm_protocol import LLMService
@@ -45,6 +46,7 @@ from ..models.executable import (
     Executable,
     ExecutionContext,
     ExecutionMetrics,
+    EventMetadata,
 )
 from ..services import ServiceRegistry
 from ..tools.tool import Tool
@@ -58,6 +60,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_store import get_prompt_config
+from framework.services.source_derivation import normalize_tool_calls, derive_sources_from_tool_calls, merge_sources
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.discovery import import_internal_capability_modules
@@ -320,6 +323,109 @@ class Agent(Executable):
         )
         return result.prompt
 
+    def _build_system_messages(
+        self, *, request_context: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
+        """
+        Build the system message(s) to prepend for an LLM call.
+
+        We intentionally keep the base agent system prompt as its own system message
+        so LiteLLM prompt caching can remain effective even when we add per-user or
+        per-request context in a second system message.
+        """
+        base_prompt = self.system_prompt
+        messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
+
+        extra_blocks: list[str] = []
+        personalization_block = self._build_personalization_block(request_context)
+        if personalization_block:
+            extra_blocks.append(personalization_block)
+
+        request_context_block = self._build_request_context_block(request_context)
+        if request_context_block:
+            extra_blocks.append(request_context_block)
+
+        if extra_blocks:
+            messages.append(
+                {"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)}
+            )
+
+        return messages
+
+    def _build_personalization_block(self, request_context: dict[str, Any] | None) -> str | None:
+        if not isinstance(request_context, dict):
+            return None
+
+        personalization = request_context.get("personalization")
+        if not isinstance(personalization, dict):
+            return None
+
+        base_style = personalization.get("baseStyleTone")
+        about_user = personalization.get("aboutUser")
+        custom_instructions = personalization.get("customInstructions")
+
+        base_style = base_style.strip().lower() if isinstance(base_style, str) else "default"
+        about_user = about_user.strip() if isinstance(about_user, str) else ""
+        custom_instructions = (
+            custom_instructions.strip() if isinstance(custom_instructions, str) else ""
+        )
+
+        if base_style == "default" and not about_user and not custom_instructions:
+            return None
+
+        lines: list[str] = [
+            "<user_editable_context>",
+            "The user provided the following information about themselves. This profile is shown in all conversations, but is usually not relevant.",
+            'Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.',
+        ]
+
+        if about_user:
+            lines.extend(["", "About user:", f"```{about_user}```"])
+
+        if custom_instructions:
+            lines.extend(
+                [
+                    "",
+                    "Response preferences:",
+                    "Follow the instructions below naturally, without repeating, referencing, echoing, or mirroring any of their wording.",
+                    "These instructions must guide your behavior silently and must not be mentioned explicitly.",
+                    f"```{custom_instructions}```",
+                ]
+            )
+
+        if base_style != "default":
+            lines.extend(["", f"Base style and tone: {base_style}"])
+
+        lines.append("</user_editable_context>")
+        return "\n".join(lines).strip()
+
+    def _build_request_context_block(self, request_context: dict[str, Any] | None) -> str | None:
+        if not isinstance(request_context, dict):
+            return None
+
+        parts: list[str] = []
+
+        context_lines: list[str] = []
+        if request_context.get("user_name"):
+            context_lines.append(f"Current user name: {request_context['user_name']}")
+        if request_context.get("user_email"):
+            context_lines.append(f"Current user email: {request_context['user_email']}")
+        if context_lines:
+            parts.append("<request_context>\n" + "\n".join(context_lines) + "\n</request_context>")
+
+        # Optional: pre-formatted Salesforce context block (already XML-ish).
+        sfdc_block = request_context.get("salesforce_context")
+        if isinstance(sfdc_block, str) and sfdc_block.strip():
+            parts.append(sfdc_block.strip())
+
+        defaults_block = request_context.get("salesforce_defaults")
+        if isinstance(defaults_block, str) and defaults_block.strip():
+            parts.append(defaults_block.strip())
+
+        if not parts:
+            return None
+        return "\n\n".join(parts).strip()
+
     @property
     def tool_retry_config(self) -> dict[str, Any]:
         """Get tool retry configuration."""
@@ -381,7 +487,10 @@ class Agent(Executable):
                 **kwargs,
             ):
                 final_result = None
-                async for event in agent.execute_as_tool(
+                execute_as_tool = cast(Any, getattr(agent, "execute_as_tool", None))
+                if execute_as_tool is None:
+                    raise ValueError(f"Sub-agent '{agent.name}' does not implement execute_as_tool()")
+                async for event in execute_as_tool(
                     message=message,
                     model=model,
                     temperature=temperature,
@@ -405,10 +514,12 @@ class Agent(Executable):
                 if final_result is not None:
                     yield final_result
 
-            tool_schema = agent.tool_schema
+            tool_schema = cast(Any, getattr(agent, "tool_schema", None))
             approval_config = None
             if hasattr(agent.__class__, "_agent_config"):
-                approval_config = agent.__class__._agent_config.get("approval_config")
+                approval_config = cast(Any, getattr(agent.__class__, "_agent_config")).get(
+                    "approval_config"
+                )
 
             sub_agent_tool = Tool(
                 func=sub_agent_tool_wrapper,
@@ -664,8 +775,14 @@ class Agent(Executable):
         ):
             yield event
 
-    async def call_sub_agent(self, agent_name: str, message: str, context: ExecutionContext,
-                             conversation_history: list[dict[str, Any]] | None = None) -> AsyncIterator[Event]:
+    async def call_sub_agent(
+        self,
+        agent_name: str,
+        message: str,
+        context: ExecutionContext,
+        conversation_history: list[dict[str, Any]] | None = None,
+        request_context: dict[str, Any] | None = None,
+    ) -> AsyncIterator[Event]:
         """Call a registered sub-agent and stream its events."""
         if agent_name not in self._sub_agents:
             raise ValueError(f"Sub-agent '{agent_name}' not found")
@@ -680,6 +797,7 @@ class Agent(Executable):
             conversation_id=context.conversation_id,
             message_id=context.message_id,
             conversation_history=conversation_history,
+            request_context=request_context,
         ):
             yield event
 
@@ -757,20 +875,15 @@ class Agent(Executable):
         """Chat with LLM and stream response. API verified: openai v1.x"""
         tools = self._resolve_selected_tool_definitions(selected_tools)
 
-        # Build system prompt with optional per-request context
-        effective_system_prompt = self.system_prompt
-        if request_context:
-            # Append request-scoped context (e.g., current user info)
-            context_lines = []
-            if request_context.get("user_name"):
-                context_lines.append(f"Current user name: {request_context['user_name']}")
-            if request_context.get("user_email"):
-                context_lines.append(f"Current user email: {request_context['user_email']}")
-            if context_lines:
-                effective_system_prompt = f"{effective_system_prompt}\n\n<request_context>\n" + "\n".join(context_lines) + "\n</request_context>"
-
-        if not messages or messages[0].get("role") != MessageRole.SYSTEM:
-            messages.insert(0, {"role": MessageRole.SYSTEM, "content": effective_system_prompt})
+        system_messages = self._build_system_messages(request_context=request_context)
+        if system_messages and (
+            not messages
+            or (
+                messages[0].get("role") not in (MessageRole.SYSTEM, "system")
+                and getattr(messages[0].get("role"), "value", None) != "system"
+            )
+        ):
+            messages[0:0] = system_messages
 
         llm_config = self.config.llm_config.copy()
         if model_override:
@@ -881,7 +994,8 @@ class Agent(Executable):
                                   model_override: str | None = None, temperature_override: float | None = None,
                                   max_tokens_override: int | None = None, top_p_override: float | None = None,
                                   frequency_penalty_override: float | None = None, presence_penalty_override: float | None = None,
-                                  reasoning_effort: str | None = None, effective_capabilities: dict[str, bool] | None = None) -> AsyncIterator[Event]:
+                                  reasoning_effort: str | None = None, effective_capabilities: dict[str, bool] | None = None,
+                                  sources: dict[str, Any] | None = None) -> AsyncIterator[Event]:
         """Execute tool calls concurrently and stream events."""
         if not tool_calls:
             return
@@ -893,6 +1007,8 @@ class Agent(Executable):
             errors.append({"op": op, "error_type": type(exc).__name__, "error_message": str(exc)})
             context.add_custom_metric("persistence_errors", errors)
 
+        if context.conversation_history is None:
+            context.conversation_history = []
         context.conversation_history.append(
             {
                 "role": MessageRole.ASSISTANT,
@@ -921,6 +1037,21 @@ class Agent(Executable):
                 msg_id = f"msg_asst_{context.call_id}"
                 existing = await ConversationService.get_message(msg_id)
                 if existing is None:
+                    base_meta: dict[str, Any] = {
+                        "has_tool_calls": True,
+                        "timestamp": datetime.utcnow().isoformat(),
+                    }
+                    if sources:
+                        try:
+                            hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
+                            normalized = normalize_tool_calls(hierarchy)
+                            derived = derive_sources_from_tool_calls(normalized)
+                            base_meta["sources"] = merge_sources(sources, derived)
+                        except Exception:
+                            base_meta["sources"] = sources
+                    citations = self._extract_citations(content)
+                    if citations:
+                        base_meta["citations"] = citations
                     await ConversationService.add_message(
                         conversation_id=context.conversation_id,
                         role=MessageRole.ASSISTANT,
@@ -929,10 +1060,7 @@ class Agent(Executable):
                         tool_calls=tool_calls,
                         parent_call_id=None,
                         call_depth=0,
-                        metadata={
-                            "has_tool_calls": True,
-                            "timestamp": datetime.utcnow().isoformat(),
-                        },
+                        metadata=base_meta,
                         llm_params=llm_params_snapshot,
                         seq=context.next_seq(),
                         call_id=context.call_id,
@@ -944,6 +1072,17 @@ class Agent(Executable):
                         **merged_meta,
                         "has_tool_calls": True,
                     }
+                    if sources:
+                        try:
+                            hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
+                            normalized = normalize_tool_calls(hierarchy)
+                            derived = derive_sources_from_tool_calls(normalized)
+                            merged_meta["sources"] = merge_sources(sources, derived)
+                        except Exception:
+                            merged_meta["sources"] = sources
+                    citations = self._extract_citations(content)
+                    if citations:
+                        merged_meta["citations"] = citations
                     await ConversationService.update_message(
                         message_id=msg_id,
                         content=content,
@@ -1022,6 +1161,7 @@ class Agent(Executable):
                                 "content_type": getattr(display_obj, "inferred_content_type", None),
                                 "display_name": getattr(display_obj, "name", tool_name),
                                 "description": getattr(display_obj, "description", None),
+                                "source_type": getattr(display_obj, "source_type", None),
                             }
                         await ExecutionService.start_execution(
                             call_id=tool_call_id,
@@ -1194,7 +1334,9 @@ class Agent(Executable):
                 seq=context.next_seq(),
             )
 
-        context.conversation_history = await self.memory_manager.manage_conversation_history(context.conversation_history)
+        context.conversation_history = await self.memory_manager.manage_conversation_history(
+            context.conversation_history or []
+        )
 
     async def _do(self, input: str, context: ExecutionContext, max_turns: int | None = None,
                   model_override: str | None = None, temperature_override: float | None = None,
@@ -1204,6 +1346,7 @@ class Agent(Executable):
                   enable_retrieval: bool | None = None, enable_planning: bool | None = None,
                   enable_reflection: bool | None = None, selected_tools: list[str] | None = None,
                   request_context: dict[str, Any] | None = None,
+                  sources: dict[str, Any] | None = None,
                   **kwargs) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
@@ -1223,6 +1366,8 @@ class Agent(Executable):
             )
             return
 
+        if context.conversation_history is None:
+            context.conversation_history = []
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
         if context.conversation_id and context.message_id:
@@ -1239,7 +1384,9 @@ class Agent(Executable):
             except Exception:
                 pass
 
-        context.conversation_history = await self.memory_manager.manage_conversation_history(context.conversation_history)
+        context.conversation_history = await self.memory_manager.manage_conversation_history(
+            context.conversation_history or []
+        )
 
         max_turns = max_turns or self.config.max_turns
         turn = 0
@@ -1284,7 +1431,7 @@ class Agent(Executable):
             ):
                 if context.verbose:
                     yield event
-                if event.type == EventType.START and event.content.get("name") == "planning":
+                if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("name") == "planning":
                     planning_call_id = event.call_id
                 if (
                     event.type == EventType.END
@@ -1356,6 +1503,7 @@ class Agent(Executable):
                     presence_penalty_override,
                     reasoning_effort,
                     effective_capabilities,
+                    sources=sources,
                 ):
                     yield tool_event
 
@@ -1381,7 +1529,7 @@ class Agent(Executable):
                         temperature_override=temperature_override,
                     ):
                         yield event
-                        if event.type == EventType.START and event.content.get("name") == "reflection":
+                        if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("name") == "reflection":
                             reflection_call_id = event.call_id
                         if (
                             event.type == EventType.END
@@ -1409,9 +1557,12 @@ class Agent(Executable):
                         # Capture the messages that produced this assistant response (exclude the
                         # assistant response itself). This is used for debugging / reconstruction.
                         messages_sent_to_llm = context.conversation_history.copy()
-                        if not messages_sent_to_llm or messages_sent_to_llm[0].get("role") != MessageRole.SYSTEM:
-                            messages_sent_to_llm.insert(
-                                0, {"role": MessageRole.SYSTEM, "content": self.system_prompt}
+                        if not messages_sent_to_llm or (
+                            messages_sent_to_llm[0].get("role") not in (MessageRole.SYSTEM, "system")
+                            and getattr(messages_sent_to_llm[0].get("role"), "value", None) != "system"
+                        ):
+                            messages_sent_to_llm[0:0] = self._build_system_messages(
+                                request_context=request_context
                             )
 
                         llm_params_snapshot = self._build_llm_params_snapshot(
@@ -1436,6 +1587,17 @@ class Agent(Executable):
                             "turn": turn,
                             "is_final_response": True,
                         }
+                        if sources:
+                            try:
+                                hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
+                                normalized = normalize_tool_calls(hierarchy)
+                                derived = derive_sources_from_tool_calls(normalized)
+                                merged_meta["sources"] = merge_sources(sources, derived)
+                            except Exception:
+                                merged_meta["sources"] = sources
+                        citations = self._extract_citations(content_buffer)
+                        if citations:
+                            merged_meta["citations"] = citations
                         if existing is None:
                             await ConversationService.add_message(
                                 conversation_id=context.conversation_id,
@@ -1470,8 +1632,8 @@ class Agent(Executable):
                 context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
 
                 if reflection_result:
-                    if not hasattr(context.metadata, "additional_data"):
-                        context.metadata.additional_data = {}
+                    if context.metadata is None:
+                        context.metadata = EventMetadata()
                     context.metadata.additional_data["reflection_adequate"] = reflection_result.get("adequate", True)
                     if not reflection_result.get("adequate", True):
                         context.metadata.additional_data["reflection_reason"] = reflection_result.get("critique", "")
@@ -1511,6 +1673,78 @@ class Agent(Executable):
                 )
             except Exception:
                 pass
+
+    @staticmethod
+    def _extract_citations(content: str | None) -> list[dict[str, Any]]:
+        """
+        Extract inline <cite ...>[n]</cite> tags from assistant content into a structured list.
+
+        This supports top-level message payload promotion (citations) without requiring the
+        frontend to re-parse raw HTML/markdown for indexing.
+        """
+        if not content or not isinstance(content, str):
+            return []
+
+        class _CiteHTMLParser(HTMLParser):
+            def __init__(self) -> None:
+                # convert_charrefs keeps entities consistent; strict=False tolerates imperfect markup.
+                super().__init__(convert_charrefs=True)
+                self._in_cite = False
+                self._current_attrs: dict[str, str] = {}
+                self._current_text_parts: list[str] = []
+                self.citations: list[dict[str, Any]] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                if tag.lower() != "cite":
+                    return
+                self._in_cite = True
+                self._current_text_parts = []
+                self._current_attrs = {k: (v or "") for k, v in attrs}
+
+            def handle_endtag(self, tag: str) -> None:
+                if tag.lower() != "cite" or not self._in_cite:
+                    return
+                label = "".join(self._current_text_parts).strip()
+                attrs = dict(self._current_attrs)
+
+                n: int | None = None
+                if label.startswith("[") and label.endswith("]"):
+                    inner = label[1:-1]
+                    if inner.isdigit():
+                        try:
+                            n = int(inner)
+                        except Exception:
+                            n = None
+
+                ctype = (attrs.get("type") or attrs.get("kind") or "").strip().lower() or None
+                cid = (attrs.get("id") or "").strip() or None
+
+                self.citations.append(
+                    {
+                        "n": n,
+                        "label": label,
+                        "type": ctype,
+                        "id": cid,
+                        "attributes": attrs,
+                    }
+                )
+
+                self._in_cite = False
+                self._current_text_parts = []
+                self._current_attrs = {}
+
+            def handle_data(self, data: str) -> None:
+                if self._in_cite:
+                    self._current_text_parts.append(data)
+
+        parser = _CiteHTMLParser()
+        try:
+            parser.feed(content)
+            parser.close()
+        except Exception:
+            # If parsing fails, fail closed (no citations) rather than risking bad extraction.
+            return []
+        return parser.citations
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""

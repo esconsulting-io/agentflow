@@ -12,7 +12,7 @@ from dataclasses import dataclass
 class UserContext:
     """User-specific context for prompts."""
 
-    name: str
+    name: str | None
     role: str
     email: str
     title: str | None = None

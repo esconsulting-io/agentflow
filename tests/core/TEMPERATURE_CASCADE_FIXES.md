@@ -161,7 +161,7 @@ SubAgent.chat(temperature_override=0.3) → LLM Config
 ```bash
 # Test temperature cascade
 cd agentflow
-source .venv/bin/activate
+source venv/bin/activate
 python -c "from tests.core.test_temperature_cascade import TestTemperatureCascade; ..."
 ```
 

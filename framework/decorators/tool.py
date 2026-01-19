@@ -362,6 +362,7 @@ def tool(
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
     require_approval: bool = False,
+    source_type: str | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 
@@ -381,6 +382,7 @@ def tool(
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
     require_approval: bool = False,
+    source_type: str | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
     Decorator to create a Tool from a function with enhanced type safety and method binding.
@@ -407,6 +409,8 @@ def tool(
         retry_config: Retry configuration for error handling
         inject_context_on_error: Whether to inject context on errors
         require_approval: Whether tool requires human approval before execution.
+        source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
+            Used by the conversation timeline builder to derive sources from tool outputs.
 
     Returns:
         DecoratedToolFunction that maintains type safety and supports method binding
@@ -522,6 +526,9 @@ def tool(
                 if approval_config is not None:
                     tool_instance.approval_config = approval_config
                     logger.debug(f"Updated approval_config for existing tool '{func_name}'")
+                if source_type is not None:
+                    tool_instance.source_type = source_type
+                    logger.debug(f"Updated source_type for existing tool '{func_name}'")
             except Exception:
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
@@ -540,6 +547,7 @@ def tool(
                 examples=[ex.model_dump() if hasattr(ex, "model_dump") else ex for ex in tool_examples],
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
+                source_type=source_type,
             )
 
             # Register with global registry

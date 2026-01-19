@@ -28,6 +28,15 @@ def format_model_display_name(model_name: str, provider: str) -> str:
                 .replace("turbo", "Turbo")
                 .replace("instruct", "Instruct")
             )
+        elif model_name.startswith("gpt-"):
+            return (
+                model_name.replace("gpt-", "GPT-")
+                .replace("-", " ")
+                .replace("turbo", "Turbo")
+                .replace("vision", "Vision")
+                .replace("preview", "Preview")
+                .replace("instruct", "Instruct")
+            )
         elif model_name == "o3":
             return "o3"
         elif model_name == "o4-mini":

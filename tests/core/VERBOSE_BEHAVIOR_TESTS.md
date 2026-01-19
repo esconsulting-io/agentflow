@@ -35,25 +35,25 @@ Integration tests that run real agents with tools and sub-agents to verify behav
 
 ### Run Core Logic Tests Only
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 python -m pytest tests/core/test_verbose_behavior.py -v
 ```
 
 ### Run Integration Tests
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 python -m pytest tests/core/test_verbose_integration.py -v
 ```
 
 ### Run All Verbose Tests
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 python -m pytest tests/core/test_verbose*.py -v
 ```
 
 ### Run a Specific Test
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 python -m pytest tests/core/test_verbose_behavior.py::TestVerboseBehavior::test_event_filtering_logic -v
 ```
 

@@ -118,6 +118,7 @@ mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
     group="Emails", 
     icon="gmail",
     icon_type="custom",
+    source_type="emails",
 )
 async def emails(
     record_id: str | None = None,
@@ -176,6 +177,7 @@ async def emails(
     group="Emails",
     icon="gmail",
     icon_type="custom",
+    source_type="emails",
 )
 async def email_threads(
     record_id: str,

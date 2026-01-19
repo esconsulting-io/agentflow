@@ -48,8 +48,8 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 1. **Create and activate virtual environment:**
    ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate  # Windows: .venv\Scripts\activate
+   python3 -m venv venv
+   source venv/bin/activate  # Windows: venv\Scripts\activate
    ```
 
 2. **Install dependencies:**

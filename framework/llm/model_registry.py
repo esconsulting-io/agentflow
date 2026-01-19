@@ -48,21 +48,60 @@ class ModelSpec:
     provider: str
     description: str = ""
     supported_reasoning_efforts: list[str] | None = None
+    # Cost per 1k tokens (used by UI to display $/million via * 1000)
+    cost_per_1k_tokens: dict[str, float] | None = None
+    # Optional max output token limit (UI hint; model/runtime may enforce differently)
+    max_tokens: int | None = None
 
 
 # Model registry with context window sizes
 MODEL_REGISTRY: dict[str, ModelSpec] = {
     # OpenAI Models
     "gpt-4o": ModelSpec("GPT-4o", 128000, "openai", "OpenAI's most capable multimodal model"),
-    "openai/gpt-4o": ModelSpec("GPT-4o", 128000, "openai", "OpenAI's most capable multimodal model"),
+    "openai/gpt-4o": ModelSpec(
+        "GPT-4o",
+        128000,
+        "openai",
+        "OpenAI's most capable multimodal model",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.015},
+        max_tokens=4096,
+    ),
     "gpt-4o-mini": ModelSpec("GPT-4o mini", 128000, "openai", "Faster and more affordable"),
-    "openai/gpt-4o-mini": ModelSpec("GPT-4o mini", 128000, "openai", "Faster and more affordable"),
+    "openai/gpt-4o-mini": ModelSpec(
+        "GPT-4o mini",
+        128000,
+        "openai",
+        "Faster and more affordable",
+        cost_per_1k_tokens={"input": 0.00015, "output": 0.0006},
+        max_tokens=16384,
+    ),
     "gpt-4-turbo": ModelSpec("GPT-4 Turbo", 128000, "openai", "High-performance model with large context"),
-    "openai/gpt-4-turbo": ModelSpec("GPT-4 Turbo", 128000, "openai", "High-performance model with large context"),
+    "openai/gpt-4-turbo": ModelSpec(
+        "GPT-4 Turbo",
+        128000,
+        "openai",
+        "High-performance model with large context",
+        cost_per_1k_tokens={"input": 0.01, "output": 0.03},
+        max_tokens=4096,
+    ),
     "gpt-4": ModelSpec("GPT-4", 8192, "openai", "Reliable and powerful reasoning"),
-    "openai/gpt-4": ModelSpec("GPT-4", 8192, "openai", "Reliable and powerful reasoning"),
+    "openai/gpt-4": ModelSpec(
+        "GPT-4",
+        8192,
+        "openai",
+        "Reliable and powerful reasoning",
+        cost_per_1k_tokens={"input": 0.03, "output": 0.06},
+        max_tokens=4096,
+    ),
     "gpt-3.5-turbo": ModelSpec("GPT-3.5 Turbo", 16385, "openai", "Fast and efficient"),
-    "openai/gpt-3.5-turbo": ModelSpec("GPT-3.5 Turbo", 16385, "openai", "Fast and efficient"),
+    "openai/gpt-3.5-turbo": ModelSpec(
+        "GPT-3.5 Turbo",
+        16385,
+        "openai",
+        "Fast and efficient",
+        cost_per_1k_tokens={"input": 0.0005, "output": 0.0015},
+        max_tokens=4096,
+    ),
     "gpt-4-turbo-preview": ModelSpec("GPT-4 Turbo Preview", 128000, "openai", "Preview version of GPT-4 Turbo"),
     "openai/gpt-4-turbo-preview": ModelSpec("GPT-4 Turbo Preview", 128000, "openai", "Preview version of GPT-4 Turbo"),
     "gpt-4-vision-preview": ModelSpec("GPT-4V", 128000, "openai", "Multimodal GPT-4 with vision"),
@@ -108,51 +147,166 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     # OpenAI GPT-5 series (separate from o-series)
     # GPT-5: supports minimal, low, medium, high
     "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"]),
-    "openai/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"]),
+    "openai/gpt-5": ModelSpec(
+        "GPT-5",
+        400000,
+        "openai",
+        "OpenAI's latest flagship model",
+        ["minimal", "low", "medium", "high"],
+        cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
+        max_tokens=8192,
+    ),
     # GPT-5.1: supports none, low, medium, high (NOT minimal) - confirmed by API error
     "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
-    "openai/gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
-    # GPT-5.2: supports none, minimal, low, medium, high
-    "gpt-5.2": ModelSpec("GPT-5.2", 400000, "openai", "Latest GPT-5 series model", ["none", "minimal", "low", "medium", "high"]),
-    "openai/gpt-5.2": ModelSpec("GPT-5.2", 400000, "openai", "Latest GPT-5 series model", ["none", "minimal", "low", "medium", "high"]),
+    "openai/gpt-5.1": ModelSpec(
+        "GPT-5.1",
+        450000,
+        "openai",
+        "Enhanced GPT-5 with improved capabilities",
+        ["none", "low", "medium", "high"],
+        cost_per_1k_tokens={"input": 0.0015, "output": 0.012},
+        max_tokens=8192,
+    ),
+    # GPT-5.2: supports none, low, medium, high, xhigh (NOT minimal)
+    "gpt-5.2": ModelSpec(
+        "GPT-5.2",
+        400000,
+        "openai",
+        "Latest GPT-5 series model",
+        ["none", "low", "medium", "high", "xhigh"],
+    ),
+    "openai/gpt-5.2": ModelSpec(
+        "GPT-5.2",
+        400000,
+        "openai",
+        "Latest GPT-5 series model",
+        ["none", "low", "medium", "high", "xhigh"],
+        cost_per_1k_tokens={"input": 0.00175, "output": 0.014},
+        max_tokens=8192,
+    ),
     # GPT-5-mini: supports none, minimal, low, medium, high
     "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
-    "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
+    "openai/gpt-5-mini": ModelSpec(
+        "GPT-5 mini",
+        400000,
+        "openai",
+        "Smaller, cost-optimized GPT-5",
+        ["none", "minimal", "low", "medium", "high"],
+        cost_per_1k_tokens={"input": 0.00025, "output": 0.002},
+        max_tokens=8192,
+    ),
     # GPT-5-nano: supports minimal, low, medium, high (NOT none)
     "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["minimal", "low", "medium", "high"]),
-    "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["minimal", "low", "medium", "high"]),
+    "openai/gpt-5-nano": ModelSpec(
+        "GPT-5 nano",
+        400000,
+        "openai",
+        "Fastest, most efficient GPT-5",
+        ["minimal", "low", "medium", "high"],
+        cost_per_1k_tokens={"input": 0.00005, "output": 0.0004},
+        max_tokens=8192,
+    ),
     # Anthropic Claude Models
     "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"),
     "anthropic/claude-3-5-sonnet-20241022": ModelSpec(
-        "Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"
+        "Claude 3.5 Sonnet",
+        200000,
+        "anthropic",
+        "Anthropic's most capable model",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015},
+        max_tokens=8192,
     ),
     "claude-3-5-haiku-20241022": ModelSpec("Claude 3.5 Haiku", 200000, "anthropic", "Fast and efficient Claude model"),
     "anthropic/claude-3-5-haiku-20241022": ModelSpec(
-        "Claude 3.5 Haiku", 200000, "anthropic", "Fast and efficient Claude model"
+        "Claude 3.5 Haiku",
+        200000,
+        "anthropic",
+        "Fast and efficient Claude model",
+        cost_per_1k_tokens={"input": 0.25, "output": 1.25},
+        max_tokens=8192,
     ),
     "claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model"),
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
-        "Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model"
+        "Claude Sonnet 4",
+        200000,
+        "anthropic",
+        "Latest Claude Sonnet model",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015},
+        max_tokens=8192,
     ),
     "claude-opus-4-20250522": ModelSpec("Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model"),
-    "anthropic/claude-opus-4-20250522": ModelSpec("Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model"),
+    "anthropic/claude-opus-4-20250522": ModelSpec(
+        "Claude Opus 4",
+        200000,
+        "anthropic",
+        "Claude 4 flagship model",
+        cost_per_1k_tokens={"input": 0.015, "output": 0.075},
+        max_tokens=8192,
+    ),
     "claude-opus-4.1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model"),
     "anthropic/claude-opus-4.1-20250805": ModelSpec(
-        "Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model"
+        "Claude Opus 4.1",
+        200000,
+        "anthropic",
+        "Claude 4.1 enhanced model",
+        cost_per_1k_tokens={"input": 0.015, "output": 0.075},
+        max_tokens=8192,
     ),
     # XAI Grok Models
     "grok-beta": ModelSpec("Grok Beta", 100000, "xai", "XAI's conversational AI with real-time knowledge"),
-    "xai/grok-beta": ModelSpec("Grok Beta", 100000, "xai", "XAI's conversational AI with real-time knowledge"),
+    "xai/grok-beta": ModelSpec(
+        "Grok Beta",
+        100000,
+        "xai",
+        "XAI's conversational AI with real-time knowledge",
+        cost_per_1k_tokens={"input": 5.0, "output": 15.0},
+        max_tokens=4096,
+    ),
     "grok-2": ModelSpec("Grok 2", 128000, "xai", "XAI's improved model with enhanced reasoning"),
-    "xai/grok-2": ModelSpec("Grok 2", 128000, "xai", "XAI's improved model with enhanced reasoning"),
+    "xai/grok-2": ModelSpec(
+        "Grok 2",
+        128000,
+        "xai",
+        "XAI's improved model with enhanced reasoning",
+        cost_per_1k_tokens={"input": 6.0, "output": 18.0},
+        max_tokens=8192,
+    ),
     "grok-3": ModelSpec("Grok 3", 128000, "xai", "XAI's latest model with advanced capabilities"),
-    "xai/grok-3": ModelSpec("Grok 3", 128000, "xai", "XAI's latest model with advanced capabilities"),
+    "xai/grok-3": ModelSpec(
+        "Grok 3",
+        128000,
+        "xai",
+        "XAI's latest model with advanced capabilities",
+        cost_per_1k_tokens={"input": 8.0, "output": 24.0},
+        max_tokens=8192,
+    ),
     "grok-3-beta": ModelSpec("Grok 3 Beta", 128000, "xai", "Beta version of Grok 3 with latest features"),
-    "xai/grok-3-beta": ModelSpec("Grok 3 Beta", 128000, "xai", "Beta version of Grok 3 with latest features"),
+    "xai/grok-3-beta": ModelSpec(
+        "Grok 3 Beta",
+        128000,
+        "xai",
+        "Beta version of Grok 3 with latest features",
+        cost_per_1k_tokens={"input": 8.0, "output": 24.0},
+        max_tokens=8192,
+    ),
     "grok-3-mini-beta": ModelSpec("Grok 3 Mini Beta", 128000, "xai", "Smaller, more efficient Grok 3 beta"),
-    "xai/grok-3-mini-beta": ModelSpec("Grok 3 Mini Beta", 128000, "xai", "Smaller, more efficient Grok 3 beta"),
+    "xai/grok-3-mini-beta": ModelSpec(
+        "Grok 3 Mini Beta",
+        128000,
+        "xai",
+        "Smaller, more efficient Grok 3 beta",
+        cost_per_1k_tokens={"input": 4.0, "output": 12.0},
+        max_tokens=4096,
+    ),
     "grok-4": ModelSpec("Grok 4", 200000, "xai", "XAI's most capable model for complex reasoning"),
-    "xai/grok-4": ModelSpec("Grok 4", 200000, "xai", "XAI's most capable model for complex reasoning"),
+    "xai/grok-4": ModelSpec(
+        "Grok 4",
+        200000,
+        "xai",
+        "XAI's most capable model for complex reasoning",
+        cost_per_1k_tokens={"input": 10.0, "output": 30.0},
+        max_tokens=8192,
+    ),
     # Google Gemini Models
     "gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model"),
     "gemini/gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model"),
@@ -266,7 +420,9 @@ def get_context_window_usage(messages: list, model: str | None = None) -> tuple[
     target_model = model or DEFAULT_AGENT_LLM_MODEL
 
     try:
-        tokens_used = litellm.token_counter(model=target_model, messages=messages)
+        tokens_used = litellm.token_counter(  # type: ignore[attr-defined]
+            model=target_model, messages=messages
+        )
     except Exception as e:
         raise RuntimeError(f"LiteLLM message token counting failed for model '{target_model}': {e}") from e
 

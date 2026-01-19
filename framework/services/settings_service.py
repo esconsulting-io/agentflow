@@ -20,6 +20,11 @@ DEFAULT_SETTINGS = {
         "reasoningEffort": "minimal",
         "titleRegenerationInterval": 10,
     },
+    "personalization": {
+        "baseStyleTone": "default",
+        "customInstructions": "",
+        "aboutUser": "",
+    },
     "appearance": {
         "chatBackgroundCss": ""
     },

@@ -30,6 +30,214 @@ CONTACT_FIELDS = [
     "Account.Name", "Account.Id", "Owner.Name", "MailingCity", "MailingState"
 ]
 
+def _safe_str(value: Any) -> str:
+    try:
+        return "" if value is None else str(value)
+    except Exception:
+        return ""
+
+
+async def build_sfdc_user_context_block() -> str:
+    """
+    Build a compact SFDC user/org context block for inclusion in system prompts.
+
+    IMPORTANT:
+    - Best-effort: returns "" if SFDC isn't available/authorized.
+    - No placeholder defaults.
+    """
+    try:
+        # Prefer the Syncly GraphQL API for rep book-of-business + hierarchy + fiscal quarters.
+        # This avoids SOQL fallbacks that can misidentify the current SFDC user.
+        from framework.llm.tool_context import get_bearer_token
+        from tools.graphql.client_singleton import get_graphql_client
+
+        bearer = get_bearer_token()
+        if not isinstance(bearer, str) or not bearer.strip():
+            return ""
+
+        gql = await get_graphql_client()
+        if gql is None:
+            return ""
+
+        me_query = (
+            "query Me {\n"
+            "  me {\n"
+            "    userId\n"
+            "    title\n"
+            "    department\n"
+            "  }\n"
+            "}"
+        )
+        owned_accounts_query = (
+            "query GetOwnedAccounts($userId: String!) {\n"
+            "  getOwnedAccounts(query: { userId: $userId }) {\n"
+            "    id\n"
+            "    name\n"
+            "  }\n"
+            "}"
+        )
+        rep_hierarchy_query = (
+            "query GetRepHierarchy {\n"
+            "  getRepHierarchy {\n"
+            "    reps\n"
+            "    tree\n"
+            "  }\n"
+            "}"
+        )
+        fiscal_quarters_query = (
+            "query GetAllFiscalQuarters {\n"
+            "  getAllFiscalQuarters {\n"
+            "    uuid\n"
+            "    year\n"
+            "    quarter\n"
+            "    startDate\n"
+            "    endDate\n"
+            "  }\n"
+            "}"
+        )
+
+        me_data = await gql.execute("Me", me_query, bearer_token_override=bearer)
+        me = (me_data or {}).get("me") if isinstance(me_data, dict) else None
+        if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
+            return ""
+        user_id = _safe_str(me.get("userId")).strip()
+
+        owned = await gql.execute(
+            "GetOwnedAccounts",
+            owned_accounts_query,
+            variables={"userId": user_id},
+            bearer_token_override=bearer,
+        )
+        owned_accounts = (
+            (owned or {}).get("getOwnedAccounts")
+            if isinstance(owned, dict)
+            else None
+        )
+        account_count = len(owned_accounts) if isinstance(owned_accounts, list) else None
+
+        hierarchy_data = await gql.execute(
+            "GetRepHierarchy", rep_hierarchy_query, bearer_token_override=bearer
+        )
+        rep_h = (
+            (hierarchy_data or {}).get("getRepHierarchy")
+            if isinstance(hierarchy_data, dict)
+            else None
+        )
+        reps = rep_h.get("reps") if isinstance(rep_h, dict) else None
+        tree = rep_h.get("tree") if isinstance(rep_h, dict) else None
+
+        direct_report_ids: list[str] = []
+        if isinstance(tree, dict):
+            maybe = tree.get(user_id)
+            if isinstance(maybe, list):
+                direct_report_ids = [_safe_str(x) for x in maybe if _safe_str(x).strip()]
+
+        is_manager = bool(direct_report_ids)
+
+        fiscal = await gql.execute(
+            "GetAllFiscalQuarters",
+            fiscal_quarters_query,
+            bearer_token_override=bearer,
+        )
+        q_list = (
+            (fiscal or {}).get("getAllFiscalQuarters")
+            if isinstance(fiscal, dict)
+            else None
+        )
+
+        lines: list[str] = ["<salesforce_context>"]
+
+        # SFDC user info (avoid duplicating/conflicting Auth0 identity).
+        title = _safe_str(me.get("title")).strip()
+        dept = _safe_str(me.get("department")).strip()
+        if title or dept:
+            lines.append("  <user>")
+            if title:
+                lines.append(f"    title: {title}")
+            if dept:
+                lines.append(f"    department: {dept}")
+            lines.append("  </user>")
+
+        if account_count is not None:
+            lines.append(f"  accounts_managed: {_safe_str(account_count)}")
+
+        # Hierarchy (IC vs manager + direct reports)
+        lines.append("  rep_hierarchy:")
+        lines.append(f"    role: {'manager' if is_manager else 'ic'}")
+        if direct_report_ids:
+            lines.append(f"    direct_reports: {len(direct_report_ids)}")
+            # Include a small, deterministic sample.
+            sample_ids = direct_report_ids[:10]
+            if isinstance(reps, dict) and sample_ids:
+                lines.append("    direct_report_sample:")
+                for rid in sample_ids:
+                    rep = reps.get(rid) if isinstance(reps.get(rid), dict) else None
+                    rep_email = _safe_str(rep.get("email")).strip() if rep else ""
+                    rep_title = _safe_str(rep.get("title")).strip() if rep else ""
+                    if rep_email or rep_title:
+                        extra = " ".join([x for x in [rep_email, rep_title] if x]).strip()
+                        lines.append(f"      - {rid}: {extra}")
+                    else:
+                        lines.append(f"      - {rid}")
+
+        # Fiscal quarter dates (company calendar via Syncly API)
+        if isinstance(q_list, list) and q_list:
+            lines.append("  fiscal_quarters:")
+            for q in q_list[:8]:
+                if not isinstance(q, dict):
+                    continue
+                year = q.get("year")
+                quarter = q.get("quarter")
+                start = q.get("startDate")
+                end = q.get("endDate")
+                parts = []
+                if year is not None and quarter is not None:
+                    parts.append(f"FY{_safe_str(year)} Q{_safe_str(quarter)}")
+                if start:
+                    parts.append(f"start: {_safe_str(start).split()[0]}")
+                if end:
+                    parts.append(f"end: {_safe_str(end).split()[0]}")
+                if parts:
+                    lines.append(f"    - {' | '.join(parts)}")
+
+        lines.append("</salesforce_context>")
+
+        # If block is effectively empty, return "" (no placeholders).
+        if len(lines) <= 2:
+            return ""
+        return "\n".join(lines).strip()
+    except Exception:
+        return ""
+
+
+async def build_salesforce_defaults_block() -> str:
+    """
+    Build a compact block describing tenant-specific SFDC field locators.
+
+    Source of truth: Syncly GraphQL `mappings` table (no fallbacks).
+    Best-effort: returns "" if GraphQL/mappings not available.
+    """
+    try:
+        from tools.salesforce.context_tools import get_salesforce_default_field_locators
+
+        defaults = await get_salesforce_default_field_locators()
+        accounts = defaults.get("accounts") if isinstance(defaults, dict) else None
+        if not isinstance(accounts, dict) or not accounts:
+            return ""
+
+        lines: list[str] = ["<salesforce_defaults>"]
+        for key in ["accountHealthKey", "renewalDateKey", "revenueKey", "customerStartDateKey"]:
+            locator = accounts.get(key)
+            if isinstance(locator, str) and locator.strip():
+                lines.append(f"accounts.{key}: {locator.strip()}")
+        lines.append(
+            "rep_owned_accounts: use Syncly GraphQL integrationAccounts(input={repIds:['self'],limit:10000,offset:0,fields:[]})"
+        )
+        lines.append("</salesforce_defaults>")
+        return "\n".join(lines).strip()
+    except Exception:
+        return ""
+
 
 async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     """

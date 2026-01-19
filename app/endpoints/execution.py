@@ -45,7 +45,12 @@ from framework.prompts.context_aggregation import add_prompt_context
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.sfdc_context_service import get_sfdc_entity_contexts
+from framework.services.sfdc_context_service import (
+    build_salesforce_defaults_block,
+    build_sfdc_user_context_block,
+    get_sfdc_entity_contexts,
+)
+from framework.services.salesforce_integration_service import get_salesforce_instance_url
 from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
@@ -151,13 +156,15 @@ async def chat_with_agent(
             user_id=current_user.user_id
         )
 
-        # Apply user's default model from DB settings
+        # Load merged user settings once (used for model default + personalization)
+        settings_service = await get_settings_service()
+        user_settings = await settings_service.get_settings(
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_id,
+        )
+
+        # Apply user's default model from DB settings (only if not overridden)
         if not request.model_override:
-            settings_service = await get_settings_service()
-            user_settings = await settings_service.get_settings(
-                user_id=current_user.user_id,
-                tenant_id=current_user.tenant_id,
-            )
             if selected_model := user_settings.get("model", {}).get("selectedModel"):
                 request.model_override = selected_model
 
@@ -331,10 +338,76 @@ async def chat_with_agent(
         else:
             agent_input = llm_input
 
-        # Build per-request context (user info from auth) for system prompt injection
-        request_context = {
-            "user_name": current_user.name or current_user.email,
+        # Build per-request context (Auth0 identity + SFDC org/user context) for system prompt injection.
+        request_context: dict[str, Any] = {
+            "user_name": current_user.name,
             "user_email": current_user.email,
+        }
+        personalization = user_settings.get("personalization", {})
+        if isinstance(personalization, dict):
+            request_context["personalization"] = {
+                "baseStyleTone": personalization.get("baseStyleTone", "default"),
+                "customInstructions": personalization.get("customInstructions", ""),
+                "aboutUser": personalization.get("aboutUser", ""),
+            }
+        sfdc_block = await build_sfdc_user_context_block()
+        if sfdc_block:
+            request_context["salesforce_context"] = sfdc_block
+
+        # Build per-message sources payload for UI citations/sidebar (compact; DB-backed).
+        sf_instance_url = None
+        if request.sfdc_context_ids:
+            try:
+                sf_instance_url = await get_salesforce_instance_url()
+            except Exception:
+                sf_instance_url = None
+
+        def _salesforce_record_url(record_type: str, record_id: str) -> str | None:
+            if not sf_instance_url or not record_id:
+                return None
+            t = (record_type or "").lower()
+            obj = {"account": "Account", "opportunity": "Opportunity", "contact": "Contact"}.get(t)
+            if not obj:
+                return None
+            return f"{str(sf_instance_url).rstrip('/')}/lightning/r/{obj}/{record_id}/view"
+
+        sources: dict[str, Any] = {
+            "knowledge": (
+                {
+                    "results": (kb_results or {}).get("results", []) if kb_results else [],
+                    "search_metadata": (kb_results or {}).get("search_metadata", {}) if kb_results else {},
+                    "knowledge_bases_searched": (
+                        (kb_results or {}).get("search_metadata", {}).get("knowledge_bases_searched", [])
+                        if kb_results
+                        else []
+                    ),
+                }
+                if kb_results
+                else None
+            ),
+            "web": [],
+            "emails": [],
+            "meetings": [],
+            "files": [
+                {
+                    "file_id": (fc.get("metadata", {}) or {}).get("file_id"),
+                    "original_name": (fc.get("metadata", {}) or {}).get("original_name"),
+                    "file_type": (fc.get("metadata", {}) or {}).get("file_type"),
+                    "file_size": (fc.get("metadata", {}) or {}).get("file_size"),
+                }
+                for fc in (file_contents or [])
+                if isinstance(fc, dict) and isinstance(fc.get("metadata", {}), dict)
+            ],
+            "salesforce": [
+                {
+                    "type": (m.get("type") or "").lower(),
+                    "id": m.get("id"),
+                    "name": m.get("name"),
+                    "url": _salesforce_record_url(m.get("type"), m.get("id")),
+                }
+                for m in (request.sfdc_context_ids or [])
+                if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id") and _salesforce_record_url(m.get("type"), m.get("id"))
+            ],
         }
 
         # Get the next seq number for continuing existing conversations
@@ -371,6 +444,7 @@ async def chat_with_agent(
             conversation_history=conversation_history,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
+            sources=sources,
             **kwargs,
         )
 
@@ -489,6 +563,33 @@ async def run_sub_agent_directly(
         # Get the next seq number for continuing existing conversations
         initial_seq = await ConversationService.get_max_seq(conversation_id) if conversation_id else 0
 
+        # Per-request context for sub-agent system prompt (only enrich SalesforceAgent).
+        # Include global personalization for all sub-agents; add Salesforce context as needed.
+        settings_service = await get_settings_service()
+        user_settings = await settings_service.get_settings(
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_id,
+        )
+        request_context: dict[str, Any] = {
+            "user_name": current_user.name,
+            "user_email": current_user.email,
+        }
+        personalization = user_settings.get("personalization", {})
+        if isinstance(personalization, dict):
+            request_context["personalization"] = {
+                "baseStyleTone": personalization.get("baseStyleTone", "default"),
+                "customInstructions": personalization.get("customInstructions", ""),
+                "aboutUser": personalization.get("aboutUser", ""),
+            }
+
+        if getattr(sub_agent, "name", None) == "SalesforceAgent":
+            sfdc_block = await build_sfdc_user_context_block()
+            if sfdc_block:
+                request_context["salesforce_context"] = sfdc_block
+            defaults_block = await build_salesforce_defaults_block()
+            if defaults_block:
+                request_context["salesforce_defaults"] = defaults_block
+
         event_generator = sub_agent.run(
             input=request.message,
             stream=request.stream,
@@ -497,6 +598,7 @@ async def run_sub_agent_directly(
             message_id=message_id,
             conversation_history=request.conversation_history or [],
             initial_seq=initial_seq,
+            request_context=request_context,
             **kwargs,
         )
 

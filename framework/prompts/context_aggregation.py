@@ -155,6 +155,7 @@ def _group_kb_results(
             chunk = r.get("chunk") or {}
             if not isinstance(chunk, dict):
                 continue
+            chunk_id = _safe_str(chunk.get("id") or "")
             source_file = _safe_str(chunk.get("source_file") or "unknown")
             chunk_index = chunk.get("chunk_index")
             snippet = _safe_str(chunk.get("content"))
@@ -165,6 +166,10 @@ def _group_kb_results(
                 tail_chars=0,
             )
             r_attrs = f'index="{i}" source_file="{_xml_attr(source_file)}"'
+            if kb_id:
+                r_attrs += f' kb_id="{_xml_attr(kb_id)}"'
+            if chunk_id:
+                r_attrs += f' chunk_id="{_xml_attr(chunk_id)}"'
             if chunk_index is not None:
                 r_attrs += f' chunk_index="{_xml_attr(chunk_index)}"'
             result_lines.append(f"<RESULT {r_attrs}>{snippet}</RESULT>")
