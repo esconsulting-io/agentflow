@@ -5,6 +5,8 @@ Uses @tool decorator for clean tool integration.
 """
 
 import asyncio
+import hashlib
+import json
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -16,6 +18,50 @@ from framework.models.agent_models import RetrievalResult
 from framework.exceptions import ToolError
 
 logger = get_logger()
+
+# In-memory TTL cache for KB search results (per-process, short TTL to avoid stale retrieval).
+_kb_search_cache: dict[str, tuple[dict[str, Any], float]] = {}
+_KB_CACHE_TTL_SEC = 30  # Short TTL for retrieval results
+_KB_CACHE_MAX_SIZE = 100  # Max cached queries per process
+
+
+def _make_kb_cache_key(query: str, limit: int, search_type: str, kb_filter: list[str] | None, **kwargs) -> str:
+    """Generate stable cache key from search parameters."""
+    # Include critical params that change results
+    key_obj = {
+        "query": query.lower().strip(),
+        "limit": limit,
+        "search_type": search_type,
+        "kb_filter": sorted(kb_filter or []),
+        # Include other knobs that affect results
+        "similarity_threshold": kwargs.get("similarity_threshold"),
+        "enable_query_rewrite": kwargs.get("enable_query_rewrite", True),
+        "enable_query_expansion": kwargs.get("enable_query_expansion", False),
+        "enable_hyde": kwargs.get("enable_hyde", False),
+        "enable_mmr": kwargs.get("enable_mmr", True),
+        "mmr_lambda": kwargs.get("mmr_lambda", 0.5),
+        "metadata_filters": kwargs.get("metadata_filters"),
+    }
+    key_str = json.dumps(key_obj, sort_keys=True)
+    return hashlib.sha256(key_str.encode()).hexdigest()[:16]
+
+
+def _evict_expired_kb_cache():
+    """Remove expired entries from KB cache."""
+    now = time.time()
+    expired = [k for k, (_, ts) in _kb_search_cache.items() if now - ts > _KB_CACHE_TTL_SEC]
+    for k in expired:
+        _kb_search_cache.pop(k, None)
+
+
+def _maybe_evict_lru_kb_cache():
+    """If cache exceeds max size, evict oldest entries."""
+    if len(_kb_search_cache) > _KB_CACHE_MAX_SIZE:
+        # Sort by timestamp (oldest first), remove oldest 20%
+        sorted_items = sorted(_kb_search_cache.items(), key=lambda x: x[1][1])
+        to_remove = max(1, len(sorted_items) // 5)
+        for k, _ in sorted_items[:to_remove]:
+            _kb_search_cache.pop(k, None)
 
 
 async def search_knowledge_bases(
@@ -74,6 +120,30 @@ async def search_knowledge_bases(
     Returns:
         Dictionary with results in KnowledgeBaseSearchResponse format
     """
+    # Check cache first
+    cache_key = _make_kb_cache_key(
+        query=query,
+        limit=limit,
+        search_type=search_type,
+        kb_filter=kb_filter,
+        similarity_threshold=similarity_threshold,
+        enable_query_rewrite=enable_query_rewrite,
+        enable_query_expansion=enable_query_expansion,
+        enable_hyde=enable_hyde,
+        enable_mmr=enable_mmr,
+        mmr_lambda=mmr_lambda,
+        metadata_filters=metadata_filters,
+    )
+    
+    _evict_expired_kb_cache()
+    
+    if cache_key in _kb_search_cache:
+        cached_result, cached_at = _kb_search_cache[cache_key]
+        age_sec = time.time() - cached_at
+        if age_sec < _KB_CACHE_TTL_SEC:
+            logger.debug(f"KB search cache HIT (age={age_sec:.1f}s, key={cache_key[:8]})")
+            return cached_result
+    
     start_time = time.time()
 
     try:
@@ -495,7 +565,7 @@ async def search_knowledge_bases(
         # Sort by score desc
         formatted_results.sort(key=lambda x: x["score"], reverse=True)
 
-        return {
+        result = {
             "results": formatted_results,
             "total_results": len(formatted_results),
             "search_metadata": {
@@ -525,6 +595,13 @@ async def search_knowledge_bases(
                 "kb_timings": per_kb_timings,
             },
         }
+        
+        # Cache successful results
+        _maybe_evict_lru_kb_cache()
+        _kb_search_cache[cache_key] = (result, time.time())
+        logger.debug(f"KB search cache MISS (cached new result, key={cache_key[:8]})")
+        
+        return result
 
     except Exception as e:
         logger.error(f"Error in shared search function: {e}")

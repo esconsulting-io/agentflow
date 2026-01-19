@@ -6,6 +6,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import datetime
 from typing import Any
@@ -149,6 +150,7 @@ async def chat_with_agent(
     
     Requires authentication. Bearer token is propagated to tools that need user context.
     """
+    # Streaming and non-streaming paths share most prep logic
     try:
         set_full_context(
             bearer_token=credentials.credentials,
@@ -220,25 +222,34 @@ async def chat_with_agent(
                 has_images=has_images,
             )
 
-        # Entity context (e.g. Salesforce @ mentions)
+        # Parallelize independent context fetching (SFDC + KB search)
+        # Both can run concurrently since they don't depend on each other.
         sfdc_entities: list[dict[str, Any]] = []
-        if request.sfdc_context_ids:
-            sfdc_entities = await get_sfdc_entity_contexts(request.sfdc_context_ids)
-
-        # Knowledge base search
         kb_results = None
-        if request.knowledge_base_ids:
-            search_result = await search_knowledge_bases(
-                query=request.message,
-                limit=DEFAULT_RETRIEVAL_TOP_K,
-                search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                enable_query_rewrite=True,
-                kb_filter=request.knowledge_base_ids,
-                agent_name=getattr(agent, "name", None),
-            )
-            if search_result.get("results") and search_result["total_results"] > 0:
-                kb_results = search_result
+        
+        async def _fetch_sfdc():
+            if request.sfdc_context_ids:
+                return await get_sfdc_entity_contexts(request.sfdc_context_ids)
+            return []
+        
+        async def _search_kb():
+            if request.knowledge_base_ids:
+                search_result = await search_knowledge_bases(
+                    query=request.message,
+                    limit=DEFAULT_RETRIEVAL_TOP_K,
+                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                    enable_query_rewrite=True,
+                    kb_filter=request.knowledge_base_ids,
+                    agent_name=getattr(agent, "name", None),
+                )
+                if search_result.get("results") and search_result["total_results"] > 0:
+                    return search_result
+            return None
+        
+        # Run in parallel if either needed
+        if request.sfdc_context_ids or request.knowledge_base_ids:
+            sfdc_entities, kb_results = await asyncio.gather(_fetch_sfdc(), _search_kb())
 
         # Context aggregation (entities + KB + attachments) into final LLM input
         if kb_results or file_contents or sfdc_entities:

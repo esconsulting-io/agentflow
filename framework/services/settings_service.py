@@ -2,6 +2,7 @@
 Settings service for application, tenant, and user settings with hierarchical merge.
 """
 import copy
+import time
 from typing import Any
 from datetime import datetime
 import uuid
@@ -13,11 +14,36 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+# In-memory TTL cache for user settings (per-process, reduces DB load on every chat request).
+_settings_cache: dict[str, tuple[dict[str, Any], float]] = {}
+_SETTINGS_CACHE_TTL_SEC = 60  # 60s TTL for settings
+_SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process
+
+
+def _evict_expired_settings():
+    """Remove expired entries from settings cache."""
+    now = time.time()
+    expired = [k for k, (_, ts) in _settings_cache.items() if now - ts > _SETTINGS_CACHE_TTL_SEC]
+    for k in expired:
+        _settings_cache.pop(k, None)
+
+
+def _maybe_evict_lru_settings():
+    """If cache exceeds max size, evict oldest 20%."""
+    if len(_settings_cache) > _SETTINGS_CACHE_MAX_SIZE:
+        sorted_items = sorted(_settings_cache.items(), key=lambda x: x[1][1])
+        to_remove = max(1, len(sorted_items) // 5)
+        for k, _ in sorted_items[:to_remove]:
+            _settings_cache.pop(k, None)
+
+
 DEFAULT_SETTINGS = {
     "general": {
         "streamingEnabled": True,
         "verboseEnabled": True,
-        "reasoningEffort": "minimal",
+        # Default model is openai/gpt-5.2 which does NOT support "minimal".
+        # Use the fastest supported option as a safe default.
+        "reasoningEffort": "none",
         "titleRegenerationInterval": 10,
     },
     "personalization": {
@@ -67,6 +93,17 @@ class SettingsService:
 
     async def get_settings(self, user_id: str, tenant_id: str) -> dict[str, Any]:
         """Get merged settings for a user. Hierarchy: DEFAULT <- tenant <- user."""
+        # Check cache first
+        cache_key = f"{tenant_id}:{user_id}"
+        _evict_expired_settings()
+        
+        if cache_key in _settings_cache:
+            cached_settings, cached_at = _settings_cache[cache_key]
+            age_sec = time.time() - cached_at
+            if age_sec < _SETTINGS_CACHE_TTL_SEC:
+                logger.debug(f"Settings cache HIT for {user_id} (age={age_sec:.1f}s)")
+                return copy.deepcopy(cached_settings)  # Return copy to avoid mutation
+        
         if not self._db:
             await self.initialize()
         try:
@@ -77,6 +114,12 @@ class SettingsService:
             user_settings = await self._db.get_user_settings(user_id)
             if user_settings:
                 merged = self._deep_merge(merged, user_settings.settings)
+            
+            # Cache the result
+            _maybe_evict_lru_settings()
+            _settings_cache[cache_key] = (copy.deepcopy(merged), time.time())
+            logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
+            
             return merged
         except Exception as e:
             logger.error(f"Error getting settings for user {user_id}: {e}")
@@ -113,6 +156,10 @@ class SettingsService:
             # Upsert to database
             await self._db.upsert_user_settings(user_id, tenant_id, updated_settings)
 
+            # Invalidate cache for this user
+            cache_key = f"{tenant_id}:{user_id}"
+            _settings_cache.pop(cache_key, None)
+
             # Return merged view
             return await self.get_settings(user_id, tenant_id)
 
@@ -138,6 +185,11 @@ class SettingsService:
         if not self._db:
             await self.initialize()
         await self._db.upsert_user_settings(user_id, tenant_id, {})
+        
+        # Invalidate cache for this user
+        cache_key = f"{tenant_id}:{user_id}"
+        _settings_cache.pop(cache_key, None)
+        
         return await self.get_settings(user_id, tenant_id)
 
     def get_default_settings(self) -> dict[str, Any]:
