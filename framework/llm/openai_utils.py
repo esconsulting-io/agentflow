@@ -7,50 +7,6 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def convert_to_openai_messages(messages: list[dict]) -> list[dict]:
-    """Convert rich history format to OpenAI format."""
-    openai_messages = []
-    for msg in messages:
-        # Handle both dict and Pydantic model cases
-        if hasattr(msg, "get"):  # Dictionary-like
-            role = msg.get("role")
-            content = msg.get("content")
-            tool_calls = msg.get("tool_calls")
-            tool_call_id = msg.get("tool_call_id")
-            name = msg.get("name")
-        else:  # Assume Pydantic model with attributes
-            role = getattr(msg, "role", None)
-            content = getattr(msg, "content", None)
-            tool_calls = getattr(msg, "tool_calls", None)
-            tool_call_id = getattr(msg, "tool_call_id", None)
-            name = getattr(msg, "name", None)
-
-        # Filter roles for OpenAI compatibility
-        if role in ["user", "assistant", "tool", "system"]:
-            openai_msg = {
-                "role": role,
-                "content": content or "",  # Ensure content is never None
-            }
-
-            # Include necessary fields if present
-            if tool_calls:
-                openai_msg["tool_calls"] = tool_calls
-            if tool_call_id:
-                openai_msg["tool_call_id"] = tool_call_id
-            if name:  # For tool role
-                openai_msg["name"] = name
-
-            # Filter out messages with None content unless it's a tool call message
-            if (
-                openai_msg["content"] is not None
-                or openai_msg.get("tool_calls") is not None
-                or openai_msg["role"] == "tool"
-            ):
-                openai_messages.append(openai_msg)
-
-    return openai_messages
-
-
 def parse_tool_calls(tool_calls: list[dict] | None) -> dict[str, dict[str, str]]:
     """
     Parse tool calls from LLM response into a format suitable for concurrent execution.

@@ -37,6 +37,7 @@ class LLMService(Protocol):
         seed: int | None = None,
         context: Any | None = None,
         reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
         pass

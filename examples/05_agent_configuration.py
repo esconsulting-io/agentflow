@@ -86,14 +86,13 @@ async def main():
         f"/agent/{agent_id}/config",
         {
             "enable_planning": True,
-            "enable_reasoning": True,
             "enable_reflection": False,
             "enable_retrieval": False,
         },
     )
     cfg = await api_get(f"/agent/{agent_id}/config")
     print(
-        f"planning={cfg.get('enable_planning')}, reasoning={cfg.get('enable_reasoning')}, "
+        f"planning={cfg.get('enable_planning')}, "
         f"reflection={cfg.get('enable_reflection')}, retrieval={cfg.get('enable_retrieval')}"
     )
 

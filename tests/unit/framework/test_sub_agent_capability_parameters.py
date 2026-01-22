@@ -28,7 +28,6 @@ from framework.decorators.sub_agent import sub_agent
     master_agents=["MasterAgent"],
     enable_reflection=False,
     enable_planning=False,
-    enable_reasoning=False,
     enable_retrieval=False,
 )
 class TestCapabilitySubAgent(SubAgent):
@@ -86,7 +85,6 @@ class TestSubAgentCapabilityParameters:
         assert hasattr(sub.config, "enable_retrieval")
         assert hasattr(sub.config, "enable_planning")
         assert hasattr(sub.config, "enable_reflection")
-        assert hasattr(sub.config, "enable_reasoning")
 
     def test_sub_agent_config_values(self):
         """Test that sub-agent config reflects decorator parameters."""
@@ -95,7 +93,6 @@ class TestSubAgentCapabilityParameters:
         # These should match the decorator parameters
         assert sub.config.enable_reflection is False
         assert sub.config.enable_planning is False
-        assert sub.config.enable_reasoning is False
         assert sub.config.enable_retrieval is False
 
 

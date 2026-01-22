@@ -10,7 +10,7 @@ DueAtOperator = Literal["before", "after", "on", "between"]
 from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
-from framework.llm.tool_context import get_bearer_token
+from framework.context.tool_context import get_bearer_token
 from framework.logging.enhanced_logger import get_logger
 from tools.graphql.client_singleton import get_graphql_client
 

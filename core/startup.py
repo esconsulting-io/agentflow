@@ -128,9 +128,10 @@ class Application:
         self._log_startup_summary()
 
     async def _create_litellm_service(self) -> None:
-        """Create and register LiteLLM service."""
+        """Create and register LiteLLM service and BatchLLMService."""
         try:
             from framework.llm.litellm_service import LiteLLMService
+            from framework.llm.batch_service import BatchLLMService
         except ImportError as e:
             raise ValueError("LiteLLM not installed. Please install with: pip install litellm") from e
 
@@ -148,6 +149,11 @@ class Application:
 
         ServiceRegistry.register("llm_service", self.llm_service)
         logger.debug(f"LiteLLM service registered with model: {default_model}")
+        
+        # Register batch service with the LLM service
+        batch_service = BatchLLMService(self.llm_service)
+        ServiceRegistry.register("batch_service", batch_service)
+        logger.debug("BatchLLMService registered")
 
     async def _initialize_services(self) -> None:
         """Initialize additional services."""

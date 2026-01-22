@@ -60,7 +60,21 @@ class EventMetadata:
 
 @dataclass
 class ExecutionContext:
-    """Context for execution with metrics collection."""
+    """
+    Context for execution with metrics collection.
+    
+    Attributes:
+        call_id: Unique identifier for this execution.
+        parent_call_id: Parent execution ID for nested calls.
+        root_call_id: Root execution ID for the entire call chain.
+        stream: Controls response delivery mode.
+            - True: DELTA events are yielded immediately as they occur (streaming).
+            - False: DELTA events are aggregated and sent in the final END event.
+        verbose: Controls visibility of nested execution events (tools, sub-agents).
+            - True: All nested START/DELTA/END events are emitted to the client.
+            - False: Nested events are suppressed; only this execution's events are emitted.
+            Note: Approval events always emit regardless of this setting.
+    """
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
@@ -322,20 +336,25 @@ class Executable(ABC):
         Execute with lifecycle management and streaming.
 
         Args:
-            input: Input to process
-            stream: Controls WHEN to send DELTA events from THIS execution
-            verbose: Controls visibility of NESTED executions (tools, sub-agents)
-            call_id: Unique identifier for this execution
-            parent_call_id: Parent execution ID for nesting
-            root_call_id: Root execution ID for the entire call chain
-            metadata: Additional metadata
-            conversation_id: Conversation context ID
-            message_id: Message context ID
-            conversation_history: Thread-safe conversation history
-            initial_seq: Starting sequence number (for continuing existing conversations)
+            input: Input to process.
+            stream: Controls response delivery mode.
+                - True: DELTA events are yielded immediately as they occur (streaming).
+                - False: DELTA events are aggregated; final result sent in END event only.
+            verbose: Controls visibility of nested execution events (tools, sub-agents).
+                - True: All nested START/DELTA/END events are emitted to the client.
+                - False: Nested events are suppressed; only this execution's events are emitted.
+                Note: Approval events always emit regardless of this setting.
+            call_id: Unique identifier for this execution.
+            parent_call_id: Parent execution ID for nesting.
+            root_call_id: Root execution ID for the entire call chain.
+            metadata: Additional metadata.
+            conversation_id: Conversation context ID.
+            message_id: Message context ID.
+            conversation_history: Conversation history for context.
+            initial_seq: Starting sequence number (for continuing existing conversations).
 
         Yields:
-            Event: Stream of execution events
+            Event: Stream of execution events (START, DELTA*, END or ERROR).
         """
         if call_id is None:
             call_id = str(uuid.uuid4())
@@ -392,9 +411,10 @@ class Executable(ABC):
                     raise OperationCancelled(context.call_id)
 
                 is_nested_call = event.call_id != call_id
+                is_this_call = not is_nested_call
                 
-                # Approval events ALWAYS emit regardless of verbose setting.
-                # Users must see approval prompts to interact with them.
+                # Approval events ALWAYS emit regardless of verbose/stream settings.
+                # Users must see and interact with approval prompts.
                 is_approval_event = event.type in (
                     EventType.APPROVAL_REQUIRED,
                     EventType.APPROVAL_PENDING,
@@ -406,24 +426,28 @@ class Executable(ABC):
                     EventType.APPROVAL_ESCALATED,
                 )
                 
+                # Determine if this event should be yielded to the client
+                should_yield = False
+                
                 if is_approval_event:
-                    yield event
+                    # Approval events always emit
+                    should_yield = True
                 elif is_nested_call:
-                    if verbose:
-                        yield event
+                    # Nested events (tools, sub-agents) only emit when verbose=True
+                    should_yield = verbose
+                elif event.type == EventType.DELTA:
+                    # This execution's DELTA events: yield immediately if streaming,
+                    # otherwise they're aggregated and included in END event
+                    should_yield = stream
                 else:
-                    if event.type == EventType.START:
-                        if verbose:
-                            yield event
-                    elif event.type == EventType.DELTA:
-                        if stream:
-                            yield event
-                    elif event.type == EventType.ERROR:
-                        yield event
-                    else:
-                        yield event
+                    # This execution's START/END/ERROR events always emit
+                    should_yield = True
+                
+                if should_yield:
+                    yield event
 
-                if event.type == EventType.DELTA and event.content is not None and event.call_id == call_id:
+                # Always aggregate this execution's deltas for the final result
+                if is_this_call and event.type == EventType.DELTA and event.content is not None:
                     full_result.append(event.content)
 
             if full_result:

@@ -76,7 +76,6 @@ async def get_agent_info(
         capabilities = {
             "retrieval": getattr(agent.config, "enable_retrieval", False),
             "planning": getattr(agent.config, "enable_planning", False),
-            "reasoning": getattr(agent.config, "enable_reasoning", False),
             "reflection": getattr(agent.config, "enable_reflection", False),
         }
         
@@ -127,7 +126,6 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
             capabilities = {
                 "retrieval": getattr(agent.config, "enable_retrieval", False),
                 "planning": getattr(agent.config, "enable_planning", False),
-                "reasoning": getattr(agent.config, "enable_reasoning", False),
                 "reflection": getattr(agent.config, "enable_reflection", False),
             }
             agents_info.append(
@@ -222,12 +220,10 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
         examples=getattr(agent, "examples", None),
         max_turns=getattr(agent, "max_turns", 10),
         enable_planning=getattr(agent, "enable_planning", False),
-        enable_reasoning=getattr(agent, "enable_reasoning", False),
         enable_reflection=getattr(agent, "enable_reflection", False),
         enable_retrieval=getattr(agent, "enable_retrieval", False),
         max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
         planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-        reasoning_config=_config_to_dict(getattr(agent, "reasoning_config", {})),
         reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
         retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
         knowledge_bases=getattr(agent, "knowledge_bases", None),
@@ -285,12 +281,10 @@ async def patch_agent_config(
             examples=getattr(agent, "examples", None),
             max_turns=getattr(agent, "max_turns", 10),
             enable_planning=getattr(agent, "enable_planning", False),
-            enable_reasoning=getattr(agent, "enable_reasoning", False),
             enable_reflection=getattr(agent, "enable_reflection", False),
             enable_retrieval=getattr(agent, "enable_retrieval", False),
             max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
             planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-            reasoning_config=_config_to_dict(getattr(agent, "reasoning_config", {})),
             reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
             retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
             knowledge_bases=getattr(agent, "knowledge_bases", None),
@@ -358,12 +352,10 @@ async def update_agent_config(
             examples=getattr(agent, "examples", None),
             max_turns=getattr(agent, "max_turns", 10),
             enable_planning=getattr(agent, "enable_planning", False),
-            enable_reasoning=getattr(agent, "enable_reasoning", False),
             enable_reflection=getattr(agent, "enable_reflection", False),
             enable_retrieval=getattr(agent, "enable_retrieval", False),
             max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
             planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-            reasoning_config=_config_to_dict(getattr(agent, "reasoning_config", {})),
             reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
             retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
             knowledge_bases=getattr(agent, "knowledge_bases", None),

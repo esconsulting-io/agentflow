@@ -92,23 +92,8 @@ class AgentFactory:
             logger.info(f"Creating dynamic agent '{agent_data.name}' without Python class")
             
             agent = SubAgent(
-                name=agent_data.name,
-                description=agent_data.description,
-                icon=agent_data.icon,
-                icon_type=getattr(agent_data, 'icon_type', 'heroicon'),
+                config=agent_data,
                 llm_service=llm_service,
-                llm_config=agent_data.llm_config,
-                system_prompt=agent_data.system_prompt,
-                custom_instructions=agent_data.custom_instructions,
-                enable_retrieval=agent_data.enable_retrieval,
-                enable_planning=agent_data.enable_planning,
-                enable_reasoning=agent_data.enable_reasoning,
-                enable_reflection=agent_data.enable_reflection,
-                max_reflection_attempts=agent_data.max_reflection_attempts,
-                max_turns=agent_data.max_turns,
-                max_conversation_messages=agent_data.max_conversation_messages,
-                target_conversation_messages=agent_data.target_conversation_messages,
-                preserve_recent_turns=agent_data.preserve_recent_turns,
             )
             
             # Store database agent_id
@@ -148,22 +133,8 @@ class AgentFactory:
 
         # Create instance with DB configuration
         agent = impl_class(
-            name=agent_data.name,
-            description=agent_data.description,
-            icon=agent_data.icon,
-            icon_type=getattr(agent_data, 'icon_type', 'heroicon'),
+            config=agent_data,
             llm_service=llm_service,
-            llm_config=agent_data.llm_config,
-            system_prompt=agent_data.system_prompt,
-            enable_retrieval=agent_data.enable_retrieval,
-            enable_planning=agent_data.enable_planning,
-            enable_reasoning=agent_data.enable_reasoning,
-            enable_reflection=agent_data.enable_reflection,
-            max_reflection_attempts=agent_data.max_reflection_attempts,
-            max_turns=agent_data.max_turns,
-            max_conversation_messages=agent_data.max_conversation_messages,
-            target_conversation_messages=agent_data.target_conversation_messages,
-            preserve_recent_turns=agent_data.preserve_recent_turns,
         )
 
         # Store the database agent_id on the instance

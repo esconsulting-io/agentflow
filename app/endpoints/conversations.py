@@ -414,8 +414,6 @@ async def get_conversation_llm_format(
         - Per-turn context (what was passed to agent for each message)
     """
     try:
-        from framework.llm.openai_utils import convert_to_openai_messages
-        
         # Get all messages for the conversation
         messages = await ConversationService.get_conversation_messages(
             conversation_id, limit=1000, offset=0
@@ -427,12 +425,12 @@ async def get_conversation_llm_format(
                 detail=f"No messages found for conversation {conversation_id}"
             )
         
-        # Convert message objects to dict format
+        # Convert message objects to dict format (LLM-compatible format)
         message_dicts = []
         for msg in messages:
             msg_dict = {
                 "role": msg.role.value if hasattr(msg.role, 'value') else msg.role,
-                "content": msg.content,
+                "content": msg.content or "",  # Ensure content is never None
                 "timestamp": msg.timestamp.isoformat() if msg.timestamp else None,
                 "message_id": msg.message_id,
             }
@@ -452,8 +450,8 @@ async def get_conversation_llm_format(
                 
             message_dicts.append(msg_dict)
         
-        # Convert to OpenAI format (this is what the LLM sees)
-        llm_messages = convert_to_openai_messages(message_dicts)
+        # LLM-compatible messages (filter to valid roles)
+        llm_messages = [m for m in message_dicts if m["role"] in ("user", "assistant", "tool", "system")]
         
         # Build per-turn context reconstruction
         # This shows what conversation history was available at each agent call
@@ -481,7 +479,7 @@ async def get_conversation_llm_format(
                 
                 # If we don't have captured messages, fall back to reconstruction
                 if not messages_sent_to_llm:
-                    messages_sent_to_llm = convert_to_openai_messages(current_history.copy())
+                    messages_sent_to_llm = [m for m in current_history if m["role"] in ("user", "assistant", "tool", "system")]
                 
                 turn_context = {
                     "turn_index": len(turn_contexts),

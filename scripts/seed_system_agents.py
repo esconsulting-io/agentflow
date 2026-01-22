@@ -94,9 +94,14 @@ def discover_agent_classes() -> list[tuple[str, type, dict[str, Any]]]:
                 if not isinstance(obj, type):
                     continue
                     
-                # Check for _agent_config attribute (set by @sub_agent decorator)
+                # Check for _agent_config attribute (set by @agent/@sub_agent decorator)
                 config = getattr(obj, "_agent_config", None)
-                if config and isinstance(config, dict):
+                if config is None:
+                    continue
+                if hasattr(config, "model_dump"):
+                    discovered.append((module_name, obj, config.model_dump()))
+                    logger.info(f"Discovered agent: {name} from {module_name}")
+                elif isinstance(config, dict):
                     discovered.append((module_name, obj, config))
                     logger.info(f"Discovered agent: {name} from {module_name}")
                     
@@ -148,12 +153,10 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
         "is_active": True,
         # Capability flags
         "enable_planning": config.get("enable_planning", False),
-        "enable_reasoning": config.get("enable_reasoning", False),
         "enable_reflection": config.get("enable_reflection", False),
         "enable_retrieval": config.get("enable_retrieval", False),
         # Capability configs
         "planning_config": _build_planning_config(config),
-        "reasoning_config": _build_reasoning_config(config),
         "reflection_config": _build_reflection_config(config),
         "retrieval_config": config.get("retrieval_config"),
         "knowledge_bases": config.get("knowledge_bases"),
@@ -263,27 +266,20 @@ def _build_planning_config(config: dict[str, Any]) -> dict[str, Any] | None:
     """Build planning config from decorator config."""
     if not config.get("enable_planning"):
         return None
+    if config.get("planning_config"):
+        return config.get("planning_config")
     return {
         "llm_config": config.get("planning_llm_config"),
         "prompt_template": config.get("planning_prompt_template"),
         "max_thought_steps": config.get("planning_max_thought_steps"),
     }
 
-
-def _build_reasoning_config(config: dict[str, Any]) -> dict[str, Any] | None:
-    """Build reasoning config from decorator config."""
-    if not config.get("enable_reasoning"):
-        return None
-    return {
-        "llm_config": config.get("reasoning_llm_config"),
-        "prompt_template": config.get("reasoning_prompt_template"),
-    }
-
-
 def _build_reflection_config(config: dict[str, Any]) -> dict[str, Any] | None:
     """Build reflection config from decorator config."""
     if not config.get("enable_reflection"):
         return None
+    if config.get("reflection_config"):
+        return config.get("reflection_config")
     return {
         "llm_config": config.get("reflection_llm_config"),
         "prompt_template": config.get("reflection_prompt_template"),

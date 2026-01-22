@@ -19,7 +19,7 @@ class SubAgentService:
     async def create_sub_agent(parent_agent_id: str, tenant_id: str, user_id: str, name: str, description: str,
                                system_prompt: str | None = None, llm_config: dict[str, Any] | None = None,
                                icon: str | None = None, enable_planning: bool = False, enable_retrieval: bool = False,
-                               enable_reflection: bool = False, enable_reasoning: bool = False,
+                               enable_reflection: bool = False,
                                custom_instructions: str | None = None, tool_assignments: list[str] | None = None,
                                knowledge_bases: list[str] | None = None) -> AgentConfig:
         """Create a new user sub-agent (dynamic, tenant-scoped)."""
@@ -50,12 +50,10 @@ class SubAgentService:
             examples=None,
             max_turns=10,
             enable_planning=enable_planning,
-            enable_reasoning=enable_reasoning,
             enable_reflection=enable_reflection,
             enable_retrieval=enable_retrieval,
             max_reflection_attempts=3,
             planning_config=None,
-            reasoning_config=None,
             reflection_config=None,
             retrieval_config=None,
             knowledge_bases=knowledge_bases or [],

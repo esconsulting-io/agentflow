@@ -55,6 +55,7 @@ performance:
   default_search_timeout: 30.0
   default_embedding_timeout: 10.0
   default_reranking_timeout: 15.0
+  kb_search_timeout: 120  # Timeout for individual KB search in multi-KB operations
   max_concurrent_searches: 5
   max_concurrent_embeddings: 10
   default_batch_size: 50

@@ -129,29 +129,32 @@ async def search_agent_knowledge_base(
     
     kb = await get_kb_from_database(kb_id)
 
-    # Perform the search
-    docs = await kb.search(
-        query=request.query,
+    # Build SearchParams and perform search
+    from framework.knowledge.search_models import SearchParams
+    
+    params = SearchParams(
         limit=request.limit,
-        similarity_threshold=request.similarity_threshold,
         search_type=request.search_type,
-        enable_query_rewrite=request.enable_query_rewrite,
-        enable_query_expansion=request.enable_query_expansion,
-        enable_hyde=request.enable_hyde,
-        enable_surrounding_chunks=request.enable_surrounding_chunks,
-        neighboring_chunks_count=request.neighboring_chunks_count,
-        enable_mmr=request.enable_mmr,
-        mmr_lambda=request.mmr_lambda,
+        similarity_threshold=request.similarity_threshold,
+        enable_query_rewrite=request.enable_query_rewrite or False,
+        enable_query_expansion=request.enable_query_expansion or False,
+        enable_hyde=request.enable_hyde or False,
+        enable_surrounding_chunks=request.enable_surrounding_chunks or False,
+        neighboring_chunks_count=request.neighboring_chunks_count or 0,
+        enable_mmr=request.enable_mmr or False,
+        mmr_lambda=request.mmr_lambda or 0.5,
         metadata_filters=request.metadata_filters,
         filters_sql=request.filters_sql,
-        alpha=request.alpha,
-        rrf_k=request.rrf_k,
+        alpha=request.alpha or 0.5,
+        rrf_k=request.rrf_k or 60,
         freshness_boost=request.freshness_boost,
         freshness_half_life_days=request.freshness_half_life_days,
         title_alpha=request.title_alpha,
         field_alphas=request.field_alphas,
         rerank=request.rerank,
         reranker_model=request.reranker_model,
+    )
+    docs = await kb.search(query=request.query, params=params
     )
 
     documents = search_documents_payload(docs)

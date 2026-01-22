@@ -83,7 +83,9 @@ class TestKBEnrichment:
             await kb.initialize()
 
             # Search to get documents back
-            results = await kb.search("payment", top_k=5)
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search("payment", params=SearchParams(limit=5))
 
             # Verify enrichment worked
             assert len(results) > 0, "Should find documents"
@@ -138,7 +140,9 @@ class TestKBEnrichment:
             await kb.initialize()
 
             # Search and verify enriched metadata is in results
-            results = await kb.search("login", top_k=5)
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search("login", params=SearchParams(limit=5))
             
             assert len(results) > 0
             doc = results[0]

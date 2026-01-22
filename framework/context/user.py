@@ -27,7 +27,7 @@ async def load_user_context(user_id: str | None = None) -> UserContext:
     """
     _ = user_id
     # Import here to avoid circular dependencies
-    from framework.llm.tool_context import get_bearer_token
+    from framework.context.tool_context import get_bearer_token
     from framework.middleware.auth0_middleware import (
         get_user_info_from_auth0,
         parse_special_keys,

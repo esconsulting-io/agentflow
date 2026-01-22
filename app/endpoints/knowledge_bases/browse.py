@@ -5,8 +5,7 @@ from fastapi import HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
-from framework.knowledge.knowledge_base import KnowledgeBase
-
+from framework.knowledge.search_models import SearchParams
 
 @router.get("/{id}/content")
 async def browse_kb_content(
@@ -138,7 +137,8 @@ async def browse_kb_content(
                     total_count = 0
 
             else:
-                docs = await kb.search(query="*", top_k=page_size, similarity_threshold=0.0)
+                params = SearchParams(limit=page_size, similarity_threshold=0.0)
+                docs = await kb.search(query="*", params=params)
                 documents = docs
                 total_count = len(docs)
 

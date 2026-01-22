@@ -11,12 +11,16 @@ from typing import Any
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
+from framework.knowledge.search_config import get_performance_constant
 from framework.logging.enhanced_logger import get_logger
+from framework.knowledge.search_models import SearchParams
 
 logger = get_logger()
 
-# Timeout for individual KB searches (allows for embedder initialization)
-KB_SEARCH_TIMEOUT_SEC = 120
+
+def _get_kb_search_timeout() -> float:
+    """Get KB search timeout from YAML config (with fallback)."""
+    return get_performance_constant("kb_search_timeout", 120)
 
 
 async def search_knowledge_bases_by_ids(
@@ -108,7 +112,7 @@ async def search_multiple_kbs(
     filters_sql: str | None = None,
     alpha: float | None = None,
     rrf_k: int | None = None,
-    freshness_boost: float | None = None,
+    freshness_boost: bool | None = None,
     freshness_half_life_days: float | None = None,
     title_alpha: float | None = None,
     field_alphas: dict[str, float] | None = None,
@@ -155,48 +159,29 @@ async def search_multiple_kbs(
     
     effective_per_kb_limit = per_kb_limit or limit
 
-    # Build common search kwargs
-    search_kwargs: dict[str, Any] = {
-        "query": query,
-        "limit": effective_per_kb_limit,
-        "search_type": search_type,
-        "enable_mmr": enable_mmr,
-        "mmr_lambda": mmr_lambda,
-    }
-    
-    # Add optional parameters only if provided
-    if similarity_threshold is not None:
-        search_kwargs["similarity_threshold"] = similarity_threshold
-    if enable_query_rewrite:
-        search_kwargs["enable_query_rewrite"] = True
-    if enable_query_expansion:
-        search_kwargs["enable_query_expansion"] = True
-    if enable_hyde:
-        search_kwargs["enable_hyde"] = True
-    if enable_surrounding_chunks:
-        search_kwargs["enable_surrounding_chunks"] = True
-    if neighboring_chunks_count:
-        search_kwargs["neighboring_chunks_count"] = neighboring_chunks_count
-    if metadata_filters:
-        search_kwargs["metadata_filters"] = metadata_filters
-    if filters_sql:
-        search_kwargs["filters_sql"] = filters_sql
-    if alpha is not None:
-        search_kwargs["alpha"] = alpha
-    if rrf_k is not None:
-        search_kwargs["rrf_k"] = rrf_k
-    if freshness_boost is not None:
-        search_kwargs["freshness_boost"] = freshness_boost
-    if freshness_half_life_days is not None:
-        search_kwargs["freshness_half_life_days"] = freshness_half_life_days
-    if title_alpha is not None:
-        search_kwargs["title_alpha"] = title_alpha
-    if field_alphas:
-        search_kwargs["field_alphas"] = field_alphas
-    if rerank is not None:
-        search_kwargs["rerank"] = rerank
-    if reranker_model:
-        search_kwargs["reranker_model"] = reranker_model
+    # Build SearchParams for cleaner API
+    search_params = SearchParams(
+        top_k=effective_per_kb_limit,
+        search_type=search_type,
+        similarity_threshold=similarity_threshold,
+        enable_mmr=enable_mmr,
+        mmr_lambda=mmr_lambda,
+        enable_query_rewrite=enable_query_rewrite,
+        enable_query_expansion=enable_query_expansion,
+        enable_hyde=enable_hyde,
+        enable_surrounding_chunks=enable_surrounding_chunks,
+        neighboring_chunks_count=neighboring_chunks_count or 0,
+        metadata_filters=metadata_filters,
+        filters_sql=filters_sql,
+        alpha=alpha or 0.5,
+        rrf_k=rrf_k or 60,
+        freshness_boost=freshness_boost,
+        freshness_half_life_days=freshness_half_life_days,
+        title_alpha=title_alpha,
+        field_alphas=field_alphas,
+        rerank=rerank,
+        reranker_model=reranker_model,
+    )
     
     # Track per-KB results and errors
     per_kb_errors: list[dict[str, Any]] = []
@@ -207,6 +192,7 @@ async def search_multiple_kbs(
         """Search a single KB with timeout and error handling."""
         async with semaphore:
             kb_start = time.time()
+            kb_timeout = _get_kb_search_timeout()
             try:
                 # Ensure KB is initialized
                 if not kb._initialized:
@@ -214,8 +200,8 @@ async def search_multiple_kbs(
                 
                 # Execute search with timeout
                 results = await asyncio.wait_for(
-                    kb.search(**search_kwargs),
-                    timeout=KB_SEARCH_TIMEOUT_SEC,
+                    kb.search(query=query, params=search_params),
+                    timeout=kb_timeout,
                 )
                 
                 duration_ms = round((time.time() - kb_start) * 1000, 2)
@@ -228,9 +214,9 @@ async def search_multiple_kbs(
                     "kb_id": kb.id,
                     "kb_name": kb.name,
                     "error": "timeout",
-                    "message": f"Search exceeded {KB_SEARCH_TIMEOUT_SEC}s",
+                    "message": f"Search exceeded {kb_timeout}s",
                 })
-                logger.warning(f"KB '{kb.name}' search timed out after {KB_SEARCH_TIMEOUT_SEC}s")
+                logger.warning(f"KB '{kb.name}' search timed out after {kb_timeout}s")
                 return kb.name, [], duration_ms
                 
             except Exception as e:

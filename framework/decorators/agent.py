@@ -4,12 +4,15 @@ Agent decorator for configuring Agent classes with common settings.
 """
 import inspect
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
+
+if TYPE_CHECKING:
+    from framework.agents.agent import Agent
+    from framework.agents.sub_agent import SubAgent
 
 logger = get_logger()
 
@@ -45,8 +48,8 @@ def agent(
     """
     Decorator to configure regular Agent classes with common settings.
 
-    This decorator stores configuration on the class for later use during
-    instantiation. It does NOT handle sub-agents (use @sub_agent for those).
+    This decorator stores an AgentConfig instance on the class for later use
+    during instantiation. It does NOT handle sub-agents (use @sub_agent for those).
 
     Args:
         cls: Class to decorate (when used without parentheses)
@@ -75,13 +78,17 @@ def agent(
         knowledge_bases: List of knowledge base configs for retrieval
 
     Returns:
-        The decorated class with _agent_config attribute
+        The decorated class with _agent_config attribute (AgentConfig instance)
 
     Raises:
         InvalidAgentDefinitionError: If the class doesn't inherit from Agent
     """
 
     def decorator(cls: type) -> type:
+        # Import here to avoid circular imports at module load time
+        from framework.agents.agent import Agent
+        from framework.agents.sub_agent import SubAgent
+        
         agent_name = name or cls.__name__
         agent_description = description
 
@@ -101,41 +108,63 @@ def agent(
                 f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead.",
             )
 
-        config = {
+        # Build capability configs if parameters provided
+        planning_config_obj = None
+        if planning_llm_config or planning_prompt_template:
+            planning_config_obj = PlanningConfig(
+                llm_config=planning_llm_config or {},
+                prompt_template=planning_prompt_template,
+            )
+        
+        reflection_config_obj = None
+        if reflection_llm_config or reflection_prompt_template or max_reflection_attempts:
+            reflection_config_obj = ReflectionConfig(
+                llm_config=reflection_llm_config or {},
+                prompt_template=reflection_prompt_template,
+                max_attempts=max_reflection_attempts or 3,
+            )
+
+        # Build AgentConfig instance with all provided values
+        config_kwargs: dict[str, Any] = {
             "name": agent_name,
             "description": agent_description,
             "agent_type": "agent",
             "system_prompt": system_prompt,
             "examples": examples,
             "icon": icon,
-            "agent_class": cls,
             "enable_planning": enable_planning,
-            "planning_llm_config": planning_llm_config,
-            "planning_prompt_template": planning_prompt_template,
-            "planning_max_thought_steps": planning_max_thought_steps,
-            "custom_instructions": custom_instructions,
-            "additional_context_for_prompt": additional_context_for_prompt,
             "enable_reflection": enable_reflection,
-            "reflection_llm_config": reflection_llm_config,
-            "reflection_prompt_template": reflection_prompt_template,
-            "max_reflection_attempts": max_reflection_attempts,
             "enable_retrieval": enable_retrieval,
-            "retrieval_config": retrieval_config,
-            "knowledge_bases": knowledge_bases,
+            "custom_instructions": custom_instructions,
+            "additional_context": additional_context_for_prompt,
         }
-
+        
+        # Add optional fields only if provided
         if llm_config is not None:
-            config["llm_config"] = llm_config
+            config_kwargs["llm_config"] = llm_config
         if max_tokens is not None:
-            config["max_tokens"] = max_tokens
+            config_kwargs["max_tokens"] = max_tokens
         if top_p is not None:
-            config["top_p"] = top_p
+            config_kwargs["top_p"] = top_p
         if frequency_penalty is not None:
-            config["frequency_penalty"] = frequency_penalty
+            config_kwargs["frequency_penalty"] = frequency_penalty
         if presence_penalty is not None:
-            config["presence_penalty"] = presence_penalty
+            config_kwargs["presence_penalty"] = presence_penalty
+        if max_reflection_attempts is not None:
+            config_kwargs["max_reflection_attempts"] = max_reflection_attempts
+        if planning_config_obj is not None:
+            config_kwargs["planning_config"] = planning_config_obj
+        if reflection_config_obj is not None:
+            config_kwargs["reflection_config"] = reflection_config_obj
+        if knowledge_bases is not None:
+            # Convert list of dicts to list of names if needed
+            config_kwargs["knowledge_bases"] = (
+                [kb if isinstance(kb, str) else kb.get("name", "") for kb in knowledge_bases]
+                if knowledge_bases else None
+            )
 
-        cls._agent_config = config
+        # Create AgentConfig instance (validates at decoration time)
+        cls._agent_config = AgentConfig(**config_kwargs)
         return cls
 
     if cls is None:
@@ -143,23 +172,34 @@ def agent(
     else:
         return decorator(cls)
 
-def get_agent_config(cls: type) -> dict[str, Any] | None:
-    """Get the agent configuration from a decorated class."""
-    return getattr(cls, "_agent_config", None)
+def get_agent_config(cls: type) -> AgentConfig | None:
+    """Get the AgentConfig from a decorated class."""
+    config = getattr(cls, "_agent_config", None)
+    # Handle both old dict format (for backward compatibility) and new AgentConfig
+    if config is None:
+        return None
+    if isinstance(config, AgentConfig):
+        return config
+    # Legacy dict format - convert to AgentConfig
+    if isinstance(config, dict):
+        allowed = set(AgentConfig.model_fields.keys())
+        return AgentConfig(**{k: v for k, v in config.items() if k in allowed})
+    return None
 
 
 def is_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @agent."""
-    return hasattr(cls, "_agent_config") and getattr(cls, "_agent_config", {}).get("agent_type") == "agent"
+    config = get_agent_config(cls)
+    return config is not None and config.agent_type == "agent"
 
 
 def get_agent_name(cls: type) -> str | None:
     """Get the agent name from a decorated class."""
     config = get_agent_config(cls)
-    return config.get("name") if config else None
+    return config.name if config else None
 
 
 def get_agent_type(cls: type) -> str | None:
     """Get the agent type from a decorated class."""
     config = get_agent_config(cls)
-    return config.get("agent_type") if config else None
+    return config.agent_type if config else None

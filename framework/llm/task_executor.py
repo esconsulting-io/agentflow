@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from framework.llm.batch_service import get_batch_service
+from framework.llm.batch_service import BatchLLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.labeling_templates import LABELING_TEMPLATES
 from framework.services import ServiceRegistry
@@ -96,8 +96,7 @@ async def execute_operation(
     if not config.items:
         return []
 
-    llm_service = ServiceRegistry.get("llm_service")
-    batch_service = get_batch_service(llm_service)
+    batch_service = ServiceRegistry.get("batch_service", BatchLLMService)
 
     message_builder = _build_message_builder(config)
 

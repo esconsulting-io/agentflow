@@ -34,8 +34,6 @@ class SubAgent(Agent):
         self.master_agent_name = master_agent_name
         self._registration_metadata: dict[str, Any] | None = None
         self._prompt_context_loaded = False
-        if not hasattr(self.__class__, "_agent_config"):
-            self._auto_configure_as_tool()
 
     async def _load_prompt_context(self) -> None:
         """Load prompt context (user, salesforce, etc.) for system prompts."""
@@ -49,15 +47,6 @@ class SubAgent(Agent):
             except Exception as e:
                 logger.debug(f"Failed to load prompt context: {e}")
             self._prompt_context_loaded = True
-
-    def _auto_configure_as_tool(self) -> None:
-        """Auto-configure undecorated SubAgent instances as tools."""
-        self._agent_config = {
-            "name": self.name,
-            "description": self.description or f"Sub-agent: {self.name}",
-            "agent_type": "sub_agent",
-            "auto_configured": True,
-        }
 
     @property
     def id(self) -> str:

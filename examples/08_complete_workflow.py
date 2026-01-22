@@ -74,7 +74,6 @@ async def main():
             "name": "TechSupport",
             "description": "Technical support specialist",
             "system_prompt": "You troubleshoot technical issues step-by-step.",
-            "enable_reasoning": True,
         },
     )
     tech_id = tech["id"]
@@ -86,7 +85,6 @@ async def main():
             "name": "BillingSupport",
             "description": "Billing support specialist",
             "system_prompt": "You answer billing and subscription questions accurately.",
-            "enable_reasoning": True,
         },
     )
     billing_id = billing["id"]

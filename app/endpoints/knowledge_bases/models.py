@@ -77,7 +77,7 @@ class KBSearchRequest(BaseModel):
     rrf_k: int | None = Field(default=None, ge=1)
 
     # Freshness
-    freshness_boost: float | None = Field(default=None, ge=0.0)
+    freshness_boost: bool | None = Field(default=None)
     freshness_half_life_days: float | None = Field(default=None, ge=1.0)
 
     # Multi-vector fields

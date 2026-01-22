@@ -76,24 +76,25 @@ async def search_knowledge_base(
             logger.error(f"Failed to initialize KB '{kb.name}' for search: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to initialize knowledge base: {str(e)}")
 
-    # Search directly using the KB's search method
+    # Search using SearchParams
+    from framework.knowledge.search_models import SearchParams
+    
     try:
-        search_results = await kb.search(
-            query=search_request.query,
-            limit=search_request.limit,
+        params = SearchParams(
+            top_k=search_request.limit,
             search_type=search_request.search_type,
             similarity_threshold=search_request.similarity_threshold,
-            enable_query_rewrite=search_request.enable_query_rewrite,
-            enable_query_expansion=search_request.enable_query_expansion,
-            enable_hyde=search_request.enable_hyde,
-            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
-            neighboring_chunks_count=search_request.neighboring_chunks_count,
-            enable_mmr=search_request.enable_mmr,
-            mmr_lambda=search_request.mmr_lambda,
+            enable_query_rewrite=search_request.enable_query_rewrite or False,
+            enable_query_expansion=search_request.enable_query_expansion or False,
+            enable_hyde=search_request.enable_hyde or False,
+            enable_surrounding_chunks=search_request.enable_surrounding_chunks or False,
+            neighboring_chunks_count=search_request.neighboring_chunks_count or 0,
+            enable_mmr=search_request.enable_mmr or False,
+            mmr_lambda=search_request.mmr_lambda or 0.5,
             metadata_filters=search_request.metadata_filters,
             filters_sql=search_request.filters_sql,
-            alpha=search_request.alpha,
-            rrf_k=search_request.rrf_k,
+            alpha=search_request.alpha or 0.5,
+            rrf_k=search_request.rrf_k or 60,
             freshness_boost=search_request.freshness_boost,
             freshness_half_life_days=search_request.freshness_half_life_days,
             title_alpha=search_request.title_alpha,
@@ -101,6 +102,7 @@ async def search_knowledge_base(
             rerank=search_request.rerank,
             reranker_model=search_request.reranker_model,
         )
+        search_results = await kb.search(query=search_request.query, params=params)
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:

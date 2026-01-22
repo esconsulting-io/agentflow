@@ -2,7 +2,7 @@ from fastapi import HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.search_models import SearchParams
 
 
 @router.get("/{id}/chunks/{chunk_id}")
@@ -10,7 +10,8 @@ async def get_chunk_details(id: str = Path(...), chunk_id: str = Path(...)):
     kb = await get_kb_from_database(id)
 
     try:
-        search_results = await kb.search(chunk_id, top_k=1)
+        params = SearchParams(limit=1)
+        search_results = await kb.search(chunk_id, params=params)
         if search_results:
             doc = search_results[0]
             chunk_details = {

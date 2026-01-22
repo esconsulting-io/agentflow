@@ -86,7 +86,6 @@ class TestMeetingsAgentSimple:
 
         # Verify execution capabilities settings
         assert config.enable_planning is False
-        assert config.enable_reasoning is False  # Meetings agent has capabilities disabled
         assert config.enable_reflection is False
 
         # Tool manager should exist
@@ -260,7 +259,6 @@ class TestMeetingsAgentSimple:
 
         # Verify execution settings
         assert config.enable_planning is False, "Planning should be disabled for direct operations"
-        assert config.enable_reasoning is False, "Reasoning should be disabled for meetings operations"
         assert config.enable_reflection is False, "Reflection should be disabled for direct operations"
 
         # Verify custom instructions exist

@@ -6,6 +6,7 @@ Verified: rank-bm25 v0.2.2
 import logging
 from collections import defaultdict
 from typing import Any
+import numpy as np
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_fusion_config
@@ -29,18 +30,29 @@ async def apply_maximal_marginal_relevance(
         return results[:top_k] if top_k else results
 
     try:
-        import numpy as np
-        
         docs = [doc for doc, _ in results]
         embedding_dim = len(query_embedding)
         
+        # Build doc embeddings, preferring cached embeddings from metadata
         doc_embeddings = []
         for doc in docs:
-            try:
-                emb = await embedder.embed_documents([doc.content[:10000]])
-                doc_embeddings.append(emb[0] if emb else [0.0] * embedding_dim)
-            except Exception:
-                doc_embeddings.append([0.0] * embedding_dim)
+            # First check for cached embedding in metadata
+            cached_embedding = None
+            if hasattr(doc.metadata, "get"):
+                cached_embedding = doc.metadata.get("embedding")
+            elif hasattr(doc.metadata, "embedding"):
+                cached_embedding = getattr(doc.metadata, "embedding", None)
+            
+            if cached_embedding and len(cached_embedding) == embedding_dim:
+                # Use cached embedding to avoid re-embedding overhead
+                doc_embeddings.append(cached_embedding)
+            else:
+                # Fall back to re-embedding if no cached embedding available
+                try:
+                    emb = await embedder.embed_documents([doc.content[:10000]])
+                    doc_embeddings.append(emb[0] if emb else [0.0] * embedding_dim)
+                except Exception:
+                    doc_embeddings.append([0.0] * embedding_dim)
         
         query_emb = np.array(query_embedding)
         selected_docs = []
@@ -183,8 +195,8 @@ def fuse_cross_kb_results(
     """
     Apply Reciprocal Rank Fusion across multiple knowledge base result lists.
     
-    This is the canonical cross-KB fusion implementation. Use this for any
-    multi-KB search scenario to ensure consistent ranking behavior.
+    This uses the canonical ReciprocalRankFusion implementation for consistency.
+    Use this for any multi-KB search scenario to ensure consistent ranking behavior.
     
     Args:
         per_kb_results: List of (kb_name, documents) tuples from each KB search
@@ -193,26 +205,23 @@ def fuse_cross_kb_results(
     Returns:
         Fused and ranked list of Documents with RRF scores in metadata
     """
+    # Use the canonical RRF implementation
+    rrf = ReciprocalRankFusion(k=k)
+    
     doc_scores: dict[str, float] = defaultdict(float)
     doc_sources: dict[str, list[str]] = defaultdict(list)
     doc_first_obj: dict[str, Document] = {}
     
     for kb_name, docs in per_kb_results:
         for rank, doc in enumerate(docs, 1):
-            # Get stable document ID
-            doc_id = doc.id if hasattr(doc, "id") and doc.id else None
-            if doc_id is None:
-                doc_id = doc.metadata.get("id") if hasattr(doc, "metadata") else None
-            if doc_id is None:
-                # Fallback: content hash
-                doc_id = str(hash(getattr(doc, "content", "")))
+            doc_id = rrf._get_doc_id(doc)
             
             # Track first occurrence of each doc
             if doc_id not in doc_first_obj:
                 doc_first_obj[doc_id] = doc
             
-            # Accumulate RRF score
-            doc_scores[doc_id] += 1.0 / (k + rank)
+            # Accumulate RRF score using canonical formula
+            doc_scores[doc_id] += 1.0 / (rrf.k + rank)
             
             # Track which KBs contributed this doc
             if kb_name not in doc_sources[doc_id]:
@@ -242,3 +251,44 @@ def fuse_cross_kb_results(
     fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
     
     return [doc for doc, _ in fused_results]
+
+
+def fuse_multi_query_results(
+    query_groups: dict[str, list[tuple[Document, float]]],
+    k: int = 60,
+) -> list[tuple[Document, float]]:
+    """
+    Apply RRF fusion across results from multiple query variants.
+    
+    This is used by SearchOrchestrator to fuse results from multi-query retrieval.
+    
+    Args:
+        query_groups: Dict mapping query strings to their (doc, score) results
+        k: RRF k parameter (default: 60)
+        
+    Returns:
+        Fused list of (document, rrf_score) tuples
+    """
+    rrf = ReciprocalRankFusion(k=k)
+    
+    doc_map: dict[str, Document] = {}
+    rrf_scores: dict[str, float] = defaultdict(float)
+    
+    # Calculate RRF scores for each document across all queries
+    for query_results in query_groups.values():
+        # Sort for deterministic ranking
+        sorted_results = sorted(
+            query_results,
+            key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))),
+        )
+        for rank, (doc, score) in enumerate(sorted_results, 1):
+            doc_id = rrf._get_doc_id(doc)
+            if doc_id not in doc_map:
+                doc_map[doc_id] = doc
+            rrf_scores[doc_id] += 1.0 / (rrf.k + rank)
+    
+    # Build fused results
+    fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
+    fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+    
+    return fused_results

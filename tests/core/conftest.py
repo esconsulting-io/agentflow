@@ -51,6 +51,5 @@ sys.modules.setdefault(
     "framework.knowledge.embedders",
     types.SimpleNamespace(
         SentenceTransformerEmbedder=object,
-        OpenAIEmbedder=object,
     ),
 )

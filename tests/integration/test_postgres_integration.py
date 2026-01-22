@@ -244,7 +244,6 @@ class TestPostgreSQLIntegration:
 
         # Verify it has expected capabilities
         assert default_agent.enable_planning is True
-        assert default_agent.enable_reasoning is True
         assert default_agent.enable_reflection is True
         assert default_agent.enable_retrieval is True
 

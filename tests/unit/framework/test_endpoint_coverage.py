@@ -110,13 +110,11 @@ class TestSharedEndpoints:
             message_id="msg-456",
             enable_planning=True,
             enable_retrieval=False,
-            enable_reasoning=True,
             enable_reflection=False,
         )
 
         assert request.enable_planning is True
         assert request.enable_retrieval is False
-        assert request.enable_reasoning is True
         assert request.enable_reflection is False
 
 

@@ -64,7 +64,6 @@ class TestPromptConfigurationAPI:
             "description": "Test agent for prompt configuration API testing",
             "enable_retrieval": True,
             "enable_planning": True,
-            "enable_reasoning": True,
             "enable_reflection": True,
         }
 

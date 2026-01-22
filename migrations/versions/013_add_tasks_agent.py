@@ -26,7 +26,7 @@ def upgrade() -> None:
             agent_id, name, description, agent_type, icon, icon_type,
             system_prompt, custom_instructions, 
             llm_config,
-            enable_planning, enable_reasoning, enable_reflection, enable_retrieval,
+            enable_planning, enable_reflection, enable_retrieval,
             max_turns, max_conversation_messages, target_conversation_messages, preserve_recent_turns,
             created_at, updated_at, is_active, is_system_agent, implementation_type
         )
@@ -44,7 +44,7 @@ def upgrade() -> None:
 - Present results concisely with task name, status, due date, and assignees.
 - When creating tasks, the name is required; other fields are optional.',
             '{}',
-            false, false, false, false,
+            false, false, false,
             20, 100, 50, 5,
             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, true, true, 'code'
         WHERE NOT EXISTS (

@@ -40,7 +40,7 @@ class ReasoningEffort(str, Enum):
 @dataclass
 class ModelSpec:
     """
-    Model specification including context window and reasoning capabilities.
+    Model specification including context window, reasoning, and temperature capabilities.
     """
 
     name: str
@@ -52,6 +52,10 @@ class ModelSpec:
     cost_per_1k_tokens: dict[str, float] | None = None
     # Optional max output token limit (UI hint; model/runtime may enforce differently)
     max_tokens: int | None = None
+    # Temperature configuration (set min=max to enforce a fixed temperature)
+    default_temperature: float = 0.0
+    min_temperature: float = 0.0
+    max_temperature: float = 2.0
 
 
 # Model registry with context window sizes
@@ -118,8 +122,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "openai/o1-preview": ModelSpec("o1-preview", 128000, "openai", "OpenAI o1 preview model", ["low", "medium", "high"]),
     "o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
     "openai/o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
-    "o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"]),
-    "openai/o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"]),
+    "o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
+    "openai/o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "o4-mini": ModelSpec(
         "o4-mini",
         200000,
@@ -145,8 +149,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "gpt-4.5-preview": ModelSpec("GPT-4.5 Preview", 500000, "openai", "Preview of future GPT-4.5"),
     "openai/gpt-4.5-preview": ModelSpec("GPT-4.5 Preview", 500000, "openai", "Preview of future GPT-4.5"),
     # OpenAI GPT-5 series (separate from o-series)
-    # GPT-5: supports minimal, low, medium, high
-    "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"]),
+    # GPT-5: supports minimal, low, medium, high - fixed temperature=1.0
+    "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5": ModelSpec(
         "GPT-5",
         400000,
@@ -155,9 +159,12 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ["minimal", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
         max_tokens=8192,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
     ),
-    # GPT-5.1: supports none, low, medium, high (NOT minimal) - confirmed by API error
-    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"]),
+    # GPT-5.1: supports none, low, medium, high (NOT minimal) - fixed temperature=1.0
+    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5.1": ModelSpec(
         "GPT-5.1",
         450000,
@@ -166,14 +173,20 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ["none", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.0015, "output": 0.012},
         max_tokens=8192,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
     ),
-    # GPT-5.2: supports none, low, medium, high, xhigh (NOT minimal)
+    # GPT-5.2: supports none, low, medium, high, xhigh (NOT minimal) - fixed temperature=1.0
     "gpt-5.2": ModelSpec(
         "GPT-5.2",
         400000,
         "openai",
         "Latest GPT-5 series model",
         ["none", "low", "medium", "high", "xhigh"],
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
     ),
     "openai/gpt-5.2": ModelSpec(
         "GPT-5.2",
@@ -183,9 +196,12 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ["none", "low", "medium", "high", "xhigh"],
         cost_per_1k_tokens={"input": 0.00175, "output": 0.014},
         max_tokens=8192,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
     ),
-    # GPT-5-mini: supports none, minimal, low, medium, high
-    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"]),
+    # GPT-5-mini: supports none, minimal, low, medium, high - fixed temperature=1.0
+    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5-mini": ModelSpec(
         "GPT-5 mini",
         400000,
@@ -194,9 +210,12 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ["none", "minimal", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00025, "output": 0.002},
         max_tokens=8192,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
     ),
-    # GPT-5-nano: supports minimal, low, medium, high (NOT none)
-    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["minimal", "low", "medium", "high"]),
+    # GPT-5-nano: supports minimal, low, medium, high (NOT none) - fixed temperature=1.0
+    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5", ["minimal", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5-nano": ModelSpec(
         "GPT-5 nano",
         400000,
@@ -205,9 +224,12 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ["minimal", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00005, "output": 0.0004},
         max_tokens=8192,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
     ),
-    # Anthropic Claude Models
-    "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"),
+    # Anthropic Claude Models - default temp 0.7, max 1.0
+    "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model", default_temperature=0.7, max_temperature=1.0),
     "anthropic/claude-3-5-sonnet-20241022": ModelSpec(
         "Claude 3.5 Sonnet",
         200000,
@@ -215,8 +237,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Anthropic's most capable model",
         cost_per_1k_tokens={"input": 0.003, "output": 0.015},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "claude-3-5-haiku-20241022": ModelSpec("Claude 3.5 Haiku", 200000, "anthropic", "Fast and efficient Claude model"),
+    "claude-3-5-haiku-20241022": ModelSpec("Claude 3.5 Haiku", 200000, "anthropic", "Fast and efficient Claude model", default_temperature=0.7, max_temperature=1.0),
     "anthropic/claude-3-5-haiku-20241022": ModelSpec(
         "Claude 3.5 Haiku",
         200000,
@@ -224,8 +248,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Fast and efficient Claude model",
         cost_per_1k_tokens={"input": 0.25, "output": 1.25},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model"),
+    "claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model", default_temperature=0.7, max_temperature=1.0),
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
         "Claude Sonnet 4",
         200000,
@@ -233,8 +259,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Latest Claude Sonnet model",
         cost_per_1k_tokens={"input": 0.003, "output": 0.015},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "claude-opus-4-20250522": ModelSpec("Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model"),
+    "claude-opus-4-20250522": ModelSpec("Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model", default_temperature=0.7, max_temperature=1.0),
     "anthropic/claude-opus-4-20250522": ModelSpec(
         "Claude Opus 4",
         200000,
@@ -242,8 +270,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Claude 4 flagship model",
         cost_per_1k_tokens={"input": 0.015, "output": 0.075},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "claude-opus-4.1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model"),
+    "claude-opus-4.1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model", default_temperature=0.7, max_temperature=1.0),
     "anthropic/claude-opus-4.1-20250805": ModelSpec(
         "Claude Opus 4.1",
         200000,
@@ -251,9 +281,11 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Claude 4.1 enhanced model",
         cost_per_1k_tokens={"input": 0.015, "output": 0.075},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    # XAI Grok Models
-    "grok-beta": ModelSpec("Grok Beta", 100000, "xai", "XAI's conversational AI with real-time knowledge"),
+    # XAI Grok Models - default temp 0.7, max 1.0
+    "grok-beta": ModelSpec("Grok Beta", 100000, "xai", "XAI's conversational AI with real-time knowledge", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-beta": ModelSpec(
         "Grok Beta",
         100000,
@@ -261,8 +293,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "XAI's conversational AI with real-time knowledge",
         cost_per_1k_tokens={"input": 5.0, "output": 15.0},
         max_tokens=4096,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "grok-2": ModelSpec("Grok 2", 128000, "xai", "XAI's improved model with enhanced reasoning"),
+    "grok-2": ModelSpec("Grok 2", 128000, "xai", "XAI's improved model with enhanced reasoning", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-2": ModelSpec(
         "Grok 2",
         128000,
@@ -270,8 +304,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "XAI's improved model with enhanced reasoning",
         cost_per_1k_tokens={"input": 6.0, "output": 18.0},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "grok-3": ModelSpec("Grok 3", 128000, "xai", "XAI's latest model with advanced capabilities"),
+    "grok-3": ModelSpec("Grok 3", 128000, "xai", "XAI's latest model with advanced capabilities", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-3": ModelSpec(
         "Grok 3",
         128000,
@@ -279,8 +315,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "XAI's latest model with advanced capabilities",
         cost_per_1k_tokens={"input": 8.0, "output": 24.0},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "grok-3-beta": ModelSpec("Grok 3 Beta", 128000, "xai", "Beta version of Grok 3 with latest features"),
+    "grok-3-beta": ModelSpec("Grok 3 Beta", 128000, "xai", "Beta version of Grok 3 with latest features", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-3-beta": ModelSpec(
         "Grok 3 Beta",
         128000,
@@ -288,8 +326,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Beta version of Grok 3 with latest features",
         cost_per_1k_tokens={"input": 8.0, "output": 24.0},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "grok-3-mini-beta": ModelSpec("Grok 3 Mini Beta", 128000, "xai", "Smaller, more efficient Grok 3 beta"),
+    "grok-3-mini-beta": ModelSpec("Grok 3 Mini Beta", 128000, "xai", "Smaller, more efficient Grok 3 beta", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-3-mini-beta": ModelSpec(
         "Grok 3 Mini Beta",
         128000,
@@ -297,8 +337,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "Smaller, more efficient Grok 3 beta",
         cost_per_1k_tokens={"input": 4.0, "output": 12.0},
         max_tokens=4096,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    "grok-4": ModelSpec("Grok 4", 200000, "xai", "XAI's most capable model for complex reasoning"),
+    "grok-4": ModelSpec("Grok 4", 200000, "xai", "XAI's most capable model for complex reasoning", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-4": ModelSpec(
         "Grok 4",
         200000,
@@ -306,16 +348,18 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "XAI's most capable model for complex reasoning",
         cost_per_1k_tokens={"input": 10.0, "output": 30.0},
         max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
     ),
-    # Google Gemini Models
-    "gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model"),
-    "gemini/gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model"),
-    "gemini-pro-vision": ModelSpec("Gemini Pro Vision", 32768, "google", "Gemini Pro with vision capabilities"),
-    "gemini/gemini-pro-vision": ModelSpec("Gemini Pro Vision", 32768, "google", "Gemini Pro with vision capabilities"),
-    "gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model"),
-    "google/gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model"),
-    "gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model"),
-    "google/gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model"),
+    # Google Gemini Models - default temp 0.7
+    "gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model", default_temperature=0.7),
+    "gemini/gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model", default_temperature=0.7),
+    "gemini-pro-vision": ModelSpec("Gemini Pro Vision", 32768, "google", "Gemini Pro with vision capabilities", default_temperature=0.7),
+    "gemini/gemini-pro-vision": ModelSpec("Gemini Pro Vision", 32768, "google", "Gemini Pro with vision capabilities", default_temperature=0.7),
+    "gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model", default_temperature=0.7),
+    "google/gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model", default_temperature=0.7),
+    "gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model", default_temperature=0.7),
+    "google/gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model", default_temperature=0.7),
 }
 
 
@@ -386,7 +430,54 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
-    return MODEL_REGISTRY.get(model)
+    # Try exact match first
+    spec = MODEL_REGISTRY.get(model)
+    if spec:
+        return spec
+
+    # Try normalized lookup (remove provider prefix)
+    if "/" in model:
+        normalized = model.split("/", 1)[1]
+        spec = MODEL_REGISTRY.get(normalized)
+        if spec:
+            return spec
+
+    # Try with provider prefix
+    for registry_key in MODEL_REGISTRY:
+        if (
+            "/" not in registry_key
+            and registry_key == model
+            or "/" in registry_key
+            and registry_key.endswith("/" + model)
+        ):
+            return MODEL_REGISTRY[registry_key]
+
+    return None
+
+
+def normalize_temperature_for_model(model: str, temperature: float | None) -> float:
+    """
+    Normalize temperature value based on model-specific requirements.
+
+    Args:
+        model: Model identifier
+        temperature: Requested temperature (or None for default)
+
+    Returns:
+        Normalized temperature value appropriate for the model
+    """
+    spec = get_model_spec(model)
+
+    # If no spec found, use provided temperature or 0.0 as default
+    if spec is None:
+        return temperature if temperature is not None else 0.0
+
+    # If no temperature provided, use model default
+    if temperature is None:
+        return spec.default_temperature
+
+    # Clamp to model's valid range (if min==max, this enforces a fixed temperature)
+    return max(spec.min_temperature, min(spec.max_temperature, temperature))
 
 
 def list_supported_models() -> dict[str, ModelSpec]:

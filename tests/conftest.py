@@ -222,7 +222,7 @@ def mock_agent():
     Use this for tests that need a basic agent setup.
     """
     if TestServiceFactory:
-        agent = TestServiceFactory.create_test_agent(name="TestAgent", enable_planning=False, enable_reasoning=False)
+        agent = TestServiceFactory.create_test_agent(name="TestAgent", enable_planning=False)
     else:
         agent = None
     yield agent
@@ -259,7 +259,6 @@ def agent_with_tools():
         name="AgentWithTools",
         description="Test agent with tools pre-registered",
         enable_planning=True,
-        enable_reasoning=True,
     )
 
     # Register common tools

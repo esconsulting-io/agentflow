@@ -37,7 +37,6 @@ class SubAgentCreateRequest(BaseModel):
     enable_planning: bool = Field(default=False, description="Enable planning capability")
     enable_retrieval: bool = Field(default=False, description="Enable retrieval capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
-    enable_reasoning: bool = Field(default=False, description="Enable reasoning capability")
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB names for retrieval")
@@ -54,7 +53,6 @@ class SubAgentUpdateRequest(BaseModel):
     enable_planning: bool | None = None
     enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
-    enable_reasoning: bool | None = None
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
     knowledge_bases: list[str] | None = None
@@ -80,7 +78,6 @@ class SubAgentResponse(BaseModel):
     enable_planning: bool
     enable_retrieval: bool
     enable_reflection: bool
-    enable_reasoning: bool
     tool_assignments: list[str] | None
     knowledge_bases: list[str]
     created_at: str
@@ -134,7 +131,6 @@ async def list_sub_agents(
                 enable_planning=agent.enable_planning,
                 enable_retrieval=agent.enable_retrieval,
                 enable_reflection=agent.enable_reflection,
-                enable_reasoning=agent.enable_reasoning,
                 tool_assignments=agent.metadata.get('tool_assignments', []) if agent.metadata else [],
                 knowledge_bases=agent.knowledge_bases or [],
                 created_at=agent.created_at.isoformat(),
@@ -175,7 +171,6 @@ async def create_sub_agent(
             enable_planning=request.enable_planning,
             enable_retrieval=request.enable_retrieval,
             enable_reflection=request.enable_reflection,
-            enable_reasoning=request.enable_reasoning,
             custom_instructions=request.custom_instructions,
             tool_assignments=request.tool_assignments,
             knowledge_bases=request.knowledge_bases,
@@ -200,7 +195,6 @@ async def create_sub_agent(
             enable_planning=created.enable_planning,
             enable_retrieval=created.enable_retrieval,
             enable_reflection=created.enable_reflection,
-            enable_reasoning=created.enable_reasoning,
             tool_assignments=created.metadata.get('tool_assignments', []) if created.metadata else [],
             knowledge_bases=created.knowledge_bases or [],
             created_at=created.created_at.isoformat(),
@@ -273,7 +267,6 @@ async def get_sub_agent(
             enable_planning=agent.enable_planning,
             enable_retrieval=agent.enable_retrieval,
             enable_reflection=agent.enable_reflection,
-            enable_reasoning=agent.enable_reasoning,
             tool_assignments=agent.metadata.get('tool_assignments', []) if agent.metadata else [],
             knowledge_bases=agent.knowledge_bases or [],
             created_at=agent.created_at.isoformat(),
@@ -334,12 +327,10 @@ async def get_sub_agent_config(
             "examples": getattr(sub_agent, "examples", None),
             "max_turns": getattr(sub_agent, "max_turns", 10),
             "enable_planning": getattr(sub_agent, "enable_planning", False),
-            "enable_reasoning": getattr(sub_agent, "enable_reasoning", False),
             "enable_reflection": getattr(sub_agent, "enable_reflection", False),
             "enable_retrieval": getattr(sub_agent, "enable_retrieval", False),
             "max_reflection_attempts": getattr(sub_agent, "max_reflection_attempts", 3),
             "planning_config": config_to_dict(getattr(sub_agent, "planning_config", {})),
-            "reasoning_config": config_to_dict(getattr(sub_agent, "reasoning_config", {})),
             "reflection_config": config_to_dict(getattr(sub_agent, "reflection_config", {})),
             "retrieval_config": config_to_dict(getattr(sub_agent, "retrieval_config", {})),
             "knowledge_bases": getattr(sub_agent, "knowledge_bases", None),
@@ -408,7 +399,6 @@ async def update_sub_agent(
             enable_planning=updated.enable_planning,
             enable_retrieval=updated.enable_retrieval,
             enable_reflection=updated.enable_reflection,
-            enable_reasoning=updated.enable_reasoning,
             tool_assignments=updated.metadata.get('tool_assignments', []) if updated.metadata else [],
             knowledge_bases=updated.knowledge_bases or [],
             created_at=updated.created_at.isoformat(),

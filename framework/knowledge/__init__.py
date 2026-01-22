@@ -8,7 +8,7 @@ from framework.knowledge.base import (
 )
 
 # Export embedders
-from framework.knowledge.embedders import OpenAIEmbedder, SentenceTransformerEmbedder
+from framework.knowledge.embedders import LiteLLMEmbedder, SentenceTransformerEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Export shared mixins and utilities
@@ -53,7 +53,7 @@ __all__ = [
     "ContextualConfig",
     # Embedders
     "SentenceTransformerEmbedder",
-    "OpenAIEmbedder",
+    "LiteLLMEmbedder",
     # Shared mixins and utilities
     "MetadataFilterMixin",
     "ReciprocalRankFusion",

@@ -96,7 +96,6 @@ async def main():
             "name": "Analyst",
             "description": "Specializes in analysis",
             "system_prompt": "You are a data analyst.",
-            "enable_reasoning": True,
         },
     )
     analyst_id = analyst["id"]

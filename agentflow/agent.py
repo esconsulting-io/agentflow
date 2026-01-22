@@ -37,7 +37,6 @@ class AgentConfig:
     is_system_agent: bool = False
     implementation_type: str = "dynamic"
     enable_planning: bool = False
-    enable_reasoning: bool = False
     enable_reflection: bool = False
     enable_retrieval: bool = False
     llm_config: dict[str, Any] = field(default_factory=dict)
@@ -58,7 +57,6 @@ class AgentConfig:
             is_system_agent=data.get("is_system_agent", False),
             implementation_type=data.get("implementation_type", "dynamic"),
             enable_planning=data.get("enable_planning", False),
-            enable_reasoning=data.get("enable_reasoning", False),
             enable_reflection=data.get("enable_reflection", False),
             enable_retrieval=data.get("enable_retrieval", False),
             llm_config=data.get("llm_config") or {},
@@ -138,7 +136,6 @@ class Agent:
         parent_agent_id: str | None = None,
         icon: str | None = None,
         enable_planning: bool = False,
-        enable_reasoning: bool = False,
         enable_reflection: bool = False,
         enable_retrieval: bool = False,
         llm_config: dict[str, Any] | None = None,
@@ -155,7 +152,6 @@ class Agent:
             parent_agent_id: Parent agent ID (for sub-agents)
             icon: Icon identifier
             enable_planning: Enable planning capability
-            enable_reasoning: Enable reasoning capability
             enable_reflection: Enable reflection capability
             enable_retrieval: Enable retrieval capability
             llm_config: LLM configuration
@@ -174,7 +170,6 @@ class Agent:
             "system_prompt": system_prompt,
             "icon": icon,
             "enable_planning": enable_planning,
-            "enable_reasoning": enable_reasoning,
             "enable_reflection": enable_reflection,
             "enable_retrieval": enable_retrieval,
         }
@@ -267,7 +262,6 @@ class Agent:
         description: str | None = None,
         icon: str | None = None,
         enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
         enable_reflection: bool | None = None,
         enable_retrieval: bool | None = None,
         llm_config: dict[str, Any] | None = None,
@@ -282,7 +276,6 @@ class Agent:
             description: New description
             icon: New icon
             enable_planning: Enable/disable planning
-            enable_reasoning: Enable/disable reasoning
             enable_reflection: Enable/disable reflection
             enable_retrieval: Enable/disable retrieval
             llm_config: New LLM configuration
@@ -304,8 +297,6 @@ class Agent:
             payload["icon"] = icon
         if enable_planning is not None:
             payload["enable_planning"] = enable_planning
-        if enable_reasoning is not None:
-            payload["enable_reasoning"] = enable_reasoning
         if enable_reflection is not None:
             payload["enable_reflection"] = enable_reflection
         if enable_retrieval is not None:
@@ -340,7 +331,6 @@ class Agent:
             description=self.config.description,
             icon=self.config.icon,
             enable_planning=self.config.enable_planning,
-            enable_reasoning=self.config.enable_reasoning,
             enable_reflection=self.config.enable_reflection,
             enable_retrieval=self.config.enable_retrieval,
             llm_config=self.config.llm_config,
@@ -492,7 +482,6 @@ class Agent:
         description: str | None = None,
         icon: str | None = None,
         enable_planning: bool = False,
-        enable_reasoning: bool = False,
         enable_reflection: bool = False,
         enable_retrieval: bool = False,
         llm_config: dict[str, Any] | None = None,
@@ -507,7 +496,6 @@ class Agent:
             description: Description
             icon: Icon identifier
             enable_planning: Enable planning capability
-            enable_reasoning: Enable reasoning capability
             enable_reflection: Enable reflection capability
             enable_retrieval: Enable retrieval capability
             llm_config: LLM configuration
@@ -523,7 +511,6 @@ class Agent:
             parent_agent_id=self.id,
             icon=icon,
             enable_planning=enable_planning,
-            enable_reasoning=enable_reasoning,
             enable_reflection=enable_reflection,
             enable_retrieval=enable_retrieval,
             llm_config=llm_config,

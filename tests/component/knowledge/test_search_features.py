@@ -17,6 +17,7 @@ import pytest
 pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
 
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.search_models import SearchParams
 
 
 def validate_query_expansion_effectiveness(normal_results: list, expanded_results: list, query: str) -> dict[str, Any]:
@@ -362,7 +363,34 @@ def validate_surrounding_chunks_relevance(main_results: list, surrounding_chunks
 async def measure_search_time(kb, query: str, search_type: str, **kwargs) -> tuple:
     """Helper function to measure search time and return results with duration."""
     start_time = time.time()
-    results = await kb.search(query=query, search_type=search_type, **kwargs)
+    # Map legacy kwargs to SearchParams for the new kb.search(query, params=...) API
+    top_k = kwargs.pop("top_k", None)
+    limit = kwargs.pop("limit", None)
+
+    params = SearchParams(
+        limit=int(top_k if top_k is not None else (limit if limit is not None else 10)),
+        search_type=search_type,
+        similarity_threshold=kwargs.pop("similarity_threshold", None),
+        enable_query_rewrite=kwargs.pop("enable_query_rewrite", False),
+        enable_query_expansion=kwargs.pop("enable_query_expansion", False),
+        enable_hyde=kwargs.pop("enable_hyde", False),
+        enable_surrounding_chunks=kwargs.pop("enable_surrounding_chunks", False),
+        neighboring_chunks_count=kwargs.pop("neighboring_chunks_count", 0),
+        enable_mmr=kwargs.pop("enable_mmr", True),
+        mmr_lambda=kwargs.pop("mmr_lambda", 0.5),
+        metadata_filters=kwargs.pop("metadata_filters", None),
+        filters_sql=kwargs.pop("filters_sql", None),
+        alpha=kwargs.pop("alpha", 0.5),
+        rrf_k=kwargs.pop("rrf_k", 60),
+        freshness_boost=kwargs.pop("freshness_boost", None),
+        freshness_half_life_days=kwargs.pop("freshness_half_life_days", None),
+        title_alpha=kwargs.pop("title_alpha", None),
+        field_alphas=kwargs.pop("field_alphas", None),
+        rerank=kwargs.pop("rerank", None),
+        reranker_model=kwargs.pop("reranker_model", None),
+    )
+
+    results = await kb.search(query=query, params=params)
     duration = time.time() - start_time
     return results, duration
 
@@ -468,9 +496,9 @@ async def test_search_type_validation(results, test_kbs: dict[str, KnowledgeBase
             kb = test_kbs["semantic"]
             query = "machine learning concepts"
 
-            semantic_results = await kb.search(query, search_type="semantic", top_k=3)
-            keyword_results = await kb.search(query, search_type="keyword", top_k=3)
-            hybrid_results = await kb.search(query, search_type="hybrid", top_k=3)
+            semantic_results = await kb.search(query, params=SearchParams(search_type="semantic", limit=3))
+            keyword_results = await kb.search(query, params=SearchParams(search_type="keyword", limit=3))
+            hybrid_results = await kb.search(query, params=SearchParams(search_type="hybrid", limit=3))
 
             for result_set in [semantic_results, keyword_results, hybrid_results]:
                 assert isinstance(result_set, list)
@@ -495,9 +523,15 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
         try:
             base_query = "ML"
 
-            results_normal = await test_kb.search(query=base_query, top_k=3, enable_query_expansion=False)
+            results_normal = await test_kb.search(
+                query=base_query,
+                params=SearchParams(limit=3, enable_query_expansion=False),
+            )
 
-            results_expanded = await test_kb.search(query=base_query, top_k=3, enable_query_expansion=True)
+            results_expanded = await test_kb.search(
+                query=base_query,
+                params=SearchParams(limit=3, enable_query_expansion=True),
+            )
 
             assert isinstance(results_normal, list)
             assert isinstance(results_expanded, list)
@@ -532,9 +566,9 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
         try:
             query = "What is supervised learning?"
 
-            results_normal = await test_kb.search(query=query, top_k=3, enable_hyde=False)
+            results_normal = await test_kb.search(query=query, params=SearchParams(limit=3, enable_hyde=False))
 
-            results_hyde = await test_kb.search(query=query, top_k=3, enable_hyde=True)
+            results_hyde = await test_kb.search(query=query, params=SearchParams(limit=3, enable_hyde=True))
 
             assert isinstance(results_normal, list)
             assert isinstance(results_hyde, list)
@@ -567,13 +601,18 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
         try:
             query = "machine learning"
 
-            results_normal = await test_kb.search(query=query, top_k=2, enable_surrounding_chunks=False)
+            results_normal = await test_kb.search(
+                query=query,
+                params=SearchParams(limit=2, enable_surrounding_chunks=False),
+            )
 
             results_surrounding = await test_kb.search(
                 query=query,
-                top_k=2,
-                enable_surrounding_chunks=True,
-                neighboring_chunks_count=1,
+                params=SearchParams(
+                    limit=2,
+                    enable_surrounding_chunks=True,
+                    neighboring_chunks_count=1,
+                ),
             )
 
             assert isinstance(results_normal, list)
@@ -625,7 +664,7 @@ async def test_search_parameters_performance(results, test_kbs: dict[str, Knowle
             query = "machine learning"
 
             for k in [1, 3, 5, 10]:
-                search_results = await test_kb.search(query=query, top_k=k)
+                search_results = await test_kb.search(query=query, params=SearchParams(limit=k))
                 assert isinstance(search_results, list)
                 assert len(search_results) <= k, f"Got {len(search_results)} results when requesting {k}"
 
@@ -641,7 +680,10 @@ async def test_search_parameters_performance(results, test_kbs: dict[str, Knowle
             thresholds = [0.0, 0.3, 0.6, 0.9]
 
             for threshold in thresholds:
-                search_results = await test_kb.search(query=query, top_k=10, similarity_threshold=threshold)
+                search_results = await test_kb.search(
+                    query=query,
+                    params=SearchParams(limit=10, similarity_threshold=threshold),
+                )
                 assert isinstance(search_results, list)
 
             results.test_passed("Similarity threshold testing")
@@ -655,7 +697,7 @@ async def test_search_parameters_performance(results, test_kbs: dict[str, Knowle
 
             all_results = []
             for _i in range(3):
-                search_results = await test_kb.search(query=query, top_k=3)
+                search_results = await test_kb.search(query=query, params=SearchParams(limit=3))
                 all_results.append(search_results)
                 assert isinstance(search_results, list)
 
@@ -679,7 +721,7 @@ async def test_search_parameters_performance(results, test_kbs: dict[str, Knowle
 
             for query in queries:
                 start_time = time.time()
-                search_results = await test_kb.search(query=query, top_k=3)
+                search_results = await test_kb.search(query=query, params=SearchParams(limit=3))
                 duration = time.time() - start_time
 
                 assert isinstance(search_results, list)

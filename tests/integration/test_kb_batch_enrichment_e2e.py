@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from framework.knowledge.search_models import SearchParams
+
 
 @pytest.fixture(scope="function", autouse=True)
 def setup_llm_service():
@@ -211,7 +213,7 @@ class TestKBBatchEnrichmentEndToEnd:
 
             # Step 5: Verify enrichment worked by searching
             print("\n🔍 Step 5: Verifying enrichment by searching documents...")
-            all_results = await kb.search("customer support billing sales", top_k=20)
+            all_results = await kb.search("customer support billing sales", params=SearchParams(limit=20))
             
             print(f"\n   Found {len(all_results)} total documents")
             
@@ -249,8 +251,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.1: KB Search with filter: category = 'Support'")
             support_results = await kb.search(
                 query="issue problem help",
-                top_k=20,
-                metadata_filters={"category": "Support"}
+                params=SearchParams(limit=20, metadata_filters={"category": "Support"}),
             )
             print(f"   ✓ Found {len(support_results)} Support documents via KB filtering")
             assert len(support_results) > 0, "Should find at least one Support document"
@@ -265,8 +266,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.2: KB Search with filter: urgency IN ['Critical', 'High']")
             urgent_results = await kb.search(
                 query="urgent important",
-                top_k=20,
-                metadata_filters={"urgency": ["Critical", "High"]}
+                params=SearchParams(limit=20, metadata_filters={"urgency": ["Critical", "High"]}),
             )
             print(f"   ✓ Found {len(urgent_results)} urgent documents via KB filtering")
             assert len(urgent_results) > 0, "Should find at least one urgent document"
@@ -278,8 +278,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.3: KB Search with filter: sentiment = 'positive'")
             positive_results = await kb.search(
                 query="good great excellent",
-                top_k=20,
-                metadata_filters={"sentiment": "positive"}
+                params=SearchParams(limit=20, metadata_filters={"sentiment": "positive"}),
             )
             print(f"   ✓ Found {len(positive_results)} positive documents via KB filtering")
             assert len(positive_results) > 0, "Should find at least one positive document"
@@ -290,8 +289,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.4: KB Search with filter: sentiment = 'negative'")
             negative_results = await kb.search(
                 query="issue problem error",
-                top_k=20,
-                metadata_filters={"sentiment": "negative"}
+                params=SearchParams(limit=20, metadata_filters={"sentiment": "negative"}),
             )
             print(f"   ✓ Found {len(negative_results)} negative documents via KB filtering")
             assert len(negative_results) > 0, "Should find at least one negative document"
@@ -300,13 +298,15 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.5: KB Search with combined filter: $and [category='Support', urgency IN ['Critical','High']]")
             urgent_support = await kb.search(
                 query="help support",
-                top_k=20,
-                metadata_filters={
-                    "$and": [
-                        {"category": "Support"},
-                        {"urgency": ["Critical", "High"]}
-                    ]
-                }
+                params=SearchParams(
+                    limit=20,
+                    metadata_filters={
+                        "$and": [
+                            {"category": "Support"},
+                            {"urgency": ["Critical", "High"]},
+                        ]
+                    },
+                ),
             )
             print(f"   ✓ Found {len(urgent_support)} urgent support documents via KB filtering")
             assert len(urgent_support) > 0, "Should find urgent support ticket"
@@ -320,8 +320,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.6: KB Search with filter: has_deadline = True")
             deadline_docs = await kb.search(
                 query="deadline urgent time",
-                top_k=20,
-                metadata_filters={"has_deadline": True}
+                params=SearchParams(limit=20, metadata_filters={"has_deadline": True}),
             )
             print(f"   ✓ Found {len(deadline_docs)} documents with deadlines via KB filtering")
             
@@ -329,8 +328,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 6.7: KB Search with OR filter: category IN ['Sales', 'Product']")
             sales_or_product = await kb.search(
                 query="enterprise feedback",
-                top_k=20,
-                metadata_filters={"category": ["Sales", "Product"]}
+                params=SearchParams(limit=20, metadata_filters={"category": ["Sales", "Product"]}),
             )
             print(f"   ✓ Found {len(sales_or_product)} Sales/Product documents via KB filtering")
             assert len(sales_or_product) > 0, "Should find Sales or Product documents"
@@ -479,7 +477,7 @@ class TestKBBatchEnrichmentEndToEnd:
 
             # First, verify enriched metadata is present
             print("\n   Pre-check: Verifying enriched metadata in PGVector...")
-            all_docs = await kb.search(query="document", top_k=20)
+            all_docs = await kb.search(query="document", params=SearchParams(limit=20))
             print(f"   Total documents in PGVector: {len(all_docs)}")
             for i, doc in enumerate(all_docs[:4]):
                 print(f"   Doc {i+1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}, sentiment={doc.metadata.get('sentiment')}")
@@ -488,8 +486,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 5.1: PGVector search with filter: category = 'Support'")
             support_results = await kb.search(
                 query="issue problem",
-                top_k=20,
-                metadata_filters={"category": "Support"}
+                params=SearchParams(limit=20, metadata_filters={"category": "Support"}),
             )
             print(f"   Found {len(support_results)} results")
             for i, doc in enumerate(support_results):
@@ -504,8 +501,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 5.2: PGVector search with filter: urgency IN ['Critical', 'High']")
             urgent_results = await kb.search(
                 query="urgent important",
-                top_k=20,
-                metadata_filters={"urgency": ["Critical", "High"]}
+                params=SearchParams(limit=20, metadata_filters={"urgency": ["Critical", "High"]}),
             )
             print(f"   Found {len(urgent_results)} results")
             for i, doc in enumerate(urgent_results):
@@ -521,8 +517,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 5.3: PGVector search with filter: sentiment = 'positive'")
             positive_results = await kb.search(
                 query="great excellent good",
-                top_k=20,
-                metadata_filters={"sentiment": "positive"}
+                params=SearchParams(limit=20, metadata_filters={"sentiment": "positive"}),
             )
             print(f"   Found {len(positive_results)} results")
             for i, doc in enumerate(positive_results):
@@ -537,8 +532,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 5.4: PGVector search with filter: has_deadline = True")
             deadline_results = await kb.search(
                 query="deadline urgent time",
-                top_k=20,
-                metadata_filters={"has_deadline": True}
+                params=SearchParams(limit=20, metadata_filters={"has_deadline": True}),
             )
             print(f"   Found {len(deadline_results)} results")
             for i, doc in enumerate(deadline_results):
@@ -554,13 +548,15 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n   Test 5.5: PGVector search with $and filter: category='Support' AND urgency IN ['Critical','High']")
             combined_results = await kb.search(
                 query="help support",
-                top_k=20,
-                metadata_filters={
-                    "$and": [
-                        {"category": "Support"},
-                        {"urgency": ["Critical", "High"]}
-                    ]
-                }
+                params=SearchParams(
+                    limit=20,
+                    metadata_filters={
+                        "$and": [
+                            {"category": "Support"},
+                            {"urgency": ["Critical", "High"]},
+                        ]
+                    },
+                ),
             )
             print(f"   Found {len(combined_results)} results")
             for i, doc in enumerate(combined_results):
@@ -782,7 +778,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print(f"   ✓ Batch enrichment completed in {batch_time:.2f}s")
 
             # Verify all were enriched
-            results = await kb.search("test", top_k=20)
+            results = await kb.search("test", params=SearchParams(limit=20))
             enriched = sum(1 for d in results if "category" in d.metadata)
             
             print(f"   ✓ {enriched}/{len(results)} documents enriched")

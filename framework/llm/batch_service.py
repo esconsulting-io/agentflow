@@ -131,16 +131,4 @@ class BatchLLMService:
         return results
 
 
-# Singleton instance
-_batch_service = None
-
-
-def get_batch_service(llm_service) -> BatchLLMService:
-    """Get or create the batch service singleton."""
-    global _batch_service
-    if _batch_service is None:
-        _batch_service = BatchLLMService(llm_service)
-    return _batch_service
-
-
-__all__ = ["BatchLLMService", "get_batch_service"]
+__all__ = ["BatchLLMService"]

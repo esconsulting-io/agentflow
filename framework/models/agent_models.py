@@ -148,7 +148,15 @@ class KnowledgeConfig(BaseModel):
 
 
 class AgentConfig(BaseAgentInfo):
-    """Configuration for an agent with optional database persistence support."""
+    """
+    Configuration for an agent with optional database persistence support.
+    
+    This is the single source of truth for agent configuration. All agent
+    configuration should flow through this model, whether from:
+    - Decorators (@agent, @sub_agent)
+    - Database records (AgentFactory)
+    - Direct instantiation (Agent(**kwargs))
+    """
 
     # Database fields (optional)
     agent_id: str | None = None  # UUID, optional for creation, required for persistence
@@ -198,7 +206,52 @@ class AgentConfig(BaseAgentInfo):
     target_conversation_messages: int = 30  # Target number of messages after pruning
     preserve_recent_turns: int = 10  # Always preserve this many recent complete turns
 
-    model_config = ConfigDict(extra="allow", from_attributes=True)
+    # Strict schema enforcement to catch invalid keys at validation time.
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+    
+    @classmethod
+    def merge(
+        cls,
+        base: "AgentConfig | None" = None,
+        override: "AgentConfig | None" = None,
+        **kwargs: Any,
+    ) -> "AgentConfig":
+        """
+        Merge multiple configuration sources into a single AgentConfig.
+        
+        Priority (highest to lowest): kwargs > override > base > defaults
+        
+        Args:
+            base: Base configuration (e.g., from class decorator)
+            override: Override configuration (e.g., from constructor arg)
+            **kwargs: Additional overrides (e.g., from constructor kwargs)
+        
+        Returns:
+            Merged AgentConfig instance
+        """
+        # Start with base config values or empty dict
+        merged: dict[str, Any] = {}
+        
+        if base is not None:
+            merged.update(base.model_dump(exclude_none=True))
+        
+        if override is not None:
+            for k, v in override.model_dump(exclude_none=True).items():
+                if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
+                    merged[k] = {**merged[k], **v}
+                else:
+                    merged[k] = v
+        
+        # Apply kwargs overrides (highest priority)
+        for k, v in kwargs.items():
+            if v is None:
+                continue
+            if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        
+        return cls(**merged)
 
 
 class DeepResearchOutcome(BaseModel):

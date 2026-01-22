@@ -55,7 +55,7 @@ from framework.services.salesforce_integration_service import get_salesforce_ins
 from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
-from framework.llm.tool_context import set_full_context
+from framework.context.tool_context import set_full_context
 from framework.llm.model_registry import get_model_context_window
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,

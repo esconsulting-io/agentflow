@@ -126,7 +126,6 @@ class TestServiceFactory:
     def create_test_agent(
         name: str = "TestAgent",
         enable_planning: bool = False,
-        enable_reasoning: bool = False,
         enable_reflection: bool = False,
         enable_retrieval: bool = False,
         llm_service: MockLLMService | None = None,
@@ -139,7 +138,6 @@ class TestServiceFactory:
         Args:
             name: Agent name
             enable_planning: Enable planning capability
-            enable_reasoning: Enable reasoning capability
             enable_reflection: Enable reflection capability
             enable_retrieval: Enable retrieval capability
             llm_service: Mock LLM service (creates default if None)
@@ -162,7 +160,6 @@ class TestServiceFactory:
         agent_config = {
             "name": name,
             "enable_planning": enable_planning,
-            "enable_reasoning": enable_reasoning,
             "enable_reflection": enable_reflection,
             "enable_retrieval": enable_retrieval,
             **config_overrides,

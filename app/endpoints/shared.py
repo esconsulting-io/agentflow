@@ -85,7 +85,6 @@ class BaseAgentRequest(BaseModel):
     # Capability overrides
     enable_retrieval: bool | None = None
     enable_planning: bool | None = None
-    enable_reasoning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
 
@@ -270,12 +269,10 @@ class AgentConfigResponse(BaseModel):
     examples: list[dict[str, Any]] | None
     max_turns: int
     enable_planning: bool
-    enable_reasoning: bool
     enable_reflection: bool
     enable_retrieval: bool
     max_reflection_attempts: int
     planning_config: dict[str, Any] | None
-    reasoning_config: dict[str, Any] | None
     reflection_config: dict[str, Any] | None
     retrieval_config: dict[str, Any] | None
     knowledge_bases: list[str] | None
@@ -293,12 +290,10 @@ class AgentConfigUpdate(BaseModel):
     examples: list[dict[str, Any]] | None = None
     max_turns: int | None = None
     enable_planning: bool | None = None
-    enable_reasoning: bool | None = None
     enable_reflection: bool | None = None
     enable_retrieval: bool | None = None
     max_reflection_attempts: int | None = None
     planning_config: dict[str, Any] | None = None
-    reasoning_config: dict[str, Any] | None = None
     reflection_config: dict[str, Any] | None = None
     retrieval_config: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None

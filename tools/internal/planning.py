@@ -12,7 +12,6 @@ from typing import Any
 
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
-from framework.llm.openai_utils import convert_to_openai_messages
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import Plan, PlanStep, StepStatus
 from framework.models.core_models import LLMParams
@@ -81,8 +80,7 @@ async def planning(
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
-        normalized_history = convert_to_openai_messages(conversation_history)
-        conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
+        conversation_text = format_conversation_history(conversation_history[-5:])  # Last 5 messages
 
     # Prepare plan context for LLM (hidden from user but visible to LLM)
     plan_context = ""

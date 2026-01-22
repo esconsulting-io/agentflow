@@ -29,7 +29,6 @@ sys.modules.setdefault(
     "framework.knowledge.embedders",
     types.SimpleNamespace(
         SentenceTransformerEmbedder=object,
-        OpenAIEmbedder=object,
     ),
 )
 try:
@@ -59,7 +58,6 @@ class FakeAgent:
                 self.max_turns = overrides["max_turns"]
                 self.enable_retrieval = False
                 self.enable_planning = False
-                self.enable_reasoning = False
                 self.enable_reflection = False
                 self.max_reflection_attempts = 0
                 self.max_conversation_messages = 50

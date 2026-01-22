@@ -48,7 +48,7 @@ async def build_sfdc_user_context_block() -> str:
     try:
         # Prefer the Syncly GraphQL API for rep book-of-business + hierarchy + fiscal quarters.
         # This avoids SOQL fallbacks that can misidentify the current SFDC user.
-        from framework.llm.tool_context import get_bearer_token
+        from framework.context.tool_context import get_bearer_token
         from tools.graphql.client_singleton import get_graphql_client
 
         bearer = get_bearer_token()

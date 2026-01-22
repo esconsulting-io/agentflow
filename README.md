@@ -375,7 +375,6 @@ config = AgentConfig(
         "max_tokens": 1500
     },
     enable_planning=True,
-    enable_reasoning=True,
     enable_reflection=True,
     enable_retrieval=True,
     max_turns=10
@@ -480,7 +479,6 @@ config = AgentConfig(
     },
     system_prompt="You are a helpful assistant...",
     enable_planning=True,
-    enable_reasoning=True,
     enable_reflection=False,
     enable_retrieval=True,
     max_turns=15,

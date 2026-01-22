@@ -57,12 +57,10 @@ class Agent(Base):
     examples = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
-    enable_reasoning = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     enable_retrieval = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)
     planning_config = Column(JSON)
-    reasoning_config = Column(JSON)
     reflection_config = Column(JSON)
     retrieval_config = Column(JSON)
     knowledge_bases = Column(JSON)
@@ -87,7 +85,6 @@ class Agent(Base):
         Index("idx_agent_type", "agent_type"),
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
-        Index("idx_agents_enable_reasoning", "enable_reasoning"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_enable_retrieval", "enable_retrieval"),
         Index("idx_agents_tenant_id", "tenant_id"),

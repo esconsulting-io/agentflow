@@ -34,7 +34,7 @@ def get_bearer_token() -> str | None:
         Bearer token if set, None otherwise
         
     Usage in tools:
-        from framework.llm.tool_context import get_bearer_token
+        from framework.context.tool_context import get_bearer_token
         
         bearer_token = get_bearer_token()
         if bearer_token:
@@ -64,7 +64,7 @@ def get_tenant_context() -> Tuple[str | None, str | None]:
         Tuple of (tenant_id, user_id) - either or both may be None
         
     Usage in tools:
-        from framework.llm.tool_context import get_tenant_context
+        from framework.context.tool_context import get_tenant_context
         
         tenant_id, user_id = get_tenant_context()
         # Use for tenant-scoped operations

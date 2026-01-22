@@ -87,7 +87,12 @@ Created: 2025-09-24
             print("✅ KB initialized with metadata enhancement")
 
             # Get chunks and analyze metadata
-            search_results = await kb.search(query="metadata enhancement", top_k=5, search_type="hybrid")
+            from framework.knowledge.search_models import SearchParams
+
+            search_results = await kb.search(
+                query="metadata enhancement",
+                params=SearchParams(search_type="hybrid", limit=5),
+            )
 
             print("📊 Metadata Enhancement Test Results:")
             print(f"   Search results: {len(search_results)}")
@@ -199,7 +204,12 @@ This section explains system architecture and implementation approaches.
             print("   ✅ KB initialized with contextual features")
 
             # Search and analyze contextual metadata
-            results = await kb.search(query="customer success strategies", top_k=3, search_type="hybrid")
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search(
+                query="customer success strategies",
+                params=SearchParams(search_type="hybrid", limit=3),
+            )
 
             print("📊 Contextual Processor Test Results:")
             print(f"   Results: {len(results)}")
@@ -301,7 +311,12 @@ The ML processing should extract these elements and add appropriate metadata.
             print("   ✅ KB initialized with ML processing")
 
             # Analyze ML processing metadata
-            results = await kb.search(query="table structure layout", top_k=3, search_type="hybrid")
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search(
+                query="table structure layout",
+                params=SearchParams(search_type="hybrid", limit=3),
+            )
 
             print("📊 ML Processing Test Results:")
             print(f"   Results: {len(results)}")
@@ -410,7 +425,12 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
             print("   ✅ KB initialized")
 
             # Analyze header and keyword extraction
-            results = await kb.search(query="vector database search", top_k=5, search_type="hybrid")
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search(
+                query="vector database search",
+                params=SearchParams(search_type="hybrid", limit=5),
+            )
 
             print("📊 Header/Keyword Extraction Test Results:")
             print(f"   Results: {len(results)}")
@@ -535,7 +555,12 @@ The system should merge global defaults with per-file customizations.
             print("   ✅ KB initialized with custom metadata")
 
             # Test metadata merging
-            results = await kb.search(query="test document metadata", top_k=4, search_type="hybrid")
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search(
+                query="test document metadata",
+                params=SearchParams(search_type="hybrid", limit=4),
+            )
 
             print("📊 Custom Metadata Merging Test Results:")
             print(f"   Results: {len(results)}")
@@ -648,11 +673,15 @@ Content about microservices, APIs, and integration patterns.
             print("📊 Metadata Searchability Test Results:")
 
             # Test 1: Filter by document type
+            from framework.knowledge.search_models import SearchParams
+
             filtered_results = await kb.search(
                 query="database system",
-                top_k=5,
-                search_type="hybrid",
-                metadata_filters={"document_type": "technical"},
+                params=SearchParams(
+                    search_type="hybrid",
+                    limit=5,
+                    metadata_filters={"document_type": "technical"},
+                ),
             )
 
             print(f"   Filtered by document_type: {len(filtered_results)} results")
@@ -669,12 +698,14 @@ Content about microservices, APIs, and integration patterns.
             # Test 2: Filter by classification
             classification_results = await kb.search(
                 query="content management",
-                top_k=5,
-                search_type="hybrid",
-                metadata_filters={
-                    "classification": "public",
-                    "department": "engineering",
-                },
+                params=SearchParams(
+                    search_type="hybrid",
+                    limit=5,
+                    metadata_filters={
+                        "classification": "public",
+                        "department": "engineering",
+                    },
+                ),
             )
 
             print(f"   Multi-field filtered: {len(classification_results)} results")

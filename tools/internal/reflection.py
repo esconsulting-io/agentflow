@@ -9,7 +9,6 @@ from collections.abc import AsyncGenerator
 
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
-from framework.llm.openai_utils import convert_to_openai_messages
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionResult
 from framework.models.core_models import LLMParams
@@ -56,8 +55,7 @@ async def reflection(
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
-        normalized_history = convert_to_openai_messages(conversation_history)
-        conversation_text = format_conversation_history(normalized_history[-5:])
+        conversation_text = format_conversation_history(conversation_history[-5:])
 
     # Get reflection configuration
     reflection_config = agent.config.reflection_config

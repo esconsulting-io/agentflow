@@ -7,10 +7,8 @@ Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import os
 import time
-from dataclasses import dataclass
 from typing import Any, Dict, cast
 
 import litellm
@@ -101,117 +99,20 @@ def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
     return enhanced_messages
 
 
-@dataclass
-class ModelConfiguration:
-    """Model-specific parameter configuration"""
-
-    model_pattern: str  # Pattern to match model name (e.g., "gpt-5", "claude-*")
-    default_temperature: float = 0.0
-    supported_temperatures: list[float] | None = None
-    min_temperature: float = 0.0
-    max_temperature: float = 2.0
-    requires_temperature_1: bool = False
-    notes: str = ""
-
-    def __post_init__(self):
-        if self.supported_temperatures is None:
-            self.supported_temperatures = [self.default_temperature]
-
-
-# Model-specific configurations
-MODEL_CONFIGURATIONS = [
-    # GPT-5 models require temperature=1.0
-    ModelConfiguration(
-        model_pattern="gpt-5*",
-        default_temperature=1.0,
-        supported_temperatures=[1.0],
-        requires_temperature_1=True,
-        notes="GPT-5 models only support temperature=1.0",
-    ),
-    # GPT-o3 models
-    ModelConfiguration(
-        model_pattern="o3*",
-        default_temperature=1.0,
-        supported_temperatures=[1.0],
-        requires_temperature_1=True,
-        notes="GPT-o3 models require temperature=1.0",
-    ),
-    # Claude models prefer higher temperatures for better performance
-    ModelConfiguration(
-        model_pattern="claude-*",
-        default_temperature=0.7,
-        min_temperature=0.0,
-        max_temperature=1.0,
-        notes="Claude models work best with temperature 0.7-1.0",
-    ),
-    # Grok models
-    ModelConfiguration(
-        model_pattern="grok*",
-        default_temperature=0.7,
-        min_temperature=0.0,
-        max_temperature=1.0,
-        notes="Grok models work well with moderate temperature",
-    ),
-    # Gemini models
-    ModelConfiguration(
-        model_pattern="gemini*",
-        default_temperature=0.7,
-        min_temperature=0.0,
-        max_temperature=2.0,
-        notes="Gemini models support full temperature range",
-    ),
-    # Default configuration for all other models
-    ModelConfiguration(
-        model_pattern="*",
-        default_temperature=0.0,
-        min_temperature=0.0,
-        max_temperature=2.0,
-        notes="Default configuration for unspecified models",
-    ),
-]
-
-
-def get_model_configuration(model_name: str) -> ModelConfiguration:
-    """Get the appropriate configuration for a given model"""
-    # Remove provider prefix if present (e.g., "openai/gpt-5" -> "gpt-5")
-    model_base = model_name.split("/")[-1] if "/" in model_name else model_name
-
-    for config in MODEL_CONFIGURATIONS:
-        if fnmatch.fnmatch(model_base, config.model_pattern):
-            return config
-
-    # Return default configuration if no match
-    return MODEL_CONFIGURATIONS[-1]
-
-
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
-    """Normalize LLM parameters based on model-specific requirements"""
-    config = get_model_configuration(model_name)
+    """
+    Normalize LLM parameters based on model-specific requirements.
+    
+    Uses MODEL_REGISTRY from model_registry.py as the single source of truth
+    for temperature and other model-specific configurations.
+    """
+    from framework.llm.model_registry import normalize_temperature_for_model
+
     normalized = dict(params)
 
-    # Handle temperature
-    if "temperature" in normalized:
-        temp = normalized["temperature"]
-
-        # Check if temperature override should be bypassed
-        bypass_override = params.get("_bypass_temperature_override", False)
-
-        # If model requires temperature=1.0 and not bypassing override, enforce it
-        if config.requires_temperature_1 and not bypass_override:
-            if temp != 1.0:
-                logger.info(f"Model {model_name} requires temperature=1.0, overriding from {temp}")
-                normalized["temperature"] = 1.0
-        else:
-            # Clamp temperature to valid range (unless bypassing)
-            if not bypass_override:
-                normalized["temperature"] = max(config.min_temperature, min(config.max_temperature, temp))
-            # If bypassing, keep the original temperature
-    else:
-        # Set default temperature if not specified
-        normalized["temperature"] = config.default_temperature
-
-    # Remove the bypass flag from final parameters
-    normalized.pop("_bypass_temperature_override", None)
+    # Normalize temperature using model registry
+    temp = normalized.get("temperature")
+    normalized["temperature"] = normalize_temperature_for_model(model_name, temp)
 
     return normalized
 
@@ -277,6 +178,7 @@ class LiteLLMService:
         self.total_requests = 0
         self.total_tokens = 0
         self.total_cost = 0.0
+        self.total_cost_requests = 0
 
         # Prompt caching configuration
         self.enable_prompt_caching = enable_prompt_caching
@@ -331,22 +233,23 @@ class LiteLLMService:
             output_tokens = 0  # Can't determine without response
             total_tokens = input_tokens
 
-        # Use LiteLLM's cost calculation - fail fast if this doesn't work
-        cost = 0.0
+        # Use LiteLLM's cost calculation - warn but don't fail on errors
+        # Return None if cost calculation fails (distinguishes "unknown" from "zero")
+        cost: float | None = None
         if self.enable_cost_tracking and response and model:
             try:
                 cost = _litellm_completion_cost(completion_response=response, model=model)
             except Exception as e:
-                logger.error(f"LiteLLM cost calculation failed for model '{model}': {e}")
-                # Don't mask the issue - if cost calculation fails, we need to know why
-                raise RuntimeError(f"Cost calculation failed for model '{model}': {e}") from e
+                # Cost tracking failure should not abort the request
+                logger.warning(f"Cost calculation failed for model '{model}': {e}")
 
         # Update running totals
         self.total_requests += 1
         if self.enable_token_counting:
             self.total_tokens += total_tokens
-        if self.enable_cost_tracking:
+        if self.enable_cost_tracking and cost is not None:
             self.total_cost += cost
+            self.total_cost_requests += 1
 
         return {
             "input_tokens": input_tokens,
@@ -363,7 +266,9 @@ class LiteLLMService:
             "total_tokens": self.total_tokens,
             "total_cost": self.total_cost,
             "avg_tokens_per_request": (self.total_tokens / self.total_requests if self.total_requests > 0 else 0),
-            "avg_cost_per_request": (self.total_cost / self.total_requests if self.total_requests > 0 else 0.0),
+            "avg_cost_per_request": (
+                self.total_cost / self.total_cost_requests if self.total_cost_requests > 0 else 0.0
+            ),
             "token_counting_enabled": self.enable_token_counting,
             "cost_tracking_enabled": self.enable_cost_tracking,
             "default_model": self.default_model,
@@ -374,6 +279,7 @@ class LiteLLMService:
         self.total_requests = 0
         self.total_tokens = 0
         self.total_cost = 0.0
+        self.total_cost_requests = 0
         logger.info("LiteLLM usage statistics reset")
 
     async def _wrap_stream_with_metrics(
@@ -430,19 +336,31 @@ class LiteLLMService:
                     if self.enable_cost_tracking and model:
                         # Use LiteLLM's cost calculation for input tokens
                         # Create a temporary response object for input cost calculation
-                        temp_response = _create_usage_object(input_tokens, 0, model)
-                        input_cost = _litellm_completion_cost(
-                            completion_response=temp_response, model=model
-                        )
-                        input_cost_added = input_cost
-                        context.add_llm_metrics(
-                            input_tokens,
-                            0,
-                            input_cost,
-                            model,
-                            context_window_size,
-                            context_usage_percentage,
-                        )
+                        try:
+                            temp_response = _create_usage_object(input_tokens, 0, model)
+                            input_cost = _litellm_completion_cost(
+                                completion_response=temp_response, model=model
+                            )
+                            input_cost_added = input_cost
+                            context.add_llm_metrics(
+                                input_tokens,
+                                0,
+                                input_cost,
+                                model,
+                                context_window_size,
+                                context_usage_percentage,
+                            )
+                        except Exception as e:
+                            logger.warning(f"Failed to calculate input cost for streaming request: {e}")
+                            input_cost_added = 0.0
+                            context.add_llm_metrics(
+                                input_tokens,
+                                0,
+                                0.0,
+                                model,
+                                context_window_size,
+                                context_usage_percentage,
+                            )
                     else:
                         context.add_llm_metrics(
                             input_tokens,
@@ -489,7 +407,7 @@ class LiteLLMService:
             total_tokens_used = input_tokens + output_tokens
             
             # Calculate total cost using LiteLLM
-            total_cost = 0.0
+            total_cost: float | None = None
             if self.enable_cost_tracking and total_tokens_used > 0 and model:
                 try:
                     response_obj = _create_usage_object(input_tokens, output_tokens, model)
@@ -507,7 +425,10 @@ class LiteLLMService:
                 context_usage_percentage = (total_tokens_used / context_window) * 100.0
             
             # Add final metrics to context WITHOUT double-counting input tokens/cost
-            incremental_cost = total_cost - input_cost_added if self.enable_cost_tracking else 0.0
+            if self.enable_cost_tracking and total_cost is not None:
+                incremental_cost = max(0.0, total_cost - input_cost_added)
+            else:
+                incremental_cost = 0.0
             context.add_llm_metrics(
                 0,
                 output_tokens,
@@ -570,13 +491,18 @@ class LiteLLMService:
         if not target_model:
             raise ValueError("Model must be specified either as parameter or as default_model in LiteLLMCompletionService")
 
+        # Handle JSON response_format BEFORE caching (inject system message first so it's cached)
+        working_messages = list(messages)
+        if response_format and response_format.get("type") == "json_object":
+            working_messages.insert(0, {"role": "system", "content": "Return ONLY valid JSON."})
+
         # Apply prompt caching to messages (mark system prompts as cacheable)
         if self.enable_prompt_caching:
-            messages = _mark_cacheable_messages(messages)
+            working_messages = _mark_cacheable_messages(working_messages)
 
         # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
         normalized_messages: list[dict[str, Any]] = []
-        for i, msg in enumerate(messages):
+        for i, msg in enumerate(working_messages):
             if not isinstance(msg, dict):
                 raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
 
@@ -618,11 +544,6 @@ class LiteLLMService:
 
         if response_format:
             litellm_params["response_format"] = response_format
-            # When requesting a JSON object, always add a deterministic system hint (no scanning).
-            if response_format.get("type") == "json_object":
-                litellm_params["messages"].insert(
-                    0, {"role": "system", "content": "Return ONLY valid JSON."}
-                )
 
         # Generation controls (only include if provided)
         if max_tokens is not None:
@@ -726,7 +647,7 @@ class LiteLLMService:
                     context.add_llm_metrics(
                         metrics["input_tokens"],
                         metrics["output_tokens"],
-                        metrics["cost"],
+                        metrics["cost"] or 0.0,
                         target_model,
                         context_window_size,
                         context_usage_percentage,

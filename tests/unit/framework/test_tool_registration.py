@@ -275,12 +275,8 @@ class TestToolCapabilityRegistration:
         assert len(tools) >= 0  # Capability tools may or may not be registered depending on implementation
 
     def test_reasoning_capability_tool_registration(self, full_test_environment):
-        """Test that reasoning capability registers appropriate tools."""
-        agent = Agent(name="ReasoningCapabilityAgent", enable_reasoning=True)
-
-        # Check if reasoning tools are available
-        tools = agent.list_tools()
-        assert len(tools) >= 0
+        """Reasoning capability has been removed."""
+        pytest.skip("Reasoning capability is not supported")
 
     def test_reflection_capability_tool_registration(self, full_test_environment):
         """Test that reflection capability registers appropriate tools."""
@@ -324,7 +320,6 @@ class TestToolCapabilityRegistration:
         agent = Agent(
             name="MultiCapabilityAgent",
             enable_planning=True,
-            enable_reasoning=True,
             enable_reflection=True,
             enable_retrieval=True,
         )

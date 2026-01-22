@@ -84,7 +84,6 @@ def build_capability_overrides(request: BaseModel, capabilities: list[str] | Non
         capabilities = [
             "enable_retrieval",
             "enable_planning",
-            "enable_reasoning",
             "enable_reflection",
         ]
 
@@ -318,7 +317,6 @@ def build_llm_overrides_simple(
 def build_capability_overrides_simple(
     enable_retrieval: bool | None = None,
     enable_planning: bool | None = None,
-    enable_reasoning: bool | None = None,
     enable_reflection: bool | None = None,
 ) -> dict[str, Any]:
     """
@@ -327,7 +325,6 @@ def build_capability_overrides_simple(
     Args:
         enable_retrieval: Optional retrieval override
         enable_planning: Optional planning override
-        enable_reasoning: Optional reasoning override
         enable_reflection: Optional reflection override
 
     Returns:
@@ -336,6 +333,5 @@ def build_capability_overrides_simple(
     return build_simple_overrides(
         enable_retrieval=enable_retrieval,
         enable_planning=enable_planning,
-        enable_reasoning=enable_reasoning,
         enable_reflection=enable_reflection,
     )

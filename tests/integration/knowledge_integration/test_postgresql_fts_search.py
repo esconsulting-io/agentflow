@@ -33,6 +33,7 @@ agentflow_root = current_dir.parent.parent
 sys.path.append(str(agentflow_root))
 
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.search_models import SearchParams
 
 
 @pytest.mark.asyncio
@@ -57,11 +58,7 @@ class TestPostgreSQLFTSSearch:
             pytest.skip(f"Database not available: {e}")
         
         # Test keyword search with a simple query
-        results = await kb.search(
-            query="test",
-            search_type="keyword",
-            limit=5,
-        )
+        results = await kb.search(query="test", params=SearchParams(search_type="keyword", limit=5))
         
         # Verify results structure
         assert isinstance(results, list), "Search should return a list"
@@ -89,9 +86,9 @@ class TestPostgreSQLFTSSearch:
             pytest.skip("Database not available")
         
         # Search with different cases should return same results
-        results_lower = await kb.search(query="onboarding", search_type="keyword", limit=5)
-        results_upper = await kb.search(query="ONBOARDING", search_type="keyword", limit=5)
-        results_mixed = await kb.search(query="Onboarding", search_type="keyword", limit=5)
+        results_lower = await kb.search(query="onboarding", params=SearchParams(search_type="keyword", limit=5))
+        results_upper = await kb.search(query="ONBOARDING", params=SearchParams(search_type="keyword", limit=5))
+        results_mixed = await kb.search(query="Onboarding", params=SearchParams(search_type="keyword", limit=5))
         
         # All three searches should return results (assuming data exists)
         # The number of results may vary slightly due to scoring, but they should all find matches
@@ -114,11 +111,7 @@ class TestPostgreSQLFTSSearch:
             pytest.skip("Database not available")
         
         # Multi-word query: both words should be present (AND logic)
-        results = await kb.search(
-            query="customer success",
-            search_type="keyword",
-            limit=5,
-        )
+        results = await kb.search(query="customer success", params=SearchParams(search_type="keyword", limit=5))
         
         assert isinstance(results, list), "Search should return a list"
         
@@ -145,11 +138,7 @@ class TestPostgreSQLFTSSearch:
             pytest.skip("Database not available")
         
         # Hybrid search should combine both semantic and keyword
-        results = await kb.search(
-            query="testing search",
-            search_type="hybrid",
-            limit=10,
-        )
+        results = await kb.search(query="testing search", params=SearchParams(search_type="hybrid", limit=10))
         
         assert isinstance(results, list), "Hybrid search should return a list"
         
@@ -166,7 +155,7 @@ class TestPostgreSQLFTSSearch:
                f"Sources should be valid values, got: {sources}"
 
     async def test_keyword_search_empty_query(self):
-        """Test that empty query returns empty results."""
+        """Test that empty query is rejected."""
         
         kb = KnowledgeBase(
             name="Test KB Empty",
@@ -179,11 +168,8 @@ class TestPostgreSQLFTSSearch:
         except Exception:
             pytest.skip("Database not available")
         
-        # Empty query should return empty results
-        results = await kb.search(query="", search_type="keyword", limit=5)
-        
-        assert isinstance(results, list), "Search should return a list"
-        assert len(results) == 0, "Empty query should return no results"
+        with pytest.raises(ValueError):
+            await kb.search(query="", params=SearchParams(search_type="keyword", limit=5))
 
     async def test_keyword_search_score_normalization(self):
         """Test that ts_rank scores are properly normalized."""
@@ -199,11 +185,7 @@ class TestPostgreSQLFTSSearch:
         except Exception:
             pytest.skip("Database not available")
         
-        results = await kb.search(
-            query="test query",
-            search_type="keyword",
-            limit=10,
-        )
+        results = await kb.search(query="test query", params=SearchParams(search_type="keyword", limit=10))
         
         if not results:
             pytest.skip("No results to test score normalization")
@@ -230,11 +212,7 @@ class TestPostgreSQLFTSSearch:
             pytest.skip("Database not available")
         
         # Keyword-only search
-        results = await kb.search(
-            query="test",
-            search_type="keyword",
-            limit=5,
-        )
+        results = await kb.search(query="test", params=SearchParams(search_type="keyword", limit=5))
         
         assert isinstance(results, list), "Keyword search should return a list"
         
@@ -260,9 +238,11 @@ class TestPostgreSQLFTSSearch:
         # Search with metadata filters
         results = await kb.search(
             query="test",
-            search_type="keyword",
-            limit=5,
-            metadata_filters={"source_file": "test.txt"},  # Example filter
+            params=SearchParams(
+                search_type="keyword",
+                limit=5,
+                metadata_filters={"source_file": "test.txt"},  # Example filter
+            ),
         )
         
         assert isinstance(results, list), "Filtered search should return a list"

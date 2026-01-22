@@ -255,7 +255,12 @@ Gadget A,Electronics,$299.99,25,4.9
 
             # Test basic search functionality
             if retrieved_kb._initialized:
-                search_result = await retrieved_kb.search(query="product information", search_type="hybrid", top_k=5)
+                from framework.knowledge.search_models import SearchParams
+
+                search_result = await retrieved_kb.search(
+                    query="product information",
+                    params=SearchParams(search_type="hybrid", limit=5),
+                )
 
                 # Handle different return formats - search can return dict or list
                 documents = []

@@ -7,21 +7,26 @@ Storage:
 - Metadata: PostgreSQL (knowledge_bases table)
 
 Usage:
+    from framework.knowledge.search_models import SearchParams
+    
     kb = KnowledgeBase(name="docs", description="...", source_paths=["file.pdf"])
     await kb.save_to_database()
     await kb.initialize()
-    results = await kb.search("query", search_type="hybrid", top_k=10)
+    
+    params = SearchParams(limit=10, search_type="hybrid", enable_mmr=True)
+    results = await kb.search("query", params=params)
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional
-
+from typing import TYPE_CHECKING, Any, Optional
 import sqlalchemy as sa
+
+if TYPE_CHECKING:
+    from framework.knowledge.kb_config import KBConfig
 
 # Import knowledge base components
 from framework.knowledge.base import BaseKnowledgeSource, BaseVectorDB
@@ -30,14 +35,12 @@ from framework.knowledge.base import Document as BaseDocument
 # Import Embedder types
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
-
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 
 # Import Query Processors
 from framework.knowledge.query_processors import MultiQueryProcessor, QueryPipeline
-
-from framework.knowledge.search_models import SearchRequest, SearchType
+from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
 
 # Import all source types
@@ -49,6 +52,10 @@ from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
+
+# Composition modules for better organization
+from framework.knowledge.kb_ingestion import KBIngestion
+# KBPersistence removed - persistence methods are on KnowledgeBase directly
 
 logger = get_logger()
 
@@ -62,6 +69,10 @@ class KnowledgeBase:
 
     Simple, powerful interface for document storage and retrieval with advanced features.
     All search types are universally supported by the framework.
+    
+    Can be initialized with either:
+    1. KBConfig object: KnowledgeBase(config=KBConfig(...))
+    2. Keyword arguments: KnowledgeBase(name="...", description="...", ...)
     """
 
     # Class-level storage (replaces Registry)
@@ -71,8 +82,8 @@ class KnowledgeBase:
 
     def __init__(
         self,
-        name: str,
-        description: str,
+        name: str | None = None,
+        description: str | None = None,
         source_paths: list[str] | None = None,
         source_type: str = "file",
         # Multi-tenancy
@@ -117,90 +128,123 @@ class KnowledgeBase:
         crawl_delay: float = 1.0,
         exclude_patterns: list[str] | None = None,
         include_patterns: list[str] | None = None,
+        # Config object (alternative to individual params)
+        config: "KBConfig | None" = None,
     ):
         """
         Initialize the knowledge base.
+        
+        Can be initialized with either a KBConfig object or individual parameters.
+        If config is provided, individual parameters are ignored.
 
         Args:
-            name: Knowledge base name
-            description: Knowledge base description
-            source_paths: Paths to source files/directories
-            source_type: Type of source ("file", "pdf", "docx", "url", "website")
-            tags: Optional tags for categorization
-            group: UI group for organization
-            icon: Icon name for UI display
-            icon_variant: Icon style ("outline", "solid")
-            icon_color: Icon color for UI
-            animation_type: UI animation type
-            chunk_size: Size of text chunks (default: 1200)
-            overlap_percentage: Overlap between chunks as percentage (0.0-1.0, default: 0.15 = 15%)
-            chunking_strategy: Strategy to use ("recursive", "semantic", "html", etc.)
-            vector_db_type: Vector database type (only "pgvector" supported)
-            collection_name: Name for vector database collection
-            kb_metadata: Additional metadata for the KB
-            chunk_context_model: Model for contextual retrieval (enables feature if provided)
-            enrichment_schema: Schema for metadata enrichment (enables feature if provided)
-            reranker_model: Model for reranking (enables feature if provided)
-            multi_vector_fields: Fields to embed separately (enables feature if provided)
-            contextual_mode: Context mode ("field", "prepend", "overview", default: "field")
-            contextual_batch_size: Batch size for context generation (default: 10)
-            context_max_chars: Max characters for generated context (default: 320)
-            default_title_alpha: Default weight for title embeddings
-            default_field_alphas: Default weights for field embeddings
-            reranker_top_n: Max results to rerank (default: 10)
-            enable_query_processors: Enable query processing pipeline (default: True)
-            query_processor_config: Configuration for query processors
-            max_crawl_depth: Max depth for website crawling (default: 3)
-            max_crawl_pages: Max pages for website crawling (default: 20)
-            crawl_delay: Delay between requests in seconds (default: 1.0)
-            exclude_patterns: URL patterns to exclude from crawling
-            include_patterns: URL patterns to include in crawling
+            name: Knowledge base name (required if config not provided)
+            description: Knowledge base description (required if config not provided)
+            config: KBConfig object with all configuration (alternative to params)
+            ... (see KBConfig for full parameter documentation)
         """
+        from framework.knowledge.kb_config import KBConfig
+        
+        # If config provided, use it; otherwise build from kwargs
+        if config is not None:
+            cfg = config
+        else:
+            if name is None or description is None:
+                raise ValueError("name and description are required when config is not provided")
+            cfg = KBConfig(
+                name=name,
+                description=description,
+                source_paths=source_paths or [],
+                source_type=source_type,
+                tenant_id=tenant_id,
+                is_public=is_public,
+                created_by_user_id=created_by_user_id,
+                tags=tags or [],
+                group=group,
+                icon=icon,
+                icon_variant=icon_variant,
+                icon_color=icon_color,
+                animation_type=animation_type,
+                chunk_size=chunk_size,
+                overlap_percentage=overlap_percentage,
+                chunking_strategy=chunking_strategy,
+                vector_db_type=vector_db_type,
+                collection_name=collection_name,
+                kb_metadata=kb_metadata or {},
+                chunk_context_model=chunk_context_model,
+                enrichment_schema=enrichment_schema,
+                reranker_model=reranker_model,
+                multi_vector_fields=multi_vector_fields or [],
+                contextual_mode=contextual_mode,
+                contextual_batch_size=contextual_batch_size,
+                context_max_chars=context_max_chars,
+                default_title_alpha=default_title_alpha,
+                default_field_alphas=default_field_alphas,
+                reranker_top_n=reranker_top_n,
+                enable_query_processors=enable_query_processors,
+                query_processor_config=query_processor_config or {},
+                max_crawl_depth=max_crawl_depth,
+                max_crawl_pages=max_crawl_pages,
+                crawl_delay=crawl_delay,
+                exclude_patterns=exclude_patterns,
+                include_patterns=include_patterns,
+            )
+        
+        # Store config for reference
+        self._config = cfg
+        
+        # Initialize from config
+        self._init_from_config(cfg)
+    
+    def _init_from_config(self, cfg: "KBConfig") -> None:
+        """Initialize KB properties from a KBConfig object."""
+        from framework.knowledge.kb_config import KBConfig
+        
         # Basic properties
         self._id = str(uuid.uuid4())
-        self.name = name
-        self.description = description
+        self.name = cfg.name
+        self.description = cfg.description
         
         # Multi-tenancy properties
-        self._tenant_id = tenant_id
-        self._is_public = is_public
-        self._created_by_user_id = created_by_user_id
-        self.tags = tags or []
-        self.group = group
-        self.icon = icon
-        self.icon_variant = icon_variant
-        self.icon_color = icon_color
-        self.animation_type = animation_type
+        self._tenant_id = cfg.tenant_id
+        self._is_public = cfg.is_public
+        self._created_by_user_id = cfg.created_by_user_id
+        self.tags = list(cfg.tags) if cfg.tags else []
+        self.group = cfg.group
+        self.icon = cfg.icon
+        self.icon_variant = cfg.icon_variant
+        self.icon_color = cfg.icon_color
+        self.animation_type = cfg.animation_type
 
         # Source configuration
-        self.source_type = source_type
-        self.source_paths = source_paths or []
-        self.chunk_size = chunk_size
-        self.overlap_percentage = overlap_percentage
-        self.chunking_strategy: str | None = chunking_strategy
+        self.source_type = cfg.source_type
+        self.source_paths = list(cfg.source_paths) if cfg.source_paths else []
+        self.chunk_size = cfg.chunk_size
+        self.overlap_percentage = cfg.overlap_percentage
+        self.chunking_strategy: str | None = cfg.chunking_strategy
 
         # Vector database configuration
-        self.vector_db_type = vector_db_type
-        self.collection_name = collection_name or name
-        self.kb_metadata = kb_metadata or {}
+        self.vector_db_type = cfg.vector_db_type
+        self.collection_name = cfg.collection_name or cfg.name
+        self.kb_metadata = dict(cfg.kb_metadata) if cfg.kb_metadata else {}
 
         # Enrichment configuration
         from framework.knowledge.enrichment import EnrichmentSchema
-        if isinstance(enrichment_schema, dict):
-            self.enrichment_schema = EnrichmentSchema.from_dict(enrichment_schema)
+        if isinstance(cfg.enrichment_schema, dict):
+            self.enrichment_schema = EnrichmentSchema.from_dict(cfg.enrichment_schema)
         else:
-            self.enrichment_schema = enrichment_schema
+            self.enrichment_schema = cfg.enrichment_schema
 
         # Contextual retrieval configuration
-        self.contextual_model = chunk_context_model  # Only enable if explicitly provided
-        self.contextual_mode = contextual_mode
-        self.contextual_batch_size = contextual_batch_size
-        self.context_max_chars = context_max_chars
+        self.contextual_model = cfg.chunk_context_model
+        self.contextual_mode = cfg.contextual_mode
+        self.contextual_batch_size = cfg.contextual_batch_size
+        self.context_max_chars = cfg.context_max_chars
 
         # Multi-vector configuration
-        self.multi_vector_fields: list[str] = list(multi_vector_fields or [])
-        self.default_title_alpha: float = default_title_alpha if default_title_alpha is not None else 0.1
-        self.default_field_alphas: dict[str, float] = default_field_alphas or {"summary": 0.05, "description": 0.05}
+        self.multi_vector_fields: list[str] = list(cfg.multi_vector_fields) if cfg.multi_vector_fields else []
+        self.default_title_alpha: float = cfg.default_title_alpha if cfg.default_title_alpha is not None else 0.1
+        self.default_field_alphas: dict[str, float] = dict(cfg.default_field_alphas) if cfg.default_field_alphas else {"summary": 0.05, "description": 0.05}
 
         # If contextual mode is "field", ensure context is in multi-vector fields
         if self.contextual_model and self.contextual_mode == "field":
@@ -208,20 +252,19 @@ class KnowledgeBase:
                 self.multi_vector_fields.append("context")
 
         # Reranking configuration
-        self.reranker_model = reranker_model
-        self.reranker_top_n = reranker_top_n
+        self.reranker_model = cfg.reranker_model
+        self.reranker_top_n = cfg.reranker_top_n
 
         # Query processing configuration  
-        # Default ON for better search quality (can be disabled via enable_query_processors=False)
-        self.enable_query_processors = True if enable_query_processors is None else enable_query_processors
-        self.query_processor_config = query_processor_config or {}
+        self.enable_query_processors = cfg.enable_query_processors if cfg.enable_query_processors is not None else True
+        self.query_processor_config = dict(cfg.query_processor_config) if cfg.query_processor_config else {}
 
         # Website crawling configuration
-        self.max_crawl_depth = max_crawl_depth
-        self.max_crawl_pages = max_crawl_pages
-        self.crawl_delay = crawl_delay
-        self.exclude_patterns = exclude_patterns
-        self.include_patterns = include_patterns
+        self.max_crawl_depth = cfg.max_crawl_depth
+        self.max_crawl_pages = cfg.max_crawl_pages
+        self.crawl_delay = cfg.crawl_delay
+        self.exclude_patterns = list(cfg.exclude_patterns) if cfg.exclude_patterns else None
+        self.include_patterns = list(cfg.include_patterns) if cfg.include_patterns else None
 
         # Runtime state
         self._source = None
@@ -233,15 +276,31 @@ class KnowledgeBase:
         self._contextual_processor = None
         self._search_orchestrator = None
         self._initialized = False
-        self._init_lock = asyncio.Lock()  # Prevent concurrent initialization
+        self._init_lock = asyncio.Lock()
 
         # Database-backed KB tracking
-        self._db_backed = False  # True if loaded from database
-        self._s3_bucket = None  # S3 bucket for files
-        self._s3_prefix = None  # S3 prefix for this KB
+        self._db_backed = False
+        self._s3_bucket = None
+        self._s3_prefix = None
 
         # Track last update time
         self.updated_at = datetime.now(timezone.utc)
+        
+        # Composition: delegate ingestion to separate module
+        self._ingestion = KBIngestion(self)
+    
+    @classmethod
+    def from_config(cls, config: "KBConfig") -> "KnowledgeBase":
+        """
+        Create a KnowledgeBase from a KBConfig object.
+        
+        Args:
+            config: KBConfig with all configuration parameters
+            
+        Returns:
+            Configured KnowledgeBase instance
+        """
+        return cls(config=config)
 
     @property
     def chunk_overlap(self) -> int:
@@ -1256,144 +1315,51 @@ class KnowledgeBase:
         else:
             raise TypeError(f"search_type must be str or SearchType enum, got {type(search_type).__name__}")
     
-    def _apply_reciprocal_rank_fusion(
-        self, 
-        results: list[tuple[Document, float, str]]
-    ) -> list[tuple[Document, float]]:
-        """
-        Apply Reciprocal Rank Fusion to merge results from multiple queries.
-        
-        Args:
-            results: List of (document, score, query) tuples
-            
-        Returns:
-            List of (document, score) tuples with RRF scores
-        """
-        from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
-        from collections import defaultdict
-        
-        # Group results by query
-        query_groups: dict[str, list[tuple[Document, float]]] = defaultdict(list)
-        for doc, score, query in results:
-            query_groups[query].append((doc, score))
-        
-        # Apply RRF fusion across queries
-        rrf = ReciprocalRankFusion()
-        doc_map: dict[str, Document] = {}
-        rrf_scores: dict[str, float] = defaultdict(float)
-        
-        # Calculate RRF scores for each document across all queries (deterministic ordering)
-        for query_results in query_groups.values():
-            for rank, (doc, score) in enumerate(
-                sorted(
-                    query_results,
-                    key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))),
-                ),
-                1,
-            ):
-                doc_id = doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))
-                if doc_id not in doc_map:
-                    doc_map[doc_id] = doc
-                rrf_scores[doc_id] += 1.0 / (60 + rank)  # Default k=60
-        
-        # Sort by RRF score and return
-        fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
-        fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-        return fused_results
-
     async def search(
         self,
         query: str,
-        limit: int = 10,
-        similarity_threshold: float | None = None,
-        search_type: str | SearchType | None = None,
-        filters: dict | None = None,
-        # Advanced search features
-        enable_query_rewrite: bool | None = None,
-        enable_query_expansion: bool = False,
-        enable_hyde: bool = False,
-        enable_surrounding_chunks: bool = False,
-        neighboring_chunks_count: int = 0,
-        # Query processing
-        enable_query_processors: bool | None = None,
-        query_processor_config: dict[str, dict[str, Any]] | None = None,
-        # Metadata filtering
-        metadata_filters: dict | None = None,
-        # Additional controls
-        filters_sql: str | None = None,
-        rerank: bool | None = None,
-        reranker_model: str | None = None,
-        alpha: float | None = None,
-        rrf_k: int | None = None,
-        freshness_boost: bool | None = None,
-        freshness_half_life_days: float | None = None,
-        title_alpha: float | None = None,
-        field_alphas: dict[str, float] | None = None,
-        # Diversity control
-        enable_mmr: bool = False,
-        mmr_lambda: float = 0.5,
-        **kwargs,
+        params: SearchParams | None = None,
     ) -> list[Document]:
         """Search the knowledge base using SearchOrchestrator.
         
-        Parameters:
+        Args:
             query: Search query string
-            limit: Maximum number of results to return (default: 10)
-            search_type: SEMANTIC, KEYWORD, or HYBRID
-            alpha: Hybrid search weight (0=keyword only, 1=semantic only, default: 0.5)
-        """
-        effective_filters = filters if filters is not None else metadata_filters
+            params: SearchParams object with all search configuration.
+                    If None, uses default SearchParams.
         
-        # If a count is provided, treat it as enabling surrounding chunks.
-        final_enable_surrounding_chunks = bool(enable_surrounding_chunks or neighboring_chunks_count > 0)
-        final_neighboring_chunks_count = neighboring_chunks_count if final_enable_surrounding_chunks else 0
-
-        request = SearchRequest(
-            query=query,
-            top_k=limit,
-            similarity_threshold=similarity_threshold if similarity_threshold is not None else 0.3,
-            search_type=search_type or SearchType.HYBRID,
-            enable_query_rewrite=enable_query_rewrite,
-            enable_query_expansion=enable_query_expansion,
-            enable_hyde=enable_hyde,
-            enable_surrounding_chunks=final_enable_surrounding_chunks,
-            neighboring_chunks_count=final_neighboring_chunks_count,
-            enable_mmr=enable_mmr,
-            mmr_lambda=mmr_lambda,
-            enable_query_processors=enable_query_processors,
-            query_processor_config=query_processor_config,
-            metadata_filters=effective_filters,
-            additional_params={
-                **(kwargs or {}),
-                **({"filters_sql": filters_sql} if filters_sql is not None else {}),
-                **({"rerank": rerank} if rerank is not None else {}),
-                **({"reranker_model": reranker_model} if reranker_model is not None else {}),
-                **({"alpha": alpha} if alpha is not None else {}),
-                **({"rrf_k": rrf_k} if rrf_k is not None else {}),
-                **({"freshness_boost": freshness_boost} if freshness_boost is not None else {}),
-                **(
-                    {"freshness_half_life_days": freshness_half_life_days}
-                    if freshness_half_life_days is not None
-                    else {}
-                ),
-                **(
-                    {"title_alpha": title_alpha if title_alpha is not None else self.default_title_alpha}
-                    if title_alpha is not None or self.default_title_alpha is not None else {}
-                ),
-                **(
-                    {"field_alphas": field_alphas if field_alphas is not None else self.default_field_alphas}
-                    if field_alphas is not None or self.default_field_alphas else {}
-                ),
-            },
-        )
+        Returns:
+            List of Document objects matching the search query
+            
+        Example:
+            from framework.knowledge.search_models import SearchParams
+            
+            # With explicit params
+            params = SearchParams(limit=10, search_type="hybrid", enable_mmr=True)
+            results = await kb.search("my query", params=params)
+            
+            # With default params
+            results = await kb.search("my query")
+        """
+        # Use default params if none provided
+        if params is None:
+            params = SearchParams()
+        
+        # Set the query on params (SearchParams now includes query field)
+        params.query = query
+        
+        # Apply KB-level defaults for title_alpha and field_alphas if not set
+        if params.title_alpha is None and self.default_title_alpha is not None:
+            params.additional_params["title_alpha"] = self.default_title_alpha
+        if params.field_alphas is None and self.default_field_alphas:
+            params.additional_params["field_alphas"] = self.default_field_alphas
 
         from framework.knowledge.search_orchestrator import SearchOrchestrator
 
         orchestrator = SearchOrchestrator(self)
-        response = await orchestrator.search(request)
+        response = await orchestrator.search(params)
         final_documents = response.results
 
-        if enable_mmr and final_documents:
+        if params.enable_mmr and final_documents:
             from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 
             query_embedding = await self.embedder.embed_query(query)
@@ -1408,8 +1374,8 @@ class KnowledgeBase:
                 mmr_results = await apply_maximal_marginal_relevance(
                     document_score_tuples,
                     query_embedding,
-                    top_k=limit,
-                    lambda_param=mmr_lambda,
+                    top_k=params.top_k,
+                    lambda_param=params.mmr_lambda,
                     embedder=self.embedder,
                 )
                 return [doc for doc, _ in mmr_results]
@@ -1485,38 +1451,11 @@ class KnowledgeBase:
     async def save_to_database(self) -> str:
         """Save KB to PostgreSQL."""
         from framework.database.connection import get_database
+        from framework.knowledge.kb_persistence import build_kb_config_dict
         
         db = await get_database()
         
-        config = {
-            "source_type": self.source_type,
-            "chunk_size": self.chunk_size,
-            "overlap_percentage": self.overlap_percentage,
-            "chunking_strategy": self.chunking_strategy,
-            "vector_db_type": self.vector_db_type,
-            "tags": self.tags,
-            "group": self.group,
-            "icon": self.icon,
-            "icon_variant": self.icon_variant,
-            "icon_color": self.icon_color,
-            "animation_type": self.animation_type,
-            "enrichment_schema": self.enrichment_schema.model_dump() if self.enrichment_schema else None,
-            "contextual_model": self.contextual_model,
-            "contextual_mode": self.contextual_mode,
-            "contextual_batch_size": self.contextual_batch_size,
-            "context_max_chars": self.context_max_chars,
-            "multi_vector_fields": self.multi_vector_fields,
-            "default_title_alpha": self.default_title_alpha,
-            "default_field_alphas": self.default_field_alphas,
-            "reranker_model": self.reranker_model,
-            "reranker_top_n": self.reranker_top_n,
-            "query_processor_config": self.query_processor_config,
-            "max_crawl_depth": self.max_crawl_depth,
-            "max_crawl_pages": self.max_crawl_pages,
-            "crawl_delay": self.crawl_delay,
-            "exclude_patterns": self.exclude_patterns,
-            "include_patterns": self.include_patterns,
-        }
+        config = build_kb_config_dict(self)
         
         s3_bucket = os.getenv("BUCKET", "syncly-dev-syncly-pipeline")
         s3_prefix = f"knowledge_bases/{self._id}/"

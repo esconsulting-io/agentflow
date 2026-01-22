@@ -29,7 +29,6 @@ DEFAULT_AGENTS = [
         'description': 'The primary agent that orchestrates and coordinates with specialized sub-agents',
         'icon': 'command-line',
         'enable_planning': False,
-        'enable_reasoning': False,
         'enable_reflection': False,
         'enable_retrieval': False,
         'llm_config': '{}',  # Default, will be updated by app
@@ -41,7 +40,6 @@ DEFAULT_AGENTS = [
         'icon': 'google_calendar',
         'custom_instructions': 'When answering questions about meetings: Bias toward answering directly using available data. Use meeting_purposes to map purpose names to purpose UUIDs. Use search_integration_records to resolve account names (e.g., Apple) to record UUIDs for recordId/recordIds filters. Use meetings for time-based queries and filters. Use get_meeting (by uuid) for full details. Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified. Ask a clarifying question only when a required field is missing to proceed. Return concise, scannable results with name, time, attendees, and key details.',
         'enable_planning': False,
-        'enable_reasoning': False,
         'enable_reflection': False,
         'enable_retrieval': False,
         'llm_config': '{}',
@@ -52,7 +50,6 @@ DEFAULT_AGENTS = [
         'description': 'A specialized AI assistant for interacting with Salesforce data. Call this agent when you need to query Salesforce objects (Accounts, Opportunities, Contacts, Leads, etc.) using SOQL, create new records in Salesforce, or update existing records.',
         'icon': 'salesforce',
         'enable_planning': False,
-        'enable_reasoning': False,
         'enable_reflection': False,
         'enable_retrieval': False,
         'llm_config': '{"model": "openai/gpt-5-mini", "max_tokens": 2048}',
@@ -63,7 +60,6 @@ DEFAULT_AGENTS = [
         'description': 'Agent that provides daily word definitions and language learning',
         'icon': '📚',
         'enable_planning': False,
-        'enable_reasoning': False,
         'enable_reflection': False,
         'enable_retrieval': False,
         'llm_config': '{}',
@@ -75,7 +71,6 @@ DEFAULT_AGENTS = [
         'icon': 'envelope',
         'custom_instructions': 'When working with emails: Search and filter emails efficiently. Analyze thread context and relationships. Provide concise summaries of email content. Handle email metadata (from, to, subject, date) accurately. Respect user privacy and email sensitivity.',
         'enable_planning': False,
-        'enable_reasoning': False,
         'enable_reflection': False,
         'enable_retrieval': False,
         'llm_config': '{}',
@@ -104,7 +99,7 @@ def upgrade() -> None:
                     agent_id, name, description, icon,
                     tool_count, sub_agent_count,
                     llm_config, custom_instructions,
-                    enable_planning, enable_reasoning, enable_reflection, enable_retrieval,
+                    enable_planning, enable_reflection, enable_retrieval,
                     created_at, updated_at, is_active
                 ) VALUES (
                     '{agent['agent_id']}',
@@ -115,7 +110,6 @@ def upgrade() -> None:
                     '{agent['llm_config']}'::json,
                     {f"'{custom_inst}'" if custom_inst else 'NULL'},
                     {agent.get('enable_planning', False)},
-                    {agent.get('enable_reasoning', False)},
                     {agent.get('enable_reflection', False)},
                     {agent.get('enable_retrieval', False)},
                     '{now_str}', '{now_str}', true
@@ -127,7 +121,6 @@ def upgrade() -> None:
                     llm_config = EXCLUDED.llm_config,
                     custom_instructions = EXCLUDED.custom_instructions,
                     enable_planning = EXCLUDED.enable_planning,
-                    enable_reasoning = EXCLUDED.enable_reasoning,
                     enable_reflection = EXCLUDED.enable_reflection,
                     enable_retrieval = EXCLUDED.enable_retrieval,
                     updated_at = EXCLUDED.updated_at

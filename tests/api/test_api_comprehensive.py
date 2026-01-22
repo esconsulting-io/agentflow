@@ -627,7 +627,6 @@ class ComprehensiveAPITests:
             "name": f"ComprehensiveTestAgent_{unique_suffix}",
             "description": "Agent for comprehensive API testing",
             "enable_planning": True,
-            "enable_reasoning": True,
             "enable_reflection": True,
             "enable_retrieval": True,
         }
@@ -693,7 +692,6 @@ class ComprehensiveAPITests:
         sub_agent_data = {
             "name": "SalesforceAgent",
             "description": "Salesforce sub-agent for comprehensive API testing",
-            "enable_reasoning": True,
             "enable_retrieval": True,
         }
 
@@ -1290,7 +1288,6 @@ class ComprehensiveAPITests:
             "name": f"SchemaTestAgent_{unique_suffix}",
             "description": "Agent for schema validation testing",
             "enable_planning": True,
-            "enable_reasoning": False,
             "enable_reflection": False,
             "enable_retrieval": True,
             "llm_config": {
@@ -1341,7 +1338,6 @@ class ComprehensiveAPITests:
                     "description",
                     "llm_config",
                     "enable_planning",
-                    "enable_reasoning",
                 ]
                 missing_fields = [field for field in required_fields if field not in config]
 
@@ -1379,7 +1375,6 @@ class ComprehensiveAPITests:
                 "message_id": f"test_msg_{int(time.time())}",
                 "model_override": model,
                 "enable_planning": False,
-                "enable_reasoning": False,
                 "enable_reflection": False,
                 "enable_retrieval": False,
             }

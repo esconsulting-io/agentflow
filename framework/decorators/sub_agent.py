@@ -4,13 +4,16 @@ Sub-agent decorator for configuring SubAgent classes with tool capabilities.
 """
 import inspect
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import Any, Optional, TYPE_CHECKING
 
-from framework.agents.sub_agent import SubAgent
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import _process_approval_config
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
 from framework.registry import register_sub_agent_for_auto_registration
+
+if TYPE_CHECKING:
+    from framework.agents.sub_agent import SubAgent
 
 logger = get_logger()
 
@@ -40,9 +43,6 @@ def sub_agent(
     reflection_llm_config: dict[str, Any] | None = None,
     reflection_prompt_template: str | None = None,
     max_reflection_attempts: int | None = None,
-    enable_reasoning: bool = False,
-    reasoning_llm_config: dict[str, Any] | None = None,
-    reasoning_prompt_template: str | None = None,
     sub_agent_tool_context_description: str | None = None,
     enable_retrieval: bool = False,
     retrieval_config: dict[str, Any] | None = None,
@@ -52,8 +52,8 @@ def sub_agent(
     """
     Decorator to enhance a SubAgent class with tool capabilities.
 
-    This decorator validates inheritance from SubAgent and stores configuration
-    for later use during instantiation. It also sets up auto-registration
+    This decorator validates inheritance from SubAgent and stores an AgentConfig
+    instance for later use during instantiation. It also sets up auto-registration
     if master_agents are specified.
 
     Args:
@@ -80,9 +80,6 @@ def sub_agent(
         reflection_llm_config: LLM config for reflection phase
         reflection_prompt_template: Custom prompt for reflection
         max_reflection_attempts: Max reflection attempts
-        enable_reasoning: Enable thinking steps between tool calls
-        reasoning_llm_config: LLM config for reasoning phase
-        reasoning_prompt_template: Custom prompt for reasoning
         sub_agent_tool_context_description: Description for sub-agent tool context
         enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
@@ -90,13 +87,16 @@ def sub_agent(
         require_approval: Whether sub-agent requires human approval before execution.
 
     Returns:
-        The decorated class with _agent_config attribute
+        The decorated class with _agent_config attribute (AgentConfig instance)
 
     Raises:
         InvalidAgentDefinitionError: If the class doesn't inherit from SubAgent
     """
 
     def decorator(cls: type) -> type:
+        # Import here to avoid circular imports at module load time
+        from framework.agents.sub_agent import SubAgent
+        
         agent_name = name or cls.__name__
         agent_description = description
         if agent_description is None:
@@ -113,60 +113,83 @@ def sub_agent(
         ) if master_agents else []
 
         approval_config = _process_approval_config(require_approval, agent_name)
-        config = {
+        
+        # Build capability configs if parameters provided
+        planning_config_obj = None
+        if planning_llm_config or planning_prompt_template:
+            planning_config_obj = PlanningConfig(
+                llm_config=planning_llm_config or {},
+                prompt_template=planning_prompt_template,
+            )
+        
+        reflection_config_obj = None
+        if reflection_llm_config or reflection_prompt_template or max_reflection_attempts:
+            reflection_config_obj = ReflectionConfig(
+                llm_config=reflection_llm_config or {},
+                prompt_template=reflection_prompt_template,
+                max_attempts=max_reflection_attempts or 3,
+            )
+
+        # Build AgentConfig instance with all provided values
+        config_kwargs: dict[str, Any] = {
             "name": agent_name,
             "description": agent_description,
             "agent_type": "sub_agent",
-            "master_agents": master_agents_list,
             "system_prompt": system_prompt,
             "examples": examples,
             "icon": icon,
-            "agent_class": cls,
             "enable_planning": enable_planning,
-            "planning_llm_config": planning_llm_config,
-            "planning_prompt_template": planning_prompt_template,
-            "planning_max_thought_steps": planning_max_thought_steps,
-            "custom_instructions": custom_instructions,
-            "additional_context_for_prompt": additional_context_for_prompt,
             "enable_reflection": enable_reflection,
-            "reflection_llm_config": reflection_llm_config,
-            "reflection_prompt_template": reflection_prompt_template,
-            "max_reflection_attempts": max_reflection_attempts,
-            "enable_reasoning": enable_reasoning,
-            "reasoning_llm_config": reasoning_llm_config,
-            "reasoning_prompt_template": reasoning_prompt_template,
-            "sub_agent_tool_context_description": sub_agent_tool_context_description,
             "enable_retrieval": enable_retrieval,
-            "retrieval_config": retrieval_config,
-            "knowledge_bases": knowledge_bases,
-            "approval_config": approval_config,
+            "custom_instructions": custom_instructions,
+            "additional_context": additional_context_for_prompt,
         }
-
+        
+        # Add optional fields only if provided
         if llm_config is not None:
-            config["llm_config"] = llm_config
+            config_kwargs["llm_config"] = llm_config
         if reasoning_effort is not None:
-            config["reasoning_effort"] = reasoning_effort
+            config_kwargs["reasoning_effort"] = reasoning_effort
         if max_tokens is not None:
-            config["max_tokens"] = max_tokens
+            config_kwargs["max_tokens"] = max_tokens
         if top_p is not None:
-            config["top_p"] = top_p
+            config_kwargs["top_p"] = top_p
         if frequency_penalty is not None:
-            config["frequency_penalty"] = frequency_penalty
+            config_kwargs["frequency_penalty"] = frequency_penalty
         if presence_penalty is not None:
-            config["presence_penalty"] = presence_penalty
+            config_kwargs["presence_penalty"] = presence_penalty
+        if max_reflection_attempts is not None:
+            config_kwargs["max_reflection_attempts"] = max_reflection_attempts
+        if planning_config_obj is not None:
+            config_kwargs["planning_config"] = planning_config_obj
+        if reflection_config_obj is not None:
+            config_kwargs["reflection_config"] = reflection_config_obj
+        if knowledge_bases is not None:
+            # Convert list of dicts to list of names if needed
+            config_kwargs["knowledge_bases"] = (
+                [kb if isinstance(kb, str) else kb.get("name", "") for kb in knowledge_bases]
+                if knowledge_bases else None
+            )
 
-        cls._agent_config = config
+        # Create AgentConfig instance (validates at decoration time)
+        agent_config = AgentConfig(**config_kwargs)
+        cls._agent_config = agent_config
+        
+        # Store approval config separately (not part of AgentConfig)
+        if approval_config is not None:
+            cls._approval_config = approval_config
 
         if master_agents_list:
+            # Store registration info for auto-registration
             cls._sub_agent_registration = {
                 "registration_type": "sub_agent",
                 "sub_agent_class": cls,
                 "target_master_agent_names": master_agents_list,
-                "agent_config": config,
+                "agent_config": agent_config.model_dump(),  # Convert to dict for registry
                 "is_sub_agent_class": True,
                 "auto_register": True,
             }
-            register_sub_agent_for_auto_registration(cls, master_agents_list, config)
+            register_sub_agent_for_auto_registration(cls, master_agents_list, agent_config.model_dump())
 
         return cls
 
@@ -176,31 +199,22 @@ def sub_agent(
         return decorator(cls)
 
 
-def register_agent(master_agent: str) -> Callable:
-    """Decorator to manually register an agent class as a sub-agent tool."""
-    def decorator(cls: type) -> type:
-        if not hasattr(cls, "_agent_config"):
-            raise InvalidAgentDefinitionError(cls.__name__, "Class must be decorated with @sub_agent before @register_agent.")
-        if not issubclass(cls, SubAgent):
-            raise InvalidAgentDefinitionError(cls.__name__, "Class must inherit from SubAgent.")
-        
-        cls._sub_agent_registration = {
-            "registration_type": "sub_agent",
-            "sub_agent_class": cls,
-            "target_master_agent_name": master_agent,
-            "agent_config": cls._agent_config,
-            "is_sub_agent_class": True,
-        }
-        return cls
-    return decorator
-
-
-def get_sub_agent_config(cls: type) -> dict[str, Any] | None:
-    """Get the sub-agent configuration from a decorated class."""
-    return getattr(cls, "_agent_config", None)
+def get_sub_agent_config(cls: type) -> AgentConfig | None:
+    """Get the AgentConfig from a decorated sub-agent class."""
+    config = getattr(cls, "_agent_config", None)
+    # Handle both old dict format (for backward compatibility) and new AgentConfig
+    if config is None:
+        return None
+    if isinstance(config, AgentConfig):
+        return config
+    # Legacy dict format - convert to AgentConfig
+    if isinstance(config, dict):
+        allowed = set(AgentConfig.model_fields.keys())
+        return AgentConfig(**{k: v for k, v in config.items() if k in allowed})
+    return None
 
 
 def is_sub_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @sub_agent."""
-    config = getattr(cls, "_agent_config", {})
-    return config.get("agent_type") == "sub_agent" if isinstance(config, dict) else False
+    config = get_sub_agent_config(cls)
+    return config is not None and config.agent_type == "sub_agent"
