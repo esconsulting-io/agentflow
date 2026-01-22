@@ -29,7 +29,7 @@ from config.settings import (
 from framework.attachments import get_attachment_content
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.settings_service import get_settings_service
-from framework.prompts.api import (
+from framework.prompts.builder import (
     build_prompt_preview,
     get_agent_defaults,
     get_block_details,
@@ -39,7 +39,7 @@ from framework.prompts.api import (
 from framework.prompts.builder import PromptBuilder
 from framework.prompts.context_aggregation import add_prompt_context
 from framework.vision import create_vision_message
-from tools.internal.retrieval import search_knowledge_bases
+from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.services.prompt_config_store import delete_prompt_config, get_prompt_config, set_prompt_config
 
 # Router with authentication required for all routes
@@ -48,10 +48,6 @@ router = APIRouter(
     tags=["prompt-configuration"],
     dependencies=[Depends(get_current_user)]
 )
-
-# Backward-compatible alias (tests / external imports may still patch this symbol)
-# The framework-level prompt_config_store is the actual source of truth.
-_saved_configurations: dict[str, dict[str, Any]] = {}
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -67,20 +63,14 @@ def _extract_text_parts_from_vision_content(enhanced_content: list[dict[str, Any
 
 
 def _get_default_blocks(agent_name: str) -> list[str]:
-    """Extract all default blocks for an agent."""
+    """Get default blocks for an agent from registry."""
     defaults_data = get_agent_defaults(agent_name)
-    defaults = defaults_data.get("defaults", {})
-    return (
-        defaults.get("core", [])
-        + defaults.get("capabilities", [])
-        + defaults.get("execution", [])
-        + defaults.get("context", [])
-    )
+    return defaults_data.get("all_blocks", [])
 
 
 def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationResponse:
     """Get saved or default configuration."""
-    config = get_prompt_config(config_key) or _saved_configurations.get(config_key)
+    config = get_prompt_config(config_key)
     if config:
         return PromptConfigurationResponse(
             agent_name=agent_name,
@@ -125,10 +115,7 @@ def _save_config(config_key: str, agent_name: str, request: PromptConfigurationR
         "block_order": request.block_order,
         "last_updated": timestamp,
     }
-    # Persist to framework store (source of truth)
     set_prompt_config(config_key, config)
-    # Keep module-level alias updated for in-process access/testing
-    _saved_configurations[config_key] = config
 
     return PromptConfigurationResponse(
         agent_name=agent_name,
@@ -187,7 +174,6 @@ async def reset_prompt_configuration(agent_id: str = Path(..., description="The 
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(agent_id)
     delete_prompt_config(agent_id)
-    _saved_configurations.pop(agent_id, None)
     return _get_saved_config(agent_id, agent.name)
 
 
@@ -242,12 +228,12 @@ async def preview_system_prompt(
         # 2. Handle knowledge base search
         kb_results = None
         if request.knowledge_base_ids:
-            search_result = await search_knowledge_bases(
+            search_result = await search_knowledge_bases_by_ids(
                 query=request.message,
+                kb_ids=request.knowledge_base_ids,
                 limit=DEFAULT_RETRIEVAL_TOP_K,
                 search_type="hybrid",
                 similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                kb_filter=request.knowledge_base_ids,
             )
             if search_result.get("results") and search_result["total_results"] > 0:
                 kb_results = search_result
@@ -450,7 +436,6 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
 
     config_key = f"{agent_id}:{subagent_id}"
     delete_prompt_config(config_key)
-    _saved_configurations.pop(config_key, None)
     return _get_saved_config(config_key, sub_agent.name)
 
 

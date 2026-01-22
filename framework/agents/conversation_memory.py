@@ -10,8 +10,9 @@ Key Principle:
 """
 
 import json
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+from pydantic import BaseModel
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
@@ -20,16 +21,22 @@ from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
 
+if TYPE_CHECKING:  # pragma: no cover
+    from framework.agents.agent import Agent
+    from framework.llm.llm_protocol import LLMService
 
-@dataclass
-class MemoryConfig:
-    """Configuration for conversation memory management."""
+
+class MemoryConfig(BaseModel):
+    """Configuration for conversation memory management.
     
-    # When to start pruning
-    max_total_messages: int = 50
+    Field names align with AgentConfig for consistency.
+    """
     
-    # How many recent messages to keep after pruning
-    target_messages: int = 10
+    # When to start pruning (matches AgentConfig.max_conversation_messages)
+    max_conversation_messages: int = 50
+    
+    # Minimum recent messages to keep after pruning (matches AgentConfig.target_conversation_messages)
+    target_conversation_messages: int = 10
     
     # Preserve recent complete turns (user + assistant pairs)
     preserve_recent_turns: int = 5
@@ -37,6 +44,18 @@ class MemoryConfig:
     # Summarization settings
     enable_summarization: bool = True
     summary_max_tokens: int = 10_000
+
+    @classmethod
+    def from_agent(cls, agent: "Agent") -> "MemoryConfig":
+        """Create MemoryConfig from an Agent's configuration."""
+        cfg = agent.config
+        return cls(
+            max_conversation_messages=cfg.max_conversation_messages,
+            target_conversation_messages=cfg.target_conversation_messages,
+            preserve_recent_turns=cfg.preserve_recent_turns,
+            enable_summarization=getattr(cfg, "enable_summarization", True),
+            summary_max_tokens=getattr(cfg, "summary_max_tokens", 10_000),
+        )
 
 
 class ConversationMemoryManager:
@@ -48,7 +67,7 @@ class ConversationMemoryManager:
     2. If conversation over limit:
        - Keep: System messages (always)
        - Keep: Last N messages (recent context)
-       - Optional: Summarize old messages into one user message
+       - Optional: Summarize old messages into one system message
     
     The pruned conversation is ONLY used for LLM calls - full history
     remains in database for UI display.
@@ -57,7 +76,7 @@ class ConversationMemoryManager:
     def __init__(
         self,
         config: MemoryConfig | None = None,
-        llm_service = None,
+        llm_service: "LLMService | None" = None,
     ):
         """
         Initialize conversation memory manager.
@@ -90,12 +109,12 @@ class ConversationMemoryManager:
             return history
         
         # Under limit - send everything
-        if len(history) <= self.config.max_total_messages:
+        if len(history) <= self.config.max_conversation_messages:
             return history
         
         # Separate system messages (always keep)
-        system_msgs = [m for m in history if m.get("role") == "system"]
-        conversation_msgs = [m for m in history if m.get("role") != "system"]
+        system_msgs = [m for m in history if m.get("role") in (MessageRole.SYSTEM, "system")]
+        conversation_msgs = [m for m in history if m.get("role") not in (MessageRole.SYSTEM, "system")]
         
         # Calculate how many recent messages to keep
         num_recent = self._calculate_recent_count(conversation_msgs)
@@ -114,7 +133,7 @@ class ConversationMemoryManager:
                 summary_text = await self._summarize_messages(old_msgs)
                 summary_msg = {
                     # Summary should not be treated as user instruction.
-                    "role": "system",
+                    "role": MessageRole.SYSTEM,
                     "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
                 }
                 logger.info(f"Summarized {len(old_msgs)} old messages")
@@ -132,6 +151,7 @@ class ConversationMemoryManager:
         Calculate how many recent messages to preserve.
         
         Preserves complete turns (user + assistant pairs) based on preserve_recent_turns config.
+        Returns the larger of: messages needed for N complete turns, or target_conversation_messages.
         
         Args:
             messages: Conversation messages (excluding system)
@@ -146,20 +166,19 @@ class ConversationMemoryManager:
         turn_count = 0
         msg_count = 0
         
-        for i in range(len(messages) - 1, -1, -1):
-            msg = messages[i]
+        for msg in reversed(messages):
             role = msg.get("role")
             
             # Count user messages as turn markers
-            if role == "user":
+            if role in (MessageRole.USER, "user"):
                 turn_count += 1
                 if turn_count > self.config.preserve_recent_turns:
                     break
             
             msg_count += 1
         
-        # Ensure we keep at least target_messages
-        return max(msg_count, self.config.target_messages)
+        # Ensure we keep at least target_conversation_messages
+        return max(msg_count, self.config.target_conversation_messages)
     
     async def _summarize_messages(self, messages: list[dict[str, Any]]) -> str:
         """
@@ -182,11 +201,11 @@ class ConversationMemoryManager:
                 continue
             
             # Format based on role
-            if role == "user":
+            if role in (MessageRole.USER, "user"):
                 formatted.append(f"User: {content}")
-            elif role == "assistant":
+            elif role in (MessageRole.ASSISTANT, "assistant"):
                 formatted.append(f"Assistant: {content}")
-            elif role == "tool":
+            elif role in (MessageRole.TOOL, "tool"):
                 # Simplify tool results
                 try:
                     # Avoid assuming tool content is a string.

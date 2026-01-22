@@ -9,7 +9,7 @@ import pytest
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
 from framework.prompts import build_prompt, get_agent_blocks
-from framework.prompts.api import build_prompt_preview, list_prompt_blocks, validate_prompt_configuration
+from framework.prompts.builder import build_prompt_preview, list_prompt_blocks, validate_prompt_configuration
 from framework.prompts.builder import Prompt, PromptBuilder
 from framework.prompts.models import PromptResult, UserContext
 
@@ -77,10 +77,7 @@ class TestPromptBuilder:
     def test_build(self):
         """Test building a prompt."""
         builder = PromptBuilder("test_agent")
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-        
-        result = builder.build(tool_manager=tool_manager)
+        result = builder.build()
         
         assert isinstance(result, PromptResult)
         assert result.prompt
@@ -92,10 +89,7 @@ class TestPromptBuilder:
         
         if "role" in builder.blocks:
             builder.blocks["role"].enabled = False
-        
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-        result = builder.build(tool_manager=tool_manager)
+        result = builder.build()
         
         assert "role" not in result.blocks_used
 
@@ -167,22 +161,14 @@ class TestErrorHandling:
         """Test handling of missing generator functions."""
         builder = PromptBuilder("test_agent")
         builder.add_block("bad_block", "Bad", "core", generator="nonexistent")
-        
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-        
-        result = builder.build(tool_manager=tool_manager)
+        result = builder.build()
         assert "bad_block" not in result.blocks_used
 
     def test_invalid_block_content(self):
         """Test handling of invalid block content."""
         builder = PromptBuilder("test_agent")
         builder.add_block("empty_block", "Empty", "core", content=None)
-        
-        tool_manager = Mock()
-        tool_manager.list_tools.return_value = []
-        
-        result = builder.build(tool_manager=tool_manager)
+        result = builder.build()
         assert isinstance(result, PromptResult)
 
 

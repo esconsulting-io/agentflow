@@ -5,10 +5,12 @@ Prompt system for building agent system prompts.
 # Core building functions
 from framework.prompts.builder import build_prompt, list_available_blocks, PromptBuilder
 
-# Block content
+# Block content and categories
 from framework.prompts.blocks import (
     BLOCKS,
     DYNAMIC_BLOCKS,
+    BLOCK_CATEGORIES,
+    get_block_category,
     ROLE,
     BACKGROUND,
     COMMUNICATION,
@@ -39,7 +41,6 @@ from framework.prompts.registry import AGENT_BLOCKS, get_agent_blocks, list_agen
 # Models
 from framework.prompts.models import (
     PromptResult,
-    BlockInfo,
     PromptBlock,
     PromptContext,
     UserContext,
@@ -66,8 +67,8 @@ from framework.prompts.formatters import (
 # Utilities
 from framework.prompts.utils import format_conversation_history, truncate_text, extract_text_from_content
 
-# API functions
-from framework.prompts.api import (
+# API functions (now in builder module)
+from framework.prompts.builder import (
     list_prompt_blocks,
     build_prompt_preview,
     validate_prompt_configuration,
@@ -83,6 +84,8 @@ __all__ = [
     # Blocks
     "BLOCKS",
     "DYNAMIC_BLOCKS",
+    "BLOCK_CATEGORIES",
+    "get_block_category",
     "ROLE",
     "BACKGROUND",
     "COMMUNICATION",
@@ -111,7 +114,6 @@ __all__ = [
     "list_agents",
     # Models
     "PromptResult",
-    "BlockInfo",
     "PromptBlock",
     "PromptContext",
     "UserContext",

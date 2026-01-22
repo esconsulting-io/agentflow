@@ -35,18 +35,20 @@ def tool_result_to_json_string(result: Any, *, tool_name: str | None = None) -> 
         if isinstance(result, ToolResponse):
             if result.error:
                 error_info = {
-                    "error": str(result.error.message),
-                    "error_type": result.error.type or "TOOL_ERROR",
+                    "error_message": str(result.error.error_message),
+                    "error_type": result.error.error_type or "ToolError",
                 }
             else:
                 content_to_serialize = result.result
         elif isinstance(result, Exception):
-            error_info = {"error": str(result), "error_type": type(result).__name__}
-        elif isinstance(result, dict) and "error" in result:
+            error_info = {"error_message": str(result), "error_type": type(result).__name__}
+        elif isinstance(result, dict) and "error_message" in result:
             error_info = {
-                "error": result.get("error", "Unknown error in dict"),
-                "error_type": result.get("error_type", "TOOL_DICT_ERROR"),
+                "error_message": result["error_message"],
+                "error_type": result.get("error_type", "ToolError"),
             }
+            if result.get("retryable") is not None:
+                error_info["retryable"] = result["retryable"]
         else:
             content_to_serialize = result
 
@@ -59,7 +61,7 @@ def tool_result_to_json_string(result: Any, *, tool_name: str | None = None) -> 
             exc_info=True,
         )
         return json.dumps(
-            {"error": f"Serialization failed unexpectedly: {str(e)}", "error_type": "SERIALIZATION_ERROR"}
+            {"error_message": f"Serialization failed unexpectedly: {str(e)}", "error_type": "SerializationError"}
         )
 
 

@@ -9,7 +9,7 @@ Prefer answering directly; only ask a clarifying question when a required parame
 
 # Build the system prompt
 _prompt_result = build_prompt(
-    blocks=["role", "instructions", "datetime"],
+    blocks=["role", "instructions"],
     block_overrides={"role": {"content": MEETINGS_ROLE}},
 )
 MEETINGS_PROMPT = _prompt_result.prompt
@@ -27,7 +27,14 @@ MEETINGS_PROMPT = _prompt_result.prompt
         "Use search_integration_records to resolve account/record names (e.g., Apple) "
         "to record UUIDs for recordId/recordIds filters (closestRecordUuid). "
         "Use meetings for time-based queries and filters. "
+        "Use calendar_search for fast calendar-index searches over a time range. "
         "Use get_meeting (by uuid) for full details. "
+        "When a user asks to schedule a meeting, propose 2–5 candidate times first unless they specify an exact time. "
+        "To schedule a meeting, use create_meeting with flat fields (pass attendees as attendeeEmails). "
+        "Use update_meeting / delete_meeting to modify or cancel scheduled meetings. "
+        "For call recording bots: use schedule_bot_for_meeting and delete_bot_for_meeting. "
+        "To summarize recorded calls: use get_transcripts to find bots, then get_transcript(include_text=true) and summarize the transcript text. "
+        "Use tenant_meeting_recording_settings and my_recall_bot_settings to explain why bot scheduling might be unavailable. "
         "Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified."
     ),
     system_prompt=MEETINGS_PROMPT,

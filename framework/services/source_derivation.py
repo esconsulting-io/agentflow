@@ -78,18 +78,34 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
         *,
         name: Any = None,
         url: Any = None,
+        record_url: Any = None,
     ) -> dict[str, Any] | None:
+        """
+        Compact a Salesforce record for sources payload.
+        
+        Now accepts ANY record type (custom objects, etc.) as long as the ID is valid.
+        Passes through record_url/url if provided.
+        """
         rid = str(record_id).strip() if _is_sfdc_id(record_id) else ""
         if not rid:
             return None
         rt = str(record_type or "").strip().lower()
-        if rt not in ("account", "opportunity", "contact"):
+        if not rt:
             return None
+        
         out: dict[str, Any] = {"type": rt, "id": rid}
+        
         if isinstance(name, str) and name.strip():
             out["name"] = name.strip()
+        
+        # Pass through record_url if provided (canonical)
+        if isinstance(record_url, str) and record_url.strip():
+            out["record_url"] = record_url.strip()
+        
+        # Pass through url if provided (backward-compat alias)
         if isinstance(url, str) and url.strip():
             out["url"] = url.strip()
+        
         return out
 
     sources: dict[str, Any] = {
@@ -249,19 +265,37 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
                 for a in accs[:50]:
                     if not isinstance(a, dict):
                         continue
-                    compact = _compact_salesforce_record("account", a.get("id") or a.get("Id"), name=a.get("name") or a.get("Name"))
+                    compact = _compact_salesforce_record(
+                        "account",
+                        a.get("id") or a.get("Id"),
+                        name=a.get("name") or a.get("Name"),
+                        url=a.get("url"),
+                        record_url=a.get("record_url"),
+                    )
                     if compact:
                         sources["salesforce"].append(compact)
 
             # Common summary shape: {"account_id": "...", "account_name": "..."}
             if _is_sfdc_id(output.get("account_id")):
-                compact = _compact_salesforce_record("account", output.get("account_id"), name=output.get("account_name"))
+                compact = _compact_salesforce_record(
+                    "account",
+                    output.get("account_id"),
+                    name=output.get("account_name"),
+                    url=output.get("url"),
+                    record_url=output.get("record_url"),
+                )
                 if compact:
                     sources["salesforce"].append(compact)
 
             # Generic note/result shape: {"record_id": "...", "object_type": "..."}
             if _is_sfdc_id(output.get("record_id")) and isinstance(output.get("object_type"), str):
-                compact = _compact_salesforce_record(output.get("object_type"), output.get("record_id"), name=output.get("record_name"))
+                compact = _compact_salesforce_record(
+                    output.get("object_type"),
+                    output.get("record_id"),
+                    name=output.get("record_name"),
+                    url=output.get("url"),
+                    record_url=output.get("record_url"),
+                )
                 if compact:
                     sources["salesforce"].append(compact)
 
@@ -279,7 +313,11 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
                     elif stype in ("contacts",):
                         record_type = "contact"
                     else:
-                        continue
+                        # Allow other section types through (custom objects, etc.)
+                        # Try to infer record_type from stype
+                        record_type = stype.rstrip('s')  # "custom_objects" -> "custom_object"
+                        if not record_type:
+                            continue
 
                     data = sec.get("data")
                     if not isinstance(data, list):
@@ -291,6 +329,8 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
                             record_type,
                             r.get("Id") or r.get("id"),
                             name=r.get("Name") or r.get("name"),
+                            url=r.get("url"),
+                            record_url=r.get("record_url"),
                         )
                         if compact:
                             sources["salesforce"].append(compact)

@@ -215,7 +215,7 @@ def create_sse_response(
         from framework.models.executable import Event
 
         last_heartbeat = time.time()
-        seq = 0
+        seq = 0  # fallback sequencing for non-Event payloads only
 
         try:
             async for event in event_generator:
@@ -232,9 +232,12 @@ def create_sse_response(
                     ):
                         continue
 
+                    if event.seq is None:
+                        raise ValueError(
+                            f"Event missing seq (call_id={event.call_id}, type={event.type.value})"
+                        )
+
                     event_data = event_to_base_dict(event)
-                    event_data["seq"] = seq
-                    seq += 1
                     if event.metadata:
                         md = event_data.get("metadata") or {}
                         md.update(
@@ -305,6 +308,7 @@ def create_sse_response(
 
             # Send standardized error event
             error_event = create_error_event(e)
+            error_event.setdefault("seq", seq)
             yield f"data: {json.dumps(error_event)}\n\n"
 
     # Return StreamingResponse with proper SSE configuration

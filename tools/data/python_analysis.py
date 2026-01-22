@@ -11,7 +11,7 @@ from typing import Any
 from config.settings import MASTER_AGENT_NAME
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.tool import SecureExecutor
+from framework.tools.secure_executor import SecureExecutor
 from tools.data.load_data import get_duckdb_connection
 
 logger = get_logger()

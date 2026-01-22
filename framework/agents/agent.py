@@ -9,10 +9,11 @@ import json
 from html.parser import HTMLParser
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import cached_property
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
+from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
     from ..llm.llm_protocol import LLMService
@@ -54,14 +55,17 @@ from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 from ..utils.serialization import serialize_tool_result
 from framework.prompts import build_prompt
-from framework.prompts.api import build_prompt_preview
+from framework.prompts.builder import build_prompt_preview
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_store import get_prompt_config
 from framework.services.source_derivation import normalize_tool_calls, derive_sources_from_tool_calls, merge_sources
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import (
+    ConversationMemoryManager,
+    MemoryConfig,
+)
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.discovery import import_internal_capability_modules
 
@@ -169,6 +173,9 @@ class Agent(Executable):
         self._tool_retry_config = None
         self._llm_service = llm_service
         self._initialized = False
+        # Prompt-config driven toggle for runtime datetime injection.
+        # Cached to avoid repeated prompt-config store reads.
+        self._include_datetime: bool | None = None
         self._sub_agents: dict[str, Agent] = {}
         self._db_agent_id: str | None = None
         self._sub_agent_ids: list[str] = []
@@ -270,14 +277,10 @@ class Agent(Executable):
     @cached_property
     def memory_manager(self) -> "ConversationMemoryManager":
         """Get conversation memory manager with cached configuration."""
-        memory_config = MemoryConfig(
-            max_total_messages=getattr(self.config, "max_conversation_messages", 50),
-            target_messages=getattr(self.config, "target_conversation_messages", 10),
-            preserve_recent_turns=getattr(self.config, "preserve_recent_turns", 5),
-            enable_summarization=True,
-            summary_max_tokens=10_000,
+        return ConversationMemoryManager(
+            MemoryConfig.from_agent(self),
+            llm_service=self.llm_service,
         )
-        return ConversationMemoryManager(memory_config, llm_service=self.llm_service)
 
     def _auto_initialize_llm_service(self) -> "LLMService":
         """Auto-initialize LiteLLM service. API verified: litellm v1.x"""
@@ -300,11 +303,14 @@ class Agent(Executable):
             agent_config_key = self.identifier
             config = get_prompt_config(agent_config_key)
             if config:
+                include_dt = config.get("include_datetime", True)
+                self._include_datetime = bool(include_dt) if isinstance(include_dt, bool) else True
 
                 result = build_prompt_preview(
                     agent_name=self.name,
                     selected_blocks=config.get("selected_blocks", []),
-                    include_datetime=config.get("include_datetime", True),
+                    # Datetime is injected per-request in `_build_system_messages` so it stays fresh.
+                    include_datetime=False,
                     custom_instructions=config.get("custom_instructions"),
                     block_overrides=config.get("block_overrides"),
                     custom_blocks=config.get("custom_blocks"),
@@ -319,7 +325,8 @@ class Agent(Executable):
             agent_name=self.name,
             context=self.config.additional_context,
             custom_instructions=self.config.custom_instructions,
-            include_datetime=True,
+            # Datetime is injected per-request in `_build_system_messages` so it stays fresh.
+            include_datetime=False,
         )
         return result.prompt
 
@@ -345,12 +352,46 @@ class Agent(Executable):
         if request_context_block:
             extra_blocks.append(request_context_block)
 
+        if self._should_include_datetime(request_context):
+            datetime_block = self._build_datetime_context_block(request_context)
+            if datetime_block:
+                extra_blocks.append(datetime_block)
+
         if extra_blocks:
             messages.append(
                 {"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)}
             )
 
         return messages
+
+    def _should_include_datetime(self, request_context: dict[str, Any] | None) -> bool:
+        """
+        Determine whether to inject the runtime datetime block.
+
+        Precedence:
+        1) Explicit per-request override via request_context["include_datetime"] (if provided)
+        2) Agent prompt configuration store (include_datetime flag)
+        3) Default True
+        """
+        if isinstance(request_context, dict):
+            override = request_context.get("include_datetime")
+            if isinstance(override, bool):
+                return override
+
+        if isinstance(self._include_datetime, bool):
+            return self._include_datetime
+
+        try:
+            config = get_prompt_config(self.identifier)
+            if isinstance(config, dict) and "include_datetime" in config:
+                include_dt = config.get("include_datetime", True)
+                self._include_datetime = bool(include_dt) if isinstance(include_dt, bool) else True
+                return self._include_datetime
+        except Exception:
+            pass
+
+        self._include_datetime = True
+        return True
 
     def _build_personalization_block(self, request_context: dict[str, Any] | None) -> str | None:
         if not isinstance(request_context, dict):
@@ -410,6 +451,8 @@ class Agent(Executable):
             context_lines.append(f"Current user name: {request_context['user_name']}")
         if request_context.get("user_email"):
             context_lines.append(f"Current user email: {request_context['user_email']}")
+        if request_context.get("user_timezone"):
+            context_lines.append(f"User timezone: {request_context['user_timezone']}")
         if context_lines:
             parts.append("<request_context>\n" + "\n".join(context_lines) + "\n</request_context>")
 
@@ -425,6 +468,40 @@ class Agent(Executable):
         if not parts:
             return None
         return "\n\n".join(parts).strip()
+
+    def _build_datetime_context_block(self, request_context: dict[str, Any] | None) -> str:
+        """
+        Per-request datetime block so "now" is always current.
+
+        Includes UTC time always and, when available, the user's timezone-local time.
+        """
+        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        user_tz = None
+        if isinstance(request_context, dict):
+            tz = request_context.get("user_timezone")
+            if isinstance(tz, str) and tz.strip():
+                user_tz = tz.strip()
+
+        lines: list[str] = ["<datetime>"]
+        lines.append(f"  utc_iso: {now_utc.isoformat()}")
+        lines.append(f"  utc_date: {now_utc.strftime('%Y-%m-%d')}")
+        lines.append(f"  utc_time: {now_utc.strftime('%H:%M:%S')}")
+        lines.append(f"  utc_day_of_week: {now_utc.strftime('%A')}")
+
+        if user_tz:
+            try:
+                now_local = now_utc.astimezone(ZoneInfo(user_tz))
+                lines.append(f"  user_timezone: {user_tz}")
+                lines.append(f"  user_iso: {now_local.isoformat()}")
+                lines.append(f"  user_date: {now_local.strftime('%Y-%m-%d')}")
+                lines.append(f"  user_time: {now_local.strftime('%H:%M:%S')}")
+                lines.append(f"  user_day_of_week: {now_local.strftime('%A')}")
+            except Exception:
+                # If timezone parsing fails, omit local fields (UTC is still present).
+                pass
+
+        lines.append("</datetime>")
+        return "\n".join(lines).strip()
 
     @property
     def tool_retry_config(self) -> dict[str, Any]:
@@ -995,7 +1072,8 @@ class Agent(Executable):
                                   max_tokens_override: int | None = None, top_p_override: float | None = None,
                                   frequency_penalty_override: float | None = None, presence_penalty_override: float | None = None,
                                   reasoning_effort: str | None = None, effective_capabilities: dict[str, bool] | None = None,
-                                  sources: dict[str, Any] | None = None) -> AsyncIterator[Event]:
+                                  sources: dict[str, Any] | None = None,
+                                  request_context: dict[str, Any] | None = None) -> AsyncIterator[Event]:
         """Execute tool calls concurrently and stream events."""
         if not tool_calls:
             return
@@ -1093,10 +1171,8 @@ class Agent(Executable):
             except Exception as e:
                 _record_context_error("ConversationService.add_assistant_message", e)
 
-        # Only allocate an event queue when we intend to emit nested tool/sub-agent events.
-        event_queue: asyncio.Queue[Event | None] | None = (
-            asyncio.Queue(maxsize=200) if context.verbose else None
-        )
+        # Always allocate event queue - needed for approval events even when verbose=False.
+        event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
         tool_results: dict[str, dict[str, Any]] = {}
         expected_tools = len(tool_calls)
         completed_count = 0
@@ -1110,13 +1186,11 @@ class Agent(Executable):
             tool_call_id = tool_call.get("id")
             raw_args = (tool_call.get("function") or {}).get("arguments", "")
             tool_args: dict[str, Any] = {}
-            had_error = False
             final_result: Any = None
             error_type_default = "ToolError"
 
             def _record_nested_error(err_tool_name: str, err_content: Any, fallback_type: str) -> None:
-                nonlocal has_errors, had_error
-                had_error = True
+                nonlocal has_errors
                 has_errors = True
                 if isinstance(err_content, dict):
                     error_details.append(
@@ -1192,6 +1266,7 @@ class Agent(Executable):
                         message_id=context.message_id,
                         model_override=model_override,
                         temperature_override=temperature_override,
+                        request_context=request_context,
                     )
                 elif is_sub_agent:
                     sub_agent = self._sub_agents[tool_name]
@@ -1207,57 +1282,79 @@ class Agent(Executable):
                         conversation_history=context.conversation_history,
                         model_override=model_override,
                         temperature_override=temperature_override,
+                        request_context=request_context,
                     )
                 else:
                     raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
 
                 async for event in runner:
-                    # When verbose=False, the API should not emit any nested tool/sub-agent events.
-                    # Still consume events to compute final_result and error status.
-                    if context.verbose and event_queue is not None:
+                    # When verbose=False, suppress most nested tool/sub-agent events.
+                    # EXCEPTION: Approval events ALWAYS pass through so users can interact with them.
+                    # Still consume all events to compute final_result and error status.
+                    is_approval_event = event.type in (
+                        EventType.APPROVAL_REQUIRED,
+                        EventType.APPROVAL_PENDING,
+                        EventType.APPROVAL_APPROVED,
+                        EventType.APPROVAL_DENIED,
+                        EventType.APPROVAL_MODIFIED,
+                        EventType.APPROVAL_TIMEOUT,
+                        EventType.APPROVAL_BYPASSED,
+                        EventType.APPROVAL_ESCALATED,
+                    )
+                    if event_queue is not None and (context.verbose or is_approval_event):
                         await event_queue.put(event)
                     if event.type == EventType.END and isinstance(event.content, dict):
                         final_result = event.content.get("result")
                     elif event.type == EventType.ERROR:
                         _record_nested_error(tool_name, event.content, error_type_default)
+                        # Capture error content so the LLM sees it in conversation history
+                        final_result = event.content
 
+                # Determine success from result content, not separate flag (avoids fragile coupling)
+                is_error_result = isinstance(final_result, dict) and "error_message" in final_result
                 tool_results[tool_call_id] = {
                     "tool_name": tool_name,
                     "result": final_result if final_result is not None else "",
-                    "success": not had_error,
+                    "success": not is_error_result,
                 }
 
             except Exception as e:
                 has_errors = True
                 safe_call_id = tool_call_id or context.call_id
                 safe_tool_name = tool_name or "<unknown>"
-                error_msg = f"Tool call '{safe_tool_name}' failed to execute: {str(e)}"
-                error_details.append(
-                    {
-                        "tool_name": safe_tool_name,
-                        "error_message": str(e),
-                        "error_type": type(e).__name__,
-                    }
-                )
+                
+                # Build structured error dict that serializer will recognize
+                error_result: dict[str, Any] = {
+                    "error_message": str(e),
+                    "error_type": type(e).__name__,
+                }
+                
+                # Preserve retryable hint from ToolError if available
+                if (retryable := getattr(e, "is_retryable", None)) is not None:
+                    error_result["retryable"] = retryable
+                
+                # Track for summary event (reuse error_result to avoid duplication)
+                error_details.append({"tool_name": safe_tool_name, **error_result})
+                
                 if tool_call_id:
                     tool_results[tool_call_id] = {
                         "tool_name": safe_tool_name,
-                        "result": error_msg,
+                        "result": error_result,
                         "success": False,
                     }
+                # Only emit error events to queue when verbose=True (they're gated by Executable.run() anyway)
                 if context.verbose:
                     with contextlib.suppress(Exception):
-                        if event_queue is not None:
-                            await event_queue.put(
-                                Event.error(
-                                    call_id=safe_call_id,
-                                    error_message=error_msg,
-                                    error_type=type(e).__name__,
-                                    parent_call_id=context.call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata,
-                                )
+                        await event_queue.put(
+                            Event.error(
+                                call_id=safe_call_id,
+                                error_message=str(e),
+                                error_type=type(e).__name__,
+                                parent_call_id=context.call_id,
+                                root_call_id=context.root_call_id,
+                                metadata=context.metadata,
                             )
+                        )
             finally:
                 if context.conversation_id and tool_call_id:
                     try:
@@ -1274,13 +1371,14 @@ class Agent(Executable):
                         await ExecutionService.complete_execution(
                             call_id=tool_call_id,
                             output_data=output_data,
-                            error_info={"error": str(result)} if not tool_result_data.get("success") else None,
+                            error_info={"error_message": str(result)} if not tool_result_data.get("success") else None,
                             status="completed" if tool_result_data.get("success") else "failed",
                         )
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution", e)
                 completed_count += 1
-                if context.verbose and completed_count == expected_tools and event_queue is not None:
+                # Signal queue completion when all tools are done
+                if completed_count == expected_tools:
                     with contextlib.suppress(Exception):
                         await event_queue.put(None)
 
@@ -1288,16 +1386,13 @@ class Agent(Executable):
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(execute_single_tool(tool_call)))
 
-            if context.verbose and event_queue is not None:
-                while True:
-                    event = await event_queue.get()
-                    if event is None:
-                        break
-                    # Only emit nested tool/sub-agent events when verbose=True.
-                    yield event
-            else:
-                # No nested events will be emitted; just await completion.
-                await asyncio.gather(*spawned_tasks, return_exceptions=True)
+            # Always consume the event queue - approval events must pass through even when verbose=False.
+            # The put() side already filters which events go into the queue.
+            while True:
+                event = await event_queue.get()
+                if event is None:
+                    break
+                yield event
         finally:
             # If the parent execution is cancelled or exits early, ensure spawned tasks do not leak.
             for t in spawned_tasks:
@@ -1401,8 +1496,7 @@ class Agent(Executable):
         }
 
         if effective_capabilities["retrieval"]:
-            # When verbose=False, do not emit retrieval tool events; still execute retrieval
-            # so it can affect downstream LLM behavior via conversation history / memory.
+            # Retrieval events are nested calls - Executable.run() handles verbose filtering
             async for event in self.retrieve(
                 input,
                 context.conversation_history[-10:],
@@ -1412,12 +1506,12 @@ class Agent(Executable):
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
             ):
-                if context.verbose:
-                    yield event
+                yield event
 
         if effective_capabilities["planning"]:
             planning_result = None
             planning_call_id = None
+            # Planning events are nested calls - Executable.run() handles verbose filtering
             async for event in self.plan(
                 input,
                 context.conversation_history[-10:],
@@ -1429,8 +1523,7 @@ class Agent(Executable):
                 model_override=model_override,
                 temperature_override=temperature_override,
             ):
-                if context.verbose:
-                    yield event
+                yield event
                 if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("name") == "planning":
                     planning_call_id = event.call_id
                 if (
@@ -1504,6 +1597,7 @@ class Agent(Executable):
                     reasoning_effort,
                     effective_capabilities,
                     sources=sources,
+                    request_context=request_context,
                 ):
                     yield tool_event
 

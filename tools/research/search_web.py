@@ -2,19 +2,12 @@ import os
 from typing import Any
 
 import httpx
-from pydantic import BaseModel
 
-from framework.exceptions import ToolError
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
-
-
-class SearchWebInput(BaseModel):
-    query: str
-    max_results: int | None = 3
 
 
 @tool(
@@ -78,7 +71,7 @@ async def search_web(
             if response.status_code != 200:
                 try:
                     error_detail = response.json()
-                except:
+                except (ValueError, httpx.DecodingError):
                     error_detail = response.text
                 raise Exception(f"Perplexity API error (status {response.status_code}): {error_detail}")
 
@@ -205,13 +198,3 @@ async def search_web(
         except Exception as e:
             logger.error(f"Error searching web: {str(e)}")
             raise Exception(f"Error searching web: {str(e)}") from e
-
-
-def create_tool_error(error_type: str, message: str, inputs: dict[str, Any], is_retryable: bool) -> ToolError:
-    return ToolError(
-        tool_name="search_web",
-        error_type=error_type,
-        message=message,
-        inputs=inputs,
-        is_retryable=is_retryable,
-    )

@@ -69,8 +69,8 @@ class ToolRequest(BaseModel):
 class ErrorInfo(BaseModel):
     """Standardized error information for all error types."""
 
-    message: str = Field(description="Detailed error message")
-    type: str = Field(description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', etc.)")
+    error_message: str = Field(description="Detailed error message")
+    error_type: str = Field(description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError')")
     details: Any | None = Field(None, description="Additional context/details about the error")
     retryable: bool = Field(False, description="Whether the error can be retried")
     tool_name: str | None = Field(None, description="Name of the tool that failed (if applicable)")

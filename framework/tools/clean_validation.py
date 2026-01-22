@@ -81,11 +81,14 @@ def parse_tool_input_to_args(
     args_model: type[BaseModel] | None,
 ) -> dict[str, Any]:
     """
-    Parse tool input into an args dict, with strict JSON handling.
+    Parse tool input into an args dict with strict JSON handling.
 
     - dict inputs are passed through as-is
-    - string inputs must be valid JSON object/primitive; if not, we only allow a
-      narrow fallback for single-parameter tools (treat as that param's value).
+    - string inputs MUST be valid JSON objects
+    - All other input types raise ToolValidationError
+
+    No silent fallbacks - if input is malformed, we fail fast so the issue
+    is immediately visible rather than masked.
     """
     if isinstance(raw_input, dict):
         return raw_input
@@ -94,40 +97,25 @@ def parse_tool_input_to_args(
         try:
             parsed = json.loads(raw_input)
         except json.JSONDecodeError as e:
-            # Narrow fallback: single-parameter tools can accept a raw string.
-            if args_model and hasattr(args_model, "model_fields"):
-                fields = list(args_model.model_fields.keys())
-                if len(fields) == 1:
-                    return {fields[0]: raw_input}
+            # Truncate raw_input for error message if too long
+            truncated = raw_input[:500] if len(raw_input) > 500 else raw_input
             raise ToolValidationError(
-                message=f"Invalid JSON input for tool '{tool_name}'. Expected JSON. Error: {e}",
+                message=f"Invalid JSON input for tool '{tool_name}': {e}",
                 tool_name=tool_name,
-                details={"raw_input": raw_input},
+                details={"raw_input": truncated},
             ) from e
 
-        # Normalize parsed forms: if it's not a dict, map to single-field tools.
         if isinstance(parsed, dict):
             return parsed
 
-        if args_model and hasattr(args_model, "model_fields"):
-            fields = list(args_model.model_fields.keys())
-            if len(fields) == 1:
-                return {fields[0]: parsed}
-
         raise ToolValidationError(
             message=(
-                f"Tool '{tool_name}' expected an object/dict input. "
-                f"Got {type(parsed).__name__}."
+                f"Tool '{tool_name}' expected a JSON object. "
+                f"Got {type(parsed).__name__}: {parsed}"
             ),
             tool_name=tool_name,
-            details={"parsed_type": type(parsed).__name__},
+            details={"parsed_type": type(parsed).__name__, "parsed_value": parsed},
         )
-
-    # Fallback: wrap non-string, non-dict inputs for single-field schemas.
-    if args_model and hasattr(args_model, "model_fields"):
-        fields = list(args_model.model_fields.keys())
-        if len(fields) == 1:
-            return {fields[0]: raw_input}
 
     raise ToolValidationError(
         message=f"Unsupported input type for tool '{tool_name}': {type(raw_input).__name__}",

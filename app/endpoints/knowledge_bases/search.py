@@ -1,7 +1,5 @@
 from typing import Any
 
-import asyncio
-
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
@@ -10,6 +8,7 @@ from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.knowledge.search_config import get_search_defaults
+from framework.knowledge.multi_kb_search import search_multiple_kbs
 
 
 @router.post(
@@ -126,72 +125,83 @@ async def search_knowledge_base(
 @router.post(
     "/search",
     summary="Search Multiple Knowledge Bases",
-    description="Search across multiple knowledge bases and return a single fused results list",
+    description="Search across multiple knowledge bases with RRF fusion for consistent ranking",
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
     current_user: Auth0User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
-    per_kb_limit = search_request.per_kb_limit or search_request.limit
-
-    # Keep searches bounded; strict validation is in the request model.
-    semaphore = asyncio.Semaphore(5)
-
-    async def run_one(kb_id: str):
-        async with semaphore:
+    """
+    Search across multiple knowledge bases and return fused results.
+    
+    Uses Reciprocal Rank Fusion (RRF) to combine results from multiple KBs
+    into a single, consistently ranked result set.
+    """
+    # Load all requested KBs
+    knowledge_bases = []
+    for kb_id in search_request.kb_ids:
+        try:
             kb = await get_kb_from_database(kb_id)
-            if not kb._initialized:
-                await kb.initialize()
-            docs = await kb.search(
-                query=search_request.query,
-                limit=per_kb_limit,
-                search_type=search_request.search_type,
-                similarity_threshold=search_request.similarity_threshold,
-                enable_query_rewrite=search_request.enable_query_rewrite,
-                enable_query_expansion=search_request.enable_query_expansion,
-                enable_hyde=search_request.enable_hyde,
-                enable_surrounding_chunks=search_request.enable_surrounding_chunks,
-                neighboring_chunks_count=search_request.neighboring_chunks_count,
-                enable_mmr=search_request.enable_mmr,
-                mmr_lambda=search_request.mmr_lambda,
-                metadata_filters=search_request.metadata_filters,
-                filters_sql=search_request.filters_sql,
-                alpha=search_request.alpha,
-                rrf_k=search_request.rrf_k,
-                freshness_boost=search_request.freshness_boost,
-                freshness_half_life_days=search_request.freshness_half_life_days,
-                title_alpha=search_request.title_alpha,
-                field_alphas=search_request.field_alphas,
-                rerank=search_request.rerank,
-                reranker_model=search_request.reranker_model,
-            )
-            return kb, docs
-
+            knowledge_bases.append(kb)
+        except HTTPException as e:
+            if e.status_code == 404:
+                logger.warning(f"KB '{kb_id}' not found, skipping")
+                continue
+            raise
+    
+    if not knowledge_bases:
+        raise HTTPException(status_code=404, detail="No valid knowledge bases found")
+    
+    per_kb_limit = search_request.per_kb_limit or search_request.limit
+    
     try:
-        kb_results = await asyncio.gather(*(run_one(kb_id) for kb_id in search_request.kb_ids))
+        # Use shared multi-KB search utility with RRF fusion
+        result = await search_multiple_kbs(
+            query=search_request.query,
+            knowledge_bases=knowledge_bases,
+            limit=search_request.limit,
+            per_kb_limit=per_kb_limit,
+            search_type=search_request.search_type,
+            similarity_threshold=search_request.similarity_threshold,
+            enable_query_rewrite=search_request.enable_query_rewrite,
+            enable_query_expansion=search_request.enable_query_expansion,
+            enable_hyde=search_request.enable_hyde,
+            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
+            neighboring_chunks_count=search_request.neighboring_chunks_count,
+            enable_mmr=search_request.enable_mmr,
+            mmr_lambda=search_request.mmr_lambda,
+            metadata_filters=search_request.metadata_filters,
+            filters_sql=search_request.filters_sql,
+            alpha=search_request.alpha,
+            rrf_k=search_request.rrf_k,
+            freshness_boost=search_request.freshness_boost,
+            freshness_half_life_days=search_request.freshness_half_life_days,
+            title_alpha=search_request.title_alpha,
+            field_alphas=search_request.field_alphas,
+            rerank=search_request.rerank,
+            reranker_model=search_request.reranker_model,
+        )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-
-    all_docs = []
-    kb_names = []
-    for kb, docs in kb_results:
-        kb_names.append(kb.name)
-        all_docs.extend(docs or [])
-
-    # Deterministic global ordering: score desc, id asc
-    def _doc_key(doc: Any) -> tuple[float, str]:
-        score = 0.0
-        try:
-            md = getattr(doc, "metadata", None) or {}
-            score = float(md.get("score") or 0.0) if hasattr(md, "get") else 0.0
-        except Exception:
-            score = 0.0
-        return (-score, str(getattr(doc, "id", "")))
-
-    all_docs.sort(key=_doc_key)
-    all_docs = all_docs[: search_request.limit]
-
-    documents = search_documents_payload(all_docs)
+    except Exception as e:
+        logger.error(f"Multi-KB search failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+    
+    # Convert results to API format (results -> documents)
+    # The shared utility returns "results", API expects "documents"
+    documents = []
+    for item in result.get("results", []):
+        chunk = item.get("chunk", {})
+        documents.append({
+            "id": chunk.get("id", ""),
+            "content": chunk.get("content", ""),
+            "metadata": chunk.get("metadata", {}),
+            "source_file": chunk.get("source_file", ""),
+            "chunk_index": chunk.get("chunk_index", 0),
+            "char_count": chunk.get("char_count", 0),
+            "word_count": chunk.get("word_count", 0),
+        })
+    
     return {
         "documents": documents,
         "total_results": len(documents),
@@ -200,7 +210,9 @@ async def search_multiple_knowledge_bases(
             "search_type": search_request.search_type,
             "limit": search_request.limit,
             "per_kb_limit": per_kb_limit,
-            "knowledge_bases_searched": kb_names,
+            "knowledge_bases_searched": result["search_metadata"].get("knowledge_bases_searched", []),
+            "processing_time_ms": result["search_metadata"].get("processing_time_ms"),
+            "fusion_method": "rrf",
         },
     }
 

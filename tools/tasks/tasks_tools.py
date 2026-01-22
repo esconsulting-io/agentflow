@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+# Type alias for due date operator enum - generates proper OpenAI schema enum
+DueAtOperator = Literal["before", "after", "on", "between"]
 
 from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
@@ -460,7 +463,7 @@ async def list_tasks(
     lead_uuid: str | None = None,
     due_at_lower_bound: str | None = None,
     due_at_upper_bound: str | None = None,
-    due_at_operator: str | None = None,
+    due_at_operator: DueAtOperator | None = None,
     offset: int = 0,
 ) -> dict[str, Any]:
     """

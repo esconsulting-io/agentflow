@@ -2,7 +2,7 @@
 Prompt context aggregation utilities.
 
 This module centralizes how we turn:
-- KB search results (from `tools.internal.retrieval.search_knowledge_bases`)
+- KB search results (from `framework.knowledge.multi_kb_search`)
 - Uploaded file attachments (from `framework.attachments`)
 and additional entity context (e.g. Salesforce @ mentions)
 into a compact, deterministic LLM input string.

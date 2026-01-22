@@ -25,7 +25,7 @@ from config.settings import (
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.models.executable import Event, EventMetadata
+from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.models.enums import ExecutionType
 from framework.services import ServiceRegistry
 from framework.services.tenant_llm_service import TenantLLMService
@@ -259,6 +259,7 @@ async def llm_chat(
 
         async def normalized_stream():
             call_id = build_call_id("llm_chat")
+            ctx = ExecutionContext(call_id=call_id)
             metadata = EventMetadata(
                 icon="sparkles",
                 display_name="LLM Chat",
@@ -273,6 +274,7 @@ async def llm_chat(
                 role=ExecutionType.TOOL,
                 input={"model": model, "message_count": len(messages)},
                 metadata=metadata,
+                seq=ctx.next_seq(),
             )
 
             llm_start = time.perf_counter()
@@ -296,6 +298,7 @@ async def llm_chat(
                             call_id=call_id,
                             content=content_delta,
                             metadata=metadata,
+                            seq=ctx.next_seq(),
                         )
 
             except Exception as e:
@@ -304,6 +307,7 @@ async def llm_chat(
                     error_message=str(e),
                     error_type=type(e).__name__,
                     metadata=metadata,
+                    seq=ctx.next_seq(),
                 )
                 return
 
@@ -320,6 +324,7 @@ async def llm_chat(
                     "finish_reason": finish_reason,
                 },
                 metadata=metadata,
+                seq=ctx.next_seq(),
             )
 
         resp = create_sse_response(normalized_stream())

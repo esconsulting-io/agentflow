@@ -2,8 +2,8 @@
 Email Management Endpoints
 
 This module provides REST API endpoints for email operations:
-- POST /emails/draft - Create a Gmail draft and get open URL
-- POST /emails/send - Send an email via Gmail
+- POST /emails/draft - Create an email draft (Gmail/Outlook); may return a Gmail open URL
+- POST /emails/send - Send an email (Gmail/Outlook)
 """
 
 from fastapi import APIRouter, HTTPException, Depends
@@ -36,7 +36,11 @@ mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
 
 SEND_EMAIL_MUTATION = """
 mutation SendEmail($input: SendEmailInput!) {
-  sendEmail(input: $input)
+  sendEmail(input: $input) {
+    success
+    message_id
+    message
+  }
 }
 """
 
@@ -70,20 +74,21 @@ class SendEmailRequest(BaseModel):
 class SendEmailResponse(BaseModel):
     """Response after sending an email"""
     success: bool = Field(..., description="Whether email was sent successfully")
+    message_id: str | None = Field(None, description="Provider message ID (if available)")
     message: str = Field(..., description="Status message")
 
 
 @router.post("/draft", response_model=CreateDraftResponse)
 async def create_email_draft(request: CreateDraftRequest):
     """
-    Create a Gmail draft and return a URL to open it in Gmail.
+    Create an email draft via the user's connected email provider.
     
     This endpoint:
-    1. Creates a draft in the user's Gmail account
+    1. Creates a draft in the user's connected email account (Gmail or Outlook)
     2. Returns the draft ID
-    3. Provides a Gmail URL to open the draft
+    3. For Gmail, provides a URL to open the draft directly
     
-    The frontend can then show an "Open in Gmail" button with the returned URL.
+    The frontend can then show an "Open Draft" button with the returned URL (Gmail only).
     """
     try:
         # Validate inputs
@@ -117,7 +122,7 @@ async def create_email_draft(request: CreateDraftRequest):
         if request.bcc and request.bcc.strip():
             variables["input"]["bcc"] = request.bcc.strip()
         
-        logger.info(f"Creating Gmail draft for {request.to} with subject: {request.subject}")
+        logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
         
         # Execute GraphQL mutation
         data = await client.execute(
@@ -169,7 +174,7 @@ async def create_email_draft(request: CreateDraftRequest):
 @router.post("/send", response_model=SendEmailResponse)
 async def send_email(request: SendEmailRequest):
     """
-    Send an email immediately via Gmail.
+    Send an email immediately via the connected provider.
     
     This bypasses the draft step and sends the email directly.
     """
@@ -216,21 +221,28 @@ async def send_email(request: SendEmailRequest):
         )
         
         # Parse response
-        success = False
+        send_result = None
         if "sendEmail" in data:
-            success = data["sendEmail"]
+            send_result = data["sendEmail"]
         elif "data" in data and "sendEmail" in data["data"]:
-            success = data["data"]["sendEmail"]
-        
-        if success:
+            send_result = data["data"]["sendEmail"]
+
+        if isinstance(send_result, dict) and send_result.get("success"):
             return SendEmailResponse(
                 success=True,
-                message=f"Email sent successfully to {request.to}"
+                message_id=send_result.get("message_id"),
+                message=send_result.get("message") or f"Email sent successfully to {request.to}"
             )
         else:
+            message = None
+            message_id = None
+            if isinstance(send_result, dict):
+                message = send_result.get("message")
+                message_id = send_result.get("message_id")
             return SendEmailResponse(
                 success=False,
-                message="Failed to send email"
+                message_id=message_id,
+                message=message or "Failed to send email"
             )
     
     except HTTPException:

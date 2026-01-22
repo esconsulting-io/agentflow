@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.llm.tool_context import set_full_context
+from framework.utils.salesforce_links import build_salesforce_record_url
 from tools.salesforce.client_singleton import get_salesforce_client
 from tools.salesforce.core import run_in_threadpool
 
@@ -31,8 +32,10 @@ class SfdcRecord(BaseModel):
     """A Salesforce record for the mention dropdown."""
     id: str
     name: str
-    type: str  # account, opportunity, contact
+    type: str  # account, opportunity, contact, or custom object types
     subtitle: str | None = None  # Secondary info like email or account name
+    record_url: str | None = None  # Canonical Salesforce record URL
+    url: str | None = None  # Backward-compatible alias for record_url
     metadata: dict[str, Any] | None = None
 
 
@@ -78,6 +81,9 @@ async def search_sfdc_records(
             detail="Failed to authenticate with Salesforce"
         )
     
+    # Get instance URL for building record URLs
+    instance_url = sf_client.instance_url or ""
+    
     # Parse types filter
     type_filter = set()
     if types:
@@ -110,11 +116,21 @@ async def search_sfdc_records(
                 if rec.get("Website"):
                     subtitle_parts.append(rec["Website"])
                 
+                # Build record URL
+                rec_url = None
+                if instance_url and rec.get("Id"):
+                    try:
+                        rec_url = build_salesforce_record_url(instance_url, rec["Id"])
+                    except Exception:
+                        rec_url = None
+                
                 accounts.append(SfdcRecord(
                     id=rec["Id"],
                     name=rec["Name"],
                     type="account",
                     subtitle=" • ".join(subtitle_parts) if subtitle_parts else None,
+                    record_url=rec_url,
+                    url=rec_url,  # Backward-compat alias
                     metadata={
                         "website": rec.get("Website"),
                         "industry": rec.get("Industry"),
@@ -141,11 +157,21 @@ async def search_sfdc_records(
                 if rec.get("Amount"):
                     subtitle_parts.append(f"${rec['Amount']:,.0f}")
                 
+                # Build record URL
+                rec_url = None
+                if instance_url and rec.get("Id"):
+                    try:
+                        rec_url = build_salesforce_record_url(instance_url, rec["Id"])
+                    except Exception:
+                        rec_url = None
+                
                 opportunities.append(SfdcRecord(
                     id=rec["Id"],
                     name=rec["Name"],
                     type="opportunity",
                     subtitle=" • ".join(subtitle_parts) if subtitle_parts else None,
+                    record_url=rec_url,
+                    url=rec_url,  # Backward-compat alias
                     metadata={
                         "account_name": rec.get("Account", {}).get("Name") if rec.get("Account") else None,
                         "stage_name": rec.get("StageName"),
@@ -171,11 +197,21 @@ async def search_sfdc_records(
                 if rec.get("Account") and rec["Account"].get("Name"):
                     subtitle_parts.append(rec["Account"]["Name"])
                 
+                # Build record URL
+                rec_url = None
+                if instance_url and rec.get("Id"):
+                    try:
+                        rec_url = build_salesforce_record_url(instance_url, rec["Id"])
+                    except Exception:
+                        rec_url = None
+                
                 contacts.append(SfdcRecord(
                     id=rec["Id"],
                     name=rec["Name"],
                     type="contact",
                     subtitle=" • ".join(subtitle_parts) if subtitle_parts else None,
+                    record_url=rec_url,
+                    url=rec_url,  # Backward-compat alias
                     metadata={
                         "email": rec.get("Email"),
                         "title": rec.get("Title"),

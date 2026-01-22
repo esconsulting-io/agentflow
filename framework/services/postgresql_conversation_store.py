@@ -214,29 +214,13 @@ class PostgreSQLConversationStore(ConversationStore):
         This sync version only works when NOT already in an event loop.
         """
         try:
-            messages = self.load_messages(thread_key)
-            if not messages:
-                return
-
-            # Use same defaults as sub-agent
-            memory_config = MemoryConfig(
-                max_total_messages=50,
-                target_messages=30,
-                preserve_recent_turns=10,
-                preserve_system_messages=True,
-                preserve_tool_call_context=True,
-                max_consecutive_tool_calls=5,
-            )
-            manager = ConversationMemoryManager(config=memory_config, llm_service=None)
-            managed_messages = manager.manage_conversation_history(messages)
-
-            # Only store back if messages changed
-            if len(managed_messages) != len(messages):
-                self.store_messages(thread_key, managed_messages)
-                logger.debug(
-                    f"Applied memory management to thread {thread_key}: "
-                    f"{len(messages)} -> {len(managed_messages)} messages"
-                )
+            # Only works from sync context (no running loop)
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(self.apply_memory_management_async(thread_key))
+            finally:
+                loop.close()
         except Exception as e:
             logger.error(f"Error applying memory management to thread {thread_key}: {e}")
 
@@ -251,14 +235,12 @@ class PostgreSQLConversationStore(ConversationStore):
             if not messages:
                 return
 
-            # Use same defaults as sub-agent
+            # Use same defaults as sub-agent (no LLM service, so summarization disabled)
             memory_config = MemoryConfig(
-                max_total_messages=50,
-                target_messages=30,
+                max_conversation_messages=50,
+                target_conversation_messages=30,
                 preserve_recent_turns=10,
-                preserve_system_messages=True,
-                preserve_tool_call_context=True,
-                max_consecutive_tool_calls=5,
+                enable_summarization=False,
             )
             manager = ConversationMemoryManager(config=memory_config, llm_service=None)
             managed_messages = await manager.manage_conversation_history(messages)

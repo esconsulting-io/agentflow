@@ -9,7 +9,7 @@ import json
 import time
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable, cast
 
 import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -39,7 +39,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_ids,
 )
-from framework.models.executable import Event, EventMetadata, EventType
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.enums import FileType
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.context_aggregation import add_prompt_context
@@ -57,8 +57,12 @@ from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
 from framework.llm.tool_context import set_full_context
 from framework.llm.model_registry import get_model_context_window
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
-from tools.internal.retrieval import search_knowledge_bases
+from framework.agents.conversation_memory import (
+    ConversationMemoryManager,
+    MemoryConfig,
+)
+from framework.utils.salesforce_links import build_salesforce_record_url
+from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from app.execution.attachments import (
     format_message_with_attachments,
     gather_attachment_contents,
@@ -234,14 +238,13 @@ async def chat_with_agent(
         
         async def _search_kb():
             if request.knowledge_base_ids:
-                search_result = await search_knowledge_bases(
+                search_result = await search_knowledge_bases_by_ids(
                     query=request.message,
+                    kb_ids=request.knowledge_base_ids,
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                     enable_query_rewrite=True,
-                    kb_filter=request.knowledge_base_ids,
-                    agent_name=getattr(agent, "name", None),
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
@@ -283,9 +286,19 @@ async def chat_with_agent(
             messages_for_count = [{"role": "user", "content": vision_message_parts}]
         else:
             messages_for_count = [{"role": "user", "content": llm_input}]
-        total_tokens = litellm.token_counter(model=token_count_model, messages=messages_for_count)
+        token_counter_fn = cast(
+            Callable[..., int] | None, getattr(litellm, "token_counter", None)
+        )
+        total_tokens: int | None = None
+        if token_counter_fn is not None:
+            try:
+                total_tokens = token_counter_fn(
+                    model=token_count_model, messages=messages_for_count
+                )
+            except Exception:
+                total_tokens = None
         
-        if total_tokens > max_context_tokens:
+        if total_tokens is not None and total_tokens > max_context_tokens:
             context_details = []
             if request.attachment_ids and file_contents:
                 context_details.append(f"{len(file_contents)} file attachments")
@@ -353,6 +366,7 @@ async def chat_with_agent(
         request_context: dict[str, Any] = {
             "user_name": current_user.name,
             "user_email": current_user.email,
+            "user_timezone": getattr(request, "client_timezone", None),
         }
         personalization = user_settings.get("personalization", {})
         if isinstance(personalization, dict):
@@ -372,15 +386,6 @@ async def chat_with_agent(
                 sf_instance_url = await get_salesforce_instance_url()
             except Exception:
                 sf_instance_url = None
-
-        def _salesforce_record_url(record_type: str, record_id: str) -> str | None:
-            if not sf_instance_url or not record_id:
-                return None
-            t = (record_type or "").lower()
-            obj = {"account": "Account", "opportunity": "Opportunity", "contact": "Contact"}.get(t)
-            if not obj:
-                return None
-            return f"{str(sf_instance_url).rstrip('/')}/lightning/r/{obj}/{record_id}/view"
 
         sources: dict[str, Any] = {
             "knowledge": (
@@ -411,13 +416,27 @@ async def chat_with_agent(
             ],
             "salesforce": [
                 {
-                    "type": (m.get("type") or "").lower(),
-                    "id": m.get("id"),
+                    "type": (record_type or "").strip().lower(),
+                    "id": record_id,
                     "name": m.get("name"),
-                    "url": _salesforce_record_url(m.get("type"), m.get("id")),
+                    # Include both record_url (canonical) and url (backward-compat alias)
+                    "record_url": (
+                        build_salesforce_record_url(sf_instance_url, record_id)
+                        if sf_instance_url and record_id and len(str(record_id).strip()) in (15, 18)
+                        else None
+                    ),
+                    "url": (
+                        build_salesforce_record_url(sf_instance_url, record_id)
+                        if sf_instance_url and record_id and len(str(record_id).strip()) in (15, 18)
+                        else None
+                    ),
                 }
                 for m in (request.sfdc_context_ids or [])
-                if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id") and _salesforce_record_url(m.get("type"), m.get("id"))
+                if isinstance(m, dict)
+                and isinstance((record_type := m.get("type")), str)
+                and record_type
+                and isinstance((record_id := m.get("id")), str)
+                and record_id
             ],
         }
 
@@ -584,6 +603,7 @@ async def run_sub_agent_directly(
         request_context: dict[str, Any] = {
             "user_name": current_user.name,
             "user_email": current_user.email,
+            "user_timezone": getattr(request, "client_timezone", None),
         }
         personalization = user_settings.get("personalization", {})
         if isinstance(personalization, dict):
@@ -761,7 +781,7 @@ async def get_full_conversation(conversation_id: str = Path(..., description="Th
 @router.put("/conversations/{conversation_id}/title")
 async def update_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
-    title_data: dict[str, str] = None,
+    title_data: dict[str, str] | None = None,
 ):
     """Update the title for a specific conversation."""
     try:
@@ -789,7 +809,7 @@ async def update_conversation_title(
 @router.post("/conversations/{conversation_id}/title/generate")
 async def generate_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
-    body: dict[str, Any] = None,
+    body: dict[str, Any] | None = None,
 ):
     """Generate (or regenerate) a title for a conversation using a provided seed message.
 
@@ -844,20 +864,23 @@ async def compress_conversation_history(
     """
     async def compress_stream():
         call_id = f"compress_{conversation_id}"
+        ctx = ExecutionContext(call_id=call_id)
         try:
             # Get agent
             agent = await get_agent_by_id(agent_id)
             
             # Emit start event
-            yield Event(
-                type=EventType.START,
+            yield Event.start(
                 call_id=call_id,
-                content={"name": "Compress Conversation", "role": "tool", "input": {"conversation_id": conversation_id}},
+                name="Compress Conversation",
+                role="tool",
+                input={"conversation_id": conversation_id},
                 metadata=EventMetadata(
                     icon="sparkles",
                     display_name="Summarizing conversation",
-                    description="Compressing older messages while preserving recent context"
-                )
+                    description="Compressing older messages while preserving recent context",
+                ),
+                seq=ctx.next_seq(),
             )
             
             # Load full conversation from database
@@ -865,7 +888,8 @@ async def compress_conversation_history(
             
             yield Event.delta(
                 call_id=call_id,
-                content=f"Loaded {len(messages)} messages from database..."
+                content=f"Loaded {len(messages)} messages from database...",
+                seq=ctx.next_seq(),
             )
             
             # Convert to dict format
@@ -881,28 +905,26 @@ async def compress_conversation_history(
             
             # Apply memory management
             memory_manager = ConversationMemoryManager(
-                MemoryConfig(
-                    max_total_messages=50,
-                    target_messages=10,
-                    preserve_recent_turns=5,
-                    enable_summarization=True,
-                    summary_max_tokens=10_000,
-                ),
-                llm_service=agent.llm_service
+                MemoryConfig.from_agent(agent),
+                llm_service=agent.llm_service,
             )
             
             yield Event.delta(
                 call_id=call_id,
-                content="Applying memory management..."
+                content="Applying memory management...",
+                seq=ctx.next_seq(),
             )
             
             pruned = await memory_manager.manage_conversation_history(message_dicts)
             
             # Check if summary was created
-            has_summary = any("[Summary" in m.get("content", "") for m in pruned)
+            has_summary = any("<conversation_summary>" in m.get("content", "") for m in pruned)
             summary_msg = None
             if has_summary:
-                summary_msg = next((m for m in pruned if "[Summary" in m.get("content", "")), None)
+                summary_msg = next(
+                    (m for m in pruned if "<conversation_summary>" in m.get("content", "")),
+                    None,
+                )
             
             # Emit success with details
             result = {
@@ -916,13 +938,15 @@ async def compress_conversation_history(
             
             yield Event.delta(
                 call_id=call_id,
-                content=result
+                content=result,
+                seq=ctx.next_seq(),
             )
             
             # Emit end event
             yield Event.end(
                 call_id=call_id,
-                result=result
+                result=result,
+                seq=ctx.next_seq(),
             )
             
         except Exception as e:
@@ -930,7 +954,8 @@ async def compress_conversation_history(
             yield Event.error(
                 call_id=call_id,
                 error_message=str(e),
-                error_type=type(e).__name__
+                error_type=type(e).__name__,
+                seq=ctx.next_seq(),
             )
     
     return create_sse_response(compress_stream())

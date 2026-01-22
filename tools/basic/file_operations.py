@@ -15,6 +15,9 @@ from framework.utils.timeout_utils import run_with_timeout
 # Setup logger for this module
 logger = logging.getLogger(__name__)
 
+# Type alias for file operation enum - generates proper OpenAI schema enum
+FileOperation = Literal["write", "edit"]
+
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 QUERY_RESULTS_DIR = "uploads/query_results"
@@ -312,7 +315,7 @@ async def list_directory(
     group="File Operations",
     icon="document-text",
 )
-async def write_file(path: str, operation: str, content: str = "", old_text: str = "", new_text: str = "") -> str:
+async def write_file(path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = "") -> str:
     """Write or edit a file.
 
     Args:

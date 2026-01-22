@@ -17,7 +17,7 @@ TASKS_CUSTOM_INSTRUCTIONS = """When managing tasks:
 
 # Build the system prompt
 _prompt_result = build_prompt(
-    blocks=["role", "instructions", "datetime"],
+    blocks=["role", "instructions"],
     custom_instructions=TASKS_CUSTOM_INSTRUCTIONS,
     block_overrides={"role": {"content": TASKS_ROLE}},
 )

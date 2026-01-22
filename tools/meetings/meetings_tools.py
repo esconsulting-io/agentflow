@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +13,13 @@ from framework.logging.enhanced_logger import get_logger
 from tools.graphql.client_singleton import get_graphql_client
 
 logger = get_logger()
+
+# Valid scope values for recurring event updates/deletes (matches GoogleCalendarUpdateScope enum)
+CalendarUpdateScope = Literal["INSTANCE", "SERIES"]
+# Controls Google Calendar email notifications
+SendUpdates = Literal["all", "externalOnly", "none"]
+# Google Calendar attendee response status
+ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
 
 
 # ---------- Helper functions for LLM-friendly responses ----------
@@ -42,6 +49,7 @@ def _format_meeting(meeting: dict) -> dict:
         'time': start.strftime('%I:%M %p'),
         'duration_min': duration,
         'timezone': meeting.get('timezone', 'UTC'),
+        'meeting_link': meeting.get('meetingLink'),
         'purpose': meeting['purpose']['name'] if meeting.get('purpose') else None,
         'account': meeting['closestRecord']['name'] if meeting.get('closestRecord') else None,
         'account_type': meeting['closestRecord']['type'] if meeting.get('closestRecord') else None,
@@ -50,6 +58,7 @@ def _format_meeting(meeting: dict) -> dict:
         'external_count': sum(1 for a in attendees if not a.get('isInternal')),
         'rating': meeting['rating']['rating'] if meeting.get('rating') else None,
         'is_recurring': meeting.get('isRecurring', False),
+        'has_bot_scheduled': meeting.get('hasBotScheduled', False),
         'source': meeting.get('source', 'unknown'),
     }
 
@@ -70,23 +79,6 @@ class MeetingRecordInput(BaseModel):
     id: str
     name: str | None = None
     type: str | None = None
-
-
-class NewMeetingInput(BaseModel):
-    name: str = Field(..., description="Meeting name")
-    description: str | None = None
-    meetingGoal: str | None = None
-    meetingLink: str | None = None
-    timezone: str = Field(default="America/New_York", description="Timezone for the meeting")
-    startDateTime: str = Field(..., description="ISO datetime for meeting start")
-    endDateTime: str = Field(..., description="ISO datetime for meeting end")
-    isRecurring: bool = Field(default=False, description="Whether this is a recurring meeting")
-    recurringSettings: dict[str, Any] | None = None
-    purposeUuid: str | None = None
-    stage: str | None = None
-    source: str = Field(default="syncly", description="Source identifier")
-    sourceRecord: dict[str, Any] | None = None
-    sourceRecordId: str | None = None
 
 
 class UpdateMeetingInput(BaseModel):
@@ -142,6 +134,7 @@ query Meeting($uuid: ID!) {
     startDateTime
     endDateTime
     isRecurring
+    hasBotScheduled
     recurringSettings
     purpose {
       uuid
@@ -251,10 +244,12 @@ query Meetings($query: MeetingsQueryInput) {
     description
     nextSteps
     meetingGoal
+    meetingLink
     timezone
     startDateTime
     endDateTime
     isRecurring
+    hasBotScheduled
     purpose {
       uuid
       name
@@ -297,6 +292,219 @@ query Meetings($query: MeetingsQueryInput) {
 }
 """
 
+CALENDAR_SEARCH_QUERY = """
+query CalendarSearch($query: CalendarSearchInput) {
+  calendarSearch(query: $query) {
+    uuid
+    name
+    description
+    meetingGoal
+    meetingLink
+    timezone
+    startDateTime
+    endDateTime
+    isRecurring
+    hasBotScheduled
+    purpose {
+      uuid
+      name
+      color
+      __typename
+    }
+    closestRecord {
+      id
+      name
+      type
+      __typename
+    }
+    attendees {
+      uuid
+      name
+      email
+      hasAttended
+      responseStatus
+      isInternal
+      __typename
+    }
+    source
+    sourceRecordId
+    createdAt
+    updatedAt
+    __typename
+  }
+}
+"""
+
+GOOGLE_CALENDAR_EVENT_QUERY = """
+query GoogleCalendarEvent($eventId: ID!, $calendarId: String) {
+  googleCalendarEvent(eventId: $eventId, calendarId: $calendarId)
+}
+"""
+
+GOOGLE_CALENDAR_EVENT_INSTANCES_QUERY = """
+query GoogleCalendarEventInstances(
+  $eventId: ID!
+  $calendarId: String
+  $timeMin: String
+  $timeMax: String
+  $maxResults: Int
+) {
+  googleCalendarEventInstances(
+    eventId: $eventId
+    calendarId: $calendarId
+    timeMin: $timeMin
+    timeMax: $timeMax
+    maxResults: $maxResults
+  )
+}
+"""
+
+CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
+mutation CreateMeetingInGoogleCalendar($input: CreateMeetingInGoogleCalendarInput!) {
+  createMeetingInGoogleCalendar(input: $input) {
+    success
+    eventId
+    meeting {
+      uuid
+      name
+      meetingLink
+      timezone
+      startDateTime
+      endDateTime
+      isRecurring
+      hasBotScheduled
+      source
+      sourceRecordId
+      __typename
+    }
+    errors
+  }
+}
+"""
+
+UPDATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
+mutation UpdateMeetingInGoogleCalendar($input: UpdateMeetingInGoogleCalendarInput!) {
+  updateMeetingInGoogleCalendar(input: $input) {
+    success
+    updatedEventId
+    meeting {
+      uuid
+      name
+      meetingLink
+      timezone
+      startDateTime
+      endDateTime
+      isRecurring
+      hasBotScheduled
+      source
+      sourceRecordId
+      __typename
+    }
+    errors
+  }
+}
+"""
+
+DELETE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
+mutation DeleteMeetingInGoogleCalendar($input: DeleteMeetingInGoogleCalendarInput!) {
+  deleteMeetingInGoogleCalendar(input: $input) {
+    success
+    deletedEventId
+    deletedMeetingsCount
+    errors
+  }
+}
+"""
+
+SCHEDULE_BOT_FOR_MEETING_MUTATION = """
+mutation ScheduleBotForMeeting($input: ScheduleBotForMeetingInput!) {
+  scheduleBotForMeeting(input: $input) {
+    success
+    botsCreated
+    botIds
+    errors
+  }
+}
+"""
+
+DELETE_BOT_FOR_MEETING_MUTATION = """
+mutation DeleteBotForMeeting($input: DeleteBotForMeetingInput!) {
+  deleteBotForMeeting(input: $input) {
+    success
+    botsDeleted
+    errors
+  }
+}
+"""
+
+GET_TRANSCRIPTS_QUERY = """
+query GetTranscripts($input: GetTranscriptsInput!) {
+  getTranscripts(input: $input) {
+    transcripts {
+      meetingId
+      botId
+      title
+      createdAt
+      durationSeconds
+      participantNames
+      transcriptDownloadUrl
+      videoDownloadUrl
+    }
+  }
+}
+"""
+
+GET_TRANSCRIPT_QUERY = """
+query GetTranscript($input: GetTranscriptInput!) {
+  getTranscript(input: $input) {
+    transcript {
+      meetingId
+      botId
+      createdAt
+      participantNames
+      transcriptDownloadUrl
+      videoDownloadUrl
+    }
+  }
+}
+"""
+
+GET_TRANSCRIPT_WITH_TEXT_QUERY = """
+query GetTranscriptWithText($input: GetTranscriptInput!) {
+  getTranscript(input: $input) {
+    transcript {
+      meetingId
+      botId
+      createdAt
+      participantNames
+      transcriptDownloadUrl
+      videoDownloadUrl
+      text
+    }
+  }
+}
+"""
+
+TENANT_MEETING_RECORDING_SETTINGS_QUERY = """
+query TenantMeetingRecordingSettings {
+  tenantMeetingRecordingSettings {
+    enabled
+  }
+}
+"""
+
+MY_RECALL_BOT_SETTINGS_QUERY = """
+query MyRecallBotSettings {
+  myRecallBotSettings {
+    userId
+    enabled
+    botName
+    videoMixedLayout
+    displayImageAssetUuid
+  }
+}
+"""
+
 PURPOSES_QUERY = """
 query Purposes {
   purposes {
@@ -315,82 +523,6 @@ query SearchIntegrationRecords($input: SearchIntegrationRecordsInput!) {
     id
     name
     type
-    __typename
-  }
-}
-"""
-
-
-NEW_MEETING_MUTATION = """
-mutation NewMeeting($input: NewMeetingInput!) {
-  newMeeting(input: $input) {
-    meeting {
-      uuid
-      name
-      description
-      meetingGoal
-      timezone
-      startDateTime
-      endDateTime
-      isRecurring
-      purpose {
-        uuid
-        name
-        color
-        __typename
-      }
-      stage
-      source
-      sourceRecord
-      sourceRecordId
-      createdBy {
-        userId
-        email
-        firstName
-        lastName
-        __typename
-      }
-      createdAt
-      __typename
-    }
-    __typename
-  }
-}
-"""
-
-
-UPDATE_MEETING_MUTATION = """
-mutation UpdateMeeting($uuid: ID!, $input: UpdateMeetingInput!) {
-  updateMeeting(uuid: $uuid, input: $input) {
-    meeting {
-      uuid
-      name
-      description
-      meetingGoal
-      meetingLink
-      timezone
-      startDateTime
-      endDateTime
-      isRecurring
-      purpose {
-        uuid
-        name
-        color
-        __typename
-      }
-      stage
-      sourceRecord
-      sourceRecordId
-      updatedBy {
-        userId
-        email
-        firstName
-        lastName
-        __typename
-      }
-      updatedAt
-      __typename
-    }
     __typename
   }
 }
@@ -527,16 +659,6 @@ mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
 """
 
 
-DELETE_MEETING_MUTATION = """
-mutation DeleteMeeting($uuid: ID!) {
-  deleteMeeting(uuid: $uuid) {
-    success
-    __typename
-  }
-}
-"""
-
-
 # ---------- Tools ----------
 
 
@@ -652,7 +774,7 @@ async def meetings(
     recordIds: list[str] | None = None,
     repIds: list[str] | None = None,
     offset: int = 0,
-    responseStatus: str | None = None,
+    responseStatus: ResponseStatus | None = None,
 ) -> dict[str, Any]:
     """
     Query meetings with various filtering options.
@@ -662,7 +784,7 @@ async def meetings(
     client = await get_graphql_client()
 
     # Build query payload
-    query_payload = {"offset": offset}
+    query_payload: dict[str, Any] = {"offset": offset}
     if name is not None:
         query_payload["name"] = name
     if purposeUuid is not None:
@@ -717,148 +839,6 @@ async def meetings(
         'count': len(formatted),
         'meetings': formatted
     }
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="create_meeting",
-    description="Create a new meeting with all necessary details.",
-    tags=["meetings", "create", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def create_meeting(
-    name: str,
-    startDateTime: str,
-    endDateTime: str,
-    description: str | None = None,
-    meetingGoal: str | None = None,
-    meetingLink: str | None = None,
-    timezone: str = "America/New_York",
-    isRecurring: bool = False,
-    recurringSettings: dict[str, Any] | None = None,
-    purposeUuid: str | None = None,
-    stage: str | None = None,
-    source: str = "syncly",
-    sourceRecord: dict[str, Any] | None = None,
-    sourceRecordId: str | None = None,
-) -> dict[str, Any]:
-    """Create a new meeting."""
-    client = await get_graphql_client()
-
-    # Build input payload
-    input_payload = {
-        "name": name,
-        "timezone": timezone,
-        "startDateTime": startDateTime,
-        "endDateTime": endDateTime,
-        "isRecurring": isRecurring,
-        "source": source,
-    }
-    if description is not None:
-        input_payload["description"] = description
-    if meetingGoal is not None:
-        input_payload["meetingGoal"] = meetingGoal
-    if meetingLink is not None:
-        input_payload["meetingLink"] = meetingLink
-    if recurringSettings is not None:
-        input_payload["recurringSettings"] = recurringSettings
-    if purposeUuid is not None:
-        input_payload["purposeUuid"] = purposeUuid
-    if stage is not None:
-        input_payload["stage"] = stage
-    if sourceRecord is not None:
-        input_payload["sourceRecord"] = sourceRecord
-    if sourceRecordId is not None:
-        input_payload["sourceRecordId"] = sourceRecordId
-
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="create_meeting")
-    bearer_token = get_bearer_token()
-    data = await client.execute("NewMeeting", NEW_MEETING_MUTATION, {"input": input_payload}, profile="default", bearer_token_override=bearer_token)
-    return data
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="update_meeting",
-    description="Update an existing meeting by UUID.",
-    tags=["meetings", "update", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def update_meeting(
-    uuid: str,
-    name: str | None = None,
-    description: str | None = None,
-    meetingGoal: str | None = None,
-    meetingLink: str | None = None,
-    timezone: str | None = None,
-    startDateTime: str | None = None,
-    endDateTime: str | None = None,
-    isRecurring: bool | None = None,
-    recurringSettings: dict[str, Any] | None = None,
-    purposeUuid: str | None = None,
-    stage: str | None = None,
-    sourceRecord: dict[str, Any] | None = None,
-    sourceRecordId: str | None = None,
-) -> dict[str, Any]:
-    """Update an existing meeting."""
-    client = await get_graphql_client()
-
-    # Build input payload
-    input_payload = {}
-    if name is not None:
-        input_payload["name"] = name
-    if description is not None:
-        input_payload["description"] = description
-    if meetingGoal is not None:
-        input_payload["meetingGoal"] = meetingGoal
-    if meetingLink is not None:
-        input_payload["meetingLink"] = meetingLink
-    if timezone is not None:
-        input_payload["timezone"] = timezone
-    if startDateTime is not None:
-        input_payload["startDateTime"] = startDateTime
-    if endDateTime is not None:
-        input_payload["endDateTime"] = endDateTime
-    if isRecurring is not None:
-        input_payload["isRecurring"] = isRecurring
-    if recurringSettings is not None:
-        input_payload["recurringSettings"] = recurringSettings
-    if purposeUuid is not None:
-        input_payload["purposeUuid"] = purposeUuid
-    if stage is not None:
-        input_payload["stage"] = stage
-    if sourceRecord is not None:
-        input_payload["sourceRecord"] = sourceRecord
-    if sourceRecordId is not None:
-        input_payload["sourceRecordId"] = sourceRecordId
-
-    if not input_payload:
-        raise ToolError(
-            message="No fields provided to update",
-            tool_name="update_meeting",
-            details={"uuid": uuid},
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="update_meeting")
-    bearer_token = get_bearer_token()
-    data = await client.execute(
-        "UpdateMeeting",
-        UPDATE_MEETING_MUTATION,
-        {"uuid": uuid, "input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
-    )
-    return data
 
 
 @depends_on_client("graphql")
@@ -1026,18 +1006,459 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
 @depends_on_client("graphql")
 @tool(
     agent="MeetingsAgent",
-    name="delete_meeting",
-    description="Delete a meeting by UUID.",
-    tags=["meetings", "delete", "graphql"],
+    name="calendar_search",
+    description="Search meetings using the calendar search index (fast) for a time range and optional filters.",
+    tags=["meetings", "calendar", "search", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+    source_type="meetings",
+)
+async def calendar_search(
+    startDateTime: str,
+    endDateTime: str,
+    purposeUuids: list[str] | None = None,
+    fullDay: bool = False,
+    externalOnly: bool = False,
+    internalOnly: bool = False,
+    isAttendee: bool | None = None,
+    isAccepted: bool | None = None,
+    isLinked: bool = True,
+    repIds: list[str] | None = None,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="calendar_search")
+
+    query_payload: dict[str, Any] = {
+        "startDateTime": startDateTime,
+        "endDateTime": endDateTime,
+        "fullDay": fullDay,
+        "externalOnly": externalOnly,
+        "internalOnly": internalOnly,
+        "isLinked": isLinked,
+    }
+    if purposeUuids is not None:
+        query_payload["purposeUuids"] = purposeUuids
+    if isAttendee is not None:
+        query_payload["isAttendee"] = isAttendee
+    if isAccepted is not None:
+        query_payload["isAccepted"] = isAccepted
+    if repIds is not None:
+        query_payload["repIds"] = repIds
+
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "CalendarSearch",
+        CALENDAR_SEARCH_QUERY,
+        {"query": query_payload},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="google_calendar_event",
+    description="Fetch a raw Google Calendar event by eventId (JSON).",
+    tags=["meetings", "calendar", "google", "read", "graphql"],
     group="Meetings",
     icon="google_calendar",
     icon_type="custom",
 )
-async def delete_meeting(uuid: str) -> dict[str, Any]:
-    """Delete a meeting by UUID."""
+async def google_calendar_event(eventId: str, calendarId: str | None = None) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="google_calendar_event")
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "GoogleCalendarEvent",
+        GOOGLE_CALENDAR_EVENT_QUERY,
+        {"eventId": eventId, "calendarId": calendarId},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="google_calendar_event_instances",
+    description="Fetch raw Google Calendar event instances for a recurring event (JSON).",
+    tags=["meetings", "calendar", "google", "read", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def google_calendar_event_instances(
+    eventId: str,
+    calendarId: str | None = None,
+    timeMin: str | None = None,
+    timeMax: str | None = None,
+    maxResults: int | None = None,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="google_calendar_event_instances")
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "GoogleCalendarEventInstances",
+        GOOGLE_CALENDAR_EVENT_INSTANCES_QUERY,
+        {
+            "eventId": eventId,
+            "calendarId": calendarId,
+            "timeMin": timeMin,
+            "timeMax": timeMax,
+            "maxResults": maxResults,
+        },
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="create_meeting",
+    description="Create (schedule) a meeting in the user's calendar. Changes sync to Syncly automatically. Pass attendees via attendeeEmails.",
+    tags=["meetings", "calendar", "create", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def create_meeting(
+    name: str,
+    startDateTime: str,
+    endDateTime: str,
+    timezone: str | None = None,
+    description: str | None = None,
+    meetingGoal: str | None = None,
+    meetingLink: str | None = None,
+    recurrence: dict[str, Any] | None = None,
+    purposeUuid: str | None = None,
+    stage: str | None = None,
+    attendeeEmails: list[str] | None = None,
+    calendarId: str | None = None,
+    sendUpdates: SendUpdates | None = None,
+    createMeetLink: bool = True,
+    overwriteExisting: bool = False,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="create_meeting")
+
+    meeting_payload: dict[str, Any] = {
+        "name": name,
+        "startDateTime": startDateTime,
+        "endDateTime": endDateTime,
+    }
+    if timezone is not None:
+        meeting_payload["timezone"] = timezone
+    if description is not None:
+        meeting_payload["description"] = description
+    if meetingGoal is not None:
+        meeting_payload["meetingGoal"] = meetingGoal
+    if meetingLink is not None:
+        meeting_payload["meetingLink"] = meetingLink
+    if recurrence is not None:
+        meeting_payload["recurrence"] = recurrence
+    if purposeUuid is not None:
+        meeting_payload["purposeUuid"] = purposeUuid
+    if stage is not None:
+        meeting_payload["stage"] = stage
+
+    input_payload: dict[str, Any] = {
+        "createMeetLink": createMeetLink,
+        "overwriteExisting": overwriteExisting,
+        "meeting": meeting_payload,
+    }
+    if attendeeEmails is not None:
+        input_payload["attendeeEmails"] = attendeeEmails
+    if calendarId is not None:
+        input_payload["calendarId"] = calendarId
+    if sendUpdates is not None:
+        input_payload["sendUpdates"] = sendUpdates
+
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "CreateMeetingInGoogleCalendar",
+        CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
+        {"input": input_payload},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="update_meeting",
+    description="Update a meeting in the user's calendar (time, name, description, attendees). Changes sync to Syncly automatically.",
+    tags=["meetings", "calendar", "update", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def update_meeting(
+    meetingUuid: str,
+    calendarId: str | None = None,
+    scope: CalendarUpdateScope | None = None,
+    sendUpdates: SendUpdates | None = None,
+    name: str | None = None,
+    description: str | None = None,
+    timezone: str | None = None,
+    startDateTime: str | None = None,
+    endDateTime: str | None = None,
+    attendeeEmails: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Args:
+        meetingUuid: UUID of the meeting to update
+        scope: For recurring events: INSTANCE (this instance only) or SERIES (all instances)
+    """
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="update_meeting")
+
+    input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
+    if calendarId is not None:
+        input_payload["calendarId"] = calendarId
+    if scope is not None:
+        input_payload["scope"] = scope
+    if sendUpdates is not None:
+        input_payload["sendUpdates"] = sendUpdates
+    if name is not None:
+        input_payload["name"] = name
+    if description is not None:
+        input_payload["description"] = description
+    if timezone is not None:
+        input_payload["timezone"] = timezone
+    if startDateTime is not None:
+        input_payload["startDateTime"] = startDateTime
+    if endDateTime is not None:
+        input_payload["endDateTime"] = endDateTime
+    if attendeeEmails is not None:
+        input_payload["attendeeEmails"] = attendeeEmails
+
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "UpdateMeetingInGoogleCalendar",
+        UPDATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
+        {"input": input_payload},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="delete_meeting",
+    description="Delete (cancel) a meeting from the user's calendar. Changes sync to Syncly automatically.",
+    tags=["meetings", "calendar", "delete", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def delete_meeting(
+    meetingUuid: str,
+    calendarId: str | None = None,
+    scope: CalendarUpdateScope | None = None,
+    sendUpdates: SendUpdates | None = None,
+) -> dict[str, Any]:
+    """
+    Args:
+        meetingUuid: UUID of the meeting to delete
+        scope: For recurring events: INSTANCE (this instance only) or SERIES (all instances)
+    """
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="delete_meeting")
+
+    input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
+    if calendarId is not None:
+        input_payload["calendarId"] = calendarId
+    if scope is not None:
+        input_payload["scope"] = scope
+    if sendUpdates is not None:
+        input_payload["sendUpdates"] = sendUpdates
+
     bearer_token = get_bearer_token()
-    data = await client.execute("DeleteMeeting", DELETE_MEETING_MUTATION, {"uuid": uuid}, profile="default", bearer_token_override=bearer_token)
-    return data
+    return await client.execute(
+        "DeleteMeetingInGoogleCalendar",
+        DELETE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
+        {"input": input_payload},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="schedule_bot_for_meeting",
+    description="Schedule (or immediately create) a Recall recording bot for a meeting.",
+    tags=["meetings", "recall", "bot", "create", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def schedule_bot_for_meeting(
+    meetingUuid: str,
+    forAllFutureInstances: bool = False,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="schedule_bot_for_meeting")
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "ScheduleBotForMeeting",
+        SCHEDULE_BOT_FOR_MEETING_MUTATION,
+        {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="delete_bot_for_meeting",
+    description="Remove/cancel a Recall recording bot for a meeting.",
+    tags=["meetings", "recall", "bot", "delete", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def delete_bot_for_meeting(
+    meetingUuid: str,
+    forAllFutureInstances: bool = False,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="delete_bot_for_meeting")
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "DeleteBotForMeeting",
+        DELETE_BOT_FOR_MEETING_MUTATION,
+        {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_transcripts",
+    description="List available transcripts for a meeting or an account (summary list).",
+    tags=["meetings", "recall", "transcript", "list", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def get_transcripts(
+    meetingId: str | None = None,
+    accountId: str | None = None,
+) -> dict[str, Any]:
+    if not meetingId and not accountId:
+        raise ToolError(
+            "Provide meetingId or accountId",
+            tool_name="get_transcripts",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="get_transcripts")
+    bearer_token = get_bearer_token()
+    input_payload: dict[str, Any] = {}
+    if meetingId:
+        input_payload["meetingId"] = meetingId
+    if accountId:
+        input_payload["accountId"] = accountId
+    return await client.execute(
+        "GetTranscripts",
+        GET_TRANSCRIPTS_QUERY,
+        {"input": input_payload},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_transcript",
+    description="Get a single transcript by botId (optionally include transcript text for summarization).",
+    tags=["meetings", "recall", "transcript", "read", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def get_transcript(
+    botId: str,
+    include_text: bool = True,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="get_transcript")
+    bearer_token = get_bearer_token()
+    query = GET_TRANSCRIPT_WITH_TEXT_QUERY if include_text else GET_TRANSCRIPT_QUERY
+    operation = "GetTranscriptWithText" if include_text else "GetTranscript"
+    return await client.execute(
+        operation,
+        query,
+        {"input": {"botId": botId}},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="tenant_meeting_recording_settings",
+    description="Check whether meeting recording is enabled for the tenant.",
+    tags=["meetings", "recall", "settings", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def tenant_meeting_recording_settings() -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="tenant_meeting_recording_settings")
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "TenantMeetingRecordingSettings",
+        TENANT_MEETING_RECORDING_SETTINGS_QUERY,
+        variables=None,
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="my_recall_bot_settings",
+    description="Read the current user's Recall bot settings (enabled/name/layout/image).",
+    tags=["meetings", "recall", "settings", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def my_recall_bot_settings() -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="my_recall_bot_settings")
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        "MyRecallBotSettings",
+        MY_RECALL_BOT_SETTINGS_QUERY,
+        variables=None,
+        profile="default",
+        bearer_token_override=bearer_token,
+    )

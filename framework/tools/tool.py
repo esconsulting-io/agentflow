@@ -8,57 +8,19 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 import ast
 import asyncio
 import contextlib
-import io
 import inspect
 import json
-import os
-import sys
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
-import math
-import statistics
+from dataclasses import replace
+from functools import cached_property
 from typing import Any, Optional, get_type_hints
-
-from wasm_exec import WasmExecutor
-
-# Optional dependencies used by secure execution modes.
-try:
-    from RestrictedPython import compile_restricted
-    from RestrictedPython.Eval import default_guarded_getitem
-    from RestrictedPython.Guards import (
-        guarded_iter_unpack_sequence,
-        guarded_unpack_sequence,
-        safe_builtins,
-        safer_getattr,
-    )
-    from RestrictedPython.PrintCollector import PrintCollector
-except ImportError:  # pragma: no cover
-    compile_restricted = None  # type: ignore[assignment]
-    default_guarded_getitem = None  # type: ignore[assignment]
-    guarded_iter_unpack_sequence = None  # type: ignore[assignment]
-    guarded_unpack_sequence = None  # type: ignore[assignment]
-    safe_builtins = None  # type: ignore[assignment]
-    safer_getattr = None  # type: ignore[assignment]
-    PrintCollector = None  # type: ignore[assignment]
-
-try:
-    import numpy as np  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    np = None  # type: ignore[assignment]
-
-try:
-    import pandas as pd  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    pd = None  # type: ignore[assignment]
 
 from framework.exceptions import (
     ToolError,
     ToolExecutionError,
     ToolValidationError,
-    enhance_tool_error_for_llm,
 )
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
@@ -85,256 +47,10 @@ from framework.tools.clean_validation import (
     validate_parameters_clean,
 )
 from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.tools.secure_executor import SecureExecutor
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
-
-
-@dataclass
-class SecureExecutionResult:
-    """Result of secure code execution."""
-
-    success: bool
-    result: Any = None
-    output: str = ""
-    error: str | None = None
-    execution_time: float = 0.0
-
-
-class SecureExecutor:
-    """Lightweight secure executor."""
-
-    def __init__(self, timeout: float = 10.0, *, mode: str = "auto"):
-        self.timeout = timeout
-        self.mode = mode
-        self._use_wasm = False
-        self._executor = None
-        self._initialize()
-
-    def _initialize(self) -> None:
-        """Initialize WASM executor with RestrictedPython fallback."""
-        if self.mode == "restricted":
-            # Force RestrictedPython path (when available).
-            self._use_wasm = False
-            self._executor = None
-            return
-
-        # Respect environment flag to disable WASM
-        try:
-            if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in (
-                "1",
-                "true",
-                "yes",
-            ):
-                logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
-                return
-        except Exception:
-            # If anything goes wrong reading env, proceed to try WASM
-            pass
-        # Try WASM first
-        try:
-            self._executor = WasmExecutor()
-            self._use_wasm = True
-            logger.info("WASM executor initialized successfully")
-            return
-        except ImportError:
-            logger.debug("WASM executor not available, using RestrictedPython")
-        except Exception as e:
-            logger.debug(f"WASM executor failed: {e}, using RestrictedPython")
-        finally:
-            if self.mode == "wasm" and not self._use_wasm:
-                raise RuntimeError("WASM execution mode requested but WASM executor is unavailable")
-
-    def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
-        """Execute function call securely in sandbox."""
-        if not self._use_wasm and not self._has_restricted_python():
-            raise RuntimeError(
-                "No secure execution environment available. "
-                "WASM is disabled and RestrictedPython is not installed. "
-                "Cannot execute code without sandboxing for security reasons."
-            )
-
-        start_time = time.time()
-
-        try:
-            # Prepare secure execution code
-            execution_code = self._prepare_execution_code(code, function_name, args, kwargs)
-
-            if self._use_wasm and self._executor:
-                # Execute in WASM sandbox
-                result = self._executor.exec(execution_code)
-                execution_time = time.time() - start_time
-
-                return SecureExecutionResult(
-                    success=True,
-                    result=self._parse_result(result),
-                    output=str(result),
-                    execution_time=execution_time,
-                )
-            else:
-                # Execute with RestrictedPython
-                return self._execute_with_restricted_python(execution_code, start_time)
-
-        except Exception as e:
-            execution_time = time.time() - start_time
-            return SecureExecutionResult(
-                success=False,
-                error=f"Secure execution failed: {str(e)}",
-                execution_time=execution_time,
-            )
-
-    def _has_restricted_python(self) -> bool:
-        """Check if RestrictedPython is available."""
-        return compile_restricted is not None
-
-    def _prepare_execution_code(self, code: str, function_name: str, args: tuple, kwargs: dict) -> str:
-        """Prepare code for secure execution."""
-        # Convert arguments to JSON-serializable format
-        try:
-            args_json = json.dumps(list(args))
-            kwargs_json = json.dumps(kwargs)
-        except (TypeError, ValueError) as e:
-            raise ValueError(f"Function arguments must be JSON-serializable: {e}")
-
-        # Escape single quotes in JSON strings
-        args_json = args_json.replace("'", "\\'")
-        kwargs_json = kwargs_json.replace("'", "\\'")
-
-        # Create execution code without triple quotes
-        execution_code = code + "\n\n"
-        execution_code += "# Execute function securely\n"
-        execution_code += "import json\n"
-        execution_code += f"args = json.loads('{args_json}')\n"
-        execution_code += f"kwargs = json.loads('{kwargs_json}')\n"
-        execution_code += f"result = {function_name}(*args, **kwargs)\n"
-        execution_code += "print(json.dumps(result) if result is not None else 'null')\n"
-
-        return execution_code
-
-    def _parse_result(self, result) -> Any:
-        """Parse execution result."""
-        try:
-            # Handle WASM Result objects
-            if hasattr(result, "text"):
-                result_str = result.text
-            elif hasattr(result, "output"):
-                result_str = result.output
-            else:
-                result_str = str(result)
-
-            if result_str.strip():
-                return json.loads(result_str.strip())
-            return None
-        except json.JSONDecodeError:
-            return result_str.strip() if result_str else None
-
-    def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
-        """Execute code using RestrictedPython."""
-        if compile_restricted is None:
-            return SecureExecutionResult(
-                success=False,
-                error="RestrictedPython is not installed",
-                execution_time=time.time() - start_time,
-            )
-
-        # Compile with restrictions
-        compiled_code = compile_restricted(code, "<string>", "exec")
-        if compiled_code is None:
-            return SecureExecutionResult(
-                success=False,
-                error="Code contains restricted operations",
-                execution_time=time.time() - start_time,
-            )
-
-        if np is None or pd is None:
-            return SecureExecutionResult(
-                success=False,
-                error="numpy/pandas are required for RestrictedPython execution but are not installed",
-                execution_time=time.time() - start_time,
-            )
-
-        # Create safe builtins with import enabled
-        safe_builtins_with_import = safe_builtins.copy()
-        safe_builtins_with_import["__import__"] = __import__
-        safe_builtins_with_import["hasattr"] = hasattr
-        # Common safe builtins used in analysis code
-        safe_builtins_with_import["len"] = len
-        safe_builtins_with_import["range"] = range
-        safe_builtins_with_import["list"] = list
-        safe_builtins_with_import["dict"] = dict
-        safe_builtins_with_import["int"] = int
-        safe_builtins_with_import["float"] = float
-        safe_builtins_with_import["str"] = str
-        safe_builtins_with_import["bool"] = bool
-        safe_builtins_with_import["_apply_"] = lambda f, *args, **kwargs: f(*args, **kwargs)
-
-        restricted_globals = {
-            "__builtins__": safe_builtins_with_import,
-            "__name__": "__main__",
-            # Use RestrictedPython's PrintCollector
-            "_print_": PrintCollector,
-            # Essential guards
-            "_getattr_": safer_getattr,
-            "_getitem_": default_guarded_getitem,
-            "_getiter_": iter,
-            "_unpack_sequence_": guarded_unpack_sequence,
-            "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
-            "_write_": lambda x: x,
-            # Pre-import safe modules
-            "pandas": pd,
-            "pd": pd,
-            "numpy": np,
-            "np": np,
-            "json": json,
-            "math": math,
-            "statistics": statistics,
-            "datetime": datetime,
-            "timedelta": timedelta,
-        }
-
-        # Capture output
-        old_stdout = sys.stdout
-        captured_output = io.StringIO()
-        sys.stdout = captured_output
-
-        try:
-            exec(compiled_code, restricted_globals)
-            # Collect output from PrintCollector
-            try:
-                output = captured_output.getvalue() or restricted_globals.get("_print", lambda: "")()
-            except Exception:
-                output = captured_output.getvalue()
-            execution_time = time.time() - start_time
-
-            # Try to get the result from the execution context
-            result = restricted_globals.get("result")
-            if result is None and "execute_analysis" in restricted_globals:
-                with contextlib.suppress(Exception):
-                    result = restricted_globals["execute_analysis"]()
-
-            # Ensure output ends with a JSON of result so upstream can parse
-            try:
-                json_tail = json.dumps(result) if result is not None else "null"
-                output = (output + ("\n" if output and not output.endswith("\n") else "")) + json_tail
-            except Exception:
-                pass
-
-            return SecureExecutionResult(
-                success=True,
-                result=result,
-                output=output,
-                execution_time=execution_time,
-            )
-
-        except Exception as e:
-            execution_time = time.time() - start_time
-            return SecureExecutionResult(
-                success=False,
-                error=f"RestrictedPython execution failed: {str(e)}",
-                execution_time=execution_time,
-            )
-        finally:
-            sys.stdout = old_stdout
 
 
 class Tool(Executable):
@@ -349,6 +65,15 @@ class Tool(Executable):
     - Parameter validation and parsing
     - Retry logic and error handling
     - Secure execution with WASM sandboxing
+
+    Return Type Contract:
+        Tools may return any of these types:
+        - JSON-serializable value (dict, list, str, int, float, bool, None)
+        - AsyncGenerator yielding JSON-serializable values (for streaming)
+        - Pydantic BaseModel (automatically serialized via model_dump)
+
+        All returns are serialized via tool_result_to_jsonable() before
+        being emitted as Event.delta content.
     """
 
     # Default icon for all tools
@@ -595,18 +320,6 @@ class Tool(Executable):
             )
 
         except Exception as validation_error:
-            # Enhance error with context for LLM recovery
-            # Get available tools for suggestions (if we have access to agent)
-            available_tools = getattr(self, "_available_tools", None)
-
-            enhanced_error = enhance_tool_error_for_llm(
-                error=validation_error,
-                tool_name=self.name,
-                inputs=args,
-                execution_id=f"validate_{self.name}",
-                available_tools=available_tools,
-            )
-
             logger.error(
                 f"Parameter validation failed for tool '{self.name}'",
                 extra={
@@ -616,6 +329,18 @@ class Tool(Executable):
                     "error_message": str(validation_error),
                 },
             )
+
+            # Wrap in ToolValidationError if not already a ToolError
+            if isinstance(validation_error, ToolError):
+                raise validation_error
+
+            enhanced_error = ToolValidationError(
+                message=str(validation_error),
+                tool_name=self.name,
+                details={"inputs": args},
+                execution_id=f"validate_{self.name}",
+            )
+            enhanced_error.__cause__ = validation_error
 
             raise enhanced_error
 
@@ -668,36 +393,27 @@ class Tool(Executable):
         """Return examples of using this tool."""
         return self.examples
 
-    def get_tool_definition(self) -> dict[str, Any]:
-        """
-        Return the tool definition in OpenAI function calling format.
-
-        This uses AISuite-style clean schema generation.
-        """
+    @cached_property
+    def _openai_parameters_schema(self) -> dict[str, Any]:
+        """Single source of truth for OpenAI parameter schema (cached)."""
+        if not self.args_schema:
+            return {"type": "object", "properties": {}, "required": []}
         try:
-            if self.args_schema:
-                parameters = get_parameter_schema_clean(self.args_schema)
-            else:
-                parameters = {"type": "object", "properties": {}, "required": []}
-
-            return {
-                "type": "function",
-                "function": {
-                    "name": self.name,
-                    "description": self.description,
-                    "parameters": parameters,
-                },
-            }
+            return get_parameter_schema_clean(self.args_schema)
         except Exception as e:
-            logger.warning(f"Failed to generate tool definition for tool '{self.name}': {e}")
-            return {
-                "type": "function",
-                "function": {
-                    "name": self.name,
-                    "description": self.description,
-                    "parameters": {"type": "object", "properties": {}, "required": []},
-                },
-            }
+            logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
+            return {"type": "object", "properties": {}, "required": []}
+
+    def get_tool_definition(self) -> dict[str, Any]:
+        """Return the tool definition in OpenAI function calling format."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self._openai_parameters_schema,
+            },
+        }
 
     @property
     def input_schema_openai(self) -> dict[str, Any]:
@@ -825,14 +541,6 @@ class Tool(Executable):
                 else:
                     execution_error = e
 
-                enhanced_error = enhance_tool_error_for_llm(
-                    error=execution_error,
-                    tool_name=self.name,
-                    inputs=validated_args,
-                    execution_id=f"execute_{self.name}",
-                    available_tools=available_tools,
-                )
-
                 logger.error(
                     f"Tool '{self.name}' failed after retries",
                     extra={
@@ -846,7 +554,7 @@ class Tool(Executable):
                     },
                 )
 
-                raise enhanced_error
+                raise execution_error
         else:
             try:
                 return await execute_with_timeout()
@@ -865,13 +573,7 @@ class Tool(Executable):
                     error_type=error_type,
                 )
                 execution_error.__cause__ = e
-                raise enhance_tool_error_for_llm(
-                    error=execution_error,
-                    tool_name=self.name,
-                    inputs=validated_args,
-                    execution_id=f"execute_{self.name}",
-                    available_tools=getattr(self, "_available_tools", None),
-                ) from e
+                raise execution_error from e
 
     async def _execute_securely(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute function code securely in sandbox."""
@@ -1037,175 +739,172 @@ class Tool(Executable):
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """
-        Execute the wrapped function using Executable protocol.
-
-        Args:
-            input: Input string (will be parsed as JSON if needed)
-            context: Execution context
-            **kwargs: Additional parameters (e.g., model_override, temperature_override) - ignored for tools
-
-        Yields:
-            Event.delta with progress updates and final result
-        """
+    def _parse_and_validate_input(self, input: str) -> dict[str, Any]:
+        """Parse input and validate against schema."""
         args = parse_tool_input_to_args(
             tool_name=self.name,
             raw_input=input,
             args_model=self.args_schema,
         )
 
-        # Validate parameters against schema if available
         if self._has_params:
-            try:
-                validated_args = self.validate_parameters(args)
-                logger.debug(f"Tool '{self.name}' parameters validated successfully")
-            except ToolError:
-                raise
-        else:
-            # No parameters expected or no schema available
-            validated_args = args
+            validated_args = self.validate_parameters(args)
+            logger.debug(f"Tool '{self.name}' parameters validated successfully")
+            return validated_args
 
-        # Handle approval requirement if configured.
-        #
-        # NOTE: When the parent execution runs with verbose=False, the API is expected to
-        # suppress tool/sub-agent events from the client. In that mode, we cannot block
-        # waiting for an approval response the client will never see. We bypass approvals
-        # and continue execution.
-        if self.approval_config and self.approval_config.enabled and not context.verbose:
-            # Treat as bypassed: proceed without emitting approval events.
-            pass
-        elif self.approval_config and self.approval_config.enabled:
-            mgr = get_approval_manager()
-            timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
+        return args
 
-            # Create and register the approval request with the manager (streaming-friendly)
-            approval_request = ApprovalRequest(
-                tool_id=self.id,
-                tool_name=self.name,
-                arguments=validated_args,
-                description=self.description,
-                risk_level=self._assess_risk_level(validated_args),
-                conversation_id=context.conversation_id,
-                user_id=getattr(context, "user_id", None),
-                agent_name=getattr(context, "agent_name", None),
-                call_id=context.call_id,
-                session_id=getattr(context, "session_id", None),
-                timeout_seconds=timeout,
-                allowed_approvers=getattr(self.approval_config, "allowed_approvers", None),
-                require_reason=getattr(self.approval_config, "require_reason_on_denial", True),
-            )
+    async def _handle_approval_workflow(
+        self, validated_args: dict[str, Any], context: ExecutionContext
+    ) -> AsyncIterator[Event]:
+        """Handle approval request/response cycle if configured."""
+        if not (self.approval_config and self.approval_config.enabled):
+            return
 
-            mgr.pending_requests[approval_request.id] = approval_request
-            loop = asyncio.get_running_loop()
-            future = loop.create_future()
-            mgr.response_futures[approval_request.id] = future
-            mgr.timeout_tasks[approval_request.id] = asyncio.create_task(
-                mgr._handle_request_timeout(approval_request.id, timeout)
-            )
+        mgr = get_approval_manager()
+        timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
 
-            # Emit approval_required with the actual request id
-            yield Event(
-                type=EventType.APPROVAL_REQUIRED,
-                call_id=context.call_id,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                content={
-                    "id": approval_request.id,
-                    "tool_id": getattr(self, "id", None),
-                    "tool_name": self.name,
-                    "arguments": validated_args,
-                    "timeout": timeout,
-                    "conversation_id": context.conversation_id,
-                    "call_id": context.call_id,
-                },
-                metadata=EventMetadata(
-                    icon=self.icon or getattr(self, "_default_icon", None),
-                    display_name=f"{self.name}",
-                    description="Waiting for approval…",
-                    content_type="approval",
-                ),
-                seq=context.next_seq(),
-            )
+        # Create and register the approval request with the manager (streaming-friendly)
+        approval_request = ApprovalRequest(
+            tool_id=self.id,
+            tool_name=self.name,
+            arguments=validated_args,
+            description=self.description,
+            risk_level=self._assess_risk_level(validated_args),
+            conversation_id=context.conversation_id,
+            user_id=getattr(context, "user_id", None),
+            agent_name=getattr(context, "agent_name", None),
+            call_id=context.call_id,
+            session_id=getattr(context, "session_id", None),
+            timeout_seconds=timeout,
+            allowed_approvers=getattr(self.approval_config, "allowed_approvers", None),
+            require_reason=getattr(self.approval_config, "require_reason_on_denial", True),
+        )
 
-            # Await decision
-            response = await future
-            if response.status == ApprovalStatus.DENIED:
-                with contextlib.suppress(Exception):
-                    yield Event(
-                        type=EventType.APPROVAL_DENIED,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content={
-                            "id": approval_request.id,
-                            "tool_name": self.name,
-                            "reason": getattr(response, "reason", "Approval denied"),
-                            "approver": getattr(response, "approver", "Unknown"),
-                        },
-                        metadata=EventMetadata(
-                            icon=self.icon or getattr(self, "_default_icon", None),
-                            display_name=f"{self.name}",
-                            description="Approval denied",
-                            content_type="approval",
-                        ),
-                        seq=context.next_seq(),
-                    )
-                raise ToolExecutionError(
-                    message=f"Approval denied for tool '{self.name}' by {getattr(response, 'approver', 'Unknown')}",
-                    tool_name=self.name,
-                    inputs=validated_args,
-                    execution_id=context.call_id,
-                    is_retryable=False,
-                    error_type="APPROVAL_DENIED",
-                    details={
-                        "approval_request_id": approval_request.id,
-                        "approver": getattr(response, "approver", "Unknown"),
-                        "reason": getattr(response, "reason", None),
-                    },
-                )
-            elif response.status == ApprovalStatus.TIMEOUT:
-                raise ToolExecutionError(
-                    message=f"Approval request timed out for tool '{self.name}'",
-                    tool_name=self.name,
-                    inputs=validated_args,
-                    execution_id=context.call_id,
-                    is_retryable=False,
-                    error_type="APPROVAL_TIMEOUT",
-                    details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
-                )
-            else:
-                # Approved / bypassed
-                with contextlib.suppress(Exception):
-                    yield Event(
-                        type=EventType.APPROVAL_APPROVED,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content={
-                            "id": approval_request.id,
-                            "tool_name": self.name,
-                            "approver": getattr(response, "approver", "System"),
-                            "auto_approved": getattr(response, "auto_approved", False),
-                        },
-                        metadata=EventMetadata(
-                            icon=self.icon or getattr(self, "_default_icon", None),
-                            display_name=f"{self.name}",
-                            description="Approval granted",
-                            content_type="approval",
-                        ),
-                        seq=context.next_seq(),
-                    )
+        mgr.pending_requests[approval_request.id] = approval_request
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        mgr.response_futures[approval_request.id] = future
+        mgr.timeout_tasks[approval_request.id] = asyncio.create_task(
+            mgr._handle_request_timeout(approval_request.id, timeout)
+        )
 
-        # Execute function with retry logic and security
+        # Emit approval_required with the actual request id
+        yield Event(
+            type=EventType.APPROVAL_REQUIRED,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content={
+                "id": approval_request.id,
+                "tool_id": getattr(self, "id", None),
+                "tool_name": self.name,
+                "arguments": validated_args,
+                "timeout": timeout,
+                "conversation_id": context.conversation_id,
+                "call_id": context.call_id,
+            },
+            metadata=EventMetadata(
+                icon=self.icon or getattr(self, "_default_icon", None),
+                display_name=f"{self.name}",
+                description="Waiting for approval…",
+                content_type="approval",
+            ),
+            seq=context.next_seq(),
+        )
+
+        # Await decision with timeout to prevent hanging indefinitely
         try:
-            result = await self._execute_with_retry(validated_args, context)
-        except Exception as e:
-            logger.error(f"Tool '{self.name}' execution failed: {e}")
-            # Re-raise the exception to let the caller handle it
-            raise
+            response = await asyncio.wait_for(future, timeout=float(timeout))
+        except asyncio.TimeoutError:
+            # Clean up pending request state
+            mgr.pending_requests.pop(approval_request.id, None)
+            mgr.response_futures.pop(approval_request.id, None)
+            if approval_request.id in mgr.timeout_tasks:
+                mgr.timeout_tasks[approval_request.id].cancel()
+                mgr.timeout_tasks.pop(approval_request.id, None)
 
-        final_content = None
+            raise ToolExecutionError(
+                message=f"Approval request timed out for tool '{self.name}'",
+                tool_name=self.name,
+                inputs=validated_args,
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="APPROVAL_TIMEOUT",
+                details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
+            )
+
+        if response.status == ApprovalStatus.DENIED:
+            with contextlib.suppress(Exception):
+                yield Event(
+                    type=EventType.APPROVAL_DENIED,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content={
+                        "id": approval_request.id,
+                        "tool_name": self.name,
+                        "reason": getattr(response, "reason", "Approval denied"),
+                        "approver": getattr(response, "approver", "Unknown"),
+                    },
+                    metadata=EventMetadata(
+                        icon=self.icon or getattr(self, "_default_icon", None),
+                        display_name=f"{self.name}",
+                        description="Approval denied",
+                        content_type="approval",
+                    ),
+                    seq=context.next_seq(),
+                )
+            raise ToolExecutionError(
+                message=f"Approval denied for tool '{self.name}' by {getattr(response, 'approver', 'Unknown')}",
+                tool_name=self.name,
+                inputs=validated_args,
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="APPROVAL_DENIED",
+                details={
+                    "approval_request_id": approval_request.id,
+                    "approver": getattr(response, "approver", "Unknown"),
+                    "reason": getattr(response, "reason", None),
+                },
+            )
+        elif response.status == ApprovalStatus.TIMEOUT:
+            raise ToolExecutionError(
+                message=f"Approval request timed out for tool '{self.name}'",
+                tool_name=self.name,
+                inputs=validated_args,
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="APPROVAL_TIMEOUT",
+                details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
+            )
+        else:
+            # Approved / bypassed
+            with contextlib.suppress(Exception):
+                yield Event(
+                    type=EventType.APPROVAL_APPROVED,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content={
+                        "id": approval_request.id,
+                        "tool_name": self.name,
+                        "approver": getattr(response, "approver", "System"),
+                        "auto_approved": getattr(response, "auto_approved", False),
+                    },
+                    metadata=EventMetadata(
+                        icon=self.icon or getattr(self, "_default_icon", None),
+                        display_name=f"{self.name}",
+                        description="Approval granted",
+                        content_type="approval",
+                    ),
+                    seq=context.next_seq(),
+                )
+
+    async def _emit_result_events(
+        self, result: Any, context: ExecutionContext
+    ) -> AsyncIterator[Event]:
+        """Convert execution result to events."""
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
             string_chunks = []
@@ -1216,7 +915,7 @@ class Tool(Executable):
                     # For sub-agent wrappers, the sub-agent now uses the wrapper's call_id
                     # directly, so events with call_id == context.call_id are the sub-agent's
                     # own content (DELTAs). Nested tool events have different call_ids.
-                    
+
                     # Capture result from END events for final_content
                     if chunk.type == EventType.END and isinstance(chunk.content, dict):
                         inner_result = chunk.content.get("result")
@@ -1225,7 +924,7 @@ class Tool(Executable):
                                 final_object = inner_result
                             else:
                                 string_chunks.append(str(inner_result))
-                    
+
                     # Forward events, ensuring root_call_id consistency
                     yield replace(
                         chunk,
@@ -1246,29 +945,46 @@ class Tool(Executable):
                         metadata=context.metadata,
                         seq=context.next_seq(),
                     )
-
-            # Use final object if we have one, otherwise concatenate strings
-            if final_object is not None:
-                final_content = final_object
-            elif string_chunks:
-                final_content = "".join(string_chunks)
-            else:
-                final_content = ""
         else:
-            # Single result
-            final_content = result
-
-        # For non-streaming tools, yield the result as a single delta
-        # Streaming tools already yielded their chunks above
-        if not inspect.isasyncgen(result):
+            # Single result - yield it as a single delta
             yield Event.delta(
                 call_id=context.call_id,
-                content=tool_result_to_jsonable(final_content),
+                content=tool_result_to_jsonable(result),
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,
                 seq=context.next_seq(),
             )
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+        """
+        Execute the wrapped function using Executable protocol.
+
+        Args:
+            input: Input string (will be parsed as JSON if needed)
+            context: Execution context
+            **kwargs: Additional parameters (e.g., model_override, temperature_override) - ignored for tools
+
+        Yields:
+            Event.delta with progress updates and final result
+        """
+        # 1. Parse and validate input
+        validated_args = self._parse_and_validate_input(input)
+
+        # 2. Handle approval if required
+        async for event in self._handle_approval_workflow(validated_args, context):
+            yield event
+
+        # 3. Execute with retry
+        try:
+            result = await self._execute_with_retry(validated_args, context)
+        except Exception as e:
+            logger.error(f"Tool '{self.name}' execution failed: {e}")
+            raise
+
+        # 4. Emit result events
+        async for event in self._emit_result_events(result, context):
+            yield event
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -1278,19 +994,6 @@ class Tool(Executable):
             Dictionary with tool information including parameters and configuration
         """
         base_dict = super().to_dict()
-
-        # Get parameter schema information
-        parameters = {}
-        try:
-            if self.args_schema:
-                schema = self.args_schema.model_json_schema()
-                parameters = {
-                    "type": "object",
-                    "properties": schema.get("properties", {}),
-                    "required": schema.get("required", []),
-                }
-        except Exception:
-            parameters = {}
 
         # Get examples safely
         examples = []
@@ -1302,7 +1005,7 @@ class Tool(Executable):
         return {
             **base_dict,
             "id": self.id,
-            "parameters": parameters,
+            "parameters": self._openai_parameters_schema,
             "group": getattr(self, "group", None),
             "tags": getattr(self, "tags", []),
             "examples": examples,

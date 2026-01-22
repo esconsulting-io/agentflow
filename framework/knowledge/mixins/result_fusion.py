@@ -174,3 +174,71 @@ class ReciprocalRankFusion:
 
     def _get_doc_id(self, doc: Document) -> str:
         return doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))
+
+
+def fuse_cross_kb_results(
+    per_kb_results: list[tuple[str, list[Document]]],
+    k: int = 60,
+) -> list[Document]:
+    """
+    Apply Reciprocal Rank Fusion across multiple knowledge base result lists.
+    
+    This is the canonical cross-KB fusion implementation. Use this for any
+    multi-KB search scenario to ensure consistent ranking behavior.
+    
+    Args:
+        per_kb_results: List of (kb_name, documents) tuples from each KB search
+        k: RRF k parameter (default: 60)
+        
+    Returns:
+        Fused and ranked list of Documents with RRF scores in metadata
+    """
+    doc_scores: dict[str, float] = defaultdict(float)
+    doc_sources: dict[str, list[str]] = defaultdict(list)
+    doc_first_obj: dict[str, Document] = {}
+    
+    for kb_name, docs in per_kb_results:
+        for rank, doc in enumerate(docs, 1):
+            # Get stable document ID
+            doc_id = doc.id if hasattr(doc, "id") and doc.id else None
+            if doc_id is None:
+                doc_id = doc.metadata.get("id") if hasattr(doc, "metadata") else None
+            if doc_id is None:
+                # Fallback: content hash
+                doc_id = str(hash(getattr(doc, "content", "")))
+            
+            # Track first occurrence of each doc
+            if doc_id not in doc_first_obj:
+                doc_first_obj[doc_id] = doc
+            
+            # Accumulate RRF score
+            doc_scores[doc_id] += 1.0 / (k + rank)
+            
+            # Track which KBs contributed this doc
+            if kb_name not in doc_sources[doc_id]:
+                doc_sources[doc_id].append(kb_name)
+    
+    # Build fused results with enriched metadata
+    fused_results: list[tuple[Document, float]] = []
+    for doc_id, score in doc_scores.items():
+        doc = doc_first_obj[doc_id]
+        sources = doc_sources[doc_id]
+        
+        # Enrich metadata with fusion info
+        doc.metadata = enrich_metadata_efficiently(
+            doc.metadata,
+            {},
+            {
+                "score": float(score),
+                "rrf_score": float(score),
+                "fusion_sources": sources,
+                "kb_name": sources[0] if sources else None,
+            },
+        ).materialized
+        
+        fused_results.append((doc, score))
+    
+    # Deterministic sort: score desc, document id asc
+    fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+    
+    return [doc for doc, _ in fused_results]

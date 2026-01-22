@@ -119,9 +119,37 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
     "salesforce_context": get_salesforce_agent_context,
 }
 
+# Block category definitions (single source of truth)
+BLOCK_CATEGORIES: dict[str, str] = {
+    # Core blocks - fundamental agent identity
+    "role": "core",
+    "background": "core",
+    "communication": "core",
+    "instructions": "core",
+    "answer_format": "core",
+    # Context blocks - runtime-injected data
+    "datetime": "context",
+    "examples": "context",
+    "custom": "context",
+    "knowledge_bases": "context",
+    "salesforce_mappings": "context",
+    "salesforce_user_summary": "context",
+    "salesforce_fiscal_quarters": "context",
+    "salesforce_rep_hierarchy": "context",
+    "salesforce_context": "context",
+    # Capabilities - everything else defaults to this
+}
+
+
+def get_block_category(block_id: str) -> str:
+    """Get the category for a block ID."""
+    return BLOCK_CATEGORIES.get(block_id, "capabilities")
+
 __all__ = [
     "BLOCKS",
     "DYNAMIC_BLOCKS",
+    "BLOCK_CATEGORIES",
+    "get_block_category",
     "ROLE",
     "BACKGROUND",
     "COMMUNICATION",

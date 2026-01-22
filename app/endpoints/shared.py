@@ -5,7 +5,6 @@ This module contains common models, utilities, and helper functions
 used across all agent endpoint modules.
 """
 
-from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -15,10 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
-from framework.models.executable import Event
-
-# Import centralized SSE utilities
-from framework.utils.sse import event_to_base_dict, safe_json_serialize
+from framework.utils.event_collection import collect_events_to_json
 
 logger = get_logger()
 
@@ -98,6 +94,9 @@ class BaseAgentRequest(BaseModel):
 
     # Tool selection (for UI-based tool filtering)
     selected_tools: list[str] | None = None  # List of enabled tool names/IDs
+
+    # Client context
+    client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
 
     @field_validator("model_override")
     @classmethod
@@ -418,46 +417,3 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     return await agent.get_sub_agent(subagent_id)
 
 
-async def collect_events_to_json(event_generator):
-    """Collect all events from generator and return as JSON."""
-
-    async def collect():
-        events = []
-        seq = 0
-        try:
-            async for event in event_generator:
-                if isinstance(event, Event):
-                    # Filter internal orchestration marker events from outbound responses:
-                    # root delta with {final_response, tool_calls}
-                    if (
-                        event.type.value == "delta"
-                        and event.parent_call_id is None
-                        and isinstance(event.content, dict)
-                        and "final_response" in event.content
-                        and "tool_calls" in event.content
-                    ):
-                        continue
-
-                    event_data = event_to_base_dict(event)
-                    event_data["seq"] = seq
-                    seq += 1
-                    events.append(event_data)
-                else:
-                    # Handle non-Event objects with safe serialization
-                    events.append({"content": safe_json_serialize(event), "seq": seq})
-                    seq += 1
-        except Exception as e:
-            logger.error(f"Error collecting events: {e}")
-            events.append(
-                {
-                    "type": "error",
-                    "content": {
-                        "error_message": str(e),
-                        "error_type": type(e).__name__,
-                    },
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
-            )
-        return events
-
-    return await collect()

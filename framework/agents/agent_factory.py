@@ -1,7 +1,7 @@
 """
 Agent Factory - Creates agent instances from database records.
 
-This is the ONLY way agents should be instantiated in the new architecture.
+This is the ONLY way agents should be instantiated.
 The factory maintains a mapping between database agent_type values and
 Python implementation classes.
 """

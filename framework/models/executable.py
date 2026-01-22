@@ -392,8 +392,23 @@ class Executable(ABC):
                     raise OperationCancelled(context.call_id)
 
                 is_nested_call = event.call_id != call_id
-
-                if is_nested_call:
+                
+                # Approval events ALWAYS emit regardless of verbose setting.
+                # Users must see approval prompts to interact with them.
+                is_approval_event = event.type in (
+                    EventType.APPROVAL_REQUIRED,
+                    EventType.APPROVAL_PENDING,
+                    EventType.APPROVAL_APPROVED,
+                    EventType.APPROVAL_DENIED,
+                    EventType.APPROVAL_MODIFIED,
+                    EventType.APPROVAL_TIMEOUT,
+                    EventType.APPROVAL_BYPASSED,
+                    EventType.APPROVAL_ESCALATED,
+                )
+                
+                if is_approval_event:
+                    yield event
+                elif is_nested_call:
                     if verbose:
                         yield event
                 else:
@@ -478,7 +493,7 @@ class Executable(ABC):
             self.total_duration += duration
 
             if success:
-                has_error = isinstance(final_result, dict) and "error" in final_result
+                has_error = isinstance(final_result, dict) and "error_message" in final_result
                 result = success and not has_error
 
                 if self.enable_metrics:
@@ -487,7 +502,7 @@ class Executable(ABC):
                         duration=duration,
                         success=result,
                         error_type="ToolError" if has_error else None,
-                        error_message=str(final_result.get("error", "")) if has_error and isinstance(final_result, dict) else None,
+                        error_message=str(final_result.get("error_message", "")) if has_error and isinstance(final_result, dict) else None,
                         total_tokens=llm_metrics["total_tokens"],
                         input_tokens=llm_metrics["input_tokens"],
                         output_tokens=llm_metrics["output_tokens"],
