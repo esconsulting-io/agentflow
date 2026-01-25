@@ -39,9 +39,9 @@ async def main():
                     yield line[6:]
 
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
     if not master:
-        raise RuntimeError("MasterAgent not found. Is the server seeded/started?")
+        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
     parent_agent_id = master["id"]
 
     created = await api_post(

@@ -203,11 +203,11 @@ class OperationRunResponse(BaseModel):
 
 
 def _tenant_id(user: Auth0User) -> str | None:
-    return str(user.tenant_id) if getattr(user, "tenant_id", None) else None
+    return user.tenant_name
 
 
 def _user_id(user: Auth0User) -> str | None:
-    return str(user.user_id) if getattr(user, "user_id", None) else None
+    return user.auth0_user_id
 
 
 async def _execute_sync_request(

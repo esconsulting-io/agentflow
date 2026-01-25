@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from app.endpoints.knowledge_bases import logger
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service
 
 
 async def validate_kb_config(
@@ -176,8 +177,7 @@ def create_kb_instance(
     reranker_model: str | None,
     default_title_alpha: float | None,
     default_field_alphas_map: dict[str, float] | None,
-    # Multi-tenancy
-    tenant_id: str | None = None,
+    # Ownership
     is_public: bool = False,
     created_by_user_id: str | None = None,
     **kwargs,
@@ -195,8 +195,6 @@ def create_kb_instance(
         name=name,
         description=description,
         source_paths=source_paths,
-        # Multi-tenancy
-        tenant_id=tenant_id,
         is_public=is_public,
         created_by_user_id=created_by_user_id,
         # Basic config
@@ -227,6 +225,7 @@ async def process_and_index_kb(
     kb: KnowledgeBase,
     saved_files: list[str],
     vector_db_type: str,
+    tenant: str,
 ) -> dict[str, Any]:
     """
     Process files, upload to S3, and index in PGVector.
@@ -237,6 +236,7 @@ async def process_and_index_kb(
         kb: KnowledgeBase instance to process
         saved_files: List of local file paths
         vector_db_type: Vector DB type
+        tenant: Tenant name for S3 bucket scoping
         
     Returns:
         Processing result dict with file count and status
@@ -249,12 +249,7 @@ async def process_and_index_kb(
             "status": "completed",
         }
     
-    s3_service = ServiceRegistry.get("s3_service")
-    if not s3_service:
-        raise HTTPException(
-            status_code=503,
-            detail="S3 service required but not configured. Please set BUCKET and AWS credentials."
-        )
+    s3_service = get_s3_service(tenant)
     
     logger.info(f"Uploading {len(saved_files)} files to S3 for KB '{kb.name}'")
     

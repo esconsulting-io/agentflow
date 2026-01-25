@@ -4,7 +4,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
 from framework.database.connection import get_database
-from framework.database.migration_models import LLMConfigurationModel, TenantSettings
+from framework.database.migration_models import LLMConfigurationModel
 from framework.services.secrets_manager import SecretsManagerService
 from framework.utils.encryption import get_encryption_service
 from framework.logging.enhanced_logger import get_logger
@@ -77,9 +77,6 @@ class TenantLLMService:
         """
         Check if tenant has opted in to use custom API keys.
         
-        Checks tenant_settings for 'use_custom_llm_keys' flag.
-        Defaults to False if not set (tenant uses Syncly keys by default).
-        
         Args:
             tenant_id: Tenant identifier (can be UUID string or Auth0 tenant ID)
             
@@ -90,48 +87,19 @@ class TenantLLMService:
         
         try:
             async with db.async_session_factory() as session:
-                # Try to find tenant settings by tenant_id (could be UUID or string)
-                # First try as UUID
-                try:
-                    import uuid as uuid_lib
-                    tenant_uuid = uuid_lib.UUID(tenant_id)
-                    result = await session.execute(
-                        sa.select(TenantSettings).where(
-                            TenantSettings.tenant_id == tenant_uuid
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            LLMConfigurationModel.key_source == "tenant",
+                            LLMConfigurationModel.is_active == True,
+                            LLMConfigurationModel.deleted_at.is_(None),
                         )
-                    )
-                except (ValueError, TypeError):
-                    # tenant_id is not a UUID, might be Auth0 tenant ID
-                    # For now, check if tenant has any active custom keys as proxy
-                    # TODO: Add proper mapping between Auth0 tenant_id and UUID
-                    result = await session.execute(
-                        sa.select(LLMConfigurationModel).where(
-                            sa.and_(
-                                LLMConfigurationModel.tenant_id == tenant_id,
-                                LLMConfigurationModel.key_source == 'tenant',
-                                LLMConfigurationModel.is_active == True,
-                                LLMConfigurationModel.deleted_at.is_(None),
-                            )
-                        ).limit(1)
-                    )
-                    # If they have any tenant-provided keys, they're opted in
-                    has_keys = result.scalar_one_or_none() is not None
-                    if has_keys:
-                        logger.debug(f"Tenant {tenant_id} has custom keys - opted in")
-                        return True
-                    return False
-                
-                settings = result.scalar_one_or_none()
-                if not settings:
-                    # No settings found - default to Syncly keys
-                    return False
-                
-                # Check JSONB settings for flag
-                settings_dict = settings.settings if isinstance(settings.settings, dict) else {}
-                use_custom = settings_dict.get('use_custom_llm_keys', False)
-                
-                logger.debug(f"Tenant {tenant_id} use_custom_llm_keys: {use_custom}")
-                return bool(use_custom)
+                    ).limit(1)
+                )
+                has_keys = result.scalar_one_or_none() is not None
+                if has_keys:
+                    logger.debug(f"Tenant {tenant_id} has custom keys - opted in")
+                return has_keys
                 
         except ProgrammingError as e:
             # Tables don't exist yet - default to Syncly keys
@@ -158,41 +126,8 @@ class TenantLLMService:
             use_custom: True to use custom keys, False to use Syncly keys
             session: Database session (must be active)
         """
-        try:
-            import uuid as uuid_lib
-            tenant_uuid = uuid_lib.UUID(tenant_id)
-            
-            # Try to find existing settings
-            result = await session.execute(
-                sa.select(TenantSettings).where(
-                    TenantSettings.tenant_id == tenant_uuid
-                )
-            )
-            settings = result.scalar_one_or_none()
-            
-            if settings:
-                # Update existing settings
-                settings_dict = settings.settings if isinstance(settings.settings, dict) else {}
-                settings_dict['use_custom_llm_keys'] = use_custom
-                settings.settings = settings_dict
-                logger.info(f"Updated tenant {tenant_id} use_custom_llm_keys to {use_custom}")
-            else:
-                # TenantSettings record doesn't exist - tenant might use Auth0 tenant_id
-                # In this case, the presence/absence of tenant keys serves as the flag
-                logger.debug(
-                    f"Tenant {tenant_id} TenantSettings not found. "
-                    f"Opt-in status will be determined by presence of custom keys."
-                )
-        except (ValueError, TypeError):
-            # tenant_id is not a UUID - might be Auth0 tenant ID
-            # In this case, the presence/absence of tenant keys serves as the flag
-            logger.debug(
-                f"Tenant {tenant_id} uses Auth0 tenant_id format. "
-                f"Opt-in status determined by presence of custom keys (use_custom={use_custom})."
-            )
-        except Exception as e:
-            logger.warning(f"Error setting tenant custom keys flag for {tenant_id}: {e}")
-            # Don't raise - this is not critical
+
+        logger.debug(f"Ignoring explicit opt-in flag set for {tenant_id} (use_custom={use_custom})")
     
     async def set_tenant_uses_custom_keys(self, tenant_id: str, use_custom: bool) -> None:
         """
@@ -216,7 +151,6 @@ class TenantLLMService:
                 result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
-                            LLMConfigurationModel.tenant_id == tenant_id,
                             LLMConfigurationModel.provider == provider,
                             LLMConfigurationModel.is_active == True,
                             LLMConfigurationModel.key_source == 'tenant',
@@ -287,7 +221,6 @@ class TenantLLMService:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
-                        LLMConfigurationModel.tenant_id == tenant_id,
                         LLMConfigurationModel.provider == provider,
                         LLMConfigurationModel.deleted_at.is_(None),
                     )
@@ -309,7 +242,6 @@ class TenantLLMService:
                 # Create new
                 existing = LLMConfigurationModel(
                     uuid=str(uuid.uuid4()),
-                    tenant_id=tenant_id,
                     provider=provider,
                     encrypted_api_key=encrypted_key,
                     key_source='tenant',
@@ -349,7 +281,6 @@ class TenantLLMService:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
-                        LLMConfigurationModel.tenant_id == tenant_id,
                         LLMConfigurationModel.is_active == True,
                         LLMConfigurationModel.deleted_at.is_(None),
                     )
@@ -375,7 +306,6 @@ class TenantLLMService:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
-                        LLMConfigurationModel.tenant_id == tenant_id,
                         LLMConfigurationModel.uuid == config_uuid,
                         LLMConfigurationModel.deleted_at.is_(None),
                     )

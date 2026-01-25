@@ -9,7 +9,7 @@ Usage:
     # Initialize the client (sets global endpoint)
     af.Client(endpoint="http://localhost:8000")
     
-    # Quick chat with default agent (MasterAgent)
+    # Quick chat with default agent (MainAgent)
     response = await af.chat("Hello!")
     
     # Or use environment variable:
@@ -90,7 +90,7 @@ __version__ = "0.1.0"
 
 
 # Default agent name for quick access
-_DEFAULT_AGENT = "MasterAgent"
+_DEFAULT_AGENT = "MainAgent"
 
 
 async def chat(
@@ -104,11 +104,11 @@ async def chat(
     """
     Quick chat with an agent.
     
-    Uses the default agent (MasterAgent) if no agent specified.
+    Uses the default agent (MainAgent) if no agent specified.
     
     Args:
         message: User message
-        agent: Agent name, ID, or Agent instance (default: MasterAgent)
+        agent: Agent name, ID, or Agent instance (default: MainAgent)
         conversation_id: Optional conversation ID for context
         stream: Whether to stream the response
         response_model: Optional Pydantic model for structured output

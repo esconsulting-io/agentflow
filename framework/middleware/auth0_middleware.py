@@ -7,14 +7,14 @@ Matches the EXACT pattern used in the main Syncly API (user/index.ts):
 - Check DynamoDB cache (30 minute TTL)
 - Only call Auth0 /userinfo if cache miss or expired
 - Cache result in DynamoDB for future requests
-
-Uses the same 'user-tenants' DynamoDB table as the main Syncly API.
 """
+
+from __future__ import annotations
 
 import asyncio
 import os
 import threading
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -23,8 +23,10 @@ import requests
 import jwt
 import boto3
 
+if TYPE_CHECKING:
+    from framework.database.tenant_database import TenantDatabase
+
 from config.settings import settings
-from framework.services.settings_service import get_settings_service
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
@@ -83,14 +85,21 @@ def get_dynamodb():
 
 
 class Auth0User(BaseModel):
-    """Auth0 user information extracted from token."""
+    """
+    Auth0 user information extracted from token.
     
-    user_id: str  # Internal database user ID
-    tenant_id: str  # Internal database tenant ID
+    Fields:
+    - auth0_user_id: Auth0 user ID (e.g., "auth0|...")
+    - tenant_name: Tenant name from Auth0 app_metadata (= database name)
+    - email: User's email address
+    - name: User's display name (optional)
+    - auth0_tenant_id: Auth0 tenant ID if available (optional)
+    """
+    
     auth0_user_id: str  # Auth0 user ID (e.g., "auth0|...")
     email: str
+    tenant_name: str  # Tenant name from Auth0 app_metadata (= database name)
     name: str | None = None
-    tenant_name: str  # Tenant name from Auth0 app_metadata
     auth0_tenant_id: str | None = None  # Auth0 tenant ID if available
 
 
@@ -320,14 +329,24 @@ def _get_dev_user() -> Auth0User:
     Override DEV_USER_NAME and DEV_USER_EMAIL environment variables to customize.
     """
     import os
+    tenant_name = os.environ.get("DEV_TENANT_NAME")
+    if not tenant_name:
+        # Default dev tenant DB to whatever DATABASE_URL points at (local convenience).
+        try:
+            from urllib.parse import urlparse
+
+            db_url = os.environ.get("DATABASE_URL", "")
+            parsed = urlparse(db_url)
+            db_name = (parsed.path or "").lstrip("/")
+            tenant_name = db_name or "seed"
+        except Exception:
+            tenant_name = "seed"
     return Auth0User(
-        user_id="00000000-0000-0000-0000-000000000001",  # Dev user
-        tenant_id="00000000-0000-0000-0000-000000000000",  # Dev tenant
         auth0_user_id="dev|local-dev-user",
         email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
+        tenant_name=tenant_name,
         name=os.environ.get("DEV_USER_NAME", "Dev User"),
-        tenant_name="dev-tenant",
-        auth0_tenant_id=None
+        auth0_tenant_id=None,
     )
 
 
@@ -361,7 +380,14 @@ async def get_current_user(
     # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
-        return _get_dev_user()
+        dev_user = _get_dev_user()
+        try:
+            from framework.database.connection import set_current_tenant
+
+            set_current_tenant(dev_user.tenant_name)
+        except Exception:
+            pass
+        return dev_user
     
     if not credentials:
         raise HTTPException(
@@ -443,39 +469,25 @@ async def get_current_user(
     tenant_name = syncly_data.get("tenant") or "default"
     auth0_tenant_id = syncly_data.get("tenant_id")
     
-    # Get or create tenant and user in database
-    settings_service = await get_settings_service()
+
     
+    user = Auth0User(
+        auth0_user_id=auth0_user_id,
+        email=email,
+        tenant_name=tenant_name,
+        name=name,
+        auth0_tenant_id=auth0_tenant_id,
+    )
+    # Set request/task-scoped tenant context so any `await get_database()` call
+    # transparently uses the correct tenant database.
     try:
-        # Get or create tenant
-        tenant = await settings_service.get_or_create_tenant(
-            name=tenant_name,
-            auth0_tenant_id=auth0_tenant_id
-        )
-        
-        # Get or create user
-        user = await settings_service.get_or_create_user(
-            tenant_id=tenant.id,
-            auth0_user_id=auth0_user_id,
-            email=email
-        )
-        
-        return Auth0User(
-            user_id=user.id,
-            tenant_id=tenant.id,
-            auth0_user_id=auth0_user_id,
-            email=email,
-            name=name,
-            tenant_name=tenant.name,
-            auth0_tenant_id=auth0_tenant_id
-        )
-        
-    except Exception as e:
-        logger.error(f"Failed to get/create user {auth0_user_id}: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to process user authentication"
-        )
+        from framework.database.connection import set_current_tenant
+
+        set_current_tenant(tenant_name)
+    except Exception:
+        pass
+
+    return user
 
 
 async def get_optional_user(
@@ -495,7 +507,14 @@ async def get_optional_user(
     """
     # Check for dev mode bypass
     if settings.DEV_AUTH_BYPASS:
-        return _get_dev_user()
+        dev_user = _get_dev_user()
+        try:
+            from framework.database.connection import set_current_tenant
+
+            set_current_tenant(dev_user.tenant_name)
+        except Exception:
+            pass
+        return dev_user
     
     if not credentials:
         return None
@@ -503,5 +522,91 @@ async def get_optional_user(
     try:
         return await get_current_user(credentials)
     except HTTPException:
+        return None
+
+
+# =============================================================================
+# Tenant Database Dependencies
+# =============================================================================
+
+async def get_tenant_database(
+    current_user: Auth0User = Depends(get_current_user)
+) -> "TenantDatabase":
+    """
+    FastAPI dependency to get tenant-scoped database connection.
+    
+    1. User is authenticated and tenant extracted from JWT
+    2. Database connection is created for that specific tenant
+    3. All queries are automatically scoped to tenant's database
+    
+    Usage in endpoints:
+        @router.get("/items")
+        async def list_items(
+            db: TenantDatabase = Depends(get_tenant_database),
+            current_user: Auth0User = Depends(get_current_user),
+        ):
+            async with db.session() as session:
+                # All queries scoped to current_user's tenant database
+                ...
+    
+    Args:
+        current_user: Authenticated user from get_current_user dependency
+        
+    Returns:
+        TenantDatabase instance connected to user's tenant database
+        
+    Raises:
+        HTTPException: If tenant database is not available
+    """
+    from framework.database.tenant_database import TenantDatabase
+    
+    # Use tenant_name as database name (same as Syncly)
+    tenant_name = current_user.tenant_name
+    
+    try:
+        db = TenantDatabase(tenant_name)
+        
+        # Optionally verify connection on first use
+        # (this adds latency but catches config errors early)
+        # if not await db.health_check():
+        #     raise HTTPException(
+        #         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        #         detail=f"Database not available for tenant"
+        #     )
+        
+        return db
+        
+    except Exception as e:
+        logger.error(f"Failed to create database for tenant '{tenant_name}': {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable"
+        )
+
+
+async def get_optional_tenant_database(
+    current_user: Auth0User | None = Depends(get_optional_user)
+) -> "TenantDatabase | None":
+    """
+    FastAPI dependency to get tenant database if user is authenticated.
+    
+    Returns None if user is not authenticated (for endpoints that work
+    both with and without authentication).
+    
+    Args:
+        current_user: Optional authenticated user
+        
+    Returns:
+        TenantDatabase if authenticated, None otherwise
+    """
+    if current_user is None:
+        return None
+    
+    from framework.database.tenant_database import TenantDatabase
+    
+    try:
+        return TenantDatabase(current_user.tenant_name)
+    except Exception as e:
+        logger.warning(f"Failed to create optional database: {e}")
         return None
 

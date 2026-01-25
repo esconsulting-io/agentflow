@@ -1,15 +1,12 @@
 """
-Settings service for application, tenant, and user settings with hierarchical merge.
+Settings service for application and user settings.
 """
 import copy
 import time
 from typing import Any
-from datetime import datetime
-import uuid
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_database
-from framework.database.base import TenantData, UserData, TenantSettingsData, UserSettingsData
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -42,7 +39,6 @@ DEFAULT_SETTINGS = {
         "streamingEnabled": True,
         "verboseEnabled": True,
         # Default model is openai/gpt-5.2 which does NOT support "minimal".
-        # Use the fastest supported option as a safe default.
         "reasoningEffort": "none",
         "titleRegenerationInterval": 10,
     },
@@ -82,7 +78,8 @@ DEFAULT_SETTINGS = {
 
 
 class SettingsService:
-    """Service for managing settings with tenant and user hierarchies."""
+    """Service for managing user settings within a tenant's database.
+    """
 
     def __init__(self):
         self._db = None
@@ -91,10 +88,17 @@ class SettingsService:
         """Initialize the service by connecting to database."""
         self._db = await get_database()
 
-    async def get_settings(self, user_id: str, tenant_id: str) -> dict[str, Any]:
-        """Get merged settings for a user. Hierarchy: DEFAULT <- tenant <- user."""
+    async def get_settings(self, user_id: str) -> dict[str, Any]:
+        """Get settings for a user. Hierarchy: DEFAULT <- user.
+        
+        Args:
+            user_id: Auth0 user ID string
+            
+        Returns:
+            Merged settings dictionary
+        """
         # Check cache first
-        cache_key = f"{tenant_id}:{user_id}"
+        cache_key = user_id
         _evict_expired_settings()
         
         if cache_key in _settings_cache:
@@ -108,9 +112,6 @@ class SettingsService:
             await self.initialize()
         try:
             merged = copy.deepcopy(DEFAULT_SETTINGS)
-            tenant_settings = await self._db.get_tenant_settings(tenant_id)
-            if tenant_settings:
-                merged = self._deep_merge(merged, tenant_settings.settings)
             user_settings = await self._db.get_user_settings(user_id)
             if user_settings:
                 merged = self._deep_merge(merged, user_settings.settings)
@@ -126,14 +127,13 @@ class SettingsService:
             return copy.deepcopy(DEFAULT_SETTINGS)
 
     async def update_user_settings(
-        self, user_id: str, tenant_id: str, settings: dict[str, Any]
+        self, user_id: str, settings: dict[str, Any]
     ) -> dict[str, Any]:
         """
         Update user-level settings (partial update supported).
         
         Args:
-            user_id: User UUID
-            tenant_id: Tenant UUID
+            user_id: Auth0 user ID string
             settings: Partial or complete settings to update
             
         Returns:
@@ -154,14 +154,13 @@ class SettingsService:
                 updated_settings = settings
 
             # Upsert to database
-            await self._db.upsert_user_settings(user_id, tenant_id, updated_settings)
+            await self._db.upsert_user_settings(user_id, updated_settings)
 
             # Invalidate cache for this user
-            cache_key = f"{tenant_id}:{user_id}"
-            _settings_cache.pop(cache_key, None)
+            _settings_cache.pop(user_id, None)
 
             # Return merged view
-            return await self.get_settings(user_id, tenant_id)
+            return await self.get_settings(user_id)
 
         except Exception as e:
             # In dev mode, just return merged settings without persisting
@@ -172,99 +171,27 @@ class SettingsService:
             logger.error(f"Error updating user settings for {user_id}: {e}")
             raise
 
-    async def update_tenant_settings(self, tenant_id: str, settings: dict[str, Any]) -> dict[str, Any]:
-        """Update tenant-level default settings (partial update supported)."""
+    async def reset_user_settings(self, user_id: str) -> dict[str, Any]:
+        """Reset user settings to defaults.
+        
+        Args:
+            user_id: Auth0 user ID string
+            
+        Returns:
+            Default settings
+        """
         if not self._db:
             await self.initialize()
-        existing = await self._db.get_tenant_settings(tenant_id)
-        updated_settings = self._deep_merge(existing.settings, settings) if existing else settings
-        return (await self._db.upsert_tenant_settings(tenant_id, updated_settings)).settings
-
-    async def reset_user_settings(self, user_id: str, tenant_id: str) -> dict[str, Any]:
-        """Reset user settings to tenant defaults."""
-        if not self._db:
-            await self.initialize()
-        await self._db.upsert_user_settings(user_id, tenant_id, {})
+        await self._db.upsert_user_settings(user_id, {})
         
         # Invalidate cache for this user
-        cache_key = f"{tenant_id}:{user_id}"
-        _settings_cache.pop(cache_key, None)
+        _settings_cache.pop(user_id, None)
         
-        return await self.get_settings(user_id, tenant_id)
+        return await self.get_settings(user_id)
 
     def get_default_settings(self) -> dict[str, Any]:
         """Get default application settings."""
         return copy.deepcopy(DEFAULT_SETTINGS)
-
-    async def get_or_create_tenant(self, name: str, auth0_tenant_id: str | None = None) -> TenantData:
-        """Get or create a tenant."""
-        if not self._db:
-            await self.initialize()
-
-        if auth0_tenant_id:
-            tenant = await self._db.get_tenant_by_auth0_id(auth0_tenant_id)
-            if tenant:
-                return tenant
-
-        tenant = await self._db.get_tenant_by_name(name)
-        if tenant:
-            return tenant
-
-        tenant_data = TenantData(
-            id=str(uuid.uuid4()),
-            name=name,
-            auth0_tenant_id=auth0_tenant_id,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-            is_active=True,
-            metadata={}
-        )
-        
-        created = await self._db.create_tenant(tenant_data)
-        
-        # Initialize with default settings
-        await self._db.upsert_tenant_settings(created.id, DEFAULT_SETTINGS.copy())
-        
-        logger.info(f"Created new tenant: {name} (ID: {created.id})")
-        return created
-
-    async def get_or_create_user(
-        self, tenant_id: str, auth0_user_id: str, email: str
-    ) -> UserData:
-        """
-        Get or create a user.
-        
-        Args:
-            tenant_id: Tenant UUID
-            auth0_user_id: Auth0 user identifier
-            email: User email
-            
-        Returns:
-            UserData
-        """
-        if not self._db:
-            await self.initialize()
-
-        # Try to get existing user
-        user = await self._db.get_user_by_auth0_id(auth0_user_id)
-        if user:
-            return user
-
-        # Create new user
-        user_data = UserData(
-            id=str(uuid.uuid4()),
-            tenant_id=tenant_id,
-            auth0_user_id=auth0_user_id,
-            email=email,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-            is_active=True,
-            metadata={}
-        )
-        
-        created = await self._db.create_user(user_data)
-        logger.info(f"Created new user: {email} (ID: {created.id})")
-        return created
 
     def _deep_merge(self, base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
         """Deep merge dictionaries, with override taking precedence."""
@@ -287,4 +214,3 @@ async def get_settings_service() -> SettingsService:
         _settings_service = SettingsService()
         await _settings_service.initialize()
     return _settings_service
-

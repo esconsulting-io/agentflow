@@ -10,7 +10,7 @@ import os
 from config.settings import settings
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.database.connection import get_database, is_database_configured
+from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
@@ -29,7 +29,7 @@ class Application:
         """Initialize application state."""
         self.db = None
         self.registry = None
-        self.master_agent = None
+        self.main_agent = None
         self.llm_service = None
         self._initialized = False
 
@@ -56,11 +56,23 @@ class Application:
 
         # Step 1: Database connection (REQUIRED)
         logger.info("Connecting to database...")
-        if not is_database_configured():
+        # Go-forward architecture requires tenant-scoped DB selection.
+        tenant_name = os.getenv("TENANT")
+        if not tenant_name:
+            # For local/dev convenience, default tenant DB to whatever DATABASE_URL points at.
+            try:
+                from urllib.parse import urlparse
+
+                db_url = os.getenv("DATABASE_URL", "")
+                parsed = urlparse(db_url)
+                tenant_name = (parsed.path or "").lstrip("/") or None
+            except Exception:
+                tenant_name = None
+        if not tenant_name:
             raise RuntimeError(
-                "Database not configured. DATABASE_URL environment variable is required. "
-                "The new architecture requires a database for agent persistence."
+                "Tenant not configured. Set TENANT (database name) and DATABASE_URL/AURORA_* for database access."
             )
+        set_current_tenant(tenant_name)
 
         self.db = await get_database()
         if not self.db:
@@ -98,17 +110,17 @@ class Application:
         await self._load_application_tools()
         logger.info("Application tools loaded")
 
-        # Step 6: Load master agent (now tools are available in global registry)
-        logger.info("Loading master agent from database...")
-        self.master_agent = await self.registry.get_agent_by_name("MainAgent")
+        # Step 6: Load main agent (now tools are available in global registry)
+        logger.info("Loading main agent from database...")
+        self.main_agent = await self.registry.get_agent_by_name("MainAgent")
 
-        if not self.master_agent:
+        if not self.main_agent:
             raise RuntimeError(
-                "Master agent 'MainAgent' not found in database. "
+                "Main agent 'MainAgent' not found in database. "
                 "Run migrations to create default agents: python scripts/db_migrate.py"
             )
 
-        logger.info(f"Master agent loaded: {self.master_agent.name} (ID: {self.master_agent._db_agent_id})")
+        logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
 
         # Step 7: Initialize additional services
         logger.info("Initializing additional services...")
@@ -116,9 +128,9 @@ class Application:
         logger.info("Additional services initialized")
 
         # Step 8: Verify tools are loaded
-        if self.master_agent:
-            tool_count = len(self.master_agent.get_tools())
-            logger.debug(f"Master agent loaded with {tool_count} tools")
+        if self.main_agent:
+            tool_count = len(self.main_agent.get_tools())
+            logger.debug(f"Main agent loaded with {tool_count} tools")
 
             # No need to invalidate cache on fresh startup - cache is already fresh
             # Cache invalidation is only needed when tools are hot-reloaded during runtime
@@ -157,15 +169,8 @@ class Application:
 
     async def _initialize_services(self) -> None:
         """Initialize additional services."""
-        # Initialize S3 service if available
-        try:
-            from framework.services.s3_service import get_s3_service
-
-            s3_service = get_s3_service()
-            ServiceRegistry.register("s3_service", s3_service)
-            logger.debug("S3Service registered")
-        except Exception as e:
-            logger.debug(f"S3Service not available: {e}")
+        # Note: S3 service is now tenant-scoped and created on-demand via get_s3_service(tenant)
+        # It is no longer registered globally in ServiceRegistry
         
         # Initialize Enrichment service for metadata extraction (PostgreSQL caching)
         try:
@@ -183,6 +188,9 @@ class Application:
 
     async def _load_application_tools(self) -> None:
         """Load application tools (both code-based and database-persisted)."""
+        from framework.registry import global_tool_registry
+        
+        # Step 1: Load code-based tools (from decorators)
         try:
             logger.info("Loading code-based tools...")
 
@@ -201,7 +209,16 @@ class Application:
         except Exception as e:
             logger.warning(f"Error loading code-based tools: {e}")
         
-        # Load user-created persistent tools from database
+        # Step 2: Load tool-agent assignments from database (agent_tools table)
+        # This populates which tools are available to which agents
+        try:
+            logger.info("Loading tool-agent assignments from database...")
+            assignment_count = await global_tool_registry.load_from_database()
+            logger.info(f"Loaded {assignment_count} tool-agent assignments from database")
+        except Exception as e:
+            logger.warning(f"Error loading tool assignments from database: {e}")
+        
+        # Step 3: Load user-created persistent tools from database
         try:
             from framework.services.tool_service import ToolService
             from framework.tools.tool import Tool
@@ -209,22 +226,16 @@ class Application:
             
             logger.info("Loading user-created tools from database...")
             
-            # Get all active user tools
+            # Get all active user tools (is_system_tool=False)
             user_tools = await ToolService.list_tools(include_system=False)
             
             if user_tools:
                 logger.info(f"Found {len(user_tools)} user-created tools in database")
                 
-                # Load each tool and register with its agent
+                # Load each tool and register it globally
                 loaded_count = 0
                 for tool_data in user_tools:
                     try:
-                        # Get agent
-                        agent = await self.registry.get_agent_by_id(tool_data.agent_id, use_cache=False)
-                        if not agent:
-                            logger.warning(f"Agent {tool_data.agent_id} not found for tool {tool_data.name}, skipping")
-                            continue
-                        
                         # Create Tool instance from persisted data
                         config = tool_data.configuration or {}
                         approval_cfg = ApprovalConfig(enabled=True) if config.get('require_approval') else None
@@ -250,8 +261,8 @@ class Application:
                             examples=config.get('examples'),
                         )
                         
-                        # Register tool with agent
-                        agent.register_tool(tool)
+                        # Register tool globally (agent assignments come from agent_tools table)
+                        global_tool_registry.register_tool(tool)
                         loaded_count += 1
                         
                     except Exception as e:
@@ -268,8 +279,8 @@ class Application:
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""
         # Concise single-line summary
-        tool_count = len(self.master_agent.get_tools())
-        logger.debug(f"Startup complete: {self.master_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}")
+        tool_count = len(self.main_agent.get_tools())
+        logger.debug(f"Startup complete: {self.main_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}")
 
     async def shutdown(self) -> None:
         """Clean shutdown."""

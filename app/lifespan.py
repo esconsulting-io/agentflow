@@ -29,7 +29,7 @@ async def lifespan(app: FastAPI):
 
     set_agent_registry(application.registry)
 
-    logger.info(f"Application initialized with master agent: {application.master_agent.name}")
+    logger.info(f"Application initialized with main agent: {application.main_agent.name}")
     logger.info(
         f"Database-backed registry contains {await application.registry.get_agent_count()} agents"
     )
@@ -49,6 +49,13 @@ async def lifespan(app: FastAPI):
             await _cleanup_knowledge_bases()
             await _cleanup_agents(application.registry)
             _cleanup_services()
+            # Close DB connections
+            try:
+                from framework.database.connection import close_database
+
+                await close_database()
+            except Exception as db_close_error:
+                logger.warning(f"Error closing database connections: {db_close_error}")
             logger.info("Application shutdown cleanup complete.")
         except Exception as cleanup_error:
             logger.error(

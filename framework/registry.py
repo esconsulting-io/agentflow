@@ -1,17 +1,17 @@
 """
 Framework Registry
 
-This module provides centralized registration for agents, sub-agents, and tools.
+This module provides centralized registration for tools.
 It maintains shared instances to prevent duplication and provides capability control.
+
+Note: With DB-first architecture, sub-agent relationships are managed via the
+agent_subagents table, not through in-memory registration.
 """
 
 import threading
-import uuid
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from framework.agents.sub_agent import SubAgent
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.tool import Tool
 
@@ -158,116 +158,61 @@ class GlobalToolRegistry:
                 "tool_names": list(self._tools_by_name.keys()),
             }
 
-
-class SubAgentRegistrationManager:
-    """
-    Manager for deferred sub-agent registrations.
-
-    Handles automatic registration of decorated sub-agents with their master agents.
-    """
-
-    def __init__(self):
-        self._pending_registrations: list[dict[str, Any]] = []
-        self._lock = threading.RLock()
-
-        logger.debug("SubAgentRegistrationManager initialized")
-
-    def register_for_auto_registration(
-        self,
-        sub_agent_class: type["SubAgent"],
-        master_agent_names: list[str],
-        config: dict[str, Any],
-    ) -> None:
+    async def load_from_database(self) -> int:
         """
-        Register a sub-agent class for automatic registration with master agents.
-
-        Args:
-            sub_agent_class: SubAgent class to register
-            master_agent_names: List of master agent names to register with
-            config: Configuration dict from decorator
+        Load tool-agent assignments from the database (agent_tools table).
+        
+        This populates the _tool_target_agents mapping from DB, ensuring
+        runtime tool availability matches what's configured in the database.
+        
+        Note: This only loads the agent_tools assignments, not the tool
+        definitions themselves. Tool instances must still be registered
+        via register_tool() (typically by importing tool modules).
+        
+        Returns:
+            Number of tool-agent assignments loaded
         """
-        with self._lock:
-            registration_info = {
-                "sub_agent_class": sub_agent_class,
-                "master_agent_names": master_agent_names,
-                "config": config,
-                "registration_id": str(uuid.uuid4()),
-            }
-
-            self._pending_registrations.append(registration_info)
-            logger.debug(
-                f"Queued sub-agent '{config.get('name', sub_agent_class.__name__)}' for auto-registration with: {master_agent_names}"
-            )
-
-    def process_pending_registrations(self, agent_registry, cleanup_processed: bool = False) -> None:
-        """
-        Process all pending sub-agent registrations.
-
-        Args:
-            agent_registry: Agent registry to register sub-agents with
-            cleanup_processed: If True, remove successfully processed registrations from memory
-                              (disabled by default to maintain test compatibility)
-        """
-        with self._lock:
-            processed = []
-
-            for registration_info in self._pending_registrations:
-                try:
-                    sub_agent_class = registration_info["sub_agent_class"]
-                    master_agent_names = registration_info["master_agent_names"]
-                    registration_info["config"]
-
-                    # Create sub-agent instance
-                    sub_agent_instance = sub_agent_class()
-
-                    # Register with each target master agent
-                    for master_agent_name in master_agent_names:
-                        master_agent = agent_registry.get(master_agent_name)
-                        if master_agent:
-                            # Check if sub-agent is already registered to avoid duplicate registration errors
-                            if (
-                                hasattr(master_agent, "_sub_agents")
-                                and sub_agent_instance.name in master_agent._sub_agents
-                            ):
-                                logger.debug(
-                                    f"Sub-agent '{sub_agent_instance.name}' already registered with master agent '{master_agent_name}' - skipping"
-                                )
-                            else:
-                                master_agent.register_sub_agent(sub_agent_instance)
-                                logger.info(
-                                    f"Auto-registered sub-agent '{sub_agent_instance.name}' with master agent '{master_agent_name}'"
-                                )
-                        else:
-                            logger.warning(
-                                f"Master agent '{master_agent_name}' not found for sub-agent '{sub_agent_instance.name}'"
-                            )
-
-                    processed.append(registration_info)
-
-                except Exception as e:
-                    logger.error(f"Failed to process sub-agent registration: {e}", exc_info=True)
-
-            # Optional cleanup: remove processed registrations to prevent memory leaks
-            # Only do this if explicitly requested (disabled by default for test compatibility)
-            if cleanup_processed and processed:
-                # Safe cleanup: only remove items that were successfully processed
-                original_count = len(self._pending_registrations)
-                self._pending_registrations = [item for item in self._pending_registrations if item not in processed]
-                removed_count = original_count - len(self._pending_registrations)
-                if removed_count > 0:
-                    logger.debug(f"Cleaned up {removed_count} processed registrations from memory")
-
-            logger.info(f"Processed {len(processed)} sub-agent auto-registrations")
-
-    def get_pending_count(self) -> int:
-        """Get number of pending registrations."""
-        with self._lock:
-            return len(self._pending_registrations)
+        from framework.database.connection import get_database
+        
+        db = await get_database()
+        if not db or not hasattr(db, "async_session_factory"):
+            logger.warning("Database not available for loading tool assignments")
+            return 0
+        
+        try:
+            from sqlalchemy import text
+            
+            async with db.async_session_factory() as session:
+                # Load all active tool-agent assignments
+                result = await session.execute(
+                    text("""
+                        SELECT at.agent_id, at.tool_name, a.name as agent_name
+                        FROM agent_tools at
+                        JOIN agents a ON at.agent_id = a.agent_id
+                        WHERE at.is_active = true AND a.is_active = true
+                    """)
+                )
+                assignments = result.fetchall()
+            
+            with self._lock:
+                # Clear existing target agents (will be repopulated from DB)
+                self._tool_target_agents.clear()
+                
+                for row in assignments:
+                    tool_name = row.tool_name
+                    agent_name = row.agent_name
+                    self._tool_target_agents[tool_name].add(agent_name)
+            
+            logger.info(f"Loaded {len(assignments)} tool-agent assignments from database")
+            return len(assignments)
+            
+        except Exception as e:
+            logger.error(f"Failed to load tool assignments from database: {e}")
+            return 0
 
 
-# Global instances
+# Global instance
 global_tool_registry = GlobalToolRegistry()
-sub_agent_registration_manager = SubAgentRegistrationManager()
 
 
 # Convenience functions for global access
@@ -284,20 +229,3 @@ def get_global_tool(name_or_id: str) -> Tool | None:
 def get_tools_for_agent_globally(agent_name: str) -> list[Tool]:
     """Get all tools available to a specific agent from global registry."""
     return global_tool_registry.get_tools_for_agent(agent_name)
-
-
-def register_sub_agent_for_auto_registration(
-    sub_agent_class: type["SubAgent"],
-    master_agent_names: list[str],
-    config: dict[str, Any],
-) -> None:
-    """Register a sub-agent for automatic registration."""
-    sub_agent_registration_manager.register_for_auto_registration(sub_agent_class, master_agent_names, config)
-
-
-def process_pending_sub_agent_registrations(agent_registry) -> None:
-    """Process all pending sub-agent registrations."""
-    sub_agent_registration_manager.process_pending_registrations(agent_registry)
-
-
-# Note: Deprecated registry shim functions removed. Use SubAgentRegistrationManager and GlobalToolRegistry instead.

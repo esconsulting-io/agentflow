@@ -48,9 +48,9 @@ async def main():
         )
 
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
     if not master:
-        raise RuntimeError("MasterAgent not found. Is the server seeded/started?")
+        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
     root_parent_id = master["id"]
 
     print("=" * 60)

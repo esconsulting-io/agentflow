@@ -1,50 +1,7 @@
-# Framework Models Package
-#
-# This package contains all Pydantic models organized by concern:
-# - core_models: Basic request/response/message models
-# - stream_models: Streaming chunk definitions
-# - agent_models: Agent configuration and outcome models
-# - tool_models: Tool-related models and configurations
-# - enums: All enumerations consolidated
-# - executable: Executable protocol and event system
+"""
+Framework Models Package
+"""
 
-# Explicit imports for clear dependencies (no wildcard imports)
-from framework.models.agent_models import (
-    AgentConfig,
-    AgentInfo,
-    AgentInfoResponse,
-    KnowledgeConfig,
-    PlanningConfig,
-    QueryRewriterConfig,
-    ReflectionConfig,
-    RerankerConfig,
-    RetrievalConfig,
-    SubAgentInfo,
-    SubAgentInfoResponse,
-)
-from framework.models.core_models import (
-    BaseAgentInfo,
-    HistoryMessage,
-    LLMParams,
-    RetryConfig,
-    ToolInfoResponse,
-    ToolRequest,
-    ToolResponse,
-)
-from framework.models.enums import (
-    AnimationType,
-    ExecutionType,
-    FileType,
-    IconColor,
-    IconVariant,
-    MessageRole,
-    RetryStrategy,
-    VisionDetailLevel,
-    VisualTreatment,
-)
-from framework.models.executable import Event, EventType, Executable
-
-# Re-export all imported classes with explicit listing (prevents namespace pollution)
 __all__ = [
     # Core Models
     "BaseAgentInfo",
@@ -80,4 +37,63 @@ __all__ = [
     "Executable",
     "Event",
     "EventType",
+    "ExecutionContext",
 ]
+
+
+def __getattr__(name: str):
+    # Core models
+    if name in {
+        "BaseAgentInfo",
+        "HistoryMessage",
+        "LLMParams",
+        "RetryConfig",
+        "ToolInfoResponse",
+        "ToolRequest",
+        "ToolResponse",
+    }:
+        from framework.models import core_models
+
+        return getattr(core_models, name)
+
+    # Enums
+    if name in {
+        "AnimationType",
+        "ExecutionType",
+        "FileType",
+        "IconColor",
+        "IconVariant",
+        "MessageRole",
+        "RetryStrategy",
+        "VisionDetailLevel",
+        "VisualTreatment",
+    }:
+        from framework.models import enums
+
+        return getattr(enums, name)
+
+    # Executable/event system
+    if name in {"Event", "EventType", "Executable", "ExecutionContext"}:
+        from framework.models import executable
+
+        return getattr(executable, name)
+
+    # Agent models (heavier)
+    if name in {
+        "AgentConfig",
+        "AgentInfo",
+        "AgentInfoResponse",
+        "KnowledgeConfig",
+        "PlanningConfig",
+        "QueryRewriterConfig",
+        "ReflectionConfig",
+        "RerankerConfig",
+        "RetrievalConfig",
+        "SubAgentInfo",
+        "SubAgentInfoResponse",
+    }:
+        from framework.models import agent_models
+
+        return getattr(agent_models, name)
+
+    raise AttributeError(f"module 'framework.models' has no attribute {name!r}")

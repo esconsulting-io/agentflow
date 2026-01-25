@@ -158,15 +158,14 @@ async def chat_with_agent(
     try:
         set_full_context(
             bearer_token=credentials.credentials,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id
         )
 
         # Load merged user settings once (used for model default + personalization)
         settings_service = await get_settings_service()
         user_settings = await settings_service.get_settings(
-            user_id=current_user.user_id,
-            tenant_id=current_user.tenant_id,
+            user_id=current_user.auth0_user_id,
         )
 
         # Apply user's default model from DB settings (only if not overridden)
@@ -183,11 +182,11 @@ async def chat_with_agent(
             is_new_conversation = True
             agent_config = None
             if hasattr(agent, 'config') and hasattr(agent.config, 'model_dump'):
-                agent_config = agent.config.model_dump(exclude_none=True)
+                # Use mode='json' to ensure datetime objects are serialized as strings
+                agent_config = agent.config.model_dump(mode='json', exclude_none=True)
             
             await ConversationService.create_conversation(
-                tenant_id=current_user.tenant_id,
-                user_id=current_user.user_id,
+                user_id=current_user.auth0_user_id,
                 conversation_id=conversation_id,
                 title="New Conversation",
                 agent_id=agent_id,
@@ -196,7 +195,7 @@ async def chat_with_agent(
             )
         else:
             is_new_conversation = False
-            await require_conversation_access(conversation_id, current_user.tenant_id, current_user.user_id)
+            await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
         # Conversation history used for execution context
         conversation_history = request.conversation_history or []
@@ -514,8 +513,8 @@ async def run_tool_directly(
     try:
         set_full_context(
             bearer_token=credentials.credentials,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id
         )
         
         agent = await get_agent_by_id(agent_id)
@@ -564,8 +563,8 @@ async def run_sub_agent_directly(
         bearer_token = credentials.credentials
         set_full_context(
             bearer_token=bearer_token,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id
         )
         
         agent = await get_agent_by_id(agent_id)
@@ -597,8 +596,7 @@ async def run_sub_agent_directly(
         # Include global personalization for all sub-agents; add Salesforce context as needed.
         settings_service = await get_settings_service()
         user_settings = await settings_service.get_settings(
-            user_id=current_user.user_id,
-            tenant_id=current_user.tenant_id,
+            user_id=current_user.auth0_user_id,
         )
         request_context: dict[str, Any] = {
             "user_name": current_user.name,
@@ -673,10 +671,9 @@ async def get_conversation_title(conversation_id: str = Path(..., description="T
 async def get_all_conversation_titles(current_user: Auth0User = Depends(get_current_user)):
     """Get all conversation titles (database-backed)."""
     try:
-        # Fetch from database instead of in-memory cache (tenant-scoped)
+        # Fetch from database
         conversations = await ConversationService.list_conversations(
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
+            user_id=current_user.auth0_user_id,
             limit=1000,
             offset=0,
         )
@@ -699,8 +696,7 @@ async def list_conversations(
     """List conversations with pagination for sidebar display."""
     try:
         conversations = await ConversationService.list_conversations(
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
+            user_id=current_user.auth0_user_id,
             limit=limit,
             offset=offset,
             agent_id=agent_id,

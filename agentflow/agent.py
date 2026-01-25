@@ -33,9 +33,8 @@ class AgentConfig:
     system_prompt: str | None = None
     icon: str | None = None
     icon_type: str = "heroicon"
-    agent_type: str = "generic"
-    is_system_agent: bool = False
-    implementation_type: str = "dynamic"
+    is_system_agent: bool = False  # Derived from implementation_type for backwards compat
+    implementation_type: str = "user"  # 'system' or 'user'
     enable_planning: bool = False
     enable_reflection: bool = False
     enable_retrieval: bool = False
@@ -46,6 +45,7 @@ class AgentConfig:
     @classmethod
     def from_api_response(cls, data: dict[str, Any]) -> "AgentConfig":
         """Create AgentConfig from API response."""
+        impl_type = data.get("implementation_type", "user")
         return cls(
             id=data.get("id") or data.get("agent_id", ""),
             name=data.get("name", ""),
@@ -53,9 +53,8 @@ class AgentConfig:
             system_prompt=data.get("system_prompt"),
             icon=data.get("icon"),
             icon_type=data.get("icon_type", "heroicon"),
-            agent_type=data.get("agent_type", "generic"),
-            is_system_agent=data.get("is_system_agent", False),
-            implementation_type=data.get("implementation_type", "dynamic"),
+            is_system_agent=impl_type == "system",  # Derived from implementation_type
+            implementation_type=impl_type,
             enable_planning=data.get("enable_planning", False),
             enable_reflection=data.get("enable_reflection", False),
             enable_retrieval=data.get("enable_retrieval", False),

@@ -178,16 +178,18 @@ class DatabaseBackedRegistry:
             logger.error(f"Error listing agents: {e}")
             return []
 
-    async def list_active_agents(self, tenant_id: str | None = None, include_system_agents: bool = True) -> list[AgentConfig]:
+    async def list_active_agents(self, include_system_agents: bool = True) -> list[AgentConfig]:
         """
-        List only active agents from database (tenant-aware).
+        List only active agents from database.
+
+        In database-per-tenant architecture, all agents in the database belong to that tenant.
+        No tenant filtering needed - the database IS the tenant.
 
         Args:
-            tenant_id: Optional tenant ID for filtering (returns system + tenant agents)
             include_system_agents: Whether to include system agents in results (default True)
 
         Returns:
-            List of active agent configurations accessible to tenant
+            List of active agent configurations
 
         Raises:
             RuntimeError: If registry not initialized
@@ -198,21 +200,11 @@ class DatabaseBackedRegistry:
         try:
             all_agents = await self._db.list_agents(active_only=True)
             
-            if not tenant_id:
-                # No tenant filtering - return all (admin view)
+            if include_system_agents:
                 return all_agents
             
-            # Filter for tenant access
-            accessible_agents = []
-            for agent in all_agents:
-                is_system = getattr(agent, 'is_system_agent', False)
-                agent_tenant_id = getattr(agent, 'tenant_id', None)
-                
-                # Include if: system agent OR belongs to tenant
-                if (include_system_agents and is_system) or (agent_tenant_id == tenant_id):
-                    accessible_agents.append(agent)
-            
-            return accessible_agents
+            # Filter out system agents if not wanted
+            return [agent for agent in all_agents if getattr(agent, 'implementation_type', 'system') != 'system']
         except Exception as e:
             logger.error(f"Error listing active agents: {e}")
             return []

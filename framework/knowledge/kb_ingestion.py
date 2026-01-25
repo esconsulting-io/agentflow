@@ -14,9 +14,11 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from framework.database.connection import get_current_tenant
 from framework.knowledge.base import Document as BaseDocument
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service
 
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
@@ -220,9 +222,10 @@ class KBIngestion:
         """Process a single file incrementally with change detection."""
         kb = self._kb
         
-        s3_service = ServiceRegistry.get("s3_service")
-        if not s3_service:
-            return {"status": "error", "message": "S3 service not available"}
+        tenant = get_current_tenant()
+        if not tenant:
+            return {"status": "error", "message": "Tenant context not available for S3 access"}
+        s3_service = get_s3_service(tenant)
         
         document_id = Path(s3_key).stem
         local_path = await s3_service.download_kb_file(s3_key)
@@ -281,9 +284,6 @@ class KBIngestion:
             
             chunks = await self._apply_contextual_retrieval(chunks)
             
-            if kb.enrichment_schema:
-                chunks = await self._apply_enrichment(chunks)
-            
             await kb.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await kb.embedder.embed_documents(contents)
@@ -326,9 +326,10 @@ class KBIngestion:
         if not kb._db_backed or not kb._s3_prefix:
             return {"status": "error", "message": "KB is not database-backed"}
         
-        s3_service = ServiceRegistry.get("s3_service")
-        if not s3_service:
-            return {"status": "error", "message": "S3 service not available"}
+        tenant = get_current_tenant()
+        if not tenant:
+            return {"status": "error", "message": "Tenant context not available for S3 access"}
+        s3_service = get_s3_service(tenant)
         
         files = await s3_service.list_kb_files(kb._id)
         

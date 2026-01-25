@@ -39,7 +39,7 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
    ```python
    from framework import sub_agent
 
-   @sub_agent(master="MasterAgent")
+   @sub_agent(master="MainAgent")
    class MyAgent(Agent):
        pass
    ```

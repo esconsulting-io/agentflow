@@ -13,6 +13,7 @@ This should be run during deployment, after database migrations and agent seedin
 
 import asyncio
 import importlib
+import json
 import os
 import pkgutil
 import sys
@@ -28,21 +29,31 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-# Default agent ID for tools that don't specify a target
-# This is the MainAgent UUID from migration 002
-DEFAULT_AGENT_ID = "314c9222-262c-4110-822f-f81e34b7859f"
+def _make_jsonable(value: Any) -> Any:
+    """Convert a value into something JSON-serializable."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if value is Ellipsis:
+        return None
+    if isinstance(value, dict):
+        return {str(k): _make_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_make_jsonable(v) for v in value]
+    if isinstance(value, set):
+        return [_make_jsonable(v) for v in sorted(value, key=lambda x: str(x))]
+    if hasattr(value, "model_dump"):
+        return _make_jsonable(value.model_dump())
+    return str(value)
 
-# Agent name to ID mapping
-AGENT_NAME_TO_ID = {
-    "MasterAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
-    "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
-    "SecretAgent": "d7908fea-8020-4832-be39-7e329947662e",
-    "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
-    "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
-    "TasksAgent": "b9e4d632-0e5f-5g3b-c9d8-2f7e6b5c0g4d",
-}
+
+def _ensure_jsonable(value: Any) -> Any:
+    """Ensure a structure can be JSON-serialized (best-effort)."""
+    safe = _make_jsonable(value)
+    try:
+        json.dumps(safe)
+        return safe
+    except TypeError:
+        return str(safe)
 
 
 def discover_tool_modules() -> list[str]:
@@ -104,15 +115,13 @@ def get_registered_tools() -> list[dict[str, Any]]:
     tools = global_tool_registry.list_all_tools()
     tool_data = []
     
+    # Get the tool-to-agent mapping from the registry
+    tool_target_agents = global_tool_registry._tool_target_agents
+    
     for tool in tools:
-        # Get target agent from tool's target_agent attribute or registration info
-        target_agent_name = getattr(tool, "target_agent", None)
-        
-        # Resolve agent ID
-        if target_agent_name and target_agent_name in AGENT_NAME_TO_ID:
-            agent_id = AGENT_NAME_TO_ID[target_agent_name]
-        else:
-            agent_id = DEFAULT_AGENT_ID
+        # Get target agent from registry's _tool_target_agents mapping
+        target_agents = tool_target_agents.get(tool.name, set())
+        target_agent_names = sorted(target_agents) if target_agents else []
         
         # Build configuration dict
         config = {
@@ -123,6 +132,10 @@ def get_registered_tools() -> list[dict[str, Any]]:
             "icon_color": getattr(tool, "icon_color", None),
             "icon_variant": getattr(tool, "icon_variant", None),
         }
+        if target_agent_names:
+            # Persist targeting in DB so a UI can explain availability, even though runtime
+            # routing still comes from the in-memory registry.
+            config["target_agents"] = target_agent_names
         
         # Get approval config if present
         approval_config = getattr(tool, "approval_config", None)
@@ -136,12 +149,14 @@ def get_registered_tools() -> list[dict[str, Any]]:
         examples = getattr(tool, "examples", None)
         if examples:
             config["examples"] = examples
+
+        config = _ensure_jsonable(config)
         
         tool_data.append({
             "name": tool.name,
             "description": tool.description or f"Tool: {tool.name}",
-            "agent_id": agent_id,
-            "agent_name": target_agent_name,
+            # Resolve agent_id per-tenant at seed time. Keep names here.
+            "target_agent_names": target_agent_names,
             "configuration": config,
             "is_system_tool": True,
             "tool_type": _infer_tool_type(tool),
@@ -233,18 +248,34 @@ async def seed_tools() -> dict[str, Any]:
     # Seed each tool
     for tool_data in tools:
         try:
-            # Check if tool exists
-            existing = await db.get_tool_by_name(tool_data["agent_id"], tool_data["name"])
+            target_agent_names: list[str] = tool_data.get("target_agent_names") or []
+
+            # Check if tool exists (by name, globally unique)
+            existing = await db.get_tool_by_name(tool_data["name"])
+            if existing and not existing.get("is_system_tool", False):
+                logger.warning(
+                    f"Skipping system tool '{tool_data['name']}': "
+                    f"existing tool with same name is not a system tool."
+                )
+                continue
             
-            # Upsert to database
+            # Upsert tool to database (no agent_id needed)
             result = await db.upsert_tool(tool_data)
             
             if existing:
                 results["tools_updated"] += 1
-                logger.debug(f"✓ Updated tool: {tool_data['name']} → {tool_data['agent_name'] or 'MainAgent'}")
+                logger.debug(f"✓ Updated tool: {tool_data['name']}")
             else:
                 results["tools_seeded"] += 1
-                logger.debug(f"✓ Created tool: {tool_data['name']} → {tool_data['agent_name'] or 'MainAgent'}")
+                logger.debug(f"✓ Created tool: {tool_data['name']}")
+            
+            # Assign tool to target agents via agent_tools junction table
+            for agent_name in target_agent_names:
+                agent = await db.get_agent_by_name(agent_name)
+                if agent:
+                    await db.assign_tool_to_agent(agent.agent_id, tool_data["name"])
+                else:
+                    logger.warning(f"Agent '{agent_name}' not found for tool '{tool_data['name']}'")
                 
         except Exception as e:
             error_msg = f"Failed to seed {tool_data['name']}: {e}"

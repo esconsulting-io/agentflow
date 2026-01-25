@@ -1,19 +1,21 @@
 """Document viewer endpoint for fetching raw files from S3"""
 
-from fastapi import HTTPException, Query, Response
+from fastapi import Depends, HTTPException, Query, Response
 from fastapi.responses import PlainTextResponse
 
 from app.endpoints.knowledge_bases import doc_router, logger
-from framework.services import ServiceRegistry
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.s3_service import get_s3_service
 
 
 @doc_router.get("/document")
 async def get_document(
+    current_user: Auth0User = Depends(get_current_user),
     file_path: str = Query(..., description="File path or S3 key"),
     kb_id: str = Query(None, description="Optional KB ID for scoped lookup"),
 ):
     """
-    Fetch a document's raw content from S3.
+    Fetch a document's raw content from S3 (tenant-scoped).
     
     This endpoint retrieves the original file content for viewing/downloading.
     Files are stored in S3, so we fetch from there rather than local filesystem.
@@ -26,12 +28,7 @@ async def get_document(
         Raw file content with appropriate content type
     """
     try:
-        s3_service = ServiceRegistry.get("s3_service")
-        if not s3_service:
-            raise HTTPException(
-                status_code=503,
-                detail="S3 service not available. Files are stored in S3 and cannot be retrieved without S3 configuration."
-            )
+        s3_service = get_s3_service(current_user.tenant_name)
         
         # Convert file_path to S3 key
         # File path format: /Users/.../agentflow/knowledge_bases/filename.txt

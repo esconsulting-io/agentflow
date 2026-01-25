@@ -49,6 +49,7 @@ async def create_kb_from_url(
     exclude_patterns: str | None = Form(None),
     include_patterns: str | None = Form(None),
     # Advanced features
+    enable_llm_enrichment: bool = Form(True),
     enrichment_schema: str | None = Form(None),
     chunk_context_model: str | None = Form(DEFAULT_CHUNK_CONTEXT_MODEL),
     reranker_model: str | None = Form(None),
@@ -122,26 +123,9 @@ async def create_kb_from_url(
         
         # Parse JSON fields
         kb_meta = parse_json_field(kb_metadata, "kb_metadata")
-        parsed_enrichment_schema = parse_json_field(enrichment_schema, "enrichment_schema")
+        parsed_enrichment_schema = parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
         fields_list = parse_multi_vector_fields(multi_vector_fields)
         default_field_alphas_map = parse_field_alphas(default_field_alphas)
-        
-        # Get tenant for KB creation (uses default tenant for now)
-        from framework.database.connection import get_database
-        import sqlalchemy as sa
-        
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1")
-            )
-            row = result.fetchone()
-            if not row:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Default tenant not found. Run migrations to create default tenant."
-                )
-            kb_tenant_id = str(row[0])
         
         # Create KB instance
         kb = create_kb_instance(
@@ -170,10 +154,7 @@ async def create_kb_from_url(
             default_field_alphas_map=default_field_alphas_map,
             # Reranking
             reranker_model=reranker_model,
-            # Multi-tenancy (uses default tenant until full auth is implemented)
-            tenant_id=kb_tenant_id,
-            is_public=True,  # Default tenant KBs are public
-            created_by_user_id=None,
+            is_public=True,
             # Website-specific parameters
             max_crawl_depth=max_crawl_depth,
             max_crawl_pages=max_crawl_pages,

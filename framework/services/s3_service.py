@@ -1,7 +1,11 @@
 """
-S3 service for file uploads, downloads, and operations. API verified: boto3 v1.x
+S3 service for tenant-scoped file uploads, downloads, and operations.
+
+Each tenant gets their own S3 bucket following the Syncly API pattern:
+  syncly-{ENVIRONMENT}-{tenant}-agentflow
+
+API verified: boto3 v1.x
 """
-import asyncio
 import mimetypes
 import os
 from datetime import datetime, timezone
@@ -17,17 +21,29 @@ logger = get_logger()
 
 
 class S3Service:
-    """S3 service for file operations."""
+    """S3 service for tenant-scoped file operations."""
 
-    def __init__(self):
-        """Initialize S3 service with environment configuration."""
-        self.bucket_name = os.getenv("BUCKET", "syncly-dev-syncly-pipeline")
+    def __init__(self, tenant: str):
+        """Initialize S3 service for a specific tenant.
+        
+        Args:
+            tenant: Tenant name (used in bucket name construction)
+            
+        Note: Bucket validation is deferred to first operation (lazy validation).
+        This prevents startup failures when buckets don't exist yet.
+        """
+        self.tenant = tenant
         self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
-
-        if not self.bucket_name:
-            raise ValueError("Missing S3 bucket configuration. Please set BUCKET environment variable.")
+        
+        # Per-tenant bucket following Syncly API pattern
+        environment = os.getenv("ENVIRONMENT", "dev")
+        self.bucket_name = f"syncly-{environment}-{tenant}-agentflow"
+        
+        # Lazy validation flag
+        self._bucket_validated = False
+        self._bucket_exists = False
 
         if self.aws_access_key_id and self.aws_secret_access_key:
             self.s3_client = boto3.client(
@@ -39,23 +55,39 @@ class S3Service:
         else:
             self.s3_client = boto3.client("s3", region_name=self.aws_region)
 
-        self._test_connection()
-        logger.info(f"S3Service initialized for bucket: {self.bucket_name}")
+        logger.info(f"S3Service initialized for tenant '{tenant}': bucket={self.bucket_name}")
 
-    def _test_connection(self) -> None:
-        """Test S3 connection and bucket access."""
+    def _ensure_bucket_validated(self) -> None:
+        """
+        Validate bucket exists on first operation (lazy validation).
+        """
+        if self._bucket_validated:
+            return
+            
         try:
             self.s3_client.head_bucket(Bucket=self.bucket_name)
+            self._bucket_exists = True
+            logger.debug(f"S3 bucket '{self.bucket_name}' validated")
         except ClientError as e:
             error_code = e.response["Error"]["Code"]
             if error_code == "404":
-                raise ValueError(f"S3 bucket '{self.bucket_name}' not found") from e
+                logger.warning(
+                    f"S3 bucket '{self.bucket_name}' not found. "
+                    "S3 operations will fail until bucket is created."
+                )
             elif error_code == "403":
-                raise ValueError(f"Access denied to S3 bucket '{self.bucket_name}'") from e
+                logger.warning(
+                    f"Access denied to S3 bucket '{self.bucket_name}'. "
+                    "Check AWS credentials and bucket permissions."
+                )
             else:
-                raise ValueError(f"Error connecting to S3: {e}") from e
-        except NoCredentialsError as e:
-            raise ValueError("Invalid AWS credentials") from e
+                logger.warning(f"Error validating S3 bucket '{self.bucket_name}': {e}")
+            self._bucket_exists = False
+        except NoCredentialsError:
+            logger.warning("AWS credentials not configured. S3 operations will fail.")
+            self._bucket_exists = False
+        finally:
+            self._bucket_validated = True
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""
@@ -66,6 +98,7 @@ class S3Service:
     async def upload_file(self, local_file_path: str, file_type: str, *path_parts: str,
                           metadata: dict[str, str] | None = None, content_type: str | None = None) -> str:
         """Upload a file to S3. Returns S3 key."""
+        self._ensure_bucket_validated()
         s3_key = self._get_s3_key(file_type, *path_parts)
         if not os.path.exists(local_file_path):
             raise FileNotFoundError(f"Local file not found: {local_file_path}")
@@ -103,6 +136,7 @@ class S3Service:
 
     async def download_file(self, s3_key: str, local_file_path: str | None = None, return_content: bool = False) -> str | bytes:
         """Download a file from S3. Returns local path or bytes if return_content=True."""
+        self._ensure_bucket_validated()
         if return_content:
             def get_object_sync():
                 return self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
@@ -122,6 +156,7 @@ class S3Service:
 
     async def delete_file(self, s3_key: str) -> bool:
         """Delete a file from S3. Returns True if deleted, False if not found."""
+        self._ensure_bucket_validated()
         try:
             def delete_sync():
                 return self.s3_client.delete_object(Bucket=self.bucket_name, Key=s3_key)
@@ -135,6 +170,7 @@ class S3Service:
 
     async def list_files(self, prefix: str = "", max_keys: int = 1000) -> list[dict[str, Any]]:
         """List files in S3 with optional prefix filter."""
+        self._ensure_bucket_validated()
         def list_sync():
             response = self.s3_client.list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
             return response.get("Contents", [])
@@ -152,6 +188,7 @@ class S3Service:
 
     async def file_exists(self, s3_key: str) -> bool:
         """Check if a file exists in S3."""
+        self._ensure_bucket_validated()
         try:
             def head_sync():
                 return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
@@ -164,6 +201,7 @@ class S3Service:
 
     def generate_presigned_url(self, s3_key: str, expiration: int = 3600, http_method: str = "GET") -> str:
         """Generate presigned URL for S3 file access."""
+        self._ensure_bucket_validated()
         return self.s3_client.generate_presigned_url(
             "get_object" if http_method == "GET" else "put_object",
             Params={"Bucket": self.bucket_name, "Key": s3_key},
@@ -172,6 +210,7 @@ class S3Service:
 
     async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
         """Get metadata for a file in S3."""
+        self._ensure_bucket_validated()
         def head_sync():
             return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
         response = await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
@@ -203,12 +242,19 @@ class S3Service:
         return await self.list_files(self._get_s3_key("knowledge_bases", kb_id, ""))
 
 
-_s3_service = None
+# Tenant-scoped service cache
+_tenant_s3_services: dict[str, S3Service] = {}
 
 
-def get_s3_service() -> S3Service:
-    """Get singleton S3 service instance."""
-    global _s3_service
-    if _s3_service is None:
-        _s3_service = S3Service()
-    return _s3_service
+def get_s3_service(tenant: str) -> S3Service:
+    """Get or create S3 service for a tenant.
+    
+    Args:
+        tenant: Tenant name (e.g., from Auth0User.tenant_name)
+        
+    Returns:
+        S3Service instance for the specified tenant
+    """
+    if tenant not in _tenant_s3_services:
+        _tenant_s3_services[tenant] = S3Service(tenant)
+    return _tenant_s3_services[tenant]

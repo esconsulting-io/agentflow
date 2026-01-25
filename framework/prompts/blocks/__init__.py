@@ -55,17 +55,15 @@ def get_knowledge_bases_context(context: dict[str, Any] | None = None) -> str:
     Render a compact catalog of available knowledge bases.
 
     Context keys (optional):
-      - tenant_id: str
       - max_kbs: int (default 15)
       - max_desc_chars: int (default 180)
     """
     context = context or {}
-    tenant_id = context.get("tenant_id")
     max_kbs = int(context.get("max_kbs") or 15)
     max_desc_chars = int(context.get("max_desc_chars") or 180)
 
     try:
-        kbs = KnowledgeBase.list(tenant_id=tenant_id) if tenant_id else KnowledgeBase.list()
+        kbs = KnowledgeBase.list()
     except Exception:
         kbs = []
 

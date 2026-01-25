@@ -1,10 +1,11 @@
-"""Add TasksAgent to system
+"""Add TasksAgent to system (minimal bootstrap)
 
 Revision ID: 013_add_tasks_agent
 Revises: 012_add_tools_table
 Create Date: 2025-01-15 00:00:00.000000
 
-This migration adds the TasksAgent as a sub-agent of MainAgent.
+This migration adds the TasksAgent with a stable ID (agent_id + name only).
+Full configuration is populated by seed_system_agents.py during provisioning.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -15,44 +16,31 @@ down_revision = '012_add_tools_table'
 branch_labels = None
 depends_on = None
 
+# Stable ID for TasksAgent
+TASKS_AGENT_ID = '96155560-637b-461f-825f-fb9dd68ccddb'
+
 
 def upgrade() -> None:
-    """Add TasksAgent to the system."""
+    """Add TasksAgent minimal record."""
     
-    # Step 1: Insert TasksAgent if it doesn't already exist
-    # Uses the current schema with individual columns (not the old config/metadata JSONB)
-    op.execute("""
+    # Insert TasksAgent with minimal data if it doesn't exist
+    op.execute(f"""
         INSERT INTO agents (
-            agent_id, name, description, agent_type, icon, icon_type,
-            system_prompt, custom_instructions, 
-            llm_config,
-            enable_planning, enable_reflection, enable_retrieval,
-            max_turns, max_conversation_messages, target_conversation_messages, preserve_recent_turns,
-            created_at, updated_at, is_active, is_system_agent, implementation_type
+            agent_id, name,
+            is_system_agent, implementation_type,
+            created_at, updated_at, is_active
         )
         SELECT
-            gen_random_uuid()::text,
+            '{TASKS_AGENT_ID}',
             'TasksAgent',
-            'Specialized agent for task operations including creating, managing, listing, and tracking tasks.',
-            'tasks',
-            'clipboard_document_check',
-            'heroicon',
-            'You are an expert task manager. Your goal is to quickly manage and track tasks by creating, updating, and organizing task data. Prefer answering directly; only ask a clarifying question when a required parameter is missing.',
-            'When managing tasks:
-- Call list_tasks without parameters to get all tasks, or with completed=false for outstanding tasks only.
-- Answer task questions directly rather than asking for more information.
-- Present results concisely with task name, status, due date, and assignees.
-- When creating tasks, the name is required; other fields are optional.',
-            '{}',
-            false, false, false,
-            20, 100, 50, 5,
-            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, true, true, 'code'
+            true, 'code',
+            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, true
         WHERE NOT EXISTS (
             SELECT 1 FROM agents WHERE name = 'TasksAgent'
         )
     """)
     
-    # Step 2: Create agent relationship between MainAgent and TasksAgent
+    # Create agent relationship between MainAgent and TasksAgent
     op.execute("""
         INSERT INTO agent_relationships (parent_id, child_id, relationship_type)
         SELECT
@@ -82,4 +70,3 @@ def downgrade() -> None:
     op.execute("""
         DELETE FROM agents WHERE name = 'TasksAgent'
     """)
-

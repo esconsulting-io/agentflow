@@ -15,18 +15,14 @@ async def list_knowledge_bases(
     current_user: Auth0User | None = Depends(get_optional_user)
 ):
     try:
-        # Load KBs from database first
+        # Load KBs from database
         db = await get_database()
         async with db.async_session_factory() as session:
-            # If user is authenticated, filter by tenant; otherwise show only public KBs
             if current_user:
-                query = sa.select(KnowledgeBaseModel).where(
-                    sa.or_(
-                        KnowledgeBaseModel.is_public == True,
-                        KnowledgeBaseModel.tenant_id == current_user.tenant_id
-                    )
-                ).limit(100)
+                # Authenticated: show all KBs in tenant's database
+                query = sa.select(KnowledgeBaseModel).limit(100)
             else:
+                # Unauthenticated: show only public KBs
                 query = sa.select(KnowledgeBaseModel).where(
                     KnowledgeBaseModel.is_public == True
                 ).limit(100)
@@ -96,7 +92,6 @@ async def list_knowledge_bases(
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
                     "agents_using": agents_using,
                     "agent_access": agent_access,
-                    "tenant_id": kb.tenant_id,
                     "is_public": kb.is_public,
                     "created_by_user_id": kb.created_by_user_id,
                 }
@@ -125,14 +120,10 @@ async def get_knowledge_base(
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Verify access - if authenticated, check tenant; if not, only allow public KBs
-        if current_user:
-            if not kb.is_accessible_by_tenant(current_user.tenant_id):
-                raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-        else:
-            # Unauthenticated users can only access public KBs
-            if not kb.is_public:
-                raise HTTPException(status_code=401, detail="Authentication required for private knowledge bases")
+        # Verify access - in database-per-tenant architecture, all KBs in database are accessible
+        # For unauthenticated users, only allow public KBs
+        if not current_user and not kb.is_public:
+            raise HTTPException(status_code=401, detail="Authentication required for private knowledge bases")
 
         kb_info = kb.to_dict()
         
@@ -223,7 +214,6 @@ async def get_knowledge_base(
                     "total_words": total_size // 5,
                     "avg_chunk_size": kb_stats.get("avg_chunk_size", 500),
                 },
-                "tenant_id": kb.tenant_id,
                 "is_public": kb.is_public,
                 "created_by_user_id": kb.created_by_user_id,
             }

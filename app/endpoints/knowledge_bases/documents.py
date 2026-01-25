@@ -4,14 +4,15 @@ from fastapi import Depends, HTTPException, Path
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware.auth0_middleware import Auth0User, get_optional_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.s3_service import get_s3_service
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.get("/{id}/documents")
 async def list_kb_documents(
     id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User | None = Depends(get_optional_user)
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     List all documents in a knowledge base with their metadata.
@@ -51,7 +52,8 @@ async def list_kb_documents(
 @router.delete("/{id}/documents/{document_id}")
 async def delete_kb_document(
     id: str = Path(..., description="Knowledge base ID"),
-    document_id: str = Path(..., description="Document ID to delete")
+    document_id: str = Path(..., description="Document ID to delete"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Delete a specific document from a knowledge base.
@@ -85,11 +87,9 @@ async def delete_kb_document(
     s3_key = doc_info.get("s3_key")
     if s3_key:
         try:
-            from framework.services import ServiceRegistry
-            s3_service = ServiceRegistry.get("s3_service")
-            if s3_service:
-                s3_deleted = await s3_service.delete_kb_file(s3_key)
-                logger.info(f"Deleted S3 file: {s3_key}")
+            s3_service = get_s3_service(current_user.tenant_name)
+            s3_deleted = await s3_service.delete_file(s3_key)
+            logger.info(f"Deleted S3 file: {s3_key}")
         except Exception as e:
             logger.warning(f"Failed to delete S3 file {s3_key}: {e}")
     

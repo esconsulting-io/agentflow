@@ -53,12 +53,11 @@ async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
     return await KnowledgeBase.load_from_database(record.id)
 
 
-async def list_kbs_from_database(tenant_id: str | None = None, limit: int = 100) -> list[KnowledgeBase]:
+async def list_kbs_from_database(limit: int = 100) -> list[KnowledgeBase]:
     """
     List all knowledge bases from the database.
     
     Args:
-        tenant_id: Optional tenant ID for filtering (returns public + tenant-owned KBs)
         limit: Maximum number of KBs to return
         
     Returns:
@@ -70,16 +69,7 @@ async def list_kbs_from_database(tenant_id: str | None = None, limit: int = 100)
     
     db = await get_database()
     async with db.async_session_factory() as session:
-        if tenant_id:
-            query = sa.select(KnowledgeBaseModel).where(
-                sa.or_(
-                    KnowledgeBaseModel.is_public == True,
-                    KnowledgeBaseModel.tenant_id == tenant_id
-                )
-            ).limit(limit)
-        else:
-            query = sa.select(KnowledgeBaseModel).limit(limit)
-            
+        query = sa.select(KnowledgeBaseModel).limit(limit)
         result = await session.execute(query)
         kb_records = result.scalars().all()
     

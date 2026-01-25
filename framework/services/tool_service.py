@@ -1,5 +1,5 @@
 """
-Tool service for managing persistent user-created tools with tenant scoping.
+Tool service for managing persistent user-created tools.
 """
 import uuid
 from dataclasses import dataclass, field
@@ -22,8 +22,7 @@ class ToolData:
     description: str | None
     function_code: str
     configuration: dict[str, Any] = field(default_factory=dict)
-    tenant_id: str | None = None
-    created_by_user_id: str | None = None
+    created_by_user_id: str | None = None  # Auth0 user ID
     is_system_tool: bool = False
     tool_type: str = 'custom'
     created_at: datetime | None = None
@@ -39,10 +38,10 @@ class ToolData:
 
 
 class ToolService:
-    """Service for managing tools with tenant isolation."""
+    """Service for managing tools (database-per-tenant provides isolation)."""
 
     @staticmethod
-    async def create_tool(agent_id: str, tenant_id: str, user_id: str, name: str, description: str | None, function_code: str,
+    async def create_tool(agent_id: str, user_id: str, name: str, description: str | None, function_code: str,
                           tags: list[str] | None = None, group: str | None = None, icon: str | None = None,
                           icon_type: str | None = None, icon_color: str | None = None, icon_variant: str | None = None, animation_type: str | None = None,
                           args_schema: dict[str, Any] | None = None, param_descriptions: dict[str, str] | None = None,
@@ -50,7 +49,7 @@ class ToolService:
                           execution_timeout: float | None = None, llm_usage: dict[str, Any] | None = None,
                           credentials: dict[str, Any] | None = None, require_approval: bool = False,
                           tool_type: str = 'custom') -> ToolData:
-        """Create a new user tool (persistent, tenant-scoped)."""
+        """Create a new user tool."""
         db = await get_database()
         tool_id = str(uuid.uuid4())
         
@@ -77,7 +76,6 @@ class ToolService:
         tool_data = ToolData(
             tool_id=tool_id,
             agent_id=agent_id,
-            tenant_id=tenant_id,
             created_by_user_id=user_id,
             name=name,
             description=description,
@@ -94,7 +92,7 @@ class ToolService:
         # Save to database
         await ToolService._save_tool(tool_data)
         
-        logger.info(f"Created persistent tool '{name}' (ID: {tool_id}) for agent {agent_id}, tenant {tenant_id}")
+        logger.info(f"Created persistent tool '{name}' (ID: {tool_id}) for agent {agent_id}")
         return tool_data
 
     @staticmethod
@@ -104,12 +102,12 @@ class ToolService:
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(sa.text("""
-                INSERT INTO tools (tool_id, agent_id, tenant_id, created_by_user_id, name, description, function_code,
+                INSERT INTO tools (tool_id, agent_id, created_by_user_id, name, description, function_code,
                                    configuration, is_system_tool, tool_type, created_at, updated_at, is_active, metadata)
-                VALUES (:tool_id, :agent_id, :tenant_id, :created_by_user_id, :name, :description, :function_code,
+                VALUES (:tool_id, :agent_id, :created_by_user_id, :name, :description, :function_code,
                         :configuration::jsonb, :is_system_tool, :tool_type, :created_at, :updated_at, :is_active, :metadata::jsonb)
             """), {
-                'tool_id': tool.tool_id, 'agent_id': tool.agent_id, 'tenant_id': tool.tenant_id,
+                'tool_id': tool.tool_id, 'agent_id': tool.agent_id,
                 'created_by_user_id': tool.created_by_user_id, 'name': tool.name, 'description': tool.description,
                 'function_code': tool.function_code, 'configuration': json.dumps(tool.configuration),
                 'is_system_tool': tool.is_system_tool, 'tool_type': tool.tool_type, 'created_at': tool.created_at,
@@ -127,15 +125,12 @@ class ToolService:
             return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
-    async def list_tools(agent_id: str | None = None, tenant_id: str | None = None, include_system: bool = True) -> list[ToolData]:
-        """List tools with optional filtering."""
+    async def list_tools(agent_id: str | None = None, include_system: bool = True) -> list[ToolData]:
+        """List tools with optional filtering (all tools in tenant's database are accessible)."""
         conditions, params = [], {}
         if agent_id:
             conditions.append("agent_id = :agent_id")
             params['agent_id'] = agent_id
-        if tenant_id:
-            conditions.append("(tenant_id = :tenant_id OR is_system_tool = true)")
-            params['tenant_id'] = tenant_id
         if not include_system:
             conditions.append("is_system_tool = false")
         conditions.append("is_active = true")
@@ -146,15 +141,13 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
-    async def update_tool(tool_id: str, tenant_id: str, updates: dict[str, Any]) -> ToolData | None:
-        """Update a tool (tenant ownership required)."""
+    async def update_tool(tool_id: str, updates: dict[str, Any]) -> ToolData | None:
+        """Update a tool (database isolation ensures tenant ownership)."""
         tool = await ToolService.get_tool(tool_id)
         if not tool:
             return None
         if tool.is_system_tool:
             raise PermissionError("Cannot edit system tools")
-        if tool.tenant_id != tenant_id:
-            raise PermissionError("Cannot edit tools from other tenants")
         
         set_parts = [f"{k} = :{k}" for k in updates.keys() if k not in ['tool_id', 'created_at', 'is_system_tool']]
         if not set_parts:
@@ -171,15 +164,13 @@ class ToolService:
         return await ToolService.get_tool(tool_id)
 
     @staticmethod
-    async def delete_tool(tool_id: str, tenant_id: str) -> bool:
-        """Delete a tool (tenant ownership required)."""
+    async def delete_tool(tool_id: str) -> bool:
+        """Delete a tool (database isolation ensures tenant ownership)."""
         tool = await ToolService.get_tool(tool_id)
         if not tool:
             return False
         if tool.is_system_tool:
             raise PermissionError("Cannot delete system tools")
-        if tool.tenant_id != tenant_id:
-            raise PermissionError("Cannot delete tools from other tenants")
         
         async with (await get_database()).async_session_factory() as session:
             await session.execute(sa.text("DELETE FROM tools WHERE tool_id = :tool_id"), {'tool_id': tool_id})
@@ -194,7 +185,6 @@ class ToolService:
         return ToolData(
             tool_id=str(row.tool_id),
             agent_id=row.agent_id,
-            tenant_id=str(row.tenant_id) if row.tenant_id else None,
             created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
             name=row.name,
             description=row.description,

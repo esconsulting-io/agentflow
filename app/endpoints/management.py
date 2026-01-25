@@ -111,9 +111,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
     try:
         registry = get_agent_registry()
         agents_info = []
-        agent_configs = await registry.list_active_agents(
-            tenant_id=current_user.tenant_id, include_system_agents=True
-        )
+        agent_configs = await registry.list_active_agents(include_system_agents=True)
         loaded_agents = await asyncio.gather(
             *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
             return_exceptions=True,
@@ -139,6 +137,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
                     capabilities=capabilities,
                 )
             )
+        logger.info(f"Returning {len(agents_info)} agents via /agents endpoint")
         return agents_info
     except Exception as e:
         logger.error(f"Error listing agents: {e}")
@@ -381,11 +380,11 @@ async def list_tools(
 ):
     """List all tools available to an agent.
 
-    For MasterAgent: Returns all centrally registered tools from the global tool registry.
+    For MainAgent: Returns all centrally registered tools from the global tool registry.
     For other agents: Returns tools specifically registered to that agent.
 
     This reflects the centralized tool architecture where most tools are registered
-    to MasterAgent during application startup.
+    to MainAgent during application startup.
     """
     try:
         agent = await get_agent_by_id(agent_id)
@@ -500,7 +499,7 @@ async def register_tool(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Create and register a new tool with an agent (persistent, tenant-scoped).
+    Create and register a new tool with an agent.
     
     Tool will be saved to database and survive server restarts.
     """
@@ -512,8 +511,7 @@ async def register_tool(
         # Create tool in database first (with persistence)
         tool_data = await ToolService.create_tool(
             agent_id=agent_id,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
+            user_id=current_user.auth0_user_id,
             name=request.name,
             description=request.description,
             function_code=request.function_code,

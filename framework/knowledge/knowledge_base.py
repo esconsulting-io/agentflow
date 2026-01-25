@@ -86,8 +86,7 @@ class KnowledgeBase:
         description: str | None = None,
         source_paths: list[str] | None = None,
         source_type: str = "file",
-        # Multi-tenancy
-        tenant_id: str | None = None,
+        # Ownership
         is_public: bool = False,
         created_by_user_id: str | None = None,
         # Basic configuration
@@ -156,7 +155,6 @@ class KnowledgeBase:
                 description=description,
                 source_paths=source_paths or [],
                 source_type=source_type,
-                tenant_id=tenant_id,
                 is_public=is_public,
                 created_by_user_id=created_by_user_id,
                 tags=tags or [],
@@ -205,8 +203,7 @@ class KnowledgeBase:
         self.name = cfg.name
         self.description = cfg.description
         
-        # Multi-tenancy properties
-        self._tenant_id = cfg.tenant_id
+        # Ownership properties
         self._is_public = cfg.is_public
         self._created_by_user_id = cfg.created_by_user_id
         self.tags = list(cfg.tags) if cfg.tags else []
@@ -769,13 +766,15 @@ class KnowledgeBase:
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
         # API verified: boto3 S3 client v1.26+
-        from framework.services import ServiceRegistry
+        from framework.database.connection import get_current_tenant
+        from framework.services.s3_service import get_s3_service
         import hashlib
         from pathlib import Path
         
-        s3_service = ServiceRegistry.get("s3_service")
-        if not s3_service:
-            return {"status": "error", "message": "S3 service not available"}
+        tenant = get_current_tenant()
+        if not tenant:
+            return {"status": "error", "message": "Tenant context not available for S3 access"}
+        s3_service = get_s3_service(tenant)
         
         document_id = Path(s3_key).stem
         
@@ -834,9 +833,6 @@ class KnowledgeBase:
             
             chunks = await self._apply_contextual_retrieval(chunks)
             
-            if self.enrichment_schema:
-                chunks = await self._apply_enrichment(chunks)
-            
             await self.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
@@ -877,11 +873,13 @@ class KnowledgeBase:
         if not self._db_backed or not self._s3_prefix:
             return {"status": "error", "message": "KB is not database-backed"}
         
-        from framework.services import ServiceRegistry
+        from framework.database.connection import get_current_tenant
+        from framework.services.s3_service import get_s3_service
         
-        s3_service = ServiceRegistry.get("s3_service")
-        if not s3_service:
-            return {"status": "error", "message": "S3 service not available"}
+        tenant = get_current_tenant()
+        if not tenant:
+            return {"status": "error", "message": "Tenant context not available for S3 access"}
+        s3_service = get_s3_service(tenant)
         
         files = await s3_service.list_kb_files(self._id)
         
@@ -1471,9 +1469,8 @@ class KnowledgeBase:
             
             if existing:
                 existing.name = self.name
-                existing.tenant_id = uuid.UUID(self.tenant_id) if self.tenant_id else existing.tenant_id
                 existing.is_public = self.is_public
-                existing.created_by_user_id = uuid.UUID(self.created_by_user_id) if self.created_by_user_id else existing.created_by_user_id
+                existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
                 existing.description = self.description
                 existing.config = config
                 existing.s3_bucket = s3_bucket
@@ -1483,9 +1480,8 @@ class KnowledgeBase:
                 kb_record = KnowledgeBaseModel(
                     id=uuid.UUID(self._id),
                     name=self.name,
-                    tenant_id=uuid.UUID(self.tenant_id) if self.tenant_id else None,
                     is_public=self.is_public,
-                    created_by_user_id=uuid.UUID(self.created_by_user_id) if self.created_by_user_id else None,
+                    created_by_user_id=self.created_by_user_id,
                     description=self.description,
                     config=config,
                     s3_bucket=s3_bucket,
@@ -1525,10 +1521,8 @@ class KnowledgeBase:
                 description=record.description or "",
                 source_paths=[],
                 source_type=config["source_type"],
-                # Multi-tenancy fields from database
-                tenant_id=str(record.tenant_id) if record.tenant_id else None,
                 is_public=record.is_public,
-                created_by_user_id=str(record.created_by_user_id) if record.created_by_user_id else None,
+                created_by_user_id=record.created_by_user_id,
                 # Configuration fields
                 tags=config["tags"],
                 group=config["group"],
@@ -1686,32 +1680,6 @@ class KnowledgeBase:
 
         return all_docs
 
-    def is_accessible_by_tenant(self, tenant_id: str) -> bool:
-        """Check if KB is accessible by tenant."""
-        if self._is_public:
-            return True
-        
-        if self._tenant_id and self._tenant_id == tenant_id:
-            return True
-        
-        if not self._tenant_id:
-            return True
-        
-        return False
-    
-    @classmethod
-    def list_for_tenant(cls, tenant_id: str) -> list["KnowledgeBase"]:
-        """List all KBs accessible to tenant."""
-        return [
-            kb for kb in cls._knowledge_bases.values()
-            if kb.is_accessible_by_tenant(tenant_id)
-        ]
-    
-    @property
-    def tenant_id(self) -> str | None:
-        """Get tenant ID for this KB."""
-        return self._tenant_id
-    
     @property
     def is_public(self) -> bool:
         """Check if this KB is public."""
@@ -1723,12 +1691,9 @@ class KnowledgeBase:
         return self._created_by_user_id
 
     @classmethod
-    def list(cls, search_params: dict[str, str] | None = None, tenant_id: str | None = None) -> list["KnowledgeBase"]:
-        """List all knowledge bases with optional filtering (tenant-aware)."""
+    def list(cls, search_params: dict[str, str] | None = None) -> list["KnowledgeBase"]:
+        """List all knowledge bases with optional filtering."""
         all_kbs = cls.get_all()
-        
-        if tenant_id:
-            all_kbs = [kb for kb in all_kbs if kb.is_accessible_by_tenant(tenant_id)]
 
         if not search_params:
             return all_kbs

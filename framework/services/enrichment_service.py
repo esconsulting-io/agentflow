@@ -1,21 +1,33 @@
 """
 Enrichment service for metadata extraction with PostgreSQL caching.
+
+This is the high-level service that wraps EnrichmentProcessor with:
+- PostgreSQL/Redis caching to avoid redundant LLM calls
+- Retry logic with exponential backoff for transient failures
+
+For direct LLM enrichment without caching, use EnrichmentProcessor directly.
 """
+
 import asyncio
-import json
 from typing import Any
 
 from framework.knowledge.enrichment.models import EnrichmentSchema
-from framework.logging.enhanced_logger import get_logger
-from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
-from framework.services.enrichment_cache import EnrichmentCache
 from framework.knowledge.enrichment.processor import EnrichmentProcessor
+from framework.logging.enhanced_logger import get_logger
+from framework.services.enrichment_cache import EnrichmentCache
 
 logger = get_logger()
 
 
 class EnrichmentService:
-    """Enrichment service with caching and retry logic."""
+    """
+    Enrichment service with caching and retry logic.
+    
+    Wraps EnrichmentProcessor to provide:
+    - Result caching (PostgreSQL with optional Redis hot tier)
+    - Retry logic with exponential backoff
+    - Concurrency control via semaphore
+    """
 
     def __init__(self, db=None, cache_ttl_days: int = 30):
         """Initialize enrichment service."""
@@ -26,77 +38,40 @@ class EnrichmentService:
         self.retry_delay_base = 1.0
         self.retry_backoff_factor = 2.0
 
-    async def enrich_batch(self, items: list[tuple[str, dict[str, Any] | None]], schema: EnrichmentSchema,
-                          runtime_categories: dict[str, list[str]] | None = None) -> list[dict[str, Any]]:
-        """Enrich multiple items using centralized batch service."""
-        config = self._build_operation_config(schema, runtime_categories, items)
-        results = await execute_operation(
-            config,
-            tenant_id=None,
-            max_concurrent=self.max_concurrent_enrichments,
-        )
+    async def enrich_batch(
+        self,
+        items: list[tuple[str, dict[str, Any] | None]],
+        schema: EnrichmentSchema,
+        runtime_categories: dict[str, list[str]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Enrich multiple items with caching and retry.
+        
+        Args:
+            items: List of (content, context) tuples
+            schema: EnrichmentSchema defining fields to extract
+            runtime_categories: Optional category overrides
+            
+        Returns:
+            List of result dicts with success, metadata, warnings, failed_fields
+        """
+        if not items:
+            return []
 
-        formatted_results = []
-        for record in results:
-            if record["success"]:
-                formatted_results.append(
-                    {
-                        "metadata": record["result"] if isinstance(record["result"], dict) else {},
-                        "success": True,
-                        "warnings": [],
-                        "failed_fields": [],
-                    }
-                )
-            else:
-                formatted_results.append(
-                    {
-                        "metadata": {},
-                        "success": False,
-                        "warnings": [record["error"]],
-                        "failed_fields": [],
-                    }
-                )
+        # Use enrich_single() so each item benefits from caching/retry.
+        tasks = [
+            self.enrich_single(
+                content=content,
+                schema=schema,
+                context=context,
+                runtime_categories=runtime_categories,
+            )
+            for content, context in items
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=False)
 
         logger.info(f"Batch enriched {len(items)} items")
-        return formatted_results
-
-    def _build_operation_config(
-        self,
-        schema: EnrichmentSchema,
-        runtime_categories: dict[str, list[str]] | None,
-        items: list[tuple[str, dict[str, Any] | None]],
-    ) -> OperationConfig:
-        """Translate enrichment schema into OperationConfig."""
-
-        field_definitions = [json.dumps(field.model_dump()) for field in schema.fields]
-        instructions = "\n".join(field_definitions)
-        system_prompt = "You are a metadata extraction assistant. Return only valid JSON."
-        user_template = (
-            "{content}\n\nFields to extract (JSON definitions):\n"
-            f"{instructions}\n"
-            "Incorporate metadata when present."
-        )
-        if runtime_categories:
-            user_template += "\nRuntime categories:\n" + json.dumps(runtime_categories)
-
-        operation_items = []
-        for idx, (content, context) in enumerate(items):
-            payload = {"content": content}
-            if context:
-                payload.update(context)
-            operation_items.append(OperationItem(id=str(idx), payload=payload))
-
-        return OperationConfig(
-            operation="enrich",
-            system_prompt=system_prompt,
-            user_prompt_template=user_template,
-            template_name=None,
-            response_format={"type": "json_object"},
-            model=schema.model,
-            temperature=schema.temperature,
-            max_tokens=schema.max_tokens,
-            items=operation_items,
-        )
+        return results
 
     async def enrich_single(
         self,
@@ -204,7 +179,7 @@ class EnrichmentService:
     async def get_service_stats(self) -> dict[str, Any]:
         """Get service statistics."""
         return {
-            "cache_stats": await self.cache.get_stats(),
+            "cache_stats": self.cache.get_stats(),
             "max_concurrent": self.max_concurrent_enrichments,
         }
 

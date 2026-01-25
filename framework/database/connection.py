@@ -5,8 +5,10 @@ This module provides a centralized way to get database instances and manage
 connections across different database backends. Database is required for all operations.
 """
 
+import asyncio
 import os
-from urllib.parse import urlparse
+from contextvars import ContextVar
+from urllib.parse import urlparse, urlunparse
 
 from framework.database.base import DatabaseConfig, DatabaseInterface
 from framework.database.postgresql import PostgreSQLDatabase
@@ -14,9 +16,73 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-# Global database instance
-_database_instance: DatabaseInterface | None = None
-_initialization_attempted = False
+#
+# Database-per-tenant support
+#
+# When a tenant name is present in the current request/task context, we create
+# (and cache) a tenant-scoped database instance whose DATABASE_URL points at
+# that tenant's database.
+_current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
+_tenant_database_instances: dict[str, DatabaseInterface] = {}
+_tenant_init_locks: dict[str, asyncio.Lock] = {}
+_tenant_init_locks_guard = asyncio.Lock()
+
+
+def set_current_tenant(tenant_name: str | None) -> None:
+    """Set the current tenant name for this request/task context."""
+    if tenant_name is None:
+        _current_tenant.set(None)
+        return
+    tenant_name = tenant_name.strip()
+    _current_tenant.set(tenant_name or None)
+
+
+def get_current_tenant() -> str | None:
+    """Get the current tenant name for this request/task context."""
+    return _current_tenant.get()
+
+
+async def _get_tenant_lock(tenant_name: str) -> asyncio.Lock:
+    """Get/create a per-tenant initialization lock."""
+    async with _tenant_init_locks_guard:
+        lock = _tenant_init_locks.get(tenant_name)
+        if lock is None:
+            lock = asyncio.Lock()
+            _tenant_init_locks[tenant_name] = lock
+        return lock
+
+
+def _build_tenant_database_url(tenant_name: str) -> str:
+    """
+    Build a tenant-scoped DATABASE_URL (db name == tenant_name).
+
+    Priority:
+    - Use AURORA_* env vars (Syncly-aligned)
+    - Else fall back to rewriting DATABASE_URL
+    """
+    host = os.getenv("AURORA_ENDPOINT")
+    username = os.getenv("AURORA_USERNAME")
+    password = os.getenv("AURORA_PASSWORD")
+    port = os.getenv("AURORA_PORT", "5432")
+
+    if host and username and password is not None:
+        from urllib.parse import quote_plus
+
+        encoded_password = quote_plus(password)
+        return f"postgresql+asyncpg://{username}:{encoded_password}@{host}:{port}/{tenant_name}"
+
+    database_url = os.getenv("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL environment variable is required but not set.")
+
+    # Normalize scheme to asyncpg
+    if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
+        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    elif database_url.startswith("postgres://"):
+        database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
+
+    parsed = urlparse(database_url)
+    return urlunparse(parsed._replace(path=f"/{tenant_name}"))
 
 
 def parse_database_url(database_url: str) -> DatabaseConfig:
@@ -65,7 +131,11 @@ def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
 
 async def get_database() -> DatabaseInterface:
     """
-    Get the global database instance, creating it if necessary.
+    Get a database instance, creating it if necessary.
+
+    If a tenant is set in the current request/task context, returns a tenant-scoped
+    database instance (database-per-tenant). Otherwise, returns a single global
+    database instance from DATABASE_URL (legacy/single-tenant).
 
     Raises:
         RuntimeError: If DATABASE_URL is not set or database initialization fails.
@@ -73,47 +143,50 @@ async def get_database() -> DatabaseInterface:
     Returns:
         Initialized database instance.
     """
-    global _database_instance, _initialization_attempted
-
-    if _database_instance is None and not _initialization_attempted:
-        _initialization_attempted = True
-
-        # Get database URL from environment
-        database_url = os.getenv("DATABASE_URL")
-        if not database_url:
-            raise RuntimeError(
-                "DATABASE_URL environment variable is required but not set. "
-                "Set it to a valid PostgreSQL connection string (e.g., "
-                "postgresql://user:pass@localhost:5432/agentflow)"
-            )
-
+    tenant_name = get_current_tenant() or os.getenv("TENANT")
+    if not tenant_name:
+        # Local/dev convenience: if TENANT isn't explicitly set, default to the
+        # database name embedded in DATABASE_URL (path component).
         try:
-            # Parse configuration
-            config = parse_database_url(database_url)
+            database_url = os.getenv("DATABASE_URL", "")
+            parsed = urlparse(database_url)
+            tenant_name = (parsed.path or "").lstrip("/") or None
+        except Exception:
+            tenant_name = None
+    if not tenant_name:
+        raise RuntimeError(
+            "Tenant is required. Set tenant via Auth0 request context or set TENANT env var."
+        )
 
-            # Create and initialize database instance
-            _database_instance = create_database_instance(config)
-            await _database_instance.initialize()
+    existing = _tenant_database_instances.get(tenant_name)
+    if existing is not None:
+        return existing
 
-            logger.info(f"Database initialized: {config.database_type}")
-        except Exception as e:
-            logger.error(f"Failed to initialize database: {e}")
-            raise RuntimeError(f"Database initialization failed: {e}") from e
+    lock = await _get_tenant_lock(tenant_name)
+    async with lock:
+        existing = _tenant_database_instances.get(tenant_name)
+        if existing is not None:
+            return existing
 
-    if _database_instance is None:
-        raise RuntimeError("Database instance is None after initialization attempt")
-
-    return _database_instance
+        tenant_url = _build_tenant_database_url(tenant_name)
+        config = parse_database_url(tenant_url)
+        instance = create_database_instance(config)
+        await instance.initialize()
+        _tenant_database_instances[tenant_name] = instance
+        logger.info(f"Tenant database initialized: {tenant_name}")
+        return instance
 
 
 async def close_database() -> None:
-    """Close the global database connection."""
-    global _database_instance
-
-    if _database_instance is not None:
-        await _database_instance.close()
-        _database_instance = None
-        logger.info("Database connection closed")
+    """Close all database connections (tenant-scoped)."""
+    if _tenant_database_instances:
+        for tenant_name, db in list(_tenant_database_instances.items()):
+            try:
+                await db.close()
+            except Exception as e:
+                logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
+        _tenant_database_instances.clear()
+        logger.info("Tenant database connections closed")
 
 
 async def health_check_database() -> bool:
@@ -134,67 +207,13 @@ async def health_check_database() -> bool:
         return False
 
 
-# Context manager for database operations
-class DatabaseSession:
-    """Context manager for database operations with automatic cleanup."""
-
-    def __init__(self):
-        self.db: DatabaseInterface | None = None
-
-    async def __aenter__(self) -> DatabaseInterface:
-        self.db = await get_database()
-        return self.db
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        # Database instance is managed globally, so no cleanup needed here
-        pass
-
-
-# Utility functions for common database operations
-async def ensure_database_initialized() -> bool:
-    """
-    Ensure the database is initialized and ready for use.
-
-    Returns:
-        True if database is ready, False if health check fails.
-
-    Raises:
-        RuntimeError: If DATABASE_URL is not set or initialization fails.
-    """
-    db = await get_database()  # This will raise if not configured
-
-    if not await db.health_check():
-        logger.warning("Database health check failed")
-        return False
-
-    logger.info("Database is ready")
-    return True
-
-
-def get_database_config_from_env() -> DatabaseConfig | None:
-    """Get database configuration from environment variables."""
-    database_url = os.getenv("DATABASE_URL")
-    if not database_url:
-        logger.debug("DATABASE_URL not set")
-        return None
-
-    return parse_database_url(database_url)
-
-
-def is_database_configured() -> bool:
-    """Check if database is configured via environment variables."""
-    return os.getenv("DATABASE_URL") is not None
-
-
 # Export the main functions
 __all__ = [
     "get_database",
     "close_database",
     "health_check_database",
-    "DatabaseSession",
-    "ensure_database_initialized",
     "parse_database_url",
     "create_database_instance",
-    "get_database_config_from_env",
-    "is_database_configured",
+    "set_current_tenant",
+    "get_current_tenant",
 ]

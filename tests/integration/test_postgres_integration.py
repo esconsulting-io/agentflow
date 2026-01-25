@@ -15,7 +15,7 @@ from datetime import datetime
 
 import pytest
 
-from framework.database.connection import get_database, is_database_configured
+from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType, MessageRole
 from framework.services.conversation_service import ConversationService
@@ -24,7 +24,10 @@ from framework.services.execution_service import ExecutionService
 
 @pytest.mark.integration
 @pytest.mark.slow
-@pytest.mark.skipif(not is_database_configured(), reason="DATABASE_URL not set")
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
 class TestPostgreSQLIntegration:
     """Integration tests for PostgreSQL database functionality."""
 

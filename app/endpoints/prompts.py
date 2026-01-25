@@ -40,7 +40,11 @@ from framework.prompts.builder import PromptBuilder
 from framework.prompts.context_aggregation import add_prompt_context
 from framework.vision import create_vision_message
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
-from framework.services.prompt_config_store import delete_prompt_config, get_prompt_config, set_prompt_config
+from framework.services.prompt_config_store import (
+    delete_prompt_config_async,
+    get_prompt_config_async,
+    set_prompt_config_async,
+)
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -68,9 +72,9 @@ def _get_default_blocks(agent_name: str) -> list[str]:
     return defaults_data.get("all_blocks", [])
 
 
-def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationResponse:
-    """Get saved or default configuration."""
-    config = get_prompt_config(config_key)
+async def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationResponse:
+    """Get saved or default configuration from database."""
+    config = await get_prompt_config_async(config_key)
     if config:
         return PromptConfigurationResponse(
             agent_name=agent_name,
@@ -96,8 +100,8 @@ def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationRe
     )
 
 
-def _save_config(config_key: str, agent_name: str, request: PromptConfigurationRequest) -> PromptConfigurationResponse:
-    """Save configuration and return response."""
+async def _save_config(config_key: str, agent_name: str, request: PromptConfigurationRequest) -> PromptConfigurationResponse:
+    """Save configuration to database and return response."""
     # Validate first
     validation = validate_prompt_configuration(agent_name, {"selected_blocks": request.selected_blocks})
 
@@ -115,7 +119,7 @@ def _save_config(config_key: str, agent_name: str, request: PromptConfigurationR
         "block_order": request.block_order,
         "last_updated": timestamp,
     }
-    set_prompt_config(config_key, config)
+    await set_prompt_config_async(config_key, config)
 
     return PromptConfigurationResponse(
         agent_name=agent_name,
@@ -153,14 +157,14 @@ async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID"
 async def get_prompt_configuration(agent_id: str = Path(..., description="The agent ID")):
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(agent_id)
-    return _get_saved_config(agent_id, agent.name)
+    return await _get_saved_config(agent_id, agent.name)
 
 
 @router.post("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def save_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(agent_id)
-    return _save_config(agent_id, agent.name, request)
+    return await _save_config(agent_id, agent.name, request)
 
 
 @router.put("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -173,8 +177,8 @@ async def update_prompt_configuration(agent_id: str, request: PromptConfiguratio
 async def reset_prompt_configuration(agent_id: str = Path(..., description="The agent ID")):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(agent_id)
-    delete_prompt_config(agent_id)
-    return _get_saved_config(agent_id, agent.name)
+    await delete_prompt_config_async(agent_id)
+    return await _get_saved_config(agent_id, agent.name)
 
 
 @router.post("/{agent_id}/prompts/preview")
@@ -253,8 +257,7 @@ async def preview_system_prompt(
         # 4. Get the base system prompt (including per-user personalization)
         settings_service = await get_settings_service()
         user_settings = await settings_service.get_settings(
-            user_id=current_user.user_id,
-            tenant_id=current_user.tenant_id,
+            user_id=current_user.auth0_user_id,
         )
         request_context: dict[str, Any] = {
             "user_name": current_user.name,
@@ -396,7 +399,7 @@ async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     config_key = f"{agent_id}:{subagent_id}"
-    return _get_saved_config(config_key, sub_agent.name)
+    return await _get_saved_config(config_key, sub_agent.name)
 
 
 @router.post(
@@ -411,7 +414,7 @@ async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, re
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     config_key = f"{agent_id}:{subagent_id}"
-    return _save_config(config_key, sub_agent.name, request)
+    return await _save_config(config_key, sub_agent.name, request)
 
 
 @router.put(
@@ -435,8 +438,8 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     config_key = f"{agent_id}:{subagent_id}"
-    delete_prompt_config(config_key)
-    return _get_saved_config(config_key, sub_agent.name)
+    await delete_prompt_config_async(config_key)
+    return await _get_saved_config(config_key, sub_agent.name)
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/prompts/preview")

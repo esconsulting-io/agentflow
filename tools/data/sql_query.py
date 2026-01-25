@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from config.settings import MASTER_AGENT_NAME
+from framework.database.connection import get_current_tenant
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
-from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service
 from tools.data.load_data import get_duckdb_connection
 
 logger = get_logger()
@@ -52,11 +53,12 @@ async def save_query_result(df, query: str, format: Literal["json", "csv"] = "js
             file_path = os.path.join(results_dir, f"{result_uuid}.csv")
             df.to_csv(file_path, index=False)
 
-        # Upload to S3 if available
+        # Upload to S3 if tenant context available
         s3_key = None
-        if ServiceRegistry.has("s3_service"):
+        tenant = get_current_tenant()
+        if tenant:
             try:
-                s3_service = ServiceRegistry.get("s3_service")
+                s3_service = get_s3_service(tenant)
                 s3_key = await s3_service.upload_file(
                     file_path,
                     "query_results",

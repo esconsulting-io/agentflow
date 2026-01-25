@@ -43,18 +43,15 @@ class Agent(Base):
     description = Column(Text)
     icon = Column(String(100))
     icon_type = Column(String(50), nullable=False, server_default='heroicon')
-    agent_type = Column(String(50), nullable=False, server_default="generic")
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)
-    created_by_user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    is_system_agent = Column(Boolean, default=False, nullable=False)
-    implementation_type = Column(String(50), default='code', nullable=False)
+    created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
+    # implementation_type: 'system' (code-defined) or 'user' (UI-created)
+    implementation_type = Column(String(50), default='system', nullable=False)
     tool_count = Column(Integer, default=0, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
     llm_config = Column(JSON)
     system_prompt = Column(Text)
     custom_instructions = Column(Text)
     additional_context = Column(JSON)
-    examples = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
@@ -74,23 +71,18 @@ class Agent(Base):
 
     # Relationships
     conversations = relationship("Conversation", back_populates="agent", cascade="all, delete-orphan")
-    tenant = relationship("Tenant")
-    created_by_user = relationship("User")
 
     # Indexes
     __table_args__ = (
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
-        Index("idx_agent_type", "agent_type"),
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_enable_retrieval", "enable_retrieval"),
-        Index("idx_agents_tenant_id", "tenant_id"),
-        Index("idx_agents_system_agent", "is_system_agent"),
         Index("idx_agents_implementation_type", "implementation_type"),
-        Index("idx_agents_tenant_system", "tenant_id", "is_system_agent"),
+        Index("idx_agents_created_by", "created_by_user_id"),
     )
 
 
@@ -100,8 +92,7 @@ class Conversation(Base):
     __tablename__ = "conversations"
 
     conversation_id = Column(String(255), primary_key=True)
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     title = Column(String(500))
     agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="SET NULL"))
     agent_config = Column(JSON)
@@ -112,8 +103,6 @@ class Conversation(Base):
 
     # Relationships
     agent = relationship("Agent", back_populates="conversations")
-    tenant = relationship("Tenant")
-    user = relationship("User")
     messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
     tool_calls = relationship("ToolCall", back_populates="conversation", cascade="all, delete-orphan")
     execution_metrics = relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
@@ -124,10 +113,8 @@ class Conversation(Base):
         Index("idx_conversations_agent_id", "agent_id"),
         Index("idx_conversations_created_at", "created_at"),
         Index("idx_conversations_is_active", "is_active"),
-        Index("idx_conversations_tenant_id", "tenant_id"),
         Index("idx_conversations_user_id", "user_id"),
-        Index("idx_conversations_tenant_user", "tenant_id", "user_id"),
-        Index("idx_conversations_tenant_updated", "tenant_id", "updated_at"),
+        Index("idx_conversations_user_updated", "user_id", "updated_at"),
     )
 
 
@@ -329,9 +316,8 @@ class KnowledgeBaseModel(Base):
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
     name = Column(String(255), unique=True, nullable=False)
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     is_public = Column(Boolean, default=False, nullable=False)
-    created_by_user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     description = Column(Text)
     config = Column(postgresql.JSONB, nullable=False)
     s3_bucket = Column(String(255))
@@ -342,8 +328,6 @@ class KnowledgeBaseModel(Base):
     extra_metadata = Column(postgresql.JSONB)
 
     # Relationships
-    tenant = relationship("Tenant")
-    created_by_user = relationship("User")
     documents = relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
 
     # Indexes
@@ -351,9 +335,7 @@ class KnowledgeBaseModel(Base):
         Index("idx_knowledge_bases_name", "name", unique=True),
         Index("idx_knowledge_bases_is_active", "is_active"),
         Index("idx_knowledge_bases_created_at", "created_at"),
-        Index("idx_knowledge_bases_tenant_id", "tenant_id"),
         Index("idx_knowledge_bases_public", "is_public"),
-        Index("idx_knowledge_bases_tenant_public", "tenant_id", "is_public"),
         Index("idx_knowledge_bases_created_by", "created_by_user_id"),
     )
 
@@ -420,99 +402,26 @@ class EnrichmentCacheModel(Base):
     )
 
 
-class Tenant(Base):
-    """Tenant table for multi-tenancy support. FOR MIGRATIONS ONLY."""
-    
-    __tablename__ = "tenants"
-    
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()'))
-    name = Column(String(255), nullable=False, unique=True)
-    auth0_tenant_id = Column(String(255), unique=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    is_active = Column(Boolean, default=True, nullable=False)
-    extra_metadata = Column(postgresql.JSONB)
-    
-    # Relationships
-    users = relationship("User", back_populates="tenant", cascade="all, delete-orphan")
-    tenant_settings = relationship("TenantSettings", back_populates="tenant", uselist=False, cascade="all, delete-orphan")
-    user_settings = relationship("UserSettings", back_populates="tenant", cascade="all, delete-orphan")
-    
-    # Indexes
-    __table_args__ = (
-        Index("idx_tenants_name", "name", unique=True),
-        Index("idx_tenants_auth0_tenant_id", "auth0_tenant_id"),
-        Index("idx_tenants_is_active", "is_active"),
-    )
 
-
-class User(Base):
-    """User table for authentication and user management. FOR MIGRATIONS ONLY."""
-    
-    __tablename__ = "users"
-    
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()'))
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
-    auth0_user_id = Column(String(255), nullable=False, unique=True)
-    email = Column(String(255), nullable=False)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    is_active = Column(Boolean, default=True, nullable=False)
-    extra_metadata = Column(postgresql.JSONB)
-    
-    # Relationships
-    tenant = relationship("Tenant", back_populates="users")
-    user_settings = relationship("UserSettings", back_populates="user", uselist=False, cascade="all, delete-orphan")
-    
-    # Indexes
-    __table_args__ = (
-        Index("idx_users_tenant_id", "tenant_id"),
-        Index("idx_users_auth0_user_id", "auth0_user_id", unique=True),
-        Index("idx_users_email", "email"),
-        Index("idx_users_is_active", "is_active"),
-    )
-
-
-class TenantSettings(Base):
-    """Tenant-level default settings. FOR MIGRATIONS ONLY."""
-    
-    __tablename__ = "tenant_settings"
-    
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()'))
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, unique=True)
-    settings = Column(postgresql.JSONB, nullable=False)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    
-    # Relationships
-    tenant = relationship("Tenant", back_populates="tenant_settings")
-    
-    # Indexes
-    __table_args__ = (
-        Index("idx_tenant_settings_tenant_id", "tenant_id", unique=True),
-    )
 
 
 class UserSettings(Base):
-    """User-level settings overrides. FOR MIGRATIONS ONLY."""
+    """User-level settings. FOR MIGRATIONS ONLY.
+    
+    In database-per-tenant architecture, user_id is the Auth0 user ID string.
+    """
     
     __tablename__ = "user_settings"
     
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()'))
-    user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True)
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(255), nullable=False, unique=True)  # Auth0 user ID string
     settings = Column(postgresql.JSONB, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     
-    # Relationships
-    user = relationship("User", back_populates="user_settings")
-    tenant = relationship("Tenant", back_populates="user_settings")
-    
     # Indexes
     __table_args__ = (
         Index("idx_user_settings_user_id", "user_id", unique=True),
-        Index("idx_user_settings_tenant_id", "tenant_id"),
     )
 
 
@@ -521,18 +430,18 @@ class ToolModel(Base):
     
     Tools can be:
     - System tools: Code-based tools from tools/ directory (is_system_tool=True)
-    - User tools: Created via UI/API, tenant-scoped (is_system_tool=False)
+    - User tools: Created via UI/API (is_system_tool=False)
+    
+    Tool-agent assignments are managed via the agent_tools junction table.
     """
     
     __tablename__ = "tools"
     
     tool_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=False)
-    tenant_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)
-    created_by_user_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     
     # Tool identification
-    name = Column(String(255), nullable=False)
+    name = Column(String(255), nullable=False, unique=True)
     description = Column(Text, nullable=True)
     
     # Tool implementation
@@ -555,48 +464,79 @@ class ToolModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     extra_metadata = Column(JSONB, nullable=True)
     
-    # Relationships
-    agent = relationship("Agent")
-    tenant = relationship("Tenant")
-    created_by_user = relationship("User")
-    
     # Indexes
     __table_args__ = (
-        Index("idx_tools_agent_id", "agent_id"),
-        Index("idx_tools_tenant_id", "tenant_id"),
-        Index("idx_tools_name", "name"),
+        Index("idx_tools_name_unique", "name", unique=True),
         Index("idx_tools_system_tool", "is_system_tool"),
         Index("idx_tools_is_active", "is_active"),
         Index("idx_tools_tool_type", "tool_type"),
         Index("idx_tools_created_by_user", "created_by_user_id"),
-        Index("idx_tools_tenant_system", "tenant_id", "is_system_tool"),
-        Index("idx_tools_agent_active", "agent_id", "is_active"),
-        Index("idx_tools_agent_name_unique", "agent_id", "name", unique=True),
+    )
+
+
+class AgentSubagents(Base):
+    """Agent sub-agent relationships (parent-child). FOR MIGRATIONS ONLY.
+    
+    Maps which sub-agents belong to which parent agents.
+    """
+    
+    __tablename__ = "agent_subagents"
+    
+    parent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    child_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    config = Column(JSONB, server_default='{}')
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    
+    __table_args__ = (
+        CheckConstraint("parent_id != child_id", name="no_self_reference"),
+        Index("idx_agent_subagents_parent", "parent_id"),
+        Index("idx_agent_subagents_child", "child_id"),
+    )
+
+
+class AgentTools(Base):
+    """Agent tool assignments (many-to-many). FOR MIGRATIONS ONLY.
+    
+    Maps which tools are available to which agents.
+    """
+    
+    __tablename__ = "agent_tools"
+    
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    tool_name = Column(String(255), primary_key=True)
+    config = Column(JSONB, server_default='{}')
+    is_active = Column(Boolean, server_default=sa.text('true'), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    
+    __table_args__ = (
+        Index("idx_agent_tools_agent", "agent_id"),
+        Index("idx_agent_tools_active", "is_active"),
     )
 
 
 class LLMConfigurationModel(Base):
-    """Tenant LLM configuration for API key management. FOR MIGRATIONS ONLY."""
+    """LLM configuration for API key management. FOR MIGRATIONS ONLY.
+    """
     
     __tablename__ = "llm_configurations"
     
     id = Column(Integer, primary_key=True, autoincrement=True)
     uuid = Column(String(36), unique=True, nullable=False, index=True)
-    tenant_id = Column(String(255), nullable=False, index=True)
     provider = Column(String(50), nullable=False)  # Enum handled by migration
     encrypted_api_key = Column(Text, nullable=True)
     key_source = Column(String(50), nullable=False, server_default='syncly')  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
     rate_limits = Column(JSONB, nullable=True)
     is_active = Column(Boolean, nullable=False, server_default=sa.text('true'), index=True)
-    created_by_user_id = Column(String(255), nullable=False)
-    updated_by_user_id = Column(String(255), nullable=False)
+    created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
+    updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     updated_at = Column(DateTime, nullable=False, server_default=func.now())
     deleted_at = Column(DateTime, nullable=True)
     
     # Indexes
     __table_args__ = (
-        Index('ix_llm_configs_tenant_provider', 'tenant_id', 'provider'),
+        Index('ix_llm_configs_provider', 'provider'),
         Index('ix_llm_configs_deleted', 'deleted_at'),
     )

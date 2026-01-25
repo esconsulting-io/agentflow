@@ -303,8 +303,7 @@ async def list_all_conversations(
     """
     try:
         conversations = await ConversationService.list_conversations(
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
+            user_id=current_user.auth0_user_id,
             limit=limit,
             offset=offset,
             agent_id=agent_id
@@ -338,7 +337,7 @@ async def get_conversation_timeline(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Get a canonical UI-ready conversation timeline (tenant-scoped).
+    Get a canonical UI-ready conversation timeline.
 
     Returns:
     - user-visible messages ordered by seq
@@ -347,8 +346,7 @@ async def get_conversation_timeline(
     try:
         await require_conversation_access(
             conversation_id,
-            current_user.tenant_id,
-            current_user.user_id,
+            current_user.auth0_user_id,
         )
 
         conversation = await ConversationService.get_conversation(conversation_id)

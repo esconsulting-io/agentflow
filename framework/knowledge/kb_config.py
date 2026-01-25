@@ -40,10 +40,9 @@ class KBConfig:
     source_paths: list[str] = field(default_factory=list)
     source_type: str = "file"
     
-    # Multi-tenancy
-    tenant_id: str | None = None
+    # Ownership
     is_public: bool = False
-    created_by_user_id: str | None = None
+    created_by_user_id: str | None = None  # Auth0 user ID
     
     # UI metadata
     tags: list[str] = field(default_factory=list)

@@ -38,6 +38,8 @@ MEETINGS_PROMPT = _prompt_result.prompt
         "Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified."
     ),
     system_prompt=MEETINGS_PROMPT,
+    icon="google_calendar",
+    icon_type="custom",
 )
 class MeetingsAgent(SubAgent):
     pass

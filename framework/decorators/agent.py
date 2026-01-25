@@ -25,12 +25,12 @@ def agent(
     description: str | None = None,
     system_prompt: str | None = None,
     llm_config: dict[str, Any] | None = None,
-    max_tokens: int | None = None,
-    top_p: float | None = None,
-    frequency_penalty: float | None = None,
-    presence_penalty: float | None = None,
-    examples: list[dict[str, Any]] | None = None,
-    icon: str | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        icon: str | None = None,
+        icon_type: str | None = None,
     enable_planning: bool = False,
     planning_llm_config: dict[str, Any] | None = None,
     planning_prompt_template: str | None = None,
@@ -61,8 +61,8 @@ def agent(
         top_p: Nucleus sampling parameter (0.0 to 1.0)
         frequency_penalty: Repetition penalty (-2.0 to 2.0)
         presence_penalty: Topic diversity penalty (-2.0 to 2.0)
-        examples: List of example interactions showing how the agent should behave
         icon: Optional UI icon identifier
+        icon_type: Icon type (heroicon, custom, provider, emoji, url)
         enable_planning: Enable pre-run planning phase
         planning_llm_config: LLM config for planning phase
         planning_prompt_template: Custom prompt for planning
@@ -128,10 +128,9 @@ def agent(
         config_kwargs: dict[str, Any] = {
             "name": agent_name,
             "description": agent_description,
-            "agent_type": "agent",
             "system_prompt": system_prompt,
-            "examples": examples,
             "icon": icon,
+            "icon_type": icon_type or "heroicon",
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "enable_retrieval": enable_retrieval,
@@ -175,31 +174,18 @@ def agent(
 def get_agent_config(cls: type) -> AgentConfig | None:
     """Get the AgentConfig from a decorated class."""
     config = getattr(cls, "_agent_config", None)
-    # Handle both old dict format (for backward compatibility) and new AgentConfig
-    if config is None:
-        return None
     if isinstance(config, AgentConfig):
         return config
-    # Legacy dict format - convert to AgentConfig
-    if isinstance(config, dict):
-        allowed = set(AgentConfig.model_fields.keys())
-        return AgentConfig(**{k: v for k, v in config.items() if k in allowed})
     return None
 
 
 def is_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @agent."""
     config = get_agent_config(cls)
-    return config is not None and config.agent_type == "agent"
+    return config is not None
 
 
 def get_agent_name(cls: type) -> str | None:
     """Get the agent name from a decorated class."""
     config = get_agent_config(cls)
     return config.name if config else None
-
-
-def get_agent_type(cls: type) -> str | None:
-    """Get the agent type from a decorated class."""
-    config = get_agent_config(cls)
-    return config.agent_type if config else None

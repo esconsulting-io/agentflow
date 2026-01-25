@@ -1,7 +1,7 @@
 """
 Sub-Agent Management Endpoints
 
-Provides CRUD operations for tenant-scoped dynamic sub-agents.
+Provides CRUD operations for dynamic sub-agents.
 System sub-agents (code-based) are read-only.
 """
 
@@ -69,11 +69,9 @@ class SubAgentResponse(BaseModel):
     icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
     icon_display: str | None = None  # Display value for the icon
     icon_color: str | None = None
-    agent_type: str
     is_system_agent: bool
     implementation_type: str
-    tenant_id: str | None
-    created_by_user_id: str | None
+    created_by_user_id: str | None  # Auth0 user ID
     tool_count: int
     enable_planning: bool
     enable_retrieval: bool
@@ -90,17 +88,16 @@ async def list_sub_agents(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    List all sub-agents for a parent agent (tenant-aware).
+    List all sub-agents for a parent agent.
     
     Returns system sub-agents + tenant's custom sub-agents.
-    System sub-agents are marked with is_system_agent=true.
+    System sub-agents have implementation_type='system' (is_system_agent derived from this).
     """
     try:
         from framework.utils.icon_resolver import IconResolver
         
         sub_agents = await SubAgentService.list_sub_agents(
             parent_agent_id=agent_id,
-            tenant_id=current_user.tenant_id,
             include_system_agents=True,
         )
         
@@ -113,6 +110,7 @@ async def list_sub_agents(
                 icon_color=getattr(agent, 'icon_color', None)
             )
             
+            impl_type = getattr(agent, 'implementation_type', 'system')
             result.append(SubAgentResponse(
                 id=agent.agent_id,  # Map agent_id to id for cleaner API
                 name=agent.name,
@@ -122,10 +120,8 @@ async def list_sub_agents(
                 icon_url=icon_metadata.get("url"),
                 icon_display=icon_metadata.get("display"),
                 icon_color=getattr(agent, 'icon_color', None),
-                agent_type=agent.agent_type,
-                is_system_agent=getattr(agent, 'is_system_agent', False),
-                implementation_type=getattr(agent, 'implementation_type', 'code'),
-                tenant_id=getattr(agent, 'tenant_id', None),
+                is_system_agent=impl_type == 'system',  # Derived from implementation_type
+                implementation_type=impl_type,
                 created_by_user_id=getattr(agent, 'created_by_user_id', None),
                 tool_count=agent.tool_count,
                 enable_planning=agent.enable_planning,
@@ -153,16 +149,14 @@ async def create_sub_agent(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Create a new user sub-agent (tenant-scoped).
+    Create a new user sub-agent.
     
     Creates a dynamic sub-agent without requiring Python code.
-    Only accessible to the creating tenant.
     """
     try:
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=agent_id,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
+            user_id=current_user.auth0_user_id,
             name=request.name,
             description=request.description,
             system_prompt=request.system_prompt,
@@ -181,15 +175,14 @@ async def create_sub_agent(
         registry = get_agent_registry()
         await registry.invalidate_cache(agent_id)
         
+        impl_type = getattr(created, 'implementation_type', 'user')
         return SubAgentResponse(
             id=created.agent_id,  # Map agent_id to id for cleaner API
             name=created.name,
             description=created.description or "",
             icon=created.icon,
-            agent_type=created.agent_type,
-            is_system_agent=getattr(created, 'is_system_agent', False),
-            implementation_type=getattr(created, 'implementation_type', 'dynamic'),
-            tenant_id=getattr(created, 'tenant_id', None),
+            is_system_agent=impl_type == 'system',  # Derived from implementation_type
+            implementation_type=impl_type,
             created_by_user_id=getattr(created, 'created_by_user_id', None),
             tool_count=created.tool_count,
             enable_planning=created.enable_planning,
@@ -215,26 +208,13 @@ async def get_sub_agent(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Get sub-agent details (tenant-aware).
-    
-    System sub-agents are always accessible.
-    User sub-agents require tenant ownership.
+    Get sub-agent details.
     """
     try:
         db = await get_database()
         agent = await db.get_agent(subagent_id)
         
         if not agent:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Sub-agent not found"
-            )
-        
-        # Check access
-        is_system = getattr(agent, 'is_system_agent', False)
-        agent_tenant_id = getattr(agent, 'tenant_id', None)
-        
-        if not is_system and agent_tenant_id != current_user.tenant_id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Sub-agent not found"
@@ -249,6 +229,7 @@ async def get_sub_agent(
             icon_color=getattr(agent, 'icon_color', None)
         )
         
+        impl_type = getattr(agent, 'implementation_type', 'system')
         return SubAgentResponse(
             id=agent.agent_id,  # Map agent_id to id for cleaner API
             name=agent.name,
@@ -258,10 +239,8 @@ async def get_sub_agent(
             icon_url=icon_metadata.get("url"),
             icon_display=icon_metadata.get("display"),
             icon_color=getattr(agent, 'icon_color', None),
-            agent_type=agent.agent_type,
-            is_system_agent=is_system,
-            implementation_type=getattr(agent, 'implementation_type', 'code'),
-            tenant_id=agent_tenant_id,
+            is_system_agent=impl_type == 'system',  # Derived from implementation_type
+            implementation_type=impl_type,
             created_by_user_id=getattr(agent, 'created_by_user_id', None),
             tool_count=agent.tool_count,
             enable_planning=agent.enable_planning,
@@ -357,7 +336,7 @@ async def update_sub_agent(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Update a sub-agent (tenant ownership required).
+    Update a sub-agent.
     
     Can only update user sub-agents (not system sub-agents).
     """
@@ -369,7 +348,6 @@ async def update_sub_agent(
         
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
-            tenant_id=current_user.tenant_id,
             updates=updates,
         )
         
@@ -385,15 +363,14 @@ async def update_sub_agent(
         await registry.invalidate_cache(agent_id)
         await registry.invalidate_cache(subagent_id)
         
+        impl_type = getattr(updated, 'implementation_type', 'user')
         return SubAgentResponse(
             id=updated.agent_id,  # Map agent_id to id for cleaner API
             name=updated.name,
             description=updated.description or "",
             icon=updated.icon,
-            agent_type=updated.agent_type,
-            is_system_agent=getattr(updated, 'is_system_agent', False),
-            implementation_type=getattr(updated, 'implementation_type', 'dynamic'),
-            tenant_id=getattr(updated, 'tenant_id', None),
+            is_system_agent=impl_type == 'system',  # Derived from implementation_type
+            implementation_type=impl_type,
             created_by_user_id=getattr(updated, 'created_by_user_id', None),
             tool_count=updated.tool_count,
             enable_planning=updated.enable_planning,
@@ -426,14 +403,13 @@ async def delete_sub_agent(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """
-    Delete a sub-agent (tenant ownership required).
+    Delete a sub-agent.
     
     Can only delete user sub-agents (not system sub-agents).
     """
     try:
         success = await SubAgentService.delete_sub_agent(
             agent_id=subagent_id,
-            tenant_id=current_user.tenant_id,
         )
         
         if not success:

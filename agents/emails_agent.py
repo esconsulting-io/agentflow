@@ -26,6 +26,7 @@ EMAILS_PROMPT = _prompt_result.prompt
     ),
     system_prompt=EMAILS_PROMPT,
     icon="gmail",
+    icon_type="custom",
 )
 class EmailsAgent(SubAgent):
     pass

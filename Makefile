@@ -117,12 +117,22 @@ db-setup: ## Set up local PostgreSQL database (non-Docker)
 	@echo -e "$(BLUE)Setting up local PostgreSQL database...$(NC)"
 	@bash scripts/local-postgres-setup.sh
 
-db-migrate: ## Run database migrations
+db-migrate: ## Run database migrations (main database)
 	@echo -e "$(BLUE)Running database migrations...$(NC)"
 	@source venv/bin/activate 2>/dev/null || true && python scripts/db_migrate.py
 
-db-migrate-docker: ## Run database migrations inside Docker (compose Postgres)
+db-migrate-all: ## Run migrations on main and all tenant databases
+	@echo -e "$(BLUE)Running migrations on all databases...$(NC)"
+	@source venv/bin/activate 2>/dev/null || true && bash scripts/migrate_all_databases.sh
+
+db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@sleep 3
+	@$(DOCKER_COMPOSE) --profile migrate run --rm db-migrate
+
+db-migrate-main-docker: ## Run migrations on main database only (Docker)
+	@echo -e "$(BLUE)Running main database migrations in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
 	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/db_migrate.py
 

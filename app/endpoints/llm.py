@@ -158,8 +158,8 @@ async def llm_chat(
         request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
     
-    # Extract tenant_id from Auth0 user for multi-tenant API key management
-    tenant_id = str(current_user.tenant_id) if current_user.tenant_id else None
+    # Extract tenant_name from Auth0 user for multi-tenant API key management
+    tenant_id = current_user.tenant_name
 
     # Non-streaming path
     if not request.stream:
@@ -647,16 +647,16 @@ async def save_llm_configuration(
     
     try:
         # Check if config already exists
-        configs = await tenant_service.get_tenant_configurations(str(current_user.tenant_id))
+        configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
         existing = next((c for c in configs if c.provider == request.provider), None)
         
         if request.api_key:
             # Save or update with tenant API key
             config = await tenant_service.save_tenant_key(
-                tenant_id=str(current_user.tenant_id),
+                tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 api_key=request.api_key,
-                user_id=str(current_user.user_id),
+                user_id=current_user.auth0_user_id,
                 model_preferences=request.model_preferences
             )
         elif existing:
@@ -664,7 +664,7 @@ async def save_llm_configuration(
             db = await get_database()
             async with db.async_session_factory() as session:
                 existing.model_preferences = request.model_preferences
-                existing.updated_by_user_id = str(current_user.user_id)
+                existing.updated_by_user_id = current_user.auth0_user_id
                 await session.commit()
                 await session.refresh(existing)
                 config = existing
@@ -702,7 +702,7 @@ async def get_llm_configurations(
     tenant_service = TenantLLMService()
     
     try:
-        configs = await tenant_service.get_tenant_configurations(str(current_user.tenant_id))
+        configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
         
         return [
             {
@@ -782,9 +782,9 @@ async def delete_llm_configuration(
     
     try:
         success = await tenant_service.delete_tenant_key(
-            tenant_id=str(current_user.tenant_id),
+            tenant_id=current_user.tenant_name,
             config_uuid=config_uuid,
-            user_id=str(current_user.user_id)
+            user_id=current_user.auth0_user_id
         )
         
         if not success:

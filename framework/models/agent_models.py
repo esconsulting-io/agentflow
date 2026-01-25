@@ -160,13 +160,11 @@ class AgentConfig(BaseAgentInfo):
 
     # Database fields (optional)
     agent_id: str | None = None  # UUID, optional for creation, required for persistence
-    agent_type: str | None = None  # Agent type (master, salesforce, meetings, etc.)
     
-    # Multi-tenancy fields (new in migration 011)
-    tenant_id: str | None = None  # Tenant UUID (NULL for system agents)
-    created_by_user_id: str | None = None  # User UUID who created this agent
-    is_system_agent: bool = False  # True for code-based system agents
-    implementation_type: str = 'code'  # 'code' (has Python class) or 'dynamic' (UI-created)
+    # Agent ownership fields
+    created_by_user_id: str | None = None  # Auth0 user ID who created this agent
+    # implementation_type: 'system' (code-defined, has Python class) or 'user' (UI-created)
+    implementation_type: str = 'system'
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True
@@ -177,7 +175,6 @@ class AgentConfig(BaseAgentInfo):
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
-    examples: list[dict[str, Any]] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     
     # LLM generation parameters (agent-specific defaults)

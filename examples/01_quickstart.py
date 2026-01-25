@@ -23,10 +23,10 @@ async def main():
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0) as client:
         agents = (await client.get("/agents")).json()
     master = next(
-        (a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")), None
+        (a for a in agents if a.get("name") == "MainAgent"), None
     )
     if not master:
-        raise RuntimeError("MasterAgent not found. Is the server seeded/started?")
+        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
 
     agent_id = master["id"]
     conversation_id = str(uuid.uuid4())

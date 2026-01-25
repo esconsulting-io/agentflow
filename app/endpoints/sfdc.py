@@ -63,8 +63,8 @@ async def search_sfdc_records(
     # Set context for SFDC tools
     set_full_context(
         bearer_token=credentials.credentials,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id
     )
     
     sf_client = await get_salesforce_client()

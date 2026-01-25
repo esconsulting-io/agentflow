@@ -31,7 +31,7 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-# Stable agent IDs from migration 002 - these are the source of truth
+# Stable agent IDs from migrations - these are the source of truth
 # New agents should generate new UUIDs
 AGENT_IDS = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
@@ -39,6 +39,7 @@ AGENT_IDS = {
     "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
     "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
     "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
+    "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
 }
 
 # Some code classes intentionally map to a different persisted DB agent name.
@@ -47,25 +48,15 @@ AGENT_NAME_ALIASES: dict[str, str] = {
     "SecretAgent": "WordOfTheDayAgent",
 }
 
-# Agent type mappings for AgentFactory
-AGENT_TYPE_MAP = {
-    "MainAgent": "master",
-    "MeetingsAgent": "meetings",
-    "SalesforceAgent": "salesforce",
-    "WordOfTheDayAgent": "secret",
-    "EmailsAgent": "emails",
-    "TasksAgent": "tasks",
-}
 
 # Default icons for agents without explicit icons
 DEFAULT_ICONS = {
     "MainAgent": "command-line",
     "MeetingsAgent": "google_calendar",
     "SalesforceAgent": "salesforce",
-    "WordOfTheDayAgent": "📚",
-    # EmailsAgent should use the branded Gmail icon
+    "WordOfTheDayAgent": "book-open",
     "EmailsAgent": "gmail",
-    "TasksAgent": "clipboard-document-list",
+    "TasksAgent": "clipboard-document-check",
 }
 
 
@@ -128,9 +119,6 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     # Prefer stable IDs when known. Otherwise rely on name-based upsert.
     agent_id = AGENT_IDS.get(agent_name)
     
-    # Get agent type for factory mapping
-    agent_type = AGENT_TYPE_MAP.get(agent_name, config.get("agent_type", "generic"))
-    
     # Get icon with fallback
     icon = config.get("icon") or DEFAULT_ICONS.get(agent_name, "cog")
 
@@ -144,12 +132,9 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
         "description": config.get("description", f"System agent: {agent_name}"),
         "icon": icon,
         "icon_type": icon_type,
-        "agent_type": agent_type,
         "system_prompt": config.get("system_prompt"),
         "custom_instructions": config.get("custom_instructions"),
-        "examples": config.get("examples"),
-        "is_system_agent": True,
-        "implementation_type": "code",
+        "implementation_type": "system",
         "is_active": True,
         # Capability flags
         "enable_planning": config.get("enable_planning", False),
@@ -179,8 +164,8 @@ async def _sync_mainagent_relationships(
     rebuild: bool,
 ) -> dict[str, int]:
     """
-    Ensure MainAgent has 'sub_agent' relationships to the provided child agents.
-    Only touches relationships where the child is a system/code agent.
+    Ensure MainAgent has sub-agent relationships to the provided child agents.
+    Only touches relationships where the child is a system agent.
     """
     if not hasattr(db, "async_session_factory"):
         raise RuntimeError("Database does not support async_session_factory; cannot sync relationships.")
@@ -193,7 +178,7 @@ async def _sync_mainagent_relationships(
                 """
                 SELECT agent_id
                 FROM agents
-                WHERE name = :name AND is_system_agent = true AND is_active = true
+                WHERE name = :name AND implementation_type = 'system' AND is_active = true
                 LIMIT 1
                 """
             ),
@@ -202,7 +187,7 @@ async def _sync_mainagent_relationships(
         if not parent_id:
             raise RuntimeError("MainAgent not found (system agent). Run migrations first.")
 
-        # Resolve desired child IDs (system/code agents only)
+        # Resolve desired child IDs (system agents only)
         desired_child_ids: list[str] = []
         for child_name in child_agent_names:
             child_id = await session.scalar(
@@ -210,7 +195,7 @@ async def _sync_mainagent_relationships(
                     """
                     SELECT agent_id
                     FROM agents
-                    WHERE name = :name AND is_system_agent = true AND implementation_type = 'code'
+                    WHERE name = :name AND implementation_type = 'system'
                     LIMIT 1
                     """
                 ),
@@ -223,18 +208,16 @@ async def _sync_mainagent_relationships(
         created = 0
 
         if rebuild:
-            # Delete existing system/code sub-agent relationships for MainAgent, then reinsert desired.
+            # Delete existing system sub-agent relationships for MainAgent, then reinsert desired.
             if not dry_run:
                 result = await session.execute(
                     text(
                         """
-                        DELETE FROM agent_relationships ar
+                        DELETE FROM agent_subagents asub
                         USING agents a
-                        WHERE ar.parent_id = :parent_id
-                          AND ar.relationship_type = 'sub_agent'
-                          AND ar.child_id = a.agent_id
-                          AND a.is_system_agent = true
-                          AND a.implementation_type = 'code'
+                        WHERE asub.parent_id = :parent_id
+                          AND asub.child_id = a.agent_id
+                          AND a.implementation_type = 'system'
                         """
                     ),
                     {"parent_id": parent_id},
@@ -247,8 +230,8 @@ async def _sync_mainagent_relationships(
             result = await session.execute(
                 text(
                     """
-                    INSERT INTO agent_relationships (parent_id, child_id, relationship_type)
-                    VALUES (:parent_id, :child_id, 'sub_agent')
+                    INSERT INTO agent_subagents (parent_id, child_id)
+                    VALUES (:parent_id, :child_id)
                     ON CONFLICT (parent_id, child_id) DO NOTHING
                     """
                 ),
@@ -306,6 +289,79 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
     return llm_config
 
 
+
+
+async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
+    """
+    Compute and update tool_count and sub_agent_count for all system agents.
+    
+    Queries the agent_tools and agent_subagents tables to get accurate counts,
+    then updates the agents table.
+    
+    Returns:
+        Summary with counts_updated
+    """
+    if not hasattr(db, "async_session_factory"):
+        raise RuntimeError("Database does not support async_session_factory")
+
+    from sqlalchemy import text
+
+    updated = 0
+    
+    async with db.async_session_factory() as session:
+        # Get tool counts per agent from agent_tools junction table
+        tool_count_rows = await session.execute(
+            text("""
+                SELECT agent_id, COUNT(*) as count 
+                FROM agent_tools 
+                WHERE is_active = true 
+                GROUP BY agent_id
+            """)
+        )
+        tool_counts = {str(row.agent_id): row.count for row in tool_count_rows}
+        
+        # Get sub_agent counts (children of each parent)
+        sub_agent_count_rows = await session.execute(
+            text("""
+                SELECT parent_id, COUNT(*) as count 
+                FROM agent_subagents 
+                GROUP BY parent_id
+            """)
+        )
+        sub_agent_counts = {str(row.parent_id): row.count for row in sub_agent_count_rows}
+        
+        # Get all system agents
+        agents_result = await session.execute(
+            text("SELECT agent_id FROM agents WHERE implementation_type = 'system'")
+        )
+        agent_ids = [str(row.agent_id) for row in agents_result]
+        
+        # Update each agent's counts
+        for agent_id in agent_ids:
+            tool_count = tool_counts.get(agent_id, 0)
+            sub_agent_count = sub_agent_counts.get(agent_id, 0)
+            
+            if dry_run:
+                logger.debug(f"[dry-run] Would set counts for {agent_id}: tools={tool_count}, sub_agents={sub_agent_count}")
+                continue
+            
+            await session.execute(
+                text("""
+                    UPDATE agents 
+                    SET tool_count = :tool_count, sub_agent_count = :sub_agent_count 
+                    WHERE agent_id = :agent_id
+                """),
+                {"tool_count": tool_count, "sub_agent_count": sub_agent_count, "agent_id": agent_id}
+            )
+            updated += 1
+        
+        if not dry_run:
+            await session.commit()
+            logger.info(f"✓ Updated counts for {updated} agents")
+    
+    return {"counts_updated": updated}
+
+
 async def seed_agents(
     *,
     dry_run: bool = False,
@@ -348,9 +404,9 @@ async def seed_agents(
             agent_data = build_agent_data(cls, config)
             agent_name = agent_data["name"]
             
-            # Safety: never overwrite non-system agents via name collision.
+            # Safety: never overwrite user-created agents via name collision.
             existing_by_name = await db.get_agent_by_name(agent_name)
-            if existing_by_name and not getattr(existing_by_name, "is_system_agent", False):
+            if existing_by_name and getattr(existing_by_name, "implementation_type", "user") != "system":
                 logger.warning(
                     f"Skipping '{agent_name}': existing agent with same name is not a system agent."
                 )
@@ -384,7 +440,13 @@ async def seed_agents(
 
     if sync_relationships:
         try:
-            child_names = [build_agent_data(cls, cfg)["name"] for _, cls, cfg in discovered]
+            # Only include actual SubAgent classes as children
+            from framework.agents.sub_agent import SubAgent
+            child_names = [
+                build_agent_data(cls, cfg)["name"] 
+                for _, cls, cfg in discovered 
+                if issubclass(cls, SubAgent)
+            ]
             rel_stats = await _sync_mainagent_relationships(
                 db=db,
                 child_agent_names=child_names,
@@ -396,6 +458,15 @@ async def seed_agents(
             error_msg = f"Failed to sync agent relationships: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
+    
+    # Sync tool_count and sub_agent_count for all system agents
+    try:
+        count_stats = await _sync_agent_counts(db=db, dry_run=dry_run)
+        results.update(count_stats)
+    except Exception as e:
+        error_msg = f"Failed to sync agent counts: {e}"
+        results["errors"].append(error_msg)
+        logger.error(f"✗ {error_msg}")
     
     # Summary
     logger.info(f"\n=== Seeding Complete ===")

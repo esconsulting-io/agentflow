@@ -1,16 +1,18 @@
 """
 Sub-agent decorator for configuring SubAgent classes with tool capabilities.
-@sub_agent(name="ResearchAgent", master_agents=["MasterAgent"], ...)
+@sub_agent(name="ResearchAgent", master_agents=["MainAgent"], ...)
+
+Note: With DB-first architecture, master_agents parameter is used by seed scripts
+to populate agent_subagents table. No in-memory registration occurs at decoration time.
 """
 import inspect
 from collections.abc import Callable
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import _process_approval_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
-from framework.registry import register_sub_agent_for_auto_registration
 
 if TYPE_CHECKING:
     from framework.agents.sub_agent import SubAgent
@@ -31,8 +33,8 @@ def sub_agent(
     top_p: float | None = None,
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
-    examples: list[dict[str, Any]] | None = None,
     icon: str | None = None,
+    icon_type: str | None = None,
     enable_planning: bool = False,
     planning_llm_config: dict[str, Any] | None = None,
     planning_prompt_template: str | None = None,
@@ -53,14 +55,14 @@ def sub_agent(
     Decorator to enhance a SubAgent class with tool capabilities.
 
     This decorator validates inheritance from SubAgent and stores an AgentConfig
-    instance for later use during instantiation. It also sets up auto-registration
-    if master_agents are specified.
+    instance for later use during instantiation. The master_agents parameter is
+    stored for use by seed scripts to populate the agent_subagents table.
 
     Args:
         cls: Class to decorate (when used without parentheses)
         name: Name of the sub-agent (defaults to class name)
         description: Description of the sub-agent's capabilities (defaults to docstring)
-        master_agents: Master agent name(s) to auto-register with (string or list)
+        master_agents: Master agent name(s) - used by seed scripts to create relationships
         system_prompt: System prompt for the sub-agent
         llm_config: Configuration for the LLM (model, temperature, etc.)
         reasoning_effort: Default reasoning effort for this sub-agent (minimal, low, medium, high)
@@ -68,8 +70,8 @@ def sub_agent(
         top_p: Nucleus sampling parameter (0.0 to 1.0)
         frequency_penalty: Repetition penalty (-2.0 to 2.0)
         presence_penalty: Topic diversity penalty (-2.0 to 2.0)
-        examples: List of example interactions showing how the sub-agent should behave
         icon: Optional UI icon identifier
+        icon_type: Icon type (heroicon, custom, emoji, url)
         enable_planning: Enable pre-run planning phase
         planning_llm_config: LLM config for planning phase
         planning_prompt_template: Custom prompt for planning
@@ -134,10 +136,9 @@ def sub_agent(
         config_kwargs: dict[str, Any] = {
             "name": agent_name,
             "description": agent_description,
-            "agent_type": "sub_agent",
             "system_prompt": system_prompt,
-            "examples": examples,
             "icon": icon,
+            "icon_type": icon_type or "heroicon",
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "enable_retrieval": enable_retrieval,
@@ -160,6 +161,8 @@ def sub_agent(
             config_kwargs["presence_penalty"] = presence_penalty
         if max_reflection_attempts is not None:
             config_kwargs["max_reflection_attempts"] = max_reflection_attempts
+        if retrieval_config is not None:
+            config_kwargs["retrieval_config"] = retrieval_config
         if planning_config_obj is not None:
             config_kwargs["planning_config"] = planning_config_obj
         if reflection_config_obj is not None:
@@ -174,22 +177,30 @@ def sub_agent(
         # Create AgentConfig instance (validates at decoration time)
         agent_config = AgentConfig(**config_kwargs)
         cls._agent_config = agent_config
+
+        # Optional: allow tool wrapper / UI to show richer context for this sub-agent tool.
+        # Stored on the class so it can be surfaced by AgentFactory/tool wrapping later.
+        if sub_agent_tool_context_description is not None:
+            cls._sub_agent_tool_context_description = sub_agent_tool_context_description
+
+        # Optional: planning wrapper can use this to cap planning verbosity.
+        # Stored on the class since it's not part of AgentConfig/PlanningConfig.
+        if planning_max_thought_steps is not None:
+            cls._planning_max_thought_steps = planning_max_thought_steps
         
         # Store approval config separately (not part of AgentConfig)
         if approval_config is not None:
             cls._approval_config = approval_config
 
         if master_agents_list:
-            # Store registration info for auto-registration
+            # Store registration info (used by seed scripts to populate agent_subagents table)
             cls._sub_agent_registration = {
                 "registration_type": "sub_agent",
                 "sub_agent_class": cls,
                 "target_master_agent_names": master_agents_list,
-                "agent_config": agent_config.model_dump(),  # Convert to dict for registry
+                "agent_config": agent_config.model_dump(),
                 "is_sub_agent_class": True,
-                "auto_register": True,
             }
-            register_sub_agent_for_auto_registration(cls, master_agents_list, agent_config.model_dump())
 
         return cls
 
@@ -202,19 +213,15 @@ def sub_agent(
 def get_sub_agent_config(cls: type) -> AgentConfig | None:
     """Get the AgentConfig from a decorated sub-agent class."""
     config = getattr(cls, "_agent_config", None)
-    # Handle both old dict format (for backward compatibility) and new AgentConfig
-    if config is None:
-        return None
     if isinstance(config, AgentConfig):
         return config
-    # Legacy dict format - convert to AgentConfig
-    if isinstance(config, dict):
-        allowed = set(AgentConfig.model_fields.keys())
-        return AgentConfig(**{k: v for k, v in config.items() if k in allowed})
     return None
 
 
 def is_sub_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @sub_agent."""
+    # Import here to avoid circular imports at module load time
+    from framework.agents.sub_agent import SubAgent
+    
     config = get_sub_agent_config(cls)
-    return config is not None and config.agent_type == "sub_agent"
+    return config is not None and issubclass(cls, SubAgent)

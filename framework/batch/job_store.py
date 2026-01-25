@@ -306,6 +306,108 @@ async def get_results(
     return records
 
 
+async def get_job(job_id: str) -> dict[str, Any] | None:
+    """
+    Get a job by ID with its request payload.
+    
+    Args:
+        job_id: The job ID to fetch
+        
+    Returns:
+        Job dict with request_payload, or None if not found
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT job_id, tenant_id, created_by_user_id, status,
+                       total_items, processed_items, created_at,
+                       started_at, completed_at, error, metadata
+                FROM batch_jobs
+                WHERE job_id = :job_id
+                """
+            ),
+            {"job_id": job_id},
+        )
+        row = result.first()
+        if not row:
+            return None
+        
+        job = dict(row._mapping)
+        
+        # Parse metadata to get request payload
+        metadata = job.get("metadata")
+        if metadata:
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            job["request_payload"] = metadata.get("config", {})
+        
+        return job
+
+
+async def get_pending_jobs(
+    tenant_id: str | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """
+    Get pending (queued) jobs, optionally filtered by tenant.
+    
+    Args:
+        tenant_id: Optional tenant ID to filter by
+        limit: Maximum number of jobs to return
+        
+    Returns:
+        List of pending job dicts
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        if tenant_id:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT job_id, tenant_id, created_by_user_id, status,
+                           total_items, processed_items, created_at,
+                           started_at, completed_at, error, metadata
+                    FROM batch_jobs
+                    WHERE status = 'queued' AND tenant_id = :tenant_id
+                    ORDER BY created_at ASC
+                    LIMIT :limit
+                    """
+                ),
+                {"tenant_id": tenant_id, "limit": limit},
+            )
+        else:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT job_id, tenant_id, created_by_user_id, status,
+                           total_items, processed_items, created_at,
+                           started_at, completed_at, error, metadata
+                    FROM batch_jobs
+                    WHERE status = 'queued'
+                    ORDER BY created_at ASC
+                    LIMIT :limit
+                    """
+                ),
+                {"limit": limit},
+            )
+        
+        rows = result.fetchall()
+        jobs = []
+        for row in rows:
+            job = dict(row._mapping)
+            # Parse metadata to get request payload
+            metadata = job.get("metadata")
+            if metadata:
+                if isinstance(metadata, str):
+                    metadata = json.loads(metadata)
+                job["request_payload"] = metadata.get("config", {})
+            jobs.append(job)
+        
+        return jobs
+
+
 __all__ = [
     "JobMetadata",
     "create_job",
@@ -315,4 +417,6 @@ __all__ = [
     "save_results",
     "get_status",
     "get_results",
+    "get_job",
+    "get_pending_jobs",
 ]

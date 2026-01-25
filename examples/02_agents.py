@@ -49,18 +49,12 @@ async def main():
 
     async def _resolve_agent_id(name: str) -> str:
         agents = await api_get("/agents")
-        if name == "MasterAgent":
-            match = next(
-                (a for a in agents if a.get("name") in ("MasterAgent", "MainAgent")),
-                None,
-            )
-        else:
-            match = next((a for a in agents if a.get("name") == name), None)
+        match = next((a for a in agents if a.get("name") == name), None)
         if not match:
             raise RuntimeError(f"Agent not found: {name}")
         return match["id"]
 
-    parent_agent_id = await _resolve_agent_id("MasterAgent")
+    parent_agent_id = await _resolve_agent_id("MainAgent")
     
     # =========================================================================
     # CREATE

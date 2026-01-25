@@ -32,6 +32,8 @@ TASKS_PROMPT = _prompt_result.prompt
 - Task assignment and tracking
 - Due date management""",
     system_prompt=TASKS_PROMPT,
+    icon="clipboard-document-check",
+    icon_type="heroicon",
 )
 class TasksAgent(SubAgent):
     pass

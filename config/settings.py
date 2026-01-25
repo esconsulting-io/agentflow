@@ -226,6 +226,9 @@ class Settings(BaseSettings):
     # When enabled, auth is bypassed and a mock dev user is used
     DEV_AUTH_BYPASS: bool = False
 
+    # Environment (dev, staging, prod) - used for S3 bucket naming
+    ENVIRONMENT: str = "dev"
+
     # Logging
     LOG_LEVEL: str = "INFO"
 

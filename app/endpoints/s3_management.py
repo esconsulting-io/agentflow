@@ -2,11 +2,13 @@
 S3 Management Endpoints
 
 Provides comprehensive S3 file management capabilities including:
-- List files in S3 bucket
+- List files in S3 bucket (tenant-scoped)
 - Upload files directly to S3
 - Migrate existing local files to S3
 - Monitor S3 storage usage
 - Manage S3 file lifecycle
+
+All operations are scoped to the authenticated user's tenant bucket.
 """
 
 import os
@@ -21,7 +23,7 @@ from framework.attachments.ingestion import (
     save_metadata,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
 
@@ -68,17 +70,10 @@ class MigrationStatus(BaseModel):
 
 
 @router.get("/status")
-async def get_s3_status():
-    """Get S3 service status and connection info."""
+async def get_s3_status(current_user: Auth0User = Depends(get_current_user)):
+    """Get S3 service status and connection info for the current tenant."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            return {
-                "s3_available": False,
-                "message": "S3 service not configured",
-                "bucket": None,
-            }
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Test connection with a simple list operation
         await s3_service.list_files(prefix="", max_keys=1)
@@ -87,11 +82,12 @@ async def get_s3_status():
             "s3_available": True,
             "message": "S3 service connected successfully",
             "bucket": s3_service.bucket_name,
+            "tenant": s3_service.tenant,
             "region": s3_service.aws_region,
         }
 
     except Exception as e:
-        logger.error(f"S3 status check failed: {e}")
+        logger.error(f"S3 status check failed for tenant {current_user.tenant_name}: {e}")
         return {
             "s3_available": False,
             "message": f"S3 connection failed: {str(e)}",
@@ -101,6 +97,7 @@ async def get_s3_status():
 
 @router.get("/files", response_model=list[S3FileInfo])
 async def list_s3_files(
+    current_user: Auth0User = Depends(get_current_user),
     prefix: str = Query("", description="File path prefix to filter by"),
     max_files: int = Query(100, ge=1, le=1000, description="Maximum number of files to return"),
     file_type: str | None = Query(
@@ -108,12 +105,9 @@ async def list_s3_files(
         description="Filter by file type (attachments, knowledge_bases, query_results)",
     ),
 ):
-    """List files in S3 bucket with optional filtering."""
+    """List files in S3 bucket with optional filtering (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Apply file type filter
         search_prefix = prefix
@@ -156,13 +150,10 @@ async def list_s3_files(
 
 
 @router.get("/stats", response_model=S3BucketStats)
-async def get_s3_bucket_stats():
-    """Get comprehensive S3 bucket statistics."""
+async def get_s3_bucket_stats(current_user: Auth0User = Depends(get_current_user)):
+    """Get comprehensive S3 bucket statistics (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Get files by category
         attachments = await s3_service.list_files(prefix="attachments/", max_keys=1000)
@@ -194,6 +185,7 @@ async def get_s3_bucket_stats():
 
 @router.post("/upload")
 async def upload_file_to_s3(
+    current_user: Auth0User = Depends(get_current_user),
     file_type: str = Form(
         ...,
         description="File type: attachments, knowledge_bases, query_results, or temp",
@@ -201,12 +193,9 @@ async def upload_file_to_s3(
     path_components: str = Form(..., description="Path components separated by /"),
     file: UploadFile = File(..., description="File to upload"),
 ):
-    """Upload a file directly to S3."""
+    """Upload a file directly to S3 (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Validate file type
         if file_type not in ["attachments", "knowledge_bases", "query_results", "temp"]:
@@ -257,13 +246,10 @@ async def upload_file_to_s3(
 
 
 @router.post("/migrate-attachments", response_model=MigrationStatus)
-async def migrate_attachments_to_s3():
-    """Migrate existing local attachment files to S3."""
+async def migrate_attachments_to_s3(current_user: Auth0User = Depends(get_current_user)):
+    """Migrate existing local attachment files to S3 (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Load attachment metadata
         all_metadata = load_metadata()
@@ -352,14 +338,12 @@ async def migrate_attachments_to_s3():
 
 @router.delete("/file/{file_key:path}")
 async def delete_s3_file(
+    current_user: Auth0User = Depends(get_current_user),
     file_key: str = FastAPIPath(..., description="S3 file key to delete"),
 ):
-    """Delete a file from S3."""
+    """Delete a file from S3 (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Check if file exists
         exists = await s3_service.file_exists(file_key)
@@ -384,15 +368,13 @@ async def delete_s3_file(
 
 @router.get("/download/{file_key:path}")
 async def get_s3_download_url(
+    current_user: Auth0User = Depends(get_current_user),
     file_key: str = FastAPIPath(..., description="S3 file key"),
     expiration: int = Query(3600, ge=60, le=86400, description="URL expiration in seconds"),
 ):
-    """Generate a presigned download URL for an S3 file."""
+    """Generate a presigned download URL for an S3 file (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # Check if file exists
         exists = await s3_service.file_exists(file_key)
@@ -417,13 +399,10 @@ async def get_s3_download_url(
 
 
 @router.post("/import-attachments")
-async def import_s3_attachments_to_metadata():
-    """Import S3 attachment files into the local metadata system."""
+async def import_s3_attachments_to_metadata(current_user: Auth0User = Depends(get_current_user)):
+    """Import S3 attachment files into the local metadata system (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # List all attachment files in S3
         s3_files = await s3_service.list_files(prefix="attachments/", max_keys=1000)
@@ -554,14 +533,12 @@ async def import_s3_attachments_to_metadata():
 
 @router.post("/cleanup-temp")
 async def cleanup_temp_files(
+    current_user: Auth0User = Depends(get_current_user),
     older_than_hours: int = Query(24, ge=1, le=168, description="Delete temp files older than X hours"),
 ):
-    """Clean up temporary files in S3."""
+    """Clean up temporary files in S3 (tenant-scoped)."""
     try:
-        if not ServiceRegistry.has("s3_service"):
-            raise HTTPException(status_code=503, detail="S3 service not available")
-
-        s3_service = ServiceRegistry.get("s3_service")
+        s3_service = get_s3_service(current_user.tenant_name)
 
         # List temp files
         temp_files = await s3_service.list_files(prefix="temp/", max_keys=1000)

@@ -1,9 +1,11 @@
 import asyncio
 from fastapi import APIRouter, Depends
+import os
 
 from app.endpoints.shared import get_agent_registry
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import get_current_user
 from framework.logging.enhanced_logger import get_logger
+from framework.database.connection import health_check_database, set_current_tenant
 
 router = APIRouter(tags=["system"])
 
@@ -55,9 +57,9 @@ async def list_all_tools():
         for tool in global_tools:
             target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
-                primary_agent_name = "MasterAgent" if "MasterAgent" in target_agents else next(iter(target_agents))
+                primary_agent_name = "MainAgent" if "MainAgent" in target_agents else next(iter(target_agents))
             else:
-                primary_agent_name = "MasterAgent"
+                primary_agent_name = "MainAgent"
             
             # Resolve icon metadata
             icon_metadata = IconResolver.get_icon_metadata(
@@ -204,20 +206,22 @@ async def health_check():
 
         # Check database health
         try:
-            from framework.database.connection import health_check_database, is_database_configured
 
-            if is_database_configured():
+            tenant_name = os.getenv("TENANT")
+            if tenant_name:
+                set_current_tenant(tenant_name)
                 db_healthy = await health_check_database()
                 health_status["checks"]["database"] = {
                     "status": "healthy" if db_healthy else "unhealthy",
-                    "message": "Database connection verified" if db_healthy else "Database connection failed"
+                    "message": "Database connection verified" if db_healthy else "Database connection failed",
+                    "tenant": tenant_name,
                 }
                 if not db_healthy:
                     health_status["status"] = "unhealthy"
             else:
                 health_status["checks"]["database"] = {
-                    "status": "not_configured",
-                    "message": "Database not configured, using in-memory storage"
+                    "status": "skipped",
+                    "message": "TENANT not set; skipping database check",
                 }
         except Exception as e:
             health_status["checks"]["database"] = {
@@ -254,26 +258,26 @@ async def health_check():
             }
             health_status["status"] = "degraded"
         try:
-            # Master agent optional; if not present, mark degraded
+            # Main agent optional; if not present, mark degraded
             registry = get_agent_registry()
-            master_agent = await registry.get_agent_by_name("MasterAgent")
-            if master_agent:
-                # Resolve ID via DB lookup (no legacy cache helpers)
-                master_agent_id = None
+            main_agent = await registry.get_agent_by_name("MainAgent")
+            if main_agent:
+                # Resolve ID via DB lookup
+                main_agent_id = None
                 try:
-                    agent_data = await registry._db.get_agent_by_name("MasterAgent")  # type: ignore[attr-defined]
-                    master_agent_id = getattr(agent_data, "agent_id", None)
+                    agent_data = await registry._db.get_agent_by_name("MainAgent")  # type: ignore[attr-defined]
+                    main_agent_id = getattr(agent_data, "agent_id", None)
                 except Exception:
-                    master_agent_id = None
-                health_status["checks"]["master_agent"] = {
+                    main_agent_id = None
+                health_status["checks"]["main_agent"] = {
                     "status": "healthy",
-                    "agent_id": master_agent_id,
-                    "agent_name": master_agent.name,
+                    "agent_id": main_agent_id,
+                    "agent_name": main_agent.name,
                 }
             else:
-                raise Exception("Master agent not found")
+                raise Exception("Main agent not found")
         except Exception as e:
-            health_status["checks"]["master_agent"] = {
+            health_status["checks"]["main_agent"] = {
                 "status": "unhealthy",
                 "error": str(e),
             }

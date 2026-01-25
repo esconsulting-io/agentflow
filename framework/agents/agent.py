@@ -147,13 +147,6 @@ class Agent(Executable):
         """
         # Get class-level config from decorator (if any)
         class_config = getattr(self.__class__, "_agent_config", None)
-        if class_config is not None and isinstance(class_config, dict):
-            # Legacy dict format - convert to AgentConfig
-            allowed = set(AgentConfig.model_fields.keys())
-            class_config = AgentConfig(**{k: v for k, v in class_config.items() if k in allowed})
-        if config is not None and isinstance(config, dict):
-            allowed = set(AgentConfig.model_fields.keys())
-            config = AgentConfig(**{k: v for k, v in config.items() if k in allowed})
         
         # Build kwargs dict with only non-None values
         kwargs_config: dict[str, Any] = {}
@@ -630,9 +623,8 @@ class Agent(Executable):
             tool_schema = cast(Any, getattr(agent, "tool_schema", None))
             approval_config = None
             if hasattr(agent.__class__, "_agent_config"):
-                approval_config = cast(Any, getattr(agent.__class__, "_agent_config")).get(
-                    "approval_config"
-                )
+                agent_config = getattr(agent.__class__, "_agent_config")
+                approval_config = getattr(agent_config, "approval_config", None)
 
             sub_agent_tool = Tool(
                 func=sub_agent_tool_wrapper,

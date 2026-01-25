@@ -516,14 +516,8 @@ async def download_attachment(
         s3_key = metadata.get("s3_key")
         if s3_key:
             try:
-                # Try to get registered S3 service first
-                if ServiceRegistry.has("s3_service"):
-                    s3_service = ServiceRegistry.get("s3_service")
-                else:
-                    # Try to create S3 service on-demand if we have S3 metadata
-                    from framework.services.s3_service import get_s3_service
-
-                    s3_service = get_s3_service()
+                from framework.services.s3_service import get_s3_service
+                s3_service = get_s3_service(current_user.tenant_name)
 
                 # Get file content directly from S3
                 file_content = await s3_service.download_file(s3_key, return_content=True)
@@ -907,14 +901,8 @@ async def download_universal_attachment(
         s3_key = metadata.get("s3_key")
         if s3_key:
             try:
-                # Try to get registered S3 service first
-                if ServiceRegistry.has("s3_service"):
-                    s3_service = ServiceRegistry.get("s3_service")
-                else:
-                    # Try to create S3 service on-demand if we have S3 metadata
-                    from framework.services.s3_service import get_s3_service
-
-                    s3_service = get_s3_service()
+                from framework.services.s3_service import get_s3_service
+                s3_service = get_s3_service(current_user.tenant_name)
 
                 # Get file content directly from S3
                 file_content = await s3_service.download_file(s3_key, return_content=True)

@@ -203,7 +203,7 @@ class ToolValidationError(AgentFlowError):
 
 ### Quick Access Functions
 ```python
-# Chat with default agent (MasterAgent)
+# Chat with default agent (MainAgent)
 await af.chat("Hello!")
 
 # Chat with specific agent
