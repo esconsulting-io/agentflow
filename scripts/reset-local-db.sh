@@ -11,7 +11,7 @@ echo "Reset Local Database for AgentFlow"
 echo "========================================="
 
 # Configuration variables (can be overridden via environment)
-DB_NAME="${DB_NAME:-agentflow}"
+DB_NAME="${DB_NAME:-agentflow_${USER}}"
 DB_USER="${DB_USER:-postgres}"
 DB_HOST="${DB_HOST:-localhost}"
 DB_PORT="${DB_PORT:-5432}"
@@ -22,11 +22,17 @@ echo ""
 echo "Database: $DB_NAME"
 echo "Host: $DB_HOST:$DB_PORT"
 echo ""
-read -p "Are you sure you want to continue? (type 'yes' to confirm): " -r
-echo
-if [[ ! $REPLY == "yes" ]]; then
-    echo "❌ Operation cancelled"
-    exit 0
+
+# Non-interactive mode (useful for automation): set AUTO_CONFIRM=yes
+if [[ "${AUTO_CONFIRM:-}" != "yes" ]]; then
+    read -p "Are you sure you want to continue? (type 'yes' to confirm): " -r
+    echo
+    if [[ ! $REPLY == "yes" ]]; then
+        echo "❌ Operation cancelled"
+        exit 0
+    fi
+else
+    echo "AUTO_CONFIRM=yes: proceeding without prompt"
 fi
 
 echo ""

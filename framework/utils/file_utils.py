@@ -35,8 +35,9 @@ except ImportError:
 
 import contextlib
 
+from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
 
@@ -218,10 +219,11 @@ async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str
     for file in files:
         file_path = await save_uploaded_file(file, kb_dir)
 
-        # Upload to S3 if available
-        if ServiceRegistry.has("s3_service"):
+        # Upload to S3 if tenant context available
+        tenant = get_current_tenant()
+        if tenant:
             try:
-                s3_service = ServiceRegistry.get("s3_service")
+                s3_service = get_s3_service(tenant)
                 s3_key = await s3_service.upload_file(
                     str(file_path),
                     "knowledge_bases",
@@ -288,10 +290,11 @@ async def cleanup_kb_data(kb_name: str) -> None:
 
             shutil.rmtree(kb_dir)
 
-        # Clean up S3 files if available
-        if ServiceRegistry.has("s3_service"):
+        # Clean up S3 files if tenant context available
+        tenant = get_current_tenant()
+        if tenant:
             try:
-                s3_service = ServiceRegistry.get("s3_service")
+                s3_service = get_s3_service(tenant)
                 prefix = f"knowledge_bases/{kb_name}/"
 
                 # List and delete all files with this prefix

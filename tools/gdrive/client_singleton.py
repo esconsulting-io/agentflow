@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import io
 import json
@@ -12,6 +11,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from framework.base_client import BaseClientSingleton, client
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class GDriveClient:
             params.update(self._drive_flags(drive_id))
             return self._service.files().list(**params).execute()
 
-        return await asyncio.to_thread(_do)
+        return await run_with_timeout(_do, timeout_type="general", wrap_errors=False)
 
     async def upload_file(
         self,
@@ -152,7 +152,7 @@ class GDriveClient:
                 .execute()
             )
 
-        return await asyncio.to_thread(_do)
+        return await run_with_timeout(_do, timeout_type="general", wrap_errors=False)
 
     async def download_file(
         self,
@@ -163,15 +163,18 @@ class GDriveClient:
     ) -> dict[str, Any]:
         from googleapiclient.http import MediaIoBaseDownload
 
-        meta = await asyncio.to_thread(
-            lambda: self._service.files()
-            .get(
-                fileId=file_id,
-                fields="id,name,size,mimeType,webViewLink,webContentLink",
-                supportsAllDrives=True,
+        def _get_meta() -> dict[str, Any]:
+            return (
+                self._service.files()
+                .get(
+                    fileId=file_id,
+                    fields="id,name,size,mimeType,webViewLink,webContentLink",
+                    supportsAllDrives=True,
+                )
+                .execute()
             )
-            .execute()
-        )
+
+        meta = await run_with_timeout(_get_meta, timeout_type="general", wrap_errors=False)
 
         def _download_to_bytes() -> bytes:
             buf = io.BytesIO()
@@ -183,7 +186,7 @@ class GDriveClient:
             return buf.getvalue()
 
         if dest_path:
-            data = await asyncio.to_thread(_download_to_bytes)
+            data = await run_with_timeout(_download_to_bytes, timeout_type="general", wrap_errors=False)
             with open(dest_path, "wb") as f:
                 f.write(data)
             return {"file": meta, "saved_to": dest_path}
@@ -192,7 +195,7 @@ class GDriveClient:
         if as_base64_if_small:
             size = int(meta.get("size")) if meta.get("size") else 0
             if size <= size_limit_mb * 1024 * 1024:
-                data = await asyncio.to_thread(_download_to_bytes)
+                data = await run_with_timeout(_download_to_bytes, timeout_type="general", wrap_errors=False)
                 return {
                     "file": meta,
                     "content_base64": base64.b64encode(data).decode("utf-8"),
@@ -209,10 +212,10 @@ class GDriveClient:
             self._service.files().delete(fileId=file_id, supportsAllDrives=True).execute()
 
         if permanently:
-            await asyncio.to_thread(_delete)
+            await run_with_timeout(_delete, timeout_type="general", wrap_errors=False)
             return {"deleted": True, "permanent": True}
         else:
-            await asyncio.to_thread(_trash)
+            await run_with_timeout(_trash, timeout_type="general", wrap_errors=False)
             return {"trashed": True}
 
     async def export_file(
@@ -244,15 +247,18 @@ class GDriveClient:
             raise ValueError("export_format must be one of: pdf, docx, txt, csv")
 
         # Inspect file mime to validate export compatibility
-        meta = await asyncio.to_thread(
-            lambda: self._service.files()
-            .get(
-                fileId=file_id,
-                fields="id,name,mimeType,size,webViewLink",
-                supportsAllDrives=True,
+        def _get_meta() -> dict[str, Any]:
+            return (
+                self._service.files()
+                .get(
+                    fileId=file_id,
+                    fields="id,name,mimeType,size,webViewLink",
+                    supportsAllDrives=True,
+                )
+                .execute()
             )
-            .execute()
-        )
+
+        meta = await run_with_timeout(_get_meta, timeout_type="general", wrap_errors=False)
         src_mime = meta.get("mimeType", "")
         is_docs = src_mime == "application/vnd.google-apps.document"
         is_sheets = src_mime == "application/vnd.google-apps.spreadsheet"
@@ -278,7 +284,7 @@ class GDriveClient:
             return buf.getvalue()
 
         if dest_path:
-            data = await asyncio.to_thread(_export_to_bytes)
+            data = await run_with_timeout(_export_to_bytes, timeout_type="general", wrap_errors=False)
             with open(dest_path, "wb") as f:
                 f.write(data)
             return {
@@ -294,7 +300,7 @@ class GDriveClient:
                 # size often absent for Google Docs; allow inline up to size_limit
                 pass
             if size <= size_limit_mb * 1024 * 1024:
-                data = await asyncio.to_thread(_export_to_bytes)
+                data = await run_with_timeout(_export_to_bytes, timeout_type="general", wrap_errors=False)
                 return {
                     "file": meta,
                     "content_base64": base64.b64encode(data).decode("utf-8"),

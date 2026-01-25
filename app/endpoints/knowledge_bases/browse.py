@@ -1,10 +1,11 @@
+import json
 from typing import Any
 
 from fastapi import HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from framework.knowledge.knowledge_base import KnowledgeBase
-
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.knowledge.search_models import SearchParams
 
 @router.get("/{id}/content")
 async def browse_kb_content(
@@ -15,9 +16,7 @@ async def browse_kb_content(
     flatten: bool = Query(False),
 ):
     try:
-        kb = KnowledgeBase.get(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        kb = await get_kb_from_database(id)
 
         if not kb._initialized:
             await kb.initialize()
@@ -73,7 +72,8 @@ async def browse_kb_content(
                     start_idx = (page - 1) * page_size
                     end_idx = start_idx + page_size
                     documents = items[start_idx:end_idx]
-                except Exception:
+                except Exception as e:
+                    logger.error(f"Error querying Chroma for KB '{id}': {e}", exc_info=True)
                     documents = []
                     total_count = 0
 
@@ -82,11 +82,13 @@ async def browse_kb_content(
                     await vdb._bootstrap()
                     where_sql = ""
                     params: list[Any] = []
-                    if getattr(vdb, "kb_id", None):
-                        where_sql = "kb_id = $1"
-                        params.append(vdb.kb_id)
+                    kb_id_value = getattr(vdb, "kb_id", None)
+                    if kb_id_value:
+                        # Cast to UUID since migration creates kb_id as UUID type but PGVectorDB passes string
+                        where_sql = "kb_id = $1::uuid"
+                        params.append(kb_id_value)
                     if source_file:
-                        clause = "metadata->>'source_file' LIKE $${sf}$$"
+                        clause = "chunk_metadata->>'source_file' LIKE $${sf}$$"
                         sf_value = f"%{source_file}"
                         if where_sql:
                             where_sql = f"({where_sql}) AND ({clause.replace('$${sf}$$', f'${len(params)+1}')} )"
@@ -96,7 +98,7 @@ async def browse_kb_content(
                     count_sql = f"SELECT COUNT(*) FROM {vdb.table_name} " + (f"WHERE {where_sql}" if where_sql else "")
                     offset = (page - 1) * page_size
                     page_sql = (
-                        f"SELECT id, content, metadata FROM {vdb.table_name} "
+                        f"SELECT id, content, chunk_metadata FROM {vdb.table_name} "
                         + (f"WHERE {where_sql} " if where_sql else "")
                         + "ORDER BY id LIMIT $${limit}$$ OFFSET $${offset}$$"
                     )
@@ -113,20 +115,30 @@ async def browse_kb_content(
                         rows = await conn.fetch(sql_final, *bind_params)
                         from framework.knowledge.base import Document as KBDocument
 
-                        documents = [
-                            KBDocument(
-                                id=r["id"],
-                                content=r["content"],
-                                metadata=r["metadata"] or {},
+                        documents = []
+                        for r in rows:
+                            # Parse chunk_metadata if it's a string (JSONB can be returned as string by asyncpg)
+                            metadata = r["chunk_metadata"] or {}
+                            if isinstance(metadata, str):
+                                try:
+                                    metadata = json.loads(metadata)
+                                except Exception:
+                                    metadata = {}
+                            documents.append(
+                                KBDocument(
+                                    id=r["id"],
+                                    content=r["content"],
+                                    metadata=metadata,
+                                )
                             )
-                            for r in rows
-                        ]
-                except Exception:
+                except Exception as e:
+                    logger.error(f"Error querying PGVector for KB '{id}': {e}", exc_info=True)
                     documents = []
                     total_count = 0
 
             else:
-                docs = await kb.search(query="*", top_k=page_size, similarity_threshold=0.0)
+                params = SearchParams(limit=page_size, similarity_threshold=0.0)
+                docs = await kb.search(query="*", params=params)
                 documents = docs
                 total_count = len(docs)
 

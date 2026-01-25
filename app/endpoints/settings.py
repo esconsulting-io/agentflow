@@ -1,0 +1,181 @@
+"""
+Settings API endpoints for user preferences.
+
+Provides endpoints for:
+- Getting user settings (defaults + user overrides)
+- Updating user-level settings
+- Resetting user settings to defaults
+"""
+
+from typing import Any
+from fastapi import APIRouter, HTTPException, Depends, status
+from pydantic import BaseModel
+
+from framework.middleware.auth0_middleware import get_current_user, Auth0User
+from framework.services.settings_service import get_settings_service
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+# Router for settings endpoints
+router = APIRouter(
+    prefix="/settings",
+    tags=["Settings"]
+)
+
+
+class SettingsResponse(BaseModel):
+    """Response model for settings."""
+    
+    settings: dict[str, Any]
+    auth0_user_id: str | None = None
+    tenant_name: str | None = None
+
+
+class SettingsUpdateRequest(BaseModel):
+    """Request model for updating settings."""
+    
+    settings: dict[str, Any]
+
+
+class MessageResponse(BaseModel):
+    """Simple message response."""
+    
+    message: str
+
+
+@router.get("", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
+async def get_settings(
+    current_user: Auth0User = Depends(get_current_user)
+) -> SettingsResponse:
+    """
+    Get settings for the authenticated user.
+    
+    Returns defaults + user overrides.
+    Requires authentication.
+    
+    Args:
+        current_user: Authenticated user from JWT token
+    
+    Returns:
+        SettingsResponse with user's settings
+    """
+    settings_service = await get_settings_service()
+    
+    try:
+        settings = await settings_service.get_settings(
+            user_id=current_user.auth0_user_id
+        )
+        return SettingsResponse(
+            settings=settings,
+            user_id=current_user.auth0_user_id,
+            tenant_id=current_user.tenant_name
+        )
+            
+    except Exception as e:
+        logger.error(f"Error getting settings: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve settings"
+        )
+
+
+@router.patch("", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
+async def update_settings(
+    request: SettingsUpdateRequest,
+    current_user: Auth0User = Depends(get_current_user)
+) -> SettingsResponse:
+    """
+    Update user-level settings (partial update supported).
+    
+    Merges provided settings with existing user settings.
+    Only updates the fields provided in the request.
+    
+    Args:
+        request: Settings update request with partial or complete settings
+        current_user: Authenticated user from JWT token
+        
+    Returns:
+        SettingsResponse with updated settings
+    """
+    settings_service = await get_settings_service()
+    
+    try:
+        updated_settings = await settings_service.update_user_settings(
+            user_id=current_user.auth0_user_id,
+            settings=request.settings
+        )
+        
+        return SettingsResponse(
+            settings=updated_settings,
+            auth0_user_id=current_user.auth0_user_id,
+            tenant_name=current_user.tenant_name
+        )
+        
+    except Exception as e:
+        logger.error(f"Error updating user settings: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update settings"
+        )
+
+
+@router.post("/reset", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
+async def reset_settings(
+    current_user: Auth0User = Depends(get_current_user)
+) -> SettingsResponse:
+    """
+    Reset user settings to defaults.
+    
+    Removes all user-level overrides, returning to application defaults.
+    
+    Args:
+        current_user: Authenticated user from JWT token
+        
+    Returns:
+        SettingsResponse with default settings
+    """
+    settings_service = await get_settings_service()
+    
+    try:
+        reset_settings = await settings_service.reset_user_settings(
+            user_id=current_user.auth0_user_id
+        )
+        
+        return SettingsResponse(
+            settings=reset_settings,
+            auth0_user_id=current_user.auth0_user_id,
+            tenant_name=current_user.tenant_name
+        )
+        
+    except Exception as e:
+        logger.error(f"Error resetting user settings: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reset settings"
+        )
+
+
+@router.get("/defaults", response_model=SettingsResponse)
+async def get_default_settings() -> SettingsResponse:
+    """
+    Get application default settings.
+    
+    Returns the base default settings before any user overrides.
+    This endpoint does not require authentication.
+    
+    Returns:
+        SettingsResponse with application default settings
+    """
+    settings_service = await get_settings_service()
+    
+    try:
+        settings = settings_service.get_default_settings()
+        return SettingsResponse(settings=settings)
+        
+    except Exception as e:
+        logger.error(f"Error getting default settings: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve default settings"
+        )

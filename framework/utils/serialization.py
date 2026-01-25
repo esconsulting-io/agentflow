@@ -1,46 +1,20 @@
-# agent-server/framework/utils/serialization.py
+"""Serialization utilities for tool results and JSON handling."""
+
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Any
 
-# Framework imports (assuming models.py and enhanced_logger.py are accessible)
-# Adjust relative paths if needed based on final structure
-try:
-    # Attempt relative import first
-    from ..models import ToolResponse
-except ImportError:
-    try:
-        # Fallback for different structure or direct execution
-        from framework.models.core_models import ToolResponse
-    except ImportError:
-        # Basic fallback if import fails during intermediate steps
-        ToolResponse = dict
-        print("Warning: Could not import ToolResponse for serialization. Using dict fallback.")
-
+from framework.models.core_models import ToolResponse
+from framework.tools.result_serialization import tool_result_to_json_string
+from framework.utils.sse import safe_json_serialize
 
 logger = logging.getLogger(__name__)
 
 
-def json_serialize_fallback(obj):
-    """Fallback JSON serializer for common non-serializable types."""
-    if isinstance(obj, datetime):
-        return obj.isoformat()
-    if isinstance(obj, bytes):
-        try:
-            return obj.decode("utf-8")
-        except UnicodeDecodeError:
-            return obj.hex()
-    # Add other specific type handlers here if needed
-    try:
-        # Check standard JSON types first (more efficient)
-        if isinstance(obj, str | int | float | bool | list | dict | type(None)):
-            return obj
-        # Fallback to string representation for unknown types
-        return str(obj)
-    except Exception:
-        # Last resort if str(obj) fails
-        return f"<unserializable type: {type(obj).__name__}>"
+# JSON serialization fallback removed - use safe_json_serialize from framework.utils.sse instead
+# This eliminates duplication between json_serialize_fallback and safe_json_serialize
 
 
 def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | None = None) -> Any:
@@ -95,64 +69,8 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
     Returns:
         A JSON string representation of the result or error.
     """
-    try:
-        content_to_serialize = None
-        error_info = None
-
-        if isinstance(result, ToolResponse):
-            if result.error:
-                error_info = {
-                    "error": str(result.error.message),  # Access message from ErrorInfo
-                    "error_type": result.error.type or "TOOL_ERROR",  # Access type from ErrorInfo
-                }
-            else:
-                # Serialize the actual result content from the ToolResponse
-                content_to_serialize = result.result
-        elif isinstance(result, Exception):
-            error_info = {"error": str(result), "error_type": type(result).__name__}
-        elif isinstance(result, dict) and "error" in result:
-            # Handle dicts that explicitly represent an error
-            error_info = {
-                "error": result.get("error", "Unknown error in dict"),
-                "error_type": result.get("error_type", "TOOL_DICT_ERROR"),
-            }
-        else:
-            # Assume it's a normal result to be serialized
-            content_to_serialize = result
-
-        if error_info:
-            # Serialize the error dictionary
-            try:
-                return json.dumps(error_info)
-            except TypeError:
-                # Handle cases where error info itself isn't directly serializable
-                return json.dumps(
-                    {
-                        "error": str(error_info.get("error", "Unserializable error object")),
-                        "error_type": error_info.get("error_type", "SERIALIZATION_ERROR_IN_ERROR"),
-                    }
-                )
-        else:
-            # Serialize the successful result content
-            try:
-                # Use json.dumps with the fallback for complex types
-                return json.dumps(content_to_serialize, default=json_serialize_fallback)
-            except TypeError as te:
-                # Fallback if default serializer still fails
-                logger.warning(
-                    f"JSON serialization failed for tool '{tool_name or 'unknown'}': {te}. Falling back to string representation."
-                )
-                return json.dumps(str(content_to_serialize))  # Serialize the string representation
-
-    except Exception as e:
-        # Catch-all for unexpected serialization errors
-        error_msg = f"Serialization failed unexpectedly: {str(e)}"
-        logger.error(
-            f"Serialization error for tool '{tool_name or 'unknown'}': {e}",
-            exc_info=True,
-        )
-        # Return a JSON error message
-        return json.dumps({"error": error_msg, "error_type": "SERIALIZATION_ERROR"})
+    # Backward-compatible wrapper; tool serialization logic lives in framework.tools.*
+    return tool_result_to_json_string(result, tool_name=tool_name)
 
 
 def cleanup_json_response(json_str: str) -> str:
@@ -167,12 +85,10 @@ def cleanup_json_response(json_str: str) -> str:
     # Remove any leading/trailing whitespace
     cleaned = json_str.strip()
 
-    # Remove any markdown code block markers
-    if cleaned.startswith("```json"):
-        cleaned = cleaned[7:]
-    if cleaned.startswith("```"):
-        cleaned = cleaned[3:]
-    if cleaned.endswith("```"):
-        cleaned = cleaned[:-3]
+    # Strip fenced code blocks with optional language tag (```json, ```JSON, ```).
+    # This is intentionally conservative: it only strips if the whole payload looks fenced.
+    fenced = re.fullmatch(r"```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)\n```", cleaned)
+    if fenced:
+        cleaned = fenced.group(1).strip()
 
     return cleaned.strip()

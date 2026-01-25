@@ -93,7 +93,7 @@ def test_preview_with_plain_files():
     assert "files" in body["preview"]
     assert isinstance(body["preview"]["files"], list)
     assert "suggestions" in body
-    # New enriched payload (backward compatible)
+    # New enriched payload
     assert "supported_strategies" in body["preview"]
     assert isinstance(body["preview"]["supported_strategies"], list)
     assert "metrics" in body["preview"]

@@ -1,10 +1,6 @@
 """
-Execution Service
-
-Service layer for managing tool calls, agent executions, and execution metrics.
-This layer provides high-level operations for logging and tracking executions.
+Execution service for managing tool calls, agent executions, and metrics.
 """
-
 import uuid
 from datetime import datetime
 from typing import Any
@@ -22,19 +18,12 @@ class ExecutionService:
     """Service for managing tool calls, agent executions, and metrics."""
 
     @staticmethod
-    async def start_execution(
-        call_id: str,
-        conversation_id: str,
-        tool_name: str,
-        execution_type: ExecutionType,
-        input_data: dict[str, Any],
-        message_id: str | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        call_depth: int = 0,
-    ) -> ToolCallData | None:
-        """Start tracking a new execution (tool call or agent run)."""
-        tool_call = ToolCallData(
+    async def start_execution(call_id: str, conversation_id: str, tool_name: str, execution_type: ExecutionType,
+                              input_data: dict[str, Any], message_id: str | None = None, parent_call_id: str | None = None,
+                              root_call_id: str | None = None, call_depth: int = 0, display_metadata: dict[str, Any] | None = None,
+                              seq: int = 0) -> ToolCallData | None:
+        """Start tracking a new execution."""
+        return await (await get_database()).create_tool_call(ToolCallData(
             call_id=call_id,
             conversation_id=conversation_id,
             message_id=message_id,
@@ -50,52 +39,36 @@ class ExecutionService:
             completed_at=None,
             duration_ms=None,
             status="running",
-        )
-        db = await get_database()
-        return await db.create_tool_call(tool_call)
+            display_metadata=display_metadata,
+            seq=seq,
+        ))
 
     @staticmethod
-    async def complete_execution(
-        call_id: str,
-        output_data: dict[str, Any] | None = None,
-        error_info: dict[str, Any] | None = None,
-        status: str = "completed",
-    ) -> ToolCallData | None:
-        """Mark an execution as completed with results or error."""
+    async def complete_execution(call_id: str, output_data: dict[str, Any] | None = None,
+                                 error_info: dict[str, Any] | None = None, status: str = "completed") -> ToolCallData | None:
+        """Mark an execution as completed."""
         db = await get_database()
-
-        # Get the original tool call to calculate duration
         original_call = await db.get_tool_call(call_id)
         if not original_call:
-            logger.warning(f"Tool call {call_id} not found for completion")
             return None
-
         completed_at = datetime.utcnow()
-        duration_ms = int((completed_at - original_call.started_at).total_seconds() * 1000)
-
-        updates = {
+        return await db.update_tool_call(call_id, {
             "output_data": output_data,
             "error_info": error_info,
             "completed_at": completed_at,
-            "duration_ms": duration_ms,
+            "duration_ms": int((completed_at - original_call.started_at).total_seconds() * 1000),
             "status": status,
-        }
-
-        return await db.update_tool_call(call_id, updates)
+        })
 
     @staticmethod
     async def get_execution(call_id: str) -> ToolCallData | None:
         """Get an execution by call ID."""
-        db = await get_database()
-        return await db.get_tool_call(call_id)
+        return await (await get_database()).get_tool_call(call_id)
 
     @staticmethod
-    async def get_conversation_executions(
-        conversation_id: str, limit: int = 100, offset: int = 0
-    ) -> list[ToolCallData]:
+    async def get_conversation_executions(conversation_id: str, limit: int = 100, offset: int = 0) -> list[ToolCallData]:
         """Get all executions for a conversation."""
-        db = await get_database()
-        return await db.get_conversation_tool_calls(conversation_id, limit, offset)
+        return await (await get_database()).get_conversation_tool_calls(conversation_id, limit, offset)
 
     @staticmethod
     async def get_execution_hierarchy(root_call_id: str) -> list[ToolCallData]:
@@ -133,101 +106,68 @@ class ExecutionService:
         return await db.create_execution_metric(metric_data)
 
     @staticmethod
-    async def log_execution_context_metrics(
-        context: ExecutionContext,
-    ) -> ExecutionMetricData | None:
+    async def log_execution_context_metrics(context: ExecutionContext) -> ExecutionMetricData | None:
         """Log metrics from an execution context."""
         if not context.call_id:
             return None
-
-        # Get LLM metrics from context
         llm_metrics = context.get_llm_metrics()
-        custom_metrics = context.get_custom_metrics()
-
-        # Create execution metrics
-        execution_metrics = ExecutionMetrics(
-            total_tokens=llm_metrics["total_tokens"],
-            input_tokens=llm_metrics["input_tokens"],
-            output_tokens=llm_metrics["output_tokens"],
-            total_cost=llm_metrics["total_cost"],
-            llm_calls=llm_metrics["llm_calls"],
-            models_used=llm_metrics["models_used"],
-            custom_metrics=custom_metrics,
-        )
-
         return await ExecutionService.log_execution_metrics(
             call_id=context.call_id,
             conversation_id=context.conversation_id or "unknown",
-            execution_type=ExecutionType.AGENT,  # Default, should be passed in
-            metrics=execution_metrics,
+            execution_type=ExecutionType.AGENT,
+            metrics=ExecutionMetrics(
+                total_tokens=llm_metrics["total_tokens"],
+                input_tokens=llm_metrics["input_tokens"],
+                output_tokens=llm_metrics["output_tokens"],
+                total_cost=llm_metrics["total_cost"],
+                llm_calls=llm_metrics["llm_calls"],
+                models_used=llm_metrics["models_used"],
+                custom_metrics=context.get_custom_metrics(),
+            ),
         )
 
     @staticmethod
     async def get_execution_metrics(call_id: str) -> list[ExecutionMetricData]:
         """Get all metrics for an execution."""
-        db = await get_database()
-        return await db.get_execution_metrics(call_id)
+        return await (await get_database()).get_execution_metrics(call_id)
 
     @staticmethod
-    async def get_conversation_metrics(
-        conversation_id: str,
-    ) -> list[ExecutionMetricData]:
+    async def get_conversation_metrics(conversation_id: str) -> list[ExecutionMetricData]:
         """Get all metrics for a conversation."""
-        db = await get_database()
-        return await db.get_conversation_metrics(conversation_id)
+        return await (await get_database()).get_conversation_metrics(conversation_id)
 
     @staticmethod
     async def get_conversation_metrics_summary(conversation_id: str) -> dict[str, Any]:
         """Get aggregated metrics summary for a conversation."""
-        db = await get_database()
-        return await db.get_metrics_summary(conversation_id)
+        return await (await get_database()).get_metrics_summary(conversation_id)
 
     @staticmethod
-    async def get_execution_stats(
-        conversation_id: str | None = None,
-        start_date: datetime | None = None,
-        end_date: datetime | None = None,
-    ) -> dict[str, Any]:
+    async def get_execution_stats(conversation_id: str | None = None, start_date: datetime | None = None,
+                                  end_date: datetime | None = None) -> dict[str, Any]:
         """Get execution statistics with optional filters."""
         db = await get_database()
-
         if start_date and end_date:
             return await db.get_usage_stats(start_date, end_date)
 
-        # Get conversation-specific stats
         if conversation_id:
             executions = await db.get_conversation_tool_calls(conversation_id, limit=1000)
-            metrics_summary = await db.get_metrics_summary(conversation_id)
-
-            # Calculate execution stats
-            total_executions = len(executions)
-            completed_executions = len([e for e in executions if e.status == "completed"])
-            failed_executions = len([e for e in executions if e.status == "failed"])
-            running_executions = len([e for e in executions if e.status == "running"])
-
-            # Calculate average duration
-            completed_with_duration = [e for e in executions if e.duration_ms and e.status == "completed"]
-            avg_duration_ms = (
-                sum(e.duration_ms for e in completed_with_duration) / len(completed_with_duration)
-                if completed_with_duration
-                else 0
-            )
-
-            # Group by tool
+            completed = [e for e in executions if e.status == "completed"]
+            completed_with_duration = [e for e in completed if e.duration_ms]
+            
             tool_counts = {}
             for execution in executions:
                 tool_counts[execution.tool_name] = tool_counts.get(execution.tool_name, 0) + 1
 
             return {
                 "conversation_id": conversation_id,
-                "total_executions": total_executions,
-                "completed_executions": completed_executions,
-                "failed_executions": failed_executions,
-                "running_executions": running_executions,
-                "success_rate": (completed_executions / total_executions if total_executions > 0 else 0),
-                "avg_duration_ms": avg_duration_ms,
+                "total_executions": len(executions),
+                "completed_executions": len(completed),
+                "failed_executions": len([e for e in executions if e.status == "failed"]),
+                "running_executions": len([e for e in executions if e.status == "running"]),
+                "success_rate": len(completed) / len(executions) if executions else 0,
+                "avg_duration_ms": sum(e.duration_ms for e in completed_with_duration) / len(completed_with_duration) if completed_with_duration else 0,
                 "tool_usage": tool_counts,
-                "metrics_summary": metrics_summary,
+                "metrics_summary": await db.get_metrics_summary(conversation_id),
             }
 
         return {}
@@ -293,24 +233,16 @@ class ExecutionService:
         return await db.bulk_create_tool_calls(tool_call_data_list)
 
     @staticmethod
-    async def get_active_executions(
-        conversation_id: str | None = None,
-    ) -> list[ToolCallData]:
-        """Get currently running executions."""
+    async def get_active_executions(conversation_id: str) -> list[ToolCallData]:
+        """
+        Get currently running executions for a specific conversation.
+        
+        Args:
+            conversation_id: The conversation to get active executions for
+            
+        Returns:
+            List of currently running tool calls
+        """
         db = await get_database()
-
-        if conversation_id:
-            all_calls = await db.get_conversation_tool_calls(conversation_id, limit=1000)
-            return [call for call in all_calls if call.status == "running"]
-        else:
-            # This would require a new database method to get all running executions
-            # For now, return empty list
-            return []
-
-    @staticmethod
-    async def cleanup_old_executions(days_old: int = 30) -> int:
-        """Clean up old completed executions (placeholder for future implementation)."""
-        # This would require additional database methods
-        # For now, return 0
-        logger.info(f"Cleanup of executions older than {days_old} days not implemented yet")
-        return 0
+        all_calls = await db.get_conversation_tool_calls(conversation_id, limit=1000)
+        return [call for call in all_calls if call.status == "running"]

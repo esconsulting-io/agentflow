@@ -33,12 +33,10 @@ def upgrade() -> None:
     sa.Column('examples', sa.JSON(), nullable=True),
     sa.Column('max_turns', sa.Integer(), nullable=False, server_default=sa.text('10')),
     sa.Column('enable_planning', sa.Boolean(), nullable=False, server_default=sa.text('false')),
-    sa.Column('enable_reasoning', sa.Boolean(), nullable=False, server_default=sa.text('false')),
     sa.Column('enable_reflection', sa.Boolean(), nullable=False, server_default=sa.text('false')),
     sa.Column('enable_retrieval', sa.Boolean(), nullable=False, server_default=sa.text('false')),
     sa.Column('max_reflection_attempts', sa.Integer(), nullable=False, server_default=sa.text('3')),
     sa.Column('planning_config', sa.JSON(), nullable=True),
-    sa.Column('reasoning_config', sa.JSON(), nullable=True),
     sa.Column('reflection_config', sa.JSON(), nullable=True),
     sa.Column('retrieval_config', sa.JSON(), nullable=True),
     sa.Column('knowledge_bases', sa.JSON(), nullable=True),
@@ -55,7 +53,6 @@ def upgrade() -> None:
     op.create_index('idx_agents_is_active', 'agents', ['is_active'], unique=False)
     op.create_index('idx_agents_created_at', 'agents', ['created_at'], unique=False)
     op.create_index('idx_agents_enable_planning', 'agents', ['enable_planning'], unique=False)
-    op.create_index('idx_agents_enable_reasoning', 'agents', ['enable_reasoning'], unique=False)
     op.create_index('idx_agents_enable_reflection', 'agents', ['enable_reflection'], unique=False)
     op.create_index('idx_agents_enable_retrieval', 'agents', ['enable_retrieval'], unique=False)
 
@@ -220,7 +217,6 @@ def downgrade() -> None:
     op.drop_table('conversations')
     op.drop_index('idx_agents_enable_retrieval', table_name='agents')
     op.drop_index('idx_agents_enable_reflection', table_name='agents')
-    op.drop_index('idx_agents_enable_reasoning', table_name='agents')
     op.drop_index('idx_agents_enable_planning', table_name='agents')
     op.drop_index('idx_agents_created_at', table_name='agents')
     op.drop_index('idx_agents_is_active', table_name='agents')

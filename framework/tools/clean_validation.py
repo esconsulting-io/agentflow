@@ -2,22 +2,126 @@
 Clean parameter validation for tools.
 
 This module provides simple, robust validation:
-1. Simple Pydantic model generation from function signatures
-2. Clear validation error messages
-3. No auto-conversion - fail fast and clear
-4. Structured error reporting for LLM recovery
+1. Pydantic model generation from function signatures
+2. Optional model generation from JSON-schema-like tool schemas (UI-created tools)
+3. Clear validation error messages
+4. No silent fallbacks (fail fast and clear)
 """
 
 import inspect
+import json
 from typing import Any, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
-from config.error_handling import ToolValidationError
+from framework.exceptions import ToolValidationError
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+_JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "object": dict[str, Any],
+    "array": list[Any],
+}
+
+
+def create_model_from_openai_schema(
+    schema: dict[str, Any] | None, *, model_name: str
+) -> type[BaseModel] | None:
+    """
+    Create a Pydantic model from an OpenAI-style JSON schema:
+    {"type":"object","properties":{...},"required":[...]}
+
+    This is intentionally conservative: it validates required fields and basic types,
+    without attempting complex JSON Schema features.
+    """
+    if not schema or not isinstance(schema, dict):
+        return None
+    if schema.get("type") != "object":
+        return None
+
+    properties = schema.get("properties") or {}
+    required = set(schema.get("required") or [])
+    if not isinstance(properties, dict):
+        return None
+
+    fields: dict[str, tuple[Any, FieldInfo]] = {}
+    for prop_name, prop_schema in properties.items():
+        if not isinstance(prop_name, str) or not prop_name:
+            continue
+        if not isinstance(prop_schema, dict):
+            prop_schema = {}
+
+        json_type = prop_schema.get("type")
+        py_type = _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
+        description = prop_schema.get("description") or f"Parameter {prop_name}"
+
+        if prop_name in required:
+            fields[prop_name] = (py_type, Field(description=description))
+        else:
+            fields[prop_name] = (py_type, Field(default=None, description=description))
+
+    if not fields:
+        return None
+
+    # Keep behavior strict: reject extra fields by default.
+    model_config = ConfigDict(extra="forbid")
+    return create_model(model_name, __config__=model_config, **fields)
+
+
+def parse_tool_input_to_args(
+    *,
+    tool_name: str,
+    raw_input: Any,
+    args_model: type[BaseModel] | None,
+) -> dict[str, Any]:
+    """
+    Parse tool input into an args dict with strict JSON handling.
+
+    - dict inputs are passed through as-is
+    - string inputs MUST be valid JSON objects
+    - All other input types raise ToolValidationError
+
+    No silent fallbacks - if input is malformed, we fail fast so the issue
+    is immediately visible rather than masked.
+    """
+    if isinstance(raw_input, dict):
+        return raw_input
+
+    if isinstance(raw_input, str):
+        try:
+            parsed = json.loads(raw_input)
+        except json.JSONDecodeError as e:
+            # Truncate raw_input for error message if too long
+            truncated = raw_input[:500] if len(raw_input) > 500 else raw_input
+            raise ToolValidationError(
+                message=f"Invalid JSON input for tool '{tool_name}': {e}",
+                tool_name=tool_name,
+                details={"raw_input": truncated},
+            ) from e
+
+        if isinstance(parsed, dict):
+            return parsed
+
+        raise ToolValidationError(
+            message=(
+                f"Tool '{tool_name}' expected a JSON object. "
+                f"Got {type(parsed).__name__}: {parsed}"
+            ),
+            tool_name=tool_name,
+            details={"parsed_type": type(parsed).__name__, "parsed_value": parsed},
+        )
+
+    raise ToolValidationError(
+        message=f"Unsupported input type for tool '{tool_name}': {type(raw_input).__name__}",
+        tool_name=tool_name,
+        details={"raw_type": type(raw_input).__name__},
+    )
 
 
 def create_model_from_signature(
@@ -41,65 +145,69 @@ def create_model_from_signature(
 
     try:
         sig = inspect.signature(func)
+    except (TypeError, ValueError) as e:
+        logger.warning(f"Failed to read signature for {func_name}: {e}")
+        return None
+
+    try:
         type_hints = get_type_hints(func)
-        param_descriptions = param_descriptions or {}
+    except Exception:
+        # Be resilient to forward-ref / import issues; fall back to Any.
+        type_hints = {}
 
-        fields = {}
+    param_descriptions = param_descriptions or {}
 
-        for param_name, param in sig.parameters.items():
-            # Skip self, cls, *args, **kwargs
-            if param_name in ("self", "cls"):
-                continue
-            if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-                continue
+    fields: dict[str, tuple[Any, FieldInfo]] = {}
 
-            # Get type annotation (default to Any if not specified)
-            param_type = type_hints.get(param_name, Any)
+    for param_name, param in sig.parameters.items():
+        # Skip self, cls, *args, **kwargs
+        if param_name in ("self", "cls"):
+            continue
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
 
-            # Create field with description
-            description = param_descriptions.get(param_name, f"Parameter {param_name}")
+        # Get type annotation (default to Any if not specified)
+        param_type = type_hints.get(param_name, Any)
 
-            # Handle schema field name conflict with BaseModel.schema attribute
-            field_name = param_name
-            if param_name == "schema":
-                # Use alias to avoid conflict with BaseModel.schema
-                field_name = "schema_param"
-                field_kwargs = {"alias": "schema"}
-            else:
-                field_kwargs = {}
+        # Create field with description
+        description = param_descriptions.get(param_name, f"Parameter {param_name}")
 
-            if param.default == param.empty:
-                # Required parameter
-                fields[field_name] = (
-                    param_type,
-                    Field(description=description, **field_kwargs),
-                )
-            else:
-                # Optional parameter with default
-                fields[field_name] = (
-                    param_type,
-                    Field(default=param.default, description=description, **field_kwargs),
-                )
-
-        # If no fields, return None
-        if not fields:
-            return None
-
-        # Create model class with configuration to handle field aliases
-        model_name = f"{func_name}Parameters"
-
-        # Check if any fields have aliases (like schema -> schema_param)
-        has_aliases = any(isinstance(field_def[1], FieldInfo) and field_def[1].alias for field_def in fields.values())
-
-        if has_aliases:
-            # Configure model to allow population by field name for aliases
-            model_config = ConfigDict(populate_by_name=True)
-            model_class = create_model(model_name, __config__=model_config, **fields)
+        # Handle schema field name conflict with BaseModel.schema attribute
+        field_name = param_name
+        if param_name == "schema":
+            # Use alias to avoid conflict with BaseModel.schema
+            field_name = "schema_param"
+            field_kwargs = {"alias": "schema"}
         else:
-            model_class = create_model(model_name, **fields)
+            field_kwargs = {}
 
-        return model_class
+        if param.default == param.empty:
+            # Required parameter
+            fields[field_name] = (
+                param_type,
+                Field(description=description, **field_kwargs),
+            )
+        else:
+            # Optional parameter with default
+            fields[field_name] = (
+                param_type,
+                Field(default=param.default, description=description, **field_kwargs),
+            )
 
+    # If no fields, return None
+    if not fields:
+        return None
+
+    # Create model class with strict config; reject extra fields consistently.
+    model_name = f"{func_name}Parameters"
+    has_aliases = any(
+        isinstance(field_def[1], FieldInfo) and field_def[1].alias
+        for field_def in fields.values()
+    )
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=has_aliases)
+    try:
+        return create_model(model_name, __config__=model_config, **fields)
     except Exception as e:
         logger.warning(f"Failed to create model for {func_name}: {e}")
         return None

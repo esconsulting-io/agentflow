@@ -1,46 +1,175 @@
 """
-Prompt Blocks Package
+Prompt blocks for agent system prompts.
 
-This package contains modular prompt blocks that can be composed together
-to create system prompts for different agent types.
-
-Blocks are organized by category:
-- core: Fundamental agent identity and background blocks
-- capabilities: Feature-specific instruction blocks
-- execution: Specialized prompts for planning, reasoning, etc.
-- context: Dynamic content blocks for context injection
-- personas: Industry and role-specific persona blocks
+Contains modular prompt blocks that can be composed to create system prompts.
 """
 
-from framework.prompts.blocks.capabilities import *
-from framework.prompts.blocks.context import *
-from framework.prompts.blocks.core import *
-from framework.prompts.blocks.execution import *
+from typing import Any
+from framework.knowledge.knowledge_base import KnowledgeBase
+
+# Core blocks
+from framework.prompts.blocks.core import (
+    ROLE,
+    BACKGROUND,
+    COMMUNICATION,
+    INSTRUCTIONS,
+    ANSWER_FORMAT,
+)
+
+# Capability blocks
+from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
+from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
+from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
+from framework.prompts.blocks.capabilities.source_attribution import SOURCE_ATTRIBUTION
+from framework.prompts.blocks.capabilities.structured_output_enforcement import (
+    STRUCTURED_OUTPUT_ENFORCEMENT,
+    get_structured_output_enforcement,
+)
+from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
+from framework.prompts.blocks.capabilities.ui import UI
+from framework.prompts.blocks.capabilities.ui_formatting import UI_FORMATTING
+from framework.prompts.blocks.capabilities.ui_strategy import UI_STRATEGY
+
+# Context blocks (dynamic)
+from framework.prompts.blocks.context.datetime import get_datetime_context
+from framework.prompts.blocks.context.custom import get_custom_context
+from framework.prompts.blocks.context.examples import get_examples_context
+from framework.prompts.blocks.context.salesforce import (
+    get_salesforce_agent_context,
+    get_salesforce_mappings_context,
+    get_salesforce_user_summary_context,
+    get_salesforce_fiscal_quarters_context,
+    get_salesforce_rep_hierarchy_context,
+)
+
+# --- Inline dynamic block: knowledge_bases (kept tiny; avoid extra module file) ---
+def _truncate_kb_desc(text: str, max_chars: int) -> str:
+    s = (text or "").strip()
+    if max_chars <= 0 or len(s) <= max_chars:
+        return s
+    return s[: max_chars - 1].rstrip() + "…"
+
+
+def get_knowledge_bases_context(context: dict[str, Any] | None = None) -> str:
+    """
+    Render a compact catalog of available knowledge bases.
+
+    Context keys (optional):
+      - max_kbs: int (default 15)
+      - max_desc_chars: int (default 180)
+    """
+    context = context or {}
+    max_kbs = int(context.get("max_kbs") or 15)
+    max_desc_chars = int(context.get("max_desc_chars") or 180)
+
+    try:
+        kbs = KnowledgeBase.list()
+    except Exception:
+        kbs = []
+
+    if not kbs:
+        return "No knowledge bases are currently registered."
+
+    lines: list[str] = []
+    for kb in kbs[: max(0, max_kbs)]:
+        name = getattr(kb, "name", None) or "Unnamed"
+        desc = getattr(kb, "description", "") or ""
+        desc = _truncate_kb_desc(str(desc), max_desc_chars)
+        if desc:
+            lines.append(f"- {name}: {desc}")
+        else:
+            lines.append(f"- {name}")
+
+    remaining = len(kbs) - len(lines)
+    if remaining > 0:
+        lines.append(f"- (and {remaining} more)")
+
+    lines.append("Use retrieval/search to query these knowledge bases when needed.")
+    return "\n".join(lines).strip()
+
+# Block dictionaries for easy lookup
+BLOCKS: dict[str, str] = {
+    "role": ROLE,
+    "background": BACKGROUND,
+    "communication": COMMUNICATION,
+    "instructions": INSTRUCTIONS,
+    "answer_format": ANSWER_FORMAT,
+    "capabilities": CAPABILITIES,
+    "error_handling": ERROR_HANDLING,
+    "tool_guidance": TOOL_GUIDANCE,
+    "ui_formatting": UI_FORMATTING,
+    "ui_strategy": UI_STRATEGY,
+    "ui": UI,
+    "salesforce_operations": SALESFORCE_OPERATIONS,
+    "source_attribution": SOURCE_ATTRIBUTION,
+    "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
+}
+
+DYNAMIC_BLOCKS: dict[str, Any] = {
+    "datetime": get_datetime_context,
+    "examples": get_examples_context,
+    "custom": get_custom_context,
+    "knowledge_bases": get_knowledge_bases_context,
+    "salesforce_mappings": get_salesforce_mappings_context,
+    "salesforce_user_summary": get_salesforce_user_summary_context,
+    "salesforce_fiscal_quarters": get_salesforce_fiscal_quarters_context,
+    "salesforce_rep_hierarchy": get_salesforce_rep_hierarchy_context,
+    "salesforce_context": get_salesforce_agent_context,
+}
+
+# Block category definitions (single source of truth)
+BLOCK_CATEGORIES: dict[str, str] = {
+    # Core blocks - fundamental agent identity
+    "role": "core",
+    "background": "core",
+    "communication": "core",
+    "instructions": "core",
+    "answer_format": "core",
+    # Context blocks - runtime-injected data
+    "datetime": "context",
+    "examples": "context",
+    "custom": "context",
+    "knowledge_bases": "context",
+    "salesforce_mappings": "context",
+    "salesforce_user_summary": "context",
+    "salesforce_fiscal_quarters": "context",
+    "salesforce_rep_hierarchy": "context",
+    "salesforce_context": "context",
+    # Capabilities - everything else defaults to this
+}
+
+
+def get_block_category(block_id: str) -> str:
+    """Get the category for a block ID."""
+    return BLOCK_CATEGORIES.get(block_id, "capabilities")
 
 __all__ = [
-    # Core blocks
+    "BLOCKS",
+    "DYNAMIC_BLOCKS",
+    "BLOCK_CATEGORIES",
+    "get_block_category",
     "ROLE",
     "BACKGROUND",
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
-    # Capability blocks
+    "CAPABILITIES",
+    "ERROR_HANDLING",
+    "TOOL_GUIDANCE",
     "UI_FORMATTING",
     "UI_STRATEGY",
     "UI",
-    "TOOL_GUIDANCE",
-    "ERROR_HANDLING",
     "SALESFORCE_OPERATIONS",
+    "SOURCE_ATTRIBUTION",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
-    "SOURCE_ATTRIBUTION",
-    # Execution blocks
-    "PLANNING_PROMPT",
-    "REFLECTION_PROMPT",
-    # Context blocks
-    "SALESFORCE_AGENT_CONTEXT",
-    "get_salesforce_agent_context",
     "get_datetime_context",
     "get_examples_context",
     "get_custom_context",
+    "get_knowledge_bases_context",
+    "get_salesforce_agent_context",
+    "get_salesforce_mappings_context",
+    "get_salesforce_user_summary_context",
+    "get_salesforce_fiscal_quarters_context",
+    "get_salesforce_rep_hierarchy_context",
 ]

@@ -31,6 +31,7 @@ Usage:
 
 import ast
 import inspect
+import re
 from collections.abc import Callable
 from typing import (
     Any,
@@ -50,6 +51,8 @@ import docstring_parser
 from pydantic import BaseModel
 
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalConfig
+from framework.registry import global_tool_registry
 from framework.tools.tool import Tool
 
 logger = get_logger()
@@ -60,8 +63,6 @@ R = TypeVar("R")  # Captures return type
 
 
 # === Simple Data Models ===
-
-
 class ToolExample(BaseModel):
     """Example usage for a tool."""
 
@@ -158,8 +159,6 @@ def extract_param_descriptions(docstring: str) -> dict[str, str]:
 
 def _fallback_param_extraction(docstring: str) -> dict[str, str]:
     """Fallback parameter extraction for malformed docstrings."""
-    import re
-
     param_descriptions = {}
 
     # Simple fallback pattern for Args: sections
@@ -217,8 +216,6 @@ def _parse_simple_example(example_text: str) -> dict[str, Any] | None:
     """Parse simple example text into input/output format."""
     try:
         # Look for >>> function_call pattern
-        import re
-
         match = re.search(r">>>(.+?)\n(.+?)(?=\n>>>|\n\s*\n|\Z)", example_text, re.DOTALL)
         if match:
             input_code, output_code = match.groups()
@@ -236,8 +233,6 @@ def _parse_simple_example(example_text: str) -> dict[str, Any] | None:
 def _parse_function_call(code: str) -> dict[str, Any] | None:
     """Parse function call into argument dictionary."""
     try:
-        import re
-
         # Handle function call format: func_name(arg1=val1, arg2=val2)
         match = re.match(r"(\w+)\((.*)\)", code.strip())
         if not match:
@@ -360,11 +355,14 @@ def tool(
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
+    icon_type: str | None = None,
     icon_color: str | None = None,
+    icon_variant: str | None = None,
     examples: list[ToolExample] | None = None,
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
     require_approval: bool = False,
+    source_type: str | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 
@@ -377,11 +375,14 @@ def tool(
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
+    icon_type: str | None = None,
     icon_color: str | None = None,
+    icon_variant: str | None = None,
     examples: list[ToolExample] | None = None,
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
     require_approval: bool = False,
+    source_type: str | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
     Decorator to create a Tool from a function with enhanced type safety and method binding.
@@ -400,12 +401,16 @@ def tool(
         agent: Target agent name (optional, for targeting specific agents)
         tags: Tags for categorization
         group: Group for organization
-        icon: Icon for UI display
+        icon: Icon identifier for UI display
+        icon_type: Icon type (heroicon, custom, provider, emoji, url)
         icon_color: Optional color for the icon (e.g., "blue", "red", "green")
+        icon_variant: Icon variant (outline, solid)
         examples: Usage examples
         retry_config: Retry configuration for error handling
         inject_context_on_error: Whether to inject context on errors
         require_approval: Whether tool requires human approval before execution.
+        source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
+            Used by the conversation timeline builder to derive sources from tool outputs.
 
     Returns:
         DecoratedToolFunction that maintains type safety and supports method binding
@@ -508,9 +513,6 @@ def tool(
         # Process approval configuration
         approval_config = _process_approval_config(require_approval, func_name)
 
-        # Import the global registry
-        from framework.registry import global_tool_registry
-
         # Check if tool already exists in global registry
         existing_tool = global_tool_registry.get_tool(func_name)
 
@@ -524,6 +526,9 @@ def tool(
                 if approval_config is not None:
                     tool_instance.approval_config = approval_config
                     logger.debug(f"Updated approval_config for existing tool '{func_name}'")
+                if source_type is not None:
+                    tool_instance.source_type = source_type
+                    logger.debug(f"Updated source_type for existing tool '{func_name}'")
             except Exception:
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
@@ -536,10 +541,13 @@ def tool(
                 tags=tags or [],
                 group=group,
                 icon=icon,
+                icon_type=icon_type,
                 icon_color=icon_color,
+                icon_variant=icon_variant,
                 examples=[ex.model_dump() if hasattr(ex, "model_dump") else ex for ex in tool_examples],
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
+                source_type=source_type,
             )
 
             # Register with global registry
@@ -586,9 +594,6 @@ def _process_approval_config(require_approval: bool, tool_name: str) -> Optional
     """
     if not require_approval:
         return None
-
-    # Import here to avoid circular imports
-    from framework.models.approval_models import ApprovalConfig
 
     # Create approval config with sensible defaults
     return ApprovalConfig(

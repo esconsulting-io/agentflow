@@ -16,7 +16,7 @@ import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
-from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
 
@@ -80,7 +80,13 @@ def estimate_tokens(text: str, model: str = "gpt-4o") -> int:
         raise RuntimeError(f"Token counting failed for model '{target_model}': {e}") from e
 
 
-async def ingest_file(file_path: str, original_filename: str, agent_id: str, conversation_id: str) -> dict[str, Any]:
+async def ingest_file(
+    file_path: str,
+    original_filename: str,
+    agent_id: str,
+    conversation_id: str,
+    tenant: str | None = None,
+) -> dict[str, Any]:
     """
     Ingest file and return parsed content with metadata.
 
@@ -89,6 +95,7 @@ async def ingest_file(file_path: str, original_filename: str, agent_id: str, con
         original_filename: Original filename from upload
         agent_id: ID of the agent
         conversation_id: ID of the conversation
+        tenant: Tenant name for S3 bucket scoping (optional for backwards compat)
 
     Returns:
         Dict with file_id, metadata, and content
@@ -126,11 +133,11 @@ async def ingest_file(file_path: str, original_filename: str, agent_id: str, con
         # Generate unique file ID
         file_id = str(uuid.uuid4())
 
-        # Upload to S3 if available
+        # Upload to S3 if tenant is provided
         s3_key = None
-        try:
-            if ServiceRegistry.has("s3_service"):
-                s3_service = ServiceRegistry.get("s3_service")
+        if tenant:
+            try:
+                s3_service = get_s3_service(tenant)
 
                 # Determine S3 path structure
                 if agent_id == "universal":
@@ -162,8 +169,8 @@ async def ingest_file(file_path: str, original_filename: str, agent_id: str, con
                     )
 
                 logger.info(f"Uploaded file to S3: {s3_key}")
-        except Exception as e:
-            logger.warning(f"Failed to upload to S3, keeping local file: {e}")
+            except Exception as e:
+                logger.warning(f"Failed to upload to S3, keeping local file: {e}")
 
         # Create file metadata
         metadata = {
@@ -176,7 +183,7 @@ async def ingest_file(file_path: str, original_filename: str, agent_id: str, con
             "uploaded_at": datetime.utcnow().isoformat(),
             "estimated_tokens": estimated_tokens,
             "summary": parsed_content["summary"],
-            "file_path": file_path,  # Keep local path for backward compatibility
+            "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
         }
 
@@ -209,9 +216,13 @@ def get_attachment_metadata(file_id: str) -> dict[str, Any] | None:
     return all_metadata["attachments"].get(file_id)
 
 
-async def get_attachment_content(file_id: str) -> dict[str, Any] | None:
+async def get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
     """
     Get full content (metadata + parsed content) for an attachment.
+
+    Args:
+        file_id: The attachment file ID
+        tenant: Tenant name for S3 bucket scoping (optional)
 
     Returns:
         Dict with keys: 'metadata' and 'content', or None if not found
@@ -259,10 +270,10 @@ async def get_attachment_content(file_id: str) -> dict[str, Any] | None:
         except Exception as e:
             logger.debug(f"Local recovery search failed for {file_id}: {e}")
 
-    # Try S3 if local file not available and S3 key exists
-    if s3_key and ServiceRegistry.has("s3_service"):
+    # Try S3 if local file not available and S3 key exists and tenant provided
+    if s3_key and tenant:
         try:
-            s3_service = ServiceRegistry.get("s3_service")
+            s3_service = get_s3_service(tenant)
 
             # Download file from S3 to temp location
             temp_file_path = await s3_service.download_file(s3_key)
@@ -339,9 +350,13 @@ def search_attachment_files(
     return filtered[:limit]
 
 
-async def delete_attachment(file_id: str) -> bool:
+async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     """
     Delete an attachment and its metadata.
+
+    Args:
+        file_id: The attachment file ID
+        tenant: Tenant name for S3 bucket scoping (optional)
 
     Returns:
         True if deleted successfully, False if not found
@@ -357,11 +372,11 @@ async def delete_attachment(file_id: str) -> bool:
             os.remove(file_path)
             logger.debug(f"Deleted local file: {file_path}")
 
-        # Delete from S3 if S3 key exists
+        # Delete from S3 if S3 key exists and tenant provided
         s3_key = metadata.get("s3_key")
-        if s3_key and ServiceRegistry.has("s3_service"):
+        if s3_key and tenant:
             try:
-                s3_service = ServiceRegistry.get("s3_service")
+                s3_service = get_s3_service(tenant)
                 await s3_service.delete_file(s3_key)
                 logger.debug(f"Deleted S3 file: {s3_key}")
             except Exception as e:

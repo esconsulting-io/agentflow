@@ -1,41 +1,116 @@
-"""Utility functions for prompt formatting and manipulation."""
+"""
+Utility functions for prompt building.
+"""
 
 from typing import Any
 
 
-def format_conversation_history(history: list[dict[str, Any]]) -> str:
-    """Format conversation history for prompts.
-
-    Args:
-        history: List of message dictionaries with 'role' and 'content' keys
-
-    Returns:
-        Formatted conversation history string
+def format_conversation_history(messages: list[dict[str, Any]], max_messages: int = 10) -> str:
     """
-    formatted_lines = []
-    for msg in history:
+    Format conversation history for inclusion in prompts.
+    
+    Args:
+        messages: List of message dictionaries with 'role' and 'content' keys.
+        max_messages: Maximum number of messages to include.
+    
+    Returns:
+        Formatted string representation of the conversation.
+    """
+    if not messages:
+        return ""
+    
+    # Take the last N messages
+    recent = messages[-max_messages:] if len(messages) > max_messages else messages
+    
+    lines = []
+    for msg in recent:
         role = msg.get("role", "unknown")
         content = msg.get("content", "")
-
-        # Handle assistant messages with tool calls
-        if role == "assistant" and msg.get("tool_calls"):
-            tool_calls = msg["tool_calls"]
-            if content:
-                formatted_lines.append(f"{role.upper()}: {content}")
-
-            # Add tool call information
-            for tool_call in tool_calls:
-                tool_name = tool_call.get("function", {}).get("name", "unknown_tool")
-                tool_args = tool_call.get("function", {}).get("arguments", "{}")
-                formatted_lines.append(f"{role.upper()}: Called tool '{tool_name}' with arguments: {tool_args}")
-
-        # Handle tool result messages
+        
+        # Handle different content formats
+        if isinstance(content, list):
+            # Multi-part content (e.g., with images)
+            text_parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text_parts.append(part.get("text", ""))
+                elif isinstance(part, str):
+                    text_parts.append(part)
+            content = " ".join(text_parts)
+        
+        # Truncate very long messages
+        if len(content) > 500:
+            content = content[:500] + "..."
+        
+        # Format based on role
+        if role == "user":
+            lines.append(f"User: {content}")
+        elif role == "assistant":
+            lines.append(f"Assistant: {content}")
+        elif role == "system":
+            lines.append(f"[System]: {content}")
         elif role == "tool":
-            tool_call_id = msg.get("tool_call_id", "unknown")
-            formatted_lines.append(f"{role.upper()} (call_id: {tool_call_id}): {content}")
-
-        # Handle regular messages
+            tool_name = msg.get("name", "tool")
+            lines.append(f"[Tool {tool_name}]: {content[:200]}...")
         else:
-            formatted_lines.append(f"{role.upper()}: {content}")
+            lines.append(f"{role}: {content}")
+    
+    return "\n".join(lines)
 
-    return "\n".join(formatted_lines)
+
+def truncate_text(text: str, max_length: int = 1000, suffix: str = "...") -> str:
+    """
+    Truncate text to a maximum length.
+    
+    Args:
+        text: Text to truncate.
+        max_length: Maximum length (including suffix).
+        suffix: Suffix to append when truncated.
+    
+    Returns:
+        Truncated text.
+    """
+    if len(text) <= max_length:
+        return text
+    return text[:max_length - len(suffix)] + suffix
+
+
+def extract_text_from_content(content: Any) -> str:
+    """
+    Extract plain text from various content formats.
+    
+    Args:
+        content: Content that may be a string, list, or dict.
+    
+    Returns:
+        Plain text string.
+    """
+    if isinstance(content, str):
+        return content
+    
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if item.get("type") == "text":
+                    parts.append(item.get("text", ""))
+        return " ".join(parts)
+    
+    if isinstance(content, dict):
+        if content.get("type") == "text":
+            return content.get("text", "")
+        return str(content)
+    
+    return str(content) if content else ""
+
+
+__all__ = [
+    "format_conversation_history",
+    "truncate_text",
+    "extract_text_from_content",
+]
+
+
+

@@ -19,6 +19,7 @@ import pytest
 pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
 
 from framework.knowledge.knowledge_base import Document, KnowledgeBase
+from framework.knowledge.search_models import SearchParams
 
 
 class TestKnowledgeBaseline:
@@ -121,7 +122,7 @@ class TestKnowledgeBaseline:
         ]
 
         for query, search_type in test_queries:
-            results = await kb.search(query=query, search_type=search_type, top_k=3)
+            results = await kb.search(query=query, params=SearchParams(search_type=search_type, limit=3))
 
             assert len(results) > 0, f"No results for {search_type} search with query '{query}'"
             assert all(isinstance(r, Document) for r in results), "All results should be Document instances"
@@ -181,7 +182,7 @@ class TestKnowledgeBaseline:
 
         await kb.initialize()
 
-        results = await kb.search(query="machine learning", top_k=2)
+        results = await kb.search(query="machine learning", params=SearchParams(limit=2))
 
         for result in results:
             # Check for enriched metadata
@@ -243,7 +244,7 @@ class TestKnowledgeBaseline:
         for query in test_queries:
             start_time = time.time()
 
-            results = await kb.search(query=query, search_type="hybrid", top_k=3)
+            results = await kb.search(query=query, params=SearchParams(search_type="hybrid", limit=3))
 
             search_time = time.time() - start_time
 
@@ -312,8 +313,8 @@ class TestKnowledgeBaseline:
         assert kb1.name != kb2.name
 
         # Test independent searches
-        results1 = await kb1.search("machine learning", top_k=2)
-        results2 = await kb2.search("customer satisfaction", top_k=2)
+        results1 = await kb1.search("machine learning", params=SearchParams(limit=2))
+        results2 = await kb2.search("customer satisfaction", params=SearchParams(limit=2))
 
         assert len(results1) > 0, "KB1 should return results"
         assert len(results2) > 0, "KB2 should return results"
@@ -333,7 +334,7 @@ async def test_search_type_parametrized(search_type, temp_kb_files, clean_kb_reg
 
     await kb.initialize()
 
-    results = await kb.search(query="machine learning", search_type=search_type, top_k=2)
+    results = await kb.search(query="machine learning", params=SearchParams(search_type=search_type, limit=2))
 
     assert len(results) > 0, f"{search_type} search should return results"
     assert all(isinstance(r, Document) for r in results), "All results should be Documents"

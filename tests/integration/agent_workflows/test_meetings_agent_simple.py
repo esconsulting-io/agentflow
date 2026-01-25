@@ -86,7 +86,6 @@ class TestMeetingsAgentSimple:
 
         # Verify execution capabilities settings
         assert config.enable_planning is False
-        assert config.enable_reasoning is False  # Meetings agent has capabilities disabled
         assert config.enable_reflection is False
 
         # Tool manager should exist
@@ -180,10 +179,10 @@ class TestMeetingsAgentSimple:
 
         print("✅ Master agent integration verified")
 
-    # Test 5: Additional context passthrough (string)
+    # Test 5: additional_context is forbidden (hard-breaking)
     @pytest.mark.asyncio
     async def test_additional_context_passthrough(self, meetings_agent):
-        """Ensure additional_context can be provided at call-time as a string."""
+        """Ensure legacy additional_context is rejected for sub-agent calls."""
         from framework.models.executable import ExecutionContext
         from framework.utils.kwargs_utils import build_call_id
 
@@ -198,14 +197,11 @@ class TestMeetingsAgentSimple:
             conversation_history=[],
         )
 
-        # Simulate tool-call JSON input with additional_context string
+        # Simulate tool-call JSON input with legacy additional_context string
         input_payload = '{"message":"What meetings do I have today?","additional_context":"timezone=America/New_York"}'
-        events = []
-        async for event in meetings_agent._do(input_payload, context):
-            events.append(event)
-
-        # We only assert that the call path accepts the payload without error
-        assert isinstance(events, list)
+        with pytest.raises(ValueError):
+            async for _event in meetings_agent._do(input_payload, context):
+                pass
 
     # Test 6: Error Handling
     @pytest.mark.asyncio
@@ -263,7 +259,6 @@ class TestMeetingsAgentSimple:
 
         # Verify execution settings
         assert config.enable_planning is False, "Planning should be disabled for direct operations"
-        assert config.enable_reasoning is False, "Reasoning should be disabled for meetings operations"
         assert config.enable_reflection is False, "Reflection should be disabled for direct operations"
 
         # Verify custom instructions exist

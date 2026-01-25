@@ -1,0 +1,5 @@
+id,content,from,subject
+1,"Hi, I forgot my password and need to reset it urgently.",user@example.com,Password Reset Help
+2,"I'd like to schedule a demo for our team of 50 people.",ceo@acme.com,Enterprise Demo Request
+3,"The app keeps crashing when I try to export data.",admin@startup.io,Bug Report: Export Crash
+

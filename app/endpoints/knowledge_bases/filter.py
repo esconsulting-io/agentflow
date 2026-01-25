@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 class DocumentFilterRequest(BaseModel):
@@ -146,7 +147,7 @@ async def filter_kb_documents(
     ```
     """
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(
                 status_code=404, detail=f"Knowledge base '{id}' not found"
@@ -221,7 +222,7 @@ async def get_kb_metadata_schema(
     Perfect for building dynamic filter UIs that only show relevant options.
     """
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(
                 status_code=404, detail=f"Knowledge base '{id}' not found"
@@ -234,7 +235,7 @@ async def get_kb_metadata_schema(
             return {
                 "fields": [],
                 "total_documents_analyzed": 0,
-                "enrichment_enabled": kb.enable_llm_enrichment
+                "enrichment_enabled": bool(kb.enrichment_schema)
             }
         
         # Analyze metadata to discover fields and values
@@ -339,7 +340,7 @@ async def get_kb_metadata_schema(
         return {
             "fields": fields,
             "total_documents_analyzed": len(sample_docs),
-            "enrichment_enabled": kb.enable_llm_enrichment,
+            "enrichment_enabled": bool(kb.enrichment_schema),
             "analysis_metadata": {
                 "timestamp": datetime.now().isoformat(),
                 "kb_id": id,

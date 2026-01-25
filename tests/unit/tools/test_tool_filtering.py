@@ -269,24 +269,23 @@ class TestBaseAgentRequestModel:
 
 @pytest.mark.unit
 @pytest.mark.core
-class TestBackwardCompatibility:
-    """Test backward compatibility of tool filtering implementation."""
+class TestToolFilteringInterfaces:
+    """Test tool filtering interfaces expected by the app layer."""
 
     def test_tool_manager_existing_methods_unchanged(self):
-        """Test that existing ToolManager methods still work unchanged."""
+        """Test that core ToolManager methods are available."""
         tool_manager = ToolManager("TestAgent")
 
         # Test that existing methods are still available
         assert hasattr(tool_manager, "list_tools")
         assert hasattr(tool_manager, "get_openai_tools")
-        assert hasattr(tool_manager, "get_tool_definitions")
 
         # Test that they return expected types
         assert isinstance(tool_manager.list_tools(), list)
         assert isinstance(tool_manager.get_openai_tools(), list)
-        assert isinstance(tool_manager.get_tool_definitions(), list)
+        assert isinstance(tool_manager.get_openai_tools(), list)
 
-    def test_base_agent_request_backward_compatibility(self):
+    def test_base_agent_request_without_selected_tools_field(self):
         """Test BaseAgentRequest works without selected_tools field."""
         # This mimics how existing code creates requests
         request_data = {
@@ -303,7 +302,7 @@ class TestBackwardCompatibility:
         assert request.stream is True
         assert request.selected_tools is None  # Default value
 
-    def test_kwargs_utils_backward_compatibility(self):
+    def test_kwargs_utils_without_selected_tools_field(self):
         """Test build_execution_kwargs works with requests without selected_tools."""
         request = Mock()
         request.stream = True

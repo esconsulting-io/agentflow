@@ -10,8 +10,24 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 
-# Import models for migrations (do not use for runtime operations)
-from framework.database.migration_models import Base
+# Import models for migrations without importing the full framework package.
+# Importing `framework` triggers runtime settings initialization (and additional deps)
+# which aren't required for schema migrations.
+import importlib.util
+from pathlib import Path
+
+
+def _load_migration_models_base():
+    module_path = Path(__file__).resolve().parents[1] / "framework" / "database" / "migration_models.py"
+    spec = importlib.util.spec_from_file_location("_agentflow_migration_models", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load migration models from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[attr-defined]
+    return module.Base
+
+
+Base = _load_migration_models_base()
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

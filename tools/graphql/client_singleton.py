@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from framework.base_client import BaseClientSingleton, client
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,7 @@ class GraphQLClient:
         variables: dict[str, Any] | None = None,
         *,
         profile: str | None = None,
+        bearer_token_override: str | None = None,
         extra_headers: dict[str, str] | None = None,
         timeout: float = 30.0,
     ) -> dict[str, Any]:
@@ -88,9 +89,12 @@ class GraphQLClient:
         if variables:
             payload["variables"] = variables
 
+        # Use override token if provided (from Auth0), else fall back to profile token (from .env)
+        token = bearer_token_override or prof.bearer_token
+        
         auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
         headers = {
-            "Authorization": f"{auth_scheme} {prof.bearer_token}".strip(),
+            "Authorization": f"{auth_scheme} {token}".strip(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
@@ -114,7 +118,9 @@ class GraphQLClient:
         if extra_headers:
             headers.update(extra_headers)
 
-        logger.info(f"GraphQL request: {operation_name} (profile={profile or 'default'})")
+        logger.info(
+            f"GraphQL request: {operation_name} (profile={profile or 'default'}, url={prof.base_url})"
+        )
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client_http:
@@ -124,7 +130,11 @@ class GraphQLClient:
             raise ToolError(
                 message=f"HTTP error during GraphQL request: {e}",
                 tool_name="graphql_client",
-                details={"operation": operation_name, "profile": profile or "default"},
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "url": prof.base_url,
+                },
                 is_retryable=True,
                 error_type="HTTP_ERROR",
             ) from e
@@ -143,21 +153,34 @@ class GraphQLClient:
                 logger.error("🚨 GRAPHQL AUTHENTICATION FAILED - Token likely expired or invalid")
                 logger.error("   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file")
             elif response.status_code == 500 and isinstance(error_body, dict):
-                # Check for common authentication error patterns
-                error_text = str(error_body).lower()
-                if any(
-                    keyword in error_text
-                    for keyword in [
-                        "sign in",
-                        "unauthenticated",
-                        "invalid token",
-                        "expired",
-                    ]
-                ):
-                    logger.error("🚨 GRAPHQL TOKEN EXPIRED - Authentication failed")
+                # Some GraphQL servers return 500 with GraphQL-layer auth errors.
+                errors = error_body.get("errors")
+                unauthenticated = isinstance(errors, list) and any(
+                    isinstance(e, dict)
+                    and isinstance(e.get("extensions"), dict)
+                    and str(e.get("extensions", {}).get("code", "")).upper() == "UNAUTHENTICATED"
+                    for e in errors
+                )
+                if unauthenticated:
+                    logger.error("🚨 GRAPHQL UNAUTHENTICATED - Please sign in again.")
                     logger.error("   Error details:", error_body)
-                    logger.error("   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env")
-                    error_message += " - TOKEN EXPIRED: Generate new JWT token and update .env"
+                    error_message += " - UNAUTHENTICATED: Please sign in again."
+                else:
+                    # Check for common authentication error patterns
+                    error_text = str(error_body).lower()
+                    if any(
+                        keyword in error_text
+                        for keyword in [
+                            "sign in",
+                            "unauthenticated",
+                            "invalid token",
+                            "expired",
+                        ]
+                    ):
+                        logger.error("🚨 GRAPHQL TOKEN EXPIRED - Authentication failed")
+                        logger.error("   Error details:", error_body)
+                        logger.error("   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env")
+                        error_message += " - TOKEN EXPIRED: Generate new JWT token and update .env"
 
             logger.error(f"{error_message} - {error_body}")
             raise ToolError(
@@ -166,6 +189,7 @@ class GraphQLClient:
                 details={
                     "operation": operation_name,
                     "profile": profile or "default",
+                    "url": prof.base_url,
                     "response": error_body,
                     "http_status": response.status_code,
                 },
@@ -179,6 +203,27 @@ class GraphQLClient:
             errors = data.get("errors", [])
 
             # Check for authentication errors in GraphQL error response
+            if isinstance(errors, list) and any(
+                isinstance(e, dict)
+                and isinstance(e.get("extensions"), dict)
+                and str(e.get("extensions", {}).get("code", "")).upper() == "UNAUTHENTICATED"
+                for e in errors
+            ):
+                logger.error("🚨 GRAPHQL UNAUTHENTICATED - Please sign in again.")
+                logger.error("   GraphQL Errors:", errors)
+                raise ToolError(
+                    message="Please sign in again.",
+                    tool_name="graphql_client",
+                    details={
+                        "operation": operation_name,
+                        "profile": profile or "default",
+                        "errors": errors,
+                        "auth_code": "UNAUTHENTICATED",
+                    },
+                    is_retryable=False,
+                    error_type="GRAPHQL_AUTH_ERROR",
+                )
+
             error_messages = [str(error.get("message", "")).lower() for error in errors]
             combined_error_text = " ".join(error_messages)
 
@@ -209,13 +254,17 @@ class GraphQLClient:
                 )
             else:
                 logger.error(f"GraphQL responded with errors: {errors}")
+                # Log full error details for debugging
+                for i, error in enumerate(errors):
+                    logger.error(f"  Error {i+1}: {json.dumps(error, indent=2)}")
 
             raise ToolError(
-                message="GraphQL responded with errors",
+                message=f"GraphQL responded with errors: {errors[0].get('message', 'Unknown error') if errors else 'Unknown'}",
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,
                     "profile": profile or "default",
+                    "url": prof.base_url,
                     "errors": errors,
                 },
                 is_retryable=False,

@@ -291,8 +291,7 @@ class ComprehensiveAPITests:
         content_issues = []
 
         for i, result in enumerate(results):
-            chunk = result.get("chunk", {})
-            content = chunk.get("content", "").lower()
+            content = (result.get("content", "") or "").lower()
 
             # Check content integrity
             if not content:
@@ -329,7 +328,7 @@ class ComprehensiveAPITests:
         ranking_quality = "good"
         relevant_positions = []
         for i, result in enumerate(results):
-            content = result.get("chunk", {}).get("content", "").lower()
+            content = (result.get("content", "") or "").lower()
             if any(keyword.lower() in content for keyword in relevant_keywords):
                 relevant_positions.append(i)
 
@@ -493,7 +492,7 @@ class ComprehensiveAPITests:
 
         # COMPREHENSIVE ACCURACY VALIDATION
         data_json = search_result.response_data or {}
-        results = data_json.get("results", [])
+        results = data_json.get("documents", [])
         assert isinstance(results, list)
 
         # Validate search result accuracy with quantitative metrics
@@ -628,7 +627,6 @@ class ComprehensiveAPITests:
             "name": f"ComprehensiveTestAgent_{unique_suffix}",
             "description": "Agent for comprehensive API testing",
             "enable_planning": True,
-            "enable_reasoning": True,
             "enable_reflection": True,
             "enable_retrieval": True,
         }
@@ -694,7 +692,6 @@ class ComprehensiveAPITests:
         sub_agent_data = {
             "name": "SalesforceAgent",
             "description": "Salesforce sub-agent for comprehensive API testing",
-            "enable_reasoning": True,
             "enable_retrieval": True,
         }
 
@@ -1047,7 +1044,6 @@ class ComprehensiveAPITests:
             validation_payload = {
                 "selected_blocks": available_blocks,
                 "include_datetime": True,
-                "include_tools": True,
                 "custom_instructions": "Test validation",
             }
             result = self.client.post(f"/agent/{self.test_agent_id}/prompts/validate", json=validation_payload)
@@ -1060,7 +1056,6 @@ class ComprehensiveAPITests:
             preview_payload = {
                 "selected_blocks": available_blocks,
                 "include_datetime": True,
-                "include_tools": False,
                 "custom_instructions": "This is a test preview",
             }
             result = self.client.post(f"/agent/{self.test_agent_id}/prompts/preview", json=preview_payload)
@@ -1073,7 +1068,6 @@ class ComprehensiveAPITests:
             config_payload = {
                 "selected_blocks": available_blocks,
                 "include_datetime": True,
-                "include_tools": True,
                 "custom_instructions": "Test configuration saved via API",
             }
             result = self.client.post(f"/agent/{self.test_agent_id}/prompts/config", json=config_payload)
@@ -1086,7 +1080,6 @@ class ComprehensiveAPITests:
             updated_payload = {
                 "selected_blocks": available_blocks[:2],  # Use fewer blocks
                 "include_datetime": False,
-                "include_tools": True,
                 "custom_instructions": "Updated test configuration",
             }
             result = self.client.put(f"/agent/{self.test_agent_id}/prompts/config", json=updated_payload)
@@ -1119,7 +1112,6 @@ class ComprehensiveAPITests:
                 subagent_config = {
                     "selected_blocks": available_blocks[:2],
                     "include_datetime": True,
-                    "include_tools": False,
                     "custom_instructions": "Sub-agent test configuration",
                 }
                 result = self.client.post(
@@ -1296,7 +1288,6 @@ class ComprehensiveAPITests:
             "name": f"SchemaTestAgent_{unique_suffix}",
             "description": "Agent for schema validation testing",
             "enable_planning": True,
-            "enable_reasoning": False,
             "enable_reflection": False,
             "enable_retrieval": True,
             "llm_config": {
@@ -1347,7 +1338,6 @@ class ComprehensiveAPITests:
                     "description",
                     "llm_config",
                     "enable_planning",
-                    "enable_reasoning",
                 ]
                 missing_fields = [field for field in required_fields if field not in config]
 
@@ -1385,7 +1375,6 @@ class ComprehensiveAPITests:
                 "message_id": f"test_msg_{int(time.time())}",
                 "model_override": model,
                 "enable_planning": False,
-                "enable_reasoning": False,
                 "enable_reflection": False,
                 "enable_retrieval": False,
             }

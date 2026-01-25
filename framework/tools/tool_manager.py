@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from typing import Any
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 
 # Framework imports
@@ -23,10 +25,28 @@ class ToolManager:
         Args:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
-        self._tools_by_id: dict[str, Tool] = {}  # Primary storage by ID
-        self._tools_by_name: dict[str, Tool] = {}  # Secondary index by name for backward compatibility
+        self._tools_by_id: dict[str, Tool] = {}
+        self._tools_by_name: dict[str, Tool] = {}
         self.agent_name = agent_name
         self.logger = logger
+
+    def _tool_to_api_dict(self, tool: Tool, *, include_role: bool) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "id": tool.id,
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": tool.input_schema_openai or {},
+            "group": tool.group,
+            "tags": tool.tags or [],
+            "icon": tool.icon,
+            "icon_variant": getattr(tool, "icon_variant", None),
+            "icon_color": getattr(tool, "icon_color", None),
+            "animation_type": getattr(tool, "animation_type", None),
+            "examples": getattr(tool, "examples", []),
+        }
+        if include_role:
+            result["role"] = tool.role.value if hasattr(tool.role, "value") else str(tool.role)
+        return result
 
     def register_tool(self, tool_instance: Tool):
         """
@@ -39,30 +59,24 @@ class ToolManager:
         tool_name = tool_instance.name
         tool_id = tool_instance.id
 
-        try:
-            # Store by ID (primary storage)
-            self._tools_by_id[tool_id] = tool_instance
+        # Store by ID (primary storage)
+        self._tools_by_id[tool_id] = tool_instance
 
-            # Store by name (secondary index - may overwrite if same name)
-            # This maintains backward compatibility for name-based lookups
-            self._tools_by_name[tool_name] = tool_instance
+        # Store by name (secondary index). Do not allow silent overwrites.
+        existing = self._tools_by_name.get(tool_name)
+        if existing is not None and existing.id != tool_id:
+            raise ValueError(
+                f"Duplicate tool name '{tool_name}' for agent '{self.agent_name}'. "
+                f"Existing ID: {existing.id}, new ID: {tool_id}"
+            )
+        self._tools_by_name[tool_name] = tool_instance
 
-            logger.info(
-                f"✅ Registered tool '{tool_name}' for agent '{self.agent_name}'. Total tools now: {len(self._tools_by_id)}"
-            )
-            self.logger.debug(
-                f"Tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
-                agent=self.agent_name,
-                tool=tool_name,
-            )
-        except Exception as e:
-            self.logger.error(
-                f"Failed to register tool '{tool_name}' with agent '{self.agent_name}': {e}",
-                exc_info=True,
-                agent=self.agent_name,
-                tool=tool_name,
-            )
-            # Don't re-raise storage errors - just log them for safer registration
+        # Only log at debug level - batch summary logged elsewhere
+        self.logger.debug(
+            f"Registered tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) for agent '{self.agent_name}'. Total: {len(self._tools_by_id)}",
+            agent=self.agent_name,
+            tool=tool_name,
+        )
 
     def list_tools(self, format: str = "openai") -> list[Any]:
         """Lists available tools in the specified format."""
@@ -84,19 +98,7 @@ class ToolManager:
             ]
         elif format == "api":
             return [
-                {
-                    "id": tool.id,
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "parameters": tool.input_schema_openai or {},
-                    "group": tool.group,
-                    "tags": tool.tags or [],
-                    "icon": tool.icon,
-                    "icon_variant": getattr(tool, "icon_variant", None),
-                    "icon_color": getattr(tool, "icon_color", None),
-                    "animation_type": getattr(tool, "animation_type", None),
-                    "examples": getattr(tool, "examples", []),
-                }
+                self._tool_to_api_dict(tool, include_role=True)
                 for tool in self._tools_by_id.values()
             ]
         elif format == "names":
@@ -106,12 +108,34 @@ class ToolManager:
         else:
             raise ValueError(f"Unsupported format for list_tools: {format}")
 
-    def list_agents(self, format: str = "internal") -> list[Any]:
-        """Lists available sub-agents from the agent registry."""
-        from main import agent_registry
+    async def list_agents(self, format: str = "internal", agent_registry: Any | None = None) -> list[Any]:
+        """
+        Lists available sub-agents from the provided agent registry.
 
-        # Get all agents except the current one
-        sub_agents = [agent for agent_id, agent in agent_registry.list_all() if agent.name != self.agent_name]
+        This method intentionally does not import the FastAPI app layer. Callers that need
+        sub-agent listings should pass an agent registry instance (e.g., from the app layer).
+        """
+        if agent_registry is None:
+            sub_agents: list[Any] = []
+        else:
+            try:
+                agent_configs = await agent_registry.list_active_agents()
+                loaded_agents = await asyncio.gather(
+                    *(
+                        agent_registry.get_agent_by_id(cfg.agent_id, use_cache=True)
+                        for cfg in agent_configs
+                    ),
+                    return_exceptions=True,
+                )
+                sub_agents = [
+                    agent
+                    for agent in loaded_agents
+                    if not isinstance(agent, Exception)
+                    and agent is not None
+                    and getattr(agent, "name", None) != self.agent_name
+                ]
+            except Exception:
+                sub_agents = []
 
         if format == "internal":
             return [
@@ -140,45 +164,12 @@ class ToolManager:
         """Check if a tool with the given ID is already registered."""
         return self.get_tool_by_id(tool_id) is not None
 
-    def get_tool_by_identifier(self, identifier: str) -> Tool | None:
-        """
-        Retrieves a tool by either ID or name for backward compatibility.
-
-        Args:
-            identifier: Either a tool ID (UUID) or tool name
-
-        Returns:
-            Tool instance if found, None otherwise
-        """
-        # Try ID first (UUIDs are longer and more specific)
-        if len(identifier) > 30:  # UUIDs are 36 characters
-            tool = self.get_tool_by_id(identifier)
-            if tool:
-                return tool
-
-        # Fallback to name lookup
-        return self.get_tool(identifier)
-
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API."""
-        logger.info(
-            f"📋 get_openai_tools called for '{self.agent_name}': _tools_by_id has {len(self._tools_by_id)} tools"
+        logger.debug(
+            f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available"
         )
-        if self._tools_by_id:
-            logger.info(f"   First 5 tool IDs: {list(self._tools_by_id.keys())[:5]}")
-            logger.info(f"   First 5 tool names: {[t.name for t in list(self._tools_by_id.values())[:5]]}")
         return [tool.get_tool_definition() for tool in self._tools_by_id.values()]
-
-    def get_tool_definitions(self) -> list[dict[str, Any]]:
-        """
-        Get tool definitions for LLM function calling - delegates to get_openai_tools.
-
-        This method provides backward compatibility for code expecting get_tool_definitions.
-
-        Returns:
-            List of tool definitions in OpenAI function calling format
-        """
-        return self.get_openai_tools()
 
     def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
         """
@@ -232,20 +223,9 @@ class ToolManager:
                 for tool in filtered_tools
             ]
         elif format == "api":
+            # Preserve existing external behavior: this path historically omitted `role`.
             return [
-                {
-                    "id": tool.id,
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "parameters": tool.input_schema_openai or {},
-                    "group": tool.group,
-                    "tags": tool.tags or [],
-                    "icon": tool.icon,
-                    "icon_variant": getattr(tool, "icon_variant", None),
-                    "icon_color": getattr(tool, "icon_color", None),
-                    "animation_type": getattr(tool, "animation_type", None),
-                    "examples": getattr(tool, "examples", []),
-                }
+                self._tool_to_api_dict(tool, include_role=False)
                 for tool in filtered_tools
             ]
         elif format == "names":
@@ -310,5 +290,5 @@ class ToolManager:
 
     @property
     def tools(self) -> dict[str, Tool]:
-        """Returns the dictionary of registered tools (by name for backward compatibility)."""
+        """Returns the dictionary of registered tools keyed by name."""
         return self._tools_by_name

@@ -1,0 +1,128 @@
+"""
+Task executor for LLM batch operations.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from framework.llm.batch_service import BatchLLMService
+from framework.logging.enhanced_logger import get_logger
+from framework.prompts.labeling_templates import LABELING_TEMPLATES
+from framework.services import ServiceRegistry
+
+logger = get_logger()
+
+
+@dataclass
+class OperationItem:
+    """Single item to process."""
+
+    id: str | None
+    payload: dict[str, Any]
+    messages: list[dict[str, Any]] | None = None
+
+
+@dataclass
+class OperationConfig:
+    """Normalized configuration for batch execution."""
+
+    operation: str | None
+    system_prompt: str | None
+    user_prompt_template: str | None
+    template_name: str | None
+    response_format: dict[str, Any] | None
+    model: str | None
+    temperature: float | None
+    max_tokens: int | None
+    items: list[OperationItem]
+
+
+def _build_message_builder(config: OperationConfig) -> Callable[[OperationItem], list[dict]]:
+    """
+    Produce a message builder function based on the supplied configuration.
+
+    Priority order:
+        1. Per-item explicit messages
+        2. Template name (from LABELING_TEMPLATES)
+        3. System + user template
+        4. Default fallback using the raw payload
+    """
+
+    template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
+
+    def build(item: OperationItem) -> list[dict]:
+        if item.messages:
+            return item.messages
+
+        system_prompt = config.system_prompt
+        user_template = config.user_prompt_template
+
+        if template:
+            system_prompt = template["system"]
+            user_template = template["user_template"]
+
+        if not user_template:
+            # fallback to raw content
+            content = item.payload.get("content") or item.payload
+            user_template_local = "{content}"
+            format_payload = {"content": content}
+        else:
+            user_template_local = user_template
+            format_payload = item.payload
+
+        try:
+            user_prompt = user_template_local.format(**format_payload)
+        except KeyError as exc:
+            raise ValueError(f"Missing key '{exc.args[0]}' in item payload for user_prompt_template") from exc
+
+        messages: list[dict[str, Any]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_prompt})
+        return messages
+
+    return build
+
+
+async def execute_operation(
+    config: OperationConfig,
+    tenant_id: str | None,
+    max_concurrent: int = 10,
+) -> list[dict[str, Any]]:
+    """Run the supplied operation synchronously and return normalized results."""
+
+    if not config.items:
+        return []
+
+    batch_service = ServiceRegistry.get("batch_service", BatchLLMService)
+
+    message_builder = _build_message_builder(config)
+
+    results = await batch_service.process_batch(
+        items=config.items,
+        build_messages=lambda item: message_builder(item),
+        model=config.model or None,
+        temperature=config.temperature if config.temperature is not None else 0.7,
+        max_tokens=config.max_tokens,
+        response_format=config.response_format,
+        max_concurrent=max_concurrent,
+        tenant_id=tenant_id,
+    )
+
+    normalized: list[dict[str, Any]] = []
+    for idx, (item, result) in enumerate(zip(config.items, results)):
+        normalized.append(
+            {
+                "index": idx,
+                "id": item.id or idx,
+                "success": result["success"],
+                "result": result["result"],
+                "error": result["error"],
+            }
+        )
+
+    return normalized
+
+

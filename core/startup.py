@@ -6,20 +6,13 @@ Order is CRITICAL: Database → Implementations → Registry → Agents
 """
 
 import os
-from typing import Any
-
-from openai import AsyncOpenAI
-
-# Set tokenizers parallelism before any imports
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 from config.settings import settings
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.database.connection import get_database, is_database_configured
+from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.services.postgresql_conversation_store import PostgreSQLConversationStore
 
 logger = get_logger()
 
@@ -36,7 +29,7 @@ class Application:
         """Initialize application state."""
         self.db = None
         self.registry = None
-        self.master_agent = None
+        self.main_agent = None
         self.llm_service = None
         self._initialized = False
 
@@ -59,15 +52,27 @@ class Application:
             logger.warning("Application already initialized, skipping startup")
             return
 
-        logger.info("🚀 Starting AgentFlow with database-driven architecture")
+        logger.info("Starting AgentFlow with database-driven architecture")
 
         # Step 1: Database connection (REQUIRED)
-        logger.info("📊 Connecting to database...")
-        if not is_database_configured():
+        logger.info("Connecting to database...")
+        # Go-forward architecture requires tenant-scoped DB selection.
+        tenant_name = os.getenv("TENANT")
+        if not tenant_name:
+            # For local/dev convenience, default tenant DB to whatever DATABASE_URL points at.
+            try:
+                from urllib.parse import urlparse
+
+                db_url = os.getenv("DATABASE_URL", "")
+                parsed = urlparse(db_url)
+                tenant_name = (parsed.path or "").lstrip("/") or None
+            except Exception:
+                tenant_name = None
+        if not tenant_name:
             raise RuntimeError(
-                "Database not configured. DATABASE_URL environment variable is required. "
-                "The new architecture requires a database for agent persistence."
+                "Tenant not configured. Set TENANT (database name) and DATABASE_URL/AURORA_* for database access."
             )
+        set_current_tenant(tenant_name)
 
         self.db = await get_database()
         if not self.db:
@@ -77,92 +82,68 @@ class Application:
         if not await self.db.health_check():
             raise RuntimeError("Database health check failed. Cannot start application.")
 
-        logger.info("✅ Database connection established")
+        logger.info("Database connection established")
 
         # Step 2: Register agent implementations
-        logger.info("📝 Registering agent implementations...")
+        logger.info("Registering agent implementations...")
         from agents import register_agent_implementations
 
         register_agent_implementations()
 
         registered = AgentFactory.list_implementations()
-        logger.info(f"✅ Registered {len(registered)} agent types: {list(registered.keys())}")
+        logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
 
         # Step 3: Create LLM service
-        logger.info("🧠 Initializing LLM service...")
-        await self._create_llm_service()
-        logger.info("✅ LLM service initialized")
+        logger.info("Initializing LiteLLM service...")
+        await self._create_litellm_service()
 
         # Step 4: Initialize registry
-        logger.info("🗃️ Initializing database-backed registry...")
+        logger.info("Initializing database-backed registry...")
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
         await self.registry.initialize()
 
         agent_count = await self.registry.get_agent_count()
-        logger.info(f"✅ Registry initialized with {agent_count} agents")
+        logger.info(f"Registry initialized with {agent_count} agents")
 
         # Step 5: Load tools BEFORE loading agents (tools must be in global registry first)
-        logger.info("🔨 Loading application tools...")
+        logger.info("Loading application tools...")
         await self._load_application_tools()
-        logger.info("✅ Application tools loaded")
+        logger.info("Application tools loaded")
 
-        # Step 6: Load master agent (now tools are available in global registry)
-        logger.info("🤖 Loading master agent from database...")
-        self.master_agent = await self.registry.get_agent_by_name("MainAgent")
+        # Step 6: Load main agent (now tools are available in global registry)
+        logger.info("Loading main agent from database...")
+        self.main_agent = await self.registry.get_agent_by_name("MainAgent")
 
-        if not self.master_agent:
+        if not self.main_agent:
             raise RuntimeError(
-                "Master agent 'MainAgent' not found in database. "
+                "Main agent 'MainAgent' not found in database. "
                 "Run migrations to create default agents: python scripts/db_migrate.py"
             )
 
-        logger.info(f"✅ Master agent loaded: {self.master_agent.name} (ID: {self.master_agent._db_agent_id})")
+        logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
 
         # Step 7: Initialize additional services
-        logger.info("🔧 Initializing additional services...")
+        logger.info("Initializing additional services...")
         await self._initialize_services()
-        logger.info("✅ Additional services initialized")
+        logger.info("Additional services initialized")
 
-        # Step 8: Verify tools are loaded and invalidate cache if needed
-        logger.info("🔍 Verifying master agent tools...")
-        if self.master_agent:
-            tool_count = len(self.master_agent.get_tools())
-            logger.info(f"✅ Master agent has {tool_count} tools loaded")
+        # Step 8: Verify tools are loaded
+        if self.main_agent:
+            tool_count = len(self.main_agent.get_tools())
+            logger.debug(f"Main agent loaded with {tool_count} tools")
 
-            # CRITICAL: Invalidate the registry cache so API requests get fresh agents with tools
-            await self.registry.invalidate_cache()
-            logger.info("🔄 Invalidated registry cache to ensure fresh agent loads include tools")
+            # No need to invalidate cache on fresh startup - cache is already fresh
+            # Cache invalidation is only needed when tools are hot-reloaded during runtime
 
         self._initialized = True
-        logger.info("✅ AgentFlow startup completed successfully!")
+        logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
 
-    async def _create_llm_service(self) -> None:
-        """Create and register LLM service."""
-        llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
-
-        if llm_provider == "litellm":
-            await self._create_litellm_service()
-        else:
-            await self._create_openai_service()
-
-    async def _create_openai_service(self) -> None:
-        """Create and register OpenAI service."""
-        from framework.llm.llm_service import OpenAICompletionService
-
-        if not settings or not settings.OPENAI_API_KEY:
-            raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
-
-        openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-        self.llm_service = OpenAICompletionService(client=openai_client)
-
-        ServiceRegistry.register("llm_service", self.llm_service)
-        logger.debug("OpenAI LLM service registered")
-
     async def _create_litellm_service(self) -> None:
-        """Create and register LiteLLM service."""
+        """Create and register LiteLLM service and BatchLLMService."""
         try:
             from framework.llm.litellm_service import LiteLLMService
+            from framework.llm.batch_service import BatchLLMService
         except ImportError as e:
             raise ValueError("LiteLLM not installed. Please install with: pip install litellm") from e
 
@@ -170,96 +151,136 @@ class Application:
 
         default_model = DEFAULT_AGENT_LLM_MODEL
         request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
-        enable_response_caching = os.getenv("LITELLM_RESPONSE_CACHING", "true").lower() == "true"
         enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
-        cache_ttl = int(os.getenv("LITELLM_CACHE_TTL", "3600"))
-        cache_max_size = int(os.getenv("LITELLM_CACHE_MAX_SIZE", "1000"))
 
         self.llm_service = LiteLLMService(
             default_model=default_model,
             request_timeout=request_timeout,
-            enable_response_caching=enable_response_caching,
             enable_prompt_caching=enable_prompt_caching,
-            cache_ttl=cache_ttl,
-            cache_max_size=cache_max_size,
         )
 
         ServiceRegistry.register("llm_service", self.llm_service)
         logger.debug(f"LiteLLM service registered with model: {default_model}")
+        
+        # Register batch service with the LLM service
+        batch_service = BatchLLMService(self.llm_service)
+        ServiceRegistry.register("batch_service", batch_service)
+        logger.debug("BatchLLMService registered")
 
     async def _initialize_services(self) -> None:
         """Initialize additional services."""
-        # Register PostgreSQL-backed conversation store for sub-agent threads
+        # Note: S3 service is now tenant-scoped and created on-demand via get_s3_service(tenant)
+        # It is no longer registered globally in ServiceRegistry
+        
+        # Initialize Enrichment service for metadata extraction (PostgreSQL caching)
         try:
-            ServiceRegistry.register("conversation_store", PostgreSQLConversationStore())
-            logger.debug("PostgreSQL ConversationStore registered")
+            from framework.services.enrichment_service import get_enrichment_service
+            
+            enrichment_service = get_enrichment_service(
+                db=self.db,
+                cache_ttl_days=30,
+            )
+            ServiceRegistry.register("enrichment_service", enrichment_service)
+            logger.debug("EnrichmentService registered with PostgreSQL caching")
         except Exception as e:
-            logger.error(f"Failed to register ConversationStore: {e}")
-            raise RuntimeError("ConversationStore is required for sub-agent functionality") from e
-
-        # Initialize S3 service if available
-        try:
-            from framework.services.s3_service import get_s3_service
-
-            s3_service = get_s3_service()
-            ServiceRegistry.register("s3_service", s3_service)
-            logger.debug("S3Service registered")
-        except Exception as e:
-            logger.debug(f"S3Service not available: {e}")
+            logger.warning(f"EnrichmentService not available: {e}")
+            # Non-critical - enrichment is optional
 
     async def _load_application_tools(self) -> None:
-        """Load application tools."""
+        """Load application tools (both code-based and database-persisted)."""
+        from framework.registry import global_tool_registry
+        
+        # Step 1: Load code-based tools (from decorators)
         try:
-            import importlib
-            import pkgutil
+            logger.info("Loading code-based tools...")
 
-            logger.info("🔨 Loading application tools...")
+            from framework.tools.discovery import (
+                import_internal_capability_modules,
+                import_tool_modules,
+            )
 
-            # Load tools package
-            tools_package = importlib.import_module("tools")
-            if hasattr(tools_package, "__path__"):
-                package_path = tools_package.__path__[0]
-                count = 0
+            # Import core capability tools deterministically first.
+            import_internal_capability_modules()
 
-                for _, name, is_pkg in pkgutil.iter_modules([package_path]):
-                    try:
-                        full_name = f"tools.{name}"
-                        importlib.import_module(full_name)
-                        count += 1
-
-                        if is_pkg:
-                            # Recursively load submodules
-                            sub_package = importlib.import_module(full_name)
-                            if hasattr(sub_package, "__path__"):
-                                for _, sub_name, _ in pkgutil.iter_modules(sub_package.__path__):
-                                    try:
-                                        importlib.import_module(f"{full_name}.{sub_name}")
-                                        count += 1
-                                    except Exception:
-                                        pass
-                    except Exception as e:
-                        logger.debug(f"Could not load tool module {name}: {e}")
-
-                logger.info(f"✅ Loaded {count} tool modules")
+            # Best-effort import of the rest of the tools package.
+            discovery = import_tool_modules("tools")
+            logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
 
         except Exception as e:
-            logger.warning(f"Error loading tools: {e}")
+            logger.warning(f"Error loading code-based tools: {e}")
+        
+        # Step 2: Load tool-agent assignments from database (agent_tools table)
+        # This populates which tools are available to which agents
+        try:
+            logger.info("Loading tool-agent assignments from database...")
+            assignment_count = await global_tool_registry.load_from_database()
+            logger.info(f"Loaded {assignment_count} tool-agent assignments from database")
+        except Exception as e:
+            logger.warning(f"Error loading tool assignments from database: {e}")
+        
+        # Step 3: Load user-created persistent tools from database
+        try:
+            from framework.services.tool_service import ToolService
+            from framework.tools.tool import Tool
+            from framework.models.approval_models import ApprovalConfig
+            
+            logger.info("Loading user-created tools from database...")
+            
+            # Get all active user tools (is_system_tool=False)
+            user_tools = await ToolService.list_tools(include_system=False)
+            
+            if user_tools:
+                logger.info(f"Found {len(user_tools)} user-created tools in database")
+                
+                # Load each tool and register it globally
+                loaded_count = 0
+                for tool_data in user_tools:
+                    try:
+                        # Create Tool instance from persisted data
+                        config = tool_data.configuration or {}
+                        approval_cfg = ApprovalConfig(enabled=True) if config.get('require_approval') else None
+                        
+                        tool = Tool(
+                            name=tool_data.name,
+                            description=tool_data.description,
+                            function_code=tool_data.function_code,
+                            tags=config.get('tags', []),
+                            group=config.get('group'),
+                            icon=config.get('icon'),
+                            icon_type=config.get('icon_type'),
+                            icon_color=config.get('icon_color'),
+                            icon_variant=config.get('icon_variant'),
+                            animation_type=config.get('animation_type'),
+                            secure_execution=config.get('secure_execution', True),
+                            execution_timeout=config.get('execution_timeout'),
+                            llm_usage=config.get('llm_usage'),
+                            credentials=config.get('credentials'),
+                            approval_config=approval_cfg,
+                            args_schema=config.get('args_schema'),
+                            param_descriptions=config.get('param_descriptions'),
+                            examples=config.get('examples'),
+                        )
+                        
+                        # Register tool globally (agent assignments come from agent_tools table)
+                        global_tool_registry.register_tool(tool)
+                        loaded_count += 1
+                        
+                    except Exception as e:
+                        logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
+                        continue
+                
+                logger.info(f"Loaded {loaded_count} user-created tools from database")
+            else:
+                logger.info("No user-created tools found in database")
+                
+        except Exception as e:
+            logger.warning(f"Error loading user tools from database: {e}")
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""
-        logger.info("=" * 60)
-        logger.info("AgentFlow Startup Summary")
-        logger.info("=" * 60)
-        logger.info("Database: Connected")
-        logger.info(f"Registry: Initialized (cache TTL: {self.registry._cache_ttl}s)")
-        logger.info(f"Master Agent: {self.master_agent.name}")
-        logger.info(f"LLM Service: {type(self.llm_service).__name__}")
-
-        # Log agent statistics
-        stats = self.registry.get_cache_stats()
-        logger.info(f"Agent Cache: {stats}")
-
-        logger.info("=" * 60)
+        # Concise single-line summary
+        tool_count = len(self.main_agent.get_tools())
+        logger.debug(f"Startup complete: {self.main_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}")
 
     async def shutdown(self) -> None:
         """Clean shutdown."""
@@ -267,7 +288,7 @@ class Application:
             logger.debug("Application not initialized, skipping shutdown")
             return
 
-        logger.info("🛑 Shutting down AgentFlow...")
+        logger.info("Shutting down AgentFlow...")
 
         # Invalidate caches
         if self.registry:
@@ -280,28 +301,11 @@ class Application:
             logger.debug("Database connection closed")
 
         self._initialized = False
-        logger.info("👋 Shutdown complete")
+        logger.info("Shutdown complete")
 
     def is_initialized(self) -> bool:
         """Check if application is initialized."""
         return self._initialized
-
-    def get_services(self) -> dict[str, Any]:
-        """
-        Get services dictionary for backward compatibility.
-
-        Returns:
-            Dictionary containing core services
-        """
-        if not self._initialized:
-            raise RuntimeError("Application not initialized. Call startup() first.")
-
-        return {
-            "llm_service": self.llm_service,
-            "master_agent": self.master_agent,
-            "db": self.db,
-            "registry": self.registry,
-        }
 
 
 # Global application instance
@@ -339,199 +343,3 @@ async def initialize_application() -> Application:
         Initialized Application instance
     """
     return await get_application()
-
-
-# Backward compatibility functions
-async def startup_sequence() -> dict[str, Any]:
-    """
-    Legacy startup sequence for backward compatibility.
-
-    Returns:
-        Services dictionary
-    """
-    app = await get_application()
-    return app.get_services()
-
-
-async def initialize_app() -> dict[str, Any]:
-    """
-    Legacy initialize_app for backward compatibility.
-
-    Returns:
-        Services dictionary
-    """
-    return await startup_sequence()
-
-
-async def create_services() -> dict[str, Any]:
-    """Create and register core services with support for multiple LLM providers."""
-
-    # Always use LiteLLM service (supports 100+ providers including OpenAI)
-    # LiteLLM handles OpenAI and all other providers through unified interface
-    logger.info("Initializing LiteLLM service (unified multi-provider support)")
-    await _create_litellm_service()
-
-    # Register in-memory ConversationStore (swappable for DB later)
-    try:
-        ServiceRegistry.register("conversation_store", InMemoryConversationStore())
-        logger.info("ConversationStore (in-memory) registered in ServiceRegistry.")
-    except Exception as e:
-        logger.warning(f"Failed to register ConversationStore: {e}")
-
-    # Initialize S3 service if credentials are available
-    try:
-        from framework.services.s3_service import get_s3_service
-
-        s3_service = get_s3_service()
-        ServiceRegistry.register("s3_service", s3_service)
-        logger.info("S3Service successfully initialized and registered.")
-    except Exception as e:
-        logger.warning(f"S3Service not available: {e}. File operations will use local storage only.")
-        s3_service = None
-
-    # Create master agent with minimal setup
-    master_agent = MasterAgent(name=MASTER_AGENT_NAME)
-
-    logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created.")
-
-    services = {
-        "llm_service": ServiceRegistry.get("llm_service"),
-        "master_agent": master_agent,
-    }
-
-    # Add S3 service if available
-    if s3_service:
-        services["s3_service"] = s3_service
-
-    return services
-
-
-def _ensure_restricted_python_default():
-    """Ensure sandbox uses RestrictedPython by default for stability."""
-    import os as _os
-
-    _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
-
-
-async def _create_litellm_service():
-    """Create and register LiteLLM service with multi-provider support."""
-    try:
-        from framework.llm.litellm_service import LiteLLMService
-    except ImportError as e:
-        logger.error("LiteLLM not installed. Run: pip install litellm")
-        raise ValueError("LiteLLM not installed. Please install with: pip install litellm") from e
-
-    # Get LiteLLM configuration - default model from config, overrides from environment
-    from config.settings import DEFAULT_AGENT_LLM_MODEL
-
-    default_model = DEFAULT_AGENT_LLM_MODEL  # Use config file default (openai/gpt-4o)
-
-    # LiteLLM service configuration
-    request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
-
-    # Advanced caching configuration via environment variables
-    enable_response_caching = os.getenv("LITELLM_RESPONSE_CACHING", "true").lower() == "true"
-    enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
-    cache_ttl = int(os.getenv("LITELLM_CACHE_TTL", "3600"))  # 1 hour default
-    cache_max_size = int(os.getenv("LITELLM_CACHE_MAX_SIZE", "1000"))
-
-    logger.debug(f"Creating LiteLLM service with model: {default_model}")
-    logger.debug(
-        f"Caching config: response={enable_response_caching}, prompt={enable_prompt_caching}, TTL={cache_ttl}s, max_size={cache_max_size}"
-    )
-
-    # Validate required API keys for the primary model
-    _validate_litellm_api_keys(default_model, [])
-
-    llm_service = LiteLLMService(
-        default_model=default_model,
-        request_timeout=request_timeout,
-        enable_response_caching=enable_response_caching,
-        enable_prompt_caching=enable_prompt_caching,
-        cache_ttl=cache_ttl,
-        cache_max_size=cache_max_size,
-    )
-
-    ServiceRegistry.register("llm_service", llm_service)
-    logger.info(f"LiteLLM service registered with model: {default_model}")
-    _ensure_restricted_python_default()
-
-
-def _validate_litellm_api_keys(default_model: str, fallback_models: list):
-    """Validate that required API keys are set for the configured models."""
-    all_models = [default_model] + fallback_models
-    required_keys = set()
-
-    for model in all_models:
-        provider = model.split("/")[0].lower()
-
-        if provider == "openai":
-            required_keys.add(("OPENAI_API_KEY", "OpenAI"))
-        elif provider == "anthropic":
-            required_keys.add(("ANTHROPIC_API_KEY", "Anthropic"))
-        elif provider == "google" or provider == "gemini":
-            required_keys.add(("GOOGLE_API_KEY", "Google"))
-        elif provider == "vertex_ai":
-            required_keys.add(("GOOGLE_APPLICATION_CREDENTIALS", "Google Vertex AI"))
-        elif provider == "azure":
-            required_keys.add(("AZURE_API_KEY", "Azure OpenAI"))
-            required_keys.add(("AZURE_API_BASE", "Azure OpenAI Base URL"))
-        elif provider == "bedrock":
-            required_keys.add(("AWS_ACCESS_KEY_ID", "AWS Bedrock"))
-            required_keys.add(("AWS_SECRET_ACCESS_KEY", "AWS Bedrock"))
-        elif provider == "cohere":
-            required_keys.add(("COHERE_API_KEY", "Cohere"))
-        elif provider == "together":
-            required_keys.add(("TOGETHER_API_KEY", "Together AI"))
-        elif provider == "groq":
-            required_keys.add(("GROQ_API_KEY", "Groq"))
-        elif provider == "xai":
-            required_keys.add(("XAI_API_KEY", "XAI Grok"))
-        elif provider == "ollama":
-            # Ollama typically runs locally without API key
-            pass
-
-        # Add more providers as needed
-
-    missing_keys = []
-    for key, provider_name in required_keys:
-        if not os.getenv(key):
-            missing_keys.append(f"{key} (for {provider_name})")
-
-    if missing_keys:
-        logger.warning(f"Missing API keys for LiteLLM providers: {', '.join(missing_keys)}")
-        logger.warning("Some models may not work without proper API keys.")
-
-
-def complete_initialization(
-    services: dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False
-) -> None:
-    """
-    Legacy complete_initialization for backward compatibility.
-
-    In the new architecture, initialization is handled by the Application class,
-    so this function is a no-op.
-
-    Args:
-        services: Services dictionary (ignored)
-        agent_registry: Agent registry (ignored)
-        skip_sub_agent_registration: Whether to skip sub-agent registration (ignored)
-    """
-    logger.debug("complete_initialization called (no-op in new architecture)")
-
-
-def process_deferred_registrations(
-    services: dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False
-) -> None:
-    """
-    Legacy process_deferred_registrations for backward compatibility.
-
-    In the new architecture, registrations are handled by the Application class,
-    so this function is a no-op.
-
-    Args:
-        services: Services dictionary (ignored)
-        agent_registry: Agent registry (ignored)
-        skip_sub_agent_registration: Whether to skip sub-agent registration (ignored)
-    """
-    logger.debug("process_deferred_registrations called (no-op in new architecture)")

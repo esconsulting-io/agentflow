@@ -6,10 +6,11 @@ Handles file upload, processing, and management for agent conversations.
 
 import os
 
-from fastapi import APIRouter, File, Form, HTTPException, Path, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
 from pydantic import BaseModel
 
 from app.endpoints.shared import get_agent_by_id
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
@@ -28,7 +29,12 @@ _FILE_UPLOAD = File(..., description="File to upload")
 logger = get_logger()
 
 # Create router
-router = APIRouter(prefix="/agents", tags=["attachments"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/agents",
+    tags=["attachments"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 class AttachmentResponse(BaseModel):
@@ -59,6 +65,7 @@ class AttachmentUpdateRequest(BaseModel):
 
 @router.post("/{agent_id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
@@ -72,7 +79,7 @@ async def upload_attachment(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         logger.debug(f"Upload for agent: {agent.name}")
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
@@ -163,6 +170,7 @@ async def upload_attachment(
 
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     conversation_id: str | None = None,
     file_type: str | None = None,
@@ -175,7 +183,7 @@ async def list_attachments(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -222,6 +230,7 @@ async def list_attachments(
 
 @router.get("/{agent_id}/attachments/{file_id}")
 async def get_attachment_details(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -229,7 +238,7 @@ async def get_attachment_details(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -277,12 +286,13 @@ async def update_attachment_metadata_endpoint(
     request: AttachmentUpdateRequest,
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Update metadata for a specific attachment."""
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -331,6 +341,7 @@ async def update_attachment_metadata_endpoint(
 
 @router.delete("/{agent_id}/attachments/{file_id}")
 async def delete_attachment_endpoint(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -338,7 +349,7 @@ async def delete_attachment_endpoint(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -374,6 +385,7 @@ async def delete_attachment_endpoint(
 
 @router.get("/{agent_id}/attachments/{file_id}/content")
 async def get_attachment_content_endpoint(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -381,7 +393,7 @@ async def get_attachment_content_endpoint(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -420,6 +432,7 @@ async def get_attachment_content_endpoint(
 
 @router.get("/{agent_id}/attachments/{file_id}/download")
 async def download_attachment(
+    current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -428,7 +441,7 @@ async def download_attachment(
 
     # Validate agent exists
     try:
-        get_agent_by_id(agent_id)
+        await get_agent_by_id(agent_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -503,14 +516,8 @@ async def download_attachment(
         s3_key = metadata.get("s3_key")
         if s3_key:
             try:
-                # Try to get registered S3 service first
-                if ServiceRegistry.has("s3_service"):
-                    s3_service = ServiceRegistry.get("s3_service")
-                else:
-                    # Try to create S3 service on-demand if we have S3 metadata
-                    from framework.services.s3_service import get_s3_service
-
-                    s3_service = get_s3_service()
+                from framework.services.s3_service import get_s3_service
+                s3_service = get_s3_service(current_user.tenant_name)
 
                 # Get file content directly from S3
                 file_content = await s3_service.download_file(s3_key, return_content=True)
@@ -547,8 +554,12 @@ async def download_attachment(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-# Create additional router for universal attachments
-universal_router = APIRouter(prefix="/api/attachments", tags=["universal-attachments"])
+# Universal router with authentication required for all routes
+universal_router = APIRouter(
+    prefix="/api/attachments",
+    tags=["universal-attachments"],
+    dependencies=[Depends(get_current_user)]
+)
 
 
 # Universal attachment upload (no agent requirement)
@@ -890,14 +901,8 @@ async def download_universal_attachment(
         s3_key = metadata.get("s3_key")
         if s3_key:
             try:
-                # Try to get registered S3 service first
-                if ServiceRegistry.has("s3_service"):
-                    s3_service = ServiceRegistry.get("s3_service")
-                else:
-                    # Try to create S3 service on-demand if we have S3 metadata
-                    from framework.services.s3_service import get_s3_service
-
-                    s3_service = get_s3_service()
+                from framework.services.s3_service import get_s3_service
+                s3_service = get_s3_service(current_user.tenant_name)
 
                 # Get file content directly from S3
                 file_content = await s3_service.download_file(s3_key, return_content=True)

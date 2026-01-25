@@ -59,7 +59,6 @@ class RealTestDataFactory:
             name=agent_name,
             description=f"Real test agent created at {datetime.utcnow()}",
             enable_planning=True,
-            enable_reasoning=True,
             enable_retrieval=True,
         )
 

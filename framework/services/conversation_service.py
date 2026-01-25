@@ -1,16 +1,13 @@
 """
-Conversation Service
-
-Service layer for managing conversations, messages, and chat history.
-This layer provides high-level operations that abstract database details.
+Conversation service for managing conversations, messages, and chat history.
 """
-
 import uuid
 from datetime import datetime
 from typing import Any
 
 from framework.database.base import AttachmentData, ConversationData, MessageData
 from framework.database.connection import get_database
+from framework.database.base import ToolCallData
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import HistoryMessage
 from framework.models.enums import MessageRole
@@ -19,22 +16,18 @@ logger = get_logger()
 
 
 class ConversationService:
-    """Service for managing conversations and messages."""
+    """Service for managing conversations and messages.
+    """
 
     @staticmethod
-    async def create_conversation(
-        conversation_id: str | None = None,
-        title: str | None = None,
-        agent_id: str | None = None,
-        agent_config: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ConversationData | None:
-        """Create a new conversation."""
-        if not conversation_id:
-            conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
-
+    async def create_conversation(user_id: str | None = None, conversation_id: str | None = None,
+                                  title: str | None = None, agent_id: str | None = None,
+                                  agent_config: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None) -> ConversationData | None:
+        """Create a new conversation.
+        """
         conversation = ConversationData(
-            conversation_id=conversation_id,
+            conversation_id=conversation_id or f"conv_{uuid.uuid4().hex[:12]}",
+            user_id=user_id,  # Auth0 user ID string
             title=title or "New Conversation",
             agent_id=agent_id,
             agent_config=agent_config,
@@ -43,8 +36,7 @@ class ConversationService:
             updated_at=datetime.utcnow(),
             is_active=True,
         )
-        db = await get_database()
-        return await db.create_conversation(conversation)
+        return await (await get_database()).create_conversation(conversation)
 
     @staticmethod
     async def get_conversation(conversation_id: str) -> ConversationData | None:
@@ -53,86 +45,53 @@ class ConversationService:
         return await db.get_conversation(conversation_id)
 
     @staticmethod
-    async def update_conversation(
-        conversation_id: str,
-        title: str | None = None,
-        agent_config: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-        is_active: bool | None = None,
-    ) -> ConversationData | None:
+    async def update_conversation(conversation_id: str, title: str | None = None, agent_config: dict[str, Any] | None = None,
+                                  metadata: dict[str, Any] | None = None, is_active: bool | None = None) -> ConversationData | None:
         """Update a conversation."""
-        logger.info(f"ConversationService.update_conversation called for {conversation_id}")
-        logger.debug(
-            f"Update parameters: title={title}, agent_config={agent_config}, "
-            f"metadata={metadata}, is_active={is_active}"
-        )
-
         updates = {}
         if title is not None:
             updates["title"] = title
-            logger.info(f"Adding title update: '{title}'")
         if agent_config is not None:
             updates["agent_config"] = agent_config
         if metadata is not None:
-            updates["metadata"] = metadata
+            # Merge metadata rather than overwriting (metadata is used for incremental updates like last_message_at).
+            existing = await ConversationService.get_conversation(conversation_id)
+            merged = dict((existing.metadata or {}) if existing else {})
+            merged.update(metadata)
+            updates["metadata"] = merged
         if is_active is not None:
             updates["is_active"] = is_active
 
         if not updates:
-            logger.warning(f"No updates provided for conversation {conversation_id}")
             return await ConversationService.get_conversation(conversation_id)
-
-        logger.info(f"Sending updates to database: {updates}")
-        db = await get_database()
-
-        result = await db.update_conversation(conversation_id, updates)
-
-        if result:
-            logger.info(f"Successfully updated conversation {conversation_id} in database")
-            logger.debug(f"Updated conversation data: {result}")
-        else:
-            logger.error(f"Database update returned None for conversation {conversation_id}")
-
-        return result
+        return await (await get_database()).update_conversation(conversation_id, updates)
 
     @staticmethod
-    async def list_conversations(
-        limit: int = 50, offset: int = 0, agent_id: str | None = None
-    ) -> list[ConversationData]:
-        """List conversations with pagination."""
-        db = await get_database()
-        return await db.list_conversations(limit=limit, offset=offset, agent_id=agent_id)
+    async def list_conversations(user_id: str | None = None, limit: int = 50,
+                                 offset: int = 0, agent_id: str | None = None) -> list[ConversationData]:
+        """List conversations with pagination.
+        """
+        return await (await get_database()).list_conversations(user_id=user_id, limit=limit, offset=offset, agent_id=agent_id)
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
-        db = await get_database()
-        return await db.delete_conversation(conversation_id)
+        return await (await get_database()).delete_conversation(conversation_id)
 
     @staticmethod
     async def search_conversations(query: str, limit: int = 20) -> list[ConversationData]:
         """Search conversations by content."""
-        db = await get_database()
-        return await db.search_conversations(query, limit)
+        return await (await get_database()).search_conversations(query, limit)
 
     @staticmethod
-    async def add_message(
-        conversation_id: str,
-        role: MessageRole,
-        content: str,
-        message_id: str | None = None,
-        tool_calls: list[dict[str, Any]] | None = None,
-        tool_call_id: str | None = None,
-        parent_call_id: str | None = None,
-        call_depth: int = 0,
-        metadata: dict[str, Any] | None = None,
-    ) -> MessageData | None:
+    async def add_message(conversation_id: str, role: MessageRole, content: str, message_id: str | None = None,
+                          tool_calls: list[dict[str, Any]] | None = None, tool_call_id: str | None = None,
+                          parent_call_id: str | None = None, call_depth: int = 0, metadata: dict[str, Any] | None = None,
+                          llm_params: dict[str, Any] | None = None, seq: int = 0,
+                          call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
         """Add a message to a conversation."""
-        if not message_id:
-            message_id = f"msg_{uuid.uuid4().hex[:12]}"
-
         message = MessageData(
-            message_id=message_id,
+            message_id=message_id or f"msg_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
             role=role,
             content=content,
@@ -142,139 +101,80 @@ class ConversationService:
             call_depth=call_depth,
             timestamp=datetime.utcnow(),
             metadata=metadata,
+            llm_params=llm_params,
+            seq=seq,
+            call_id=call_id,
+            root_call_id=root_call_id,
         )
-        db = await get_database()
-
-        created_message = await db.create_message(message)
-
-        # Update conversation updated_at timestamp
-        await ConversationService.update_conversation(
-            conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()}
-        )
-
+        created_message = await (await get_database()).create_message(message)
+        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()})
         return created_message
 
     @staticmethod
     async def get_message(message_id: str) -> MessageData | None:
         """Get a message by ID."""
-        db = await get_database()
-        return await db.get_message(message_id)
+        return await (await get_database()).get_message(message_id)
 
-    # Tool Call Management Methods
     @staticmethod
-    async def create_tool_call(tool_call_data: dict[str, Any]) -> Any | None:
-        """Create a new tool call record in the database."""
-        try:
-            logger.info(f"ConversationService.create_tool_call called for {tool_call_data.get('call_id')}")
-            db = await get_database()
-
-            result = await db.create_tool_call(tool_call_data)
-
-            if result:
-                logger.info(f"Successfully created tool call {tool_call_data.get('call_id')} in database")
-                logger.debug(f"Created tool call data: {result}")
-            else:
-                logger.error(f"Database tool call creation returned None for {tool_call_data.get('call_id')}")
-
-            return result
-
-        except Exception as e:
-            logger.error(f"Error creating tool call: {e}", exc_info=True)
-            raise
+    async def create_tool_call(tool_call_data: ToolCallData) -> Any | None:
+        """Create a new tool call record."""
+        return await (await get_database()).create_tool_call(tool_call_data)
 
     @staticmethod
     async def update_tool_call(call_id: str, updates: dict[str, Any]) -> Any | None:
         """Update an existing tool call record."""
-        try:
-            logger.info(f"ConversationService.update_tool_call called for {call_id}")
-            logger.debug(f"Update parameters: {updates}")
-            db = await get_database()
-
-            result = await db.update_tool_call(call_id, updates)
-
-            if result:
-                logger.info(f"Successfully updated tool call {call_id} in database")
-                logger.debug(f"Updated tool call data: {result}")
-            else:
-                logger.error(f"Database tool call update returned None for {call_id}")
-
-            return result
-
-        except Exception as e:
-            logger.error(f"Error updating tool call {call_id}: {e}", exc_info=True)
-            raise
+        return await (await get_database()).update_tool_call(call_id, updates)
 
     @staticmethod
     async def list_tool_calls(conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
         """List tool calls for a conversation."""
-        try:
-            logger.info(f"ConversationService.list_tool_calls called for conversation {conversation_id}")
-            db = await get_database()
-
-            result = await db.list_tool_calls(conversation_id, limit, offset)
-
-            logger.info(f"Successfully retrieved {len(result)} tool calls for conversation {conversation_id}")
-            return result
-
-        except Exception as e:
-            logger.error(
-                f"Error listing tool calls for conversation {conversation_id}: {e}",
-                exc_info=True,
-            )
-            raise
+        return await (await get_database()).list_tool_calls(conversation_id, limit, offset)
 
     @staticmethod
     async def get_tool_call(call_id: str) -> Any | None:
         """Get a specific tool call record."""
-        try:
-            logger.info(f"ConversationService.get_tool_call called for {call_id}")
-            db = await get_database()
-
-            result = await db.get_tool_call(call_id)
-
-            if result:
-                logger.info(f"Successfully retrieved tool call {call_id} from database")
-            else:
-                logger.warning(f"Tool call {call_id} not found in database")
-
-            return result
-
-        except Exception as e:
-            logger.error(f"Error getting tool call {call_id}: {e}", exc_info=True)
-            raise
+        return await (await get_database()).get_tool_call(call_id)
 
     @staticmethod
     async def get_conversation_messages(conversation_id: str, limit: int = 100, offset: int = 0) -> list[MessageData]:
         """Get messages for a conversation."""
-        db = await get_database()
-        return await db.get_conversation_messages(conversation_id, limit, offset)
+        return await (await get_database()).get_conversation_messages(conversation_id, limit, offset)
 
     @staticmethod
-    async def update_message(
-        message_id: str,
-        content: str | None = None,
-        tool_calls: list[dict[str, Any]] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> MessageData | None:
-        """Update a message."""
-        updates = {}
-        if content is not None:
-            updates["content"] = content
-        if tool_calls is not None:
-            updates["tool_calls"] = tool_calls
-        if metadata is not None:
-            updates["metadata"] = metadata
+    async def get_max_seq(conversation_id: str) -> int:
+        """Get the maximum sequence number for a conversation (for continuing existing conversations)."""
+        db = await get_database()
+        if hasattr(db, 'get_max_seq'):
+            return await db.get_max_seq(conversation_id)
+        # Fallback: query messages and tool_calls to find max seq
+        messages = await db.get_conversation_messages(conversation_id, limit=1000)
+        tool_calls = await db.list_tool_calls(conversation_id, limit=1000)
+        max_msg_seq = max((m.seq for m in messages), default=-1)
+        max_tc_seq = max((tc.seq for tc in tool_calls), default=-1)
+        return max(max_msg_seq, max_tc_seq, -1) + 1  # Return next seq to use
 
+    @staticmethod
+    async def update_message(message_id: str, content: str | None = None, tool_calls: list[dict[str, Any]] | None = None,
+                             metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None) -> MessageData | None:
+        """Update a message."""
+        updates = {
+            k: v
+            for k, v in {
+                "content": content,
+                "tool_calls": tool_calls,
+                "metadata": metadata,
+                "llm_params": llm_params,
+            }.items()
+            if v is not None
+        }
         if not updates:
             return await ConversationService.get_message(message_id)
-        db = await get_database()
-        return await db.update_message(message_id, updates)
+        return await (await get_database()).update_message(message_id, updates)
 
     @staticmethod
     async def delete_message(message_id: str) -> bool:
         """Delete a message."""
-        db = await get_database()
-        return await db.delete_message(message_id)
+        return await (await get_database()).delete_message(message_id)
 
     @staticmethod
     async def get_conversation_history(
@@ -289,7 +189,7 @@ class ConversationService:
                 role=msg.role,
                 content=msg.content,
                 message_id=msg.message_id,
-                tool_results=None,  # Will be populated if needed
+                tool_results=None,
                 tool_calls=msg.tool_calls if include_tool_calls else None,
                 tool_call_id=msg.tool_call_id,
                 parent_call_id=msg.parent_call_id,
@@ -303,72 +203,26 @@ class ConversationService:
         return history
 
     @staticmethod
-    async def add_user_message(
-        conversation_id: str,
-        content: str,
-        message_id: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> MessageData | None:
-        """Convenience method to add a user message."""
-        return await ConversationService.add_message(
-            conversation_id=conversation_id,
-            role=MessageRole.USER,
-            content=content,
-            message_id=message_id,
-            metadata=metadata,
-        )
+    async def add_user_message(conversation_id: str, content: str, message_id: str | None = None,
+                               metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None,
+                               seq: int = 0) -> MessageData | None:
+        """Add a user message."""
+        return await ConversationService.add_message(conversation_id, MessageRole.USER, content, message_id, metadata=metadata, llm_params=llm_params, seq=seq)
 
     @staticmethod
-    async def add_assistant_message(
-        conversation_id: str,
-        content: str,
-        message_id: str | None = None,
-        tool_calls: list[dict[str, Any]] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> MessageData | None:
-        """Convenience method to add an assistant message."""
-        return await ConversationService.add_message(
-            conversation_id=conversation_id,
-            role=MessageRole.ASSISTANT,
-            content=content,
-            message_id=message_id,
-            tool_calls=tool_calls,
-            metadata=metadata,
-        )
-
-    @staticmethod
-    async def add_tool_message(
-        conversation_id: str,
-        content: str,
-        tool_call_id: str,
-        message_id: str | None = None,
-        parent_call_id: str | None = None,
-        call_depth: int = 0,
-        metadata: dict[str, Any] | None = None,
-    ) -> MessageData | None:
-        """Convenience method to add a tool message."""
-        return await ConversationService.add_message(
-            conversation_id=conversation_id,
-            role=MessageRole.TOOL,
-            content=content,
-            message_id=message_id,
-            tool_call_id=tool_call_id,
-            parent_call_id=parent_call_id,
-            call_depth=call_depth,
-            metadata=metadata,
-        )
+    async def add_assistant_message(conversation_id: str, content: str, message_id: str | None = None,
+                                    tool_calls: list[dict[str, Any]] | None = None, metadata: dict[str, Any] | None = None,
+                                    llm_params: dict[str, Any] | None = None, seq: int = 0,
+                                    call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
+        """Add an assistant message."""
+        return await ConversationService.add_message(conversation_id, MessageRole.ASSISTANT, content, message_id, tool_calls, metadata=metadata, llm_params=llm_params, seq=seq, call_id=call_id, root_call_id=root_call_id)
 
     @staticmethod
     async def bulk_add_messages(conversation_id: str, messages: list[dict[str, Any]]) -> list[MessageData]:
         """Add multiple messages in a single transaction."""
-        db = await get_database()
-
-        message_data_list = []
-
-        for msg in messages:
-            message_id = msg.get("message_id") or f"msg_{uuid.uuid4().hex[:12]}"
-            message_data = MessageData(
-                message_id=message_id,
+        message_data_list = [
+            MessageData(
+                message_id=msg.get("message_id") or f"msg_{uuid.uuid4().hex[:12]}",
                 conversation_id=conversation_id,
                 role=MessageRole(msg["role"]),
                 content=msg["content"],
@@ -378,32 +232,23 @@ class ConversationService:
                 call_depth=msg.get("call_depth", 0),
                 timestamp=datetime.utcnow(),
                 metadata=msg.get("metadata"),
+                llm_params=msg.get("llm_params"),
+                seq=msg.get("seq", 0),
+                call_id=msg.get("call_id"),
+                root_call_id=msg.get("root_call_id"),
             )
-            message_data_list.append(message_data)
-
-        created_messages = await db.bulk_create_messages(message_data_list)
-
-        # Update conversation timestamp
-        await ConversationService.update_conversation(
-            conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()}
-        )
-
+            for msg in messages
+        ]
+        created_messages = await (await get_database()).bulk_create_messages(message_data_list)
+        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()})
         return created_messages
 
     @staticmethod
-    async def add_attachment(
-        conversation_id: str,
-        message_id: str,
-        attachment_id: str,
-        filename: str,
-        file_type: str,
-        file_size: int,
-        content_type: str,
-        file_path: str,
-        metadata: dict[str, Any] | None = None,
-    ) -> AttachmentData | None:
+    async def add_attachment(conversation_id: str, message_id: str, attachment_id: str, filename: str,
+                             file_type: str, file_size: int, content_type: str, file_path: str,
+                             metadata: dict[str, Any] | None = None) -> AttachmentData | None:
         """Add an attachment to a message."""
-        attachment = AttachmentData(
+        return await (await get_database()).create_attachment(AttachmentData(
             attachment_id=attachment_id,
             conversation_id=conversation_id,
             message_id=message_id,
@@ -414,50 +259,34 @@ class ConversationService:
             file_path=file_path,
             metadata=metadata or {},
             uploaded_at=datetime.utcnow(),
-        )
-        db = await get_database()
-        return await db.create_attachment(attachment)
+        ))
 
     @staticmethod
     async def get_message_attachments(message_id: str) -> list[AttachmentData]:
         """Get attachments for a message."""
-        db = await get_database()
-        return await db.get_message_attachments(message_id)
+        return await (await get_database()).get_message_attachments(message_id)
 
     @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:
         """Get statistics for a conversation."""
         db = await get_database()
-
-        # Get basic conversation info
         conversation = await db.get_conversation(conversation_id)
         if not conversation:
             return {}
 
-        # Get message count
         messages = await db.get_conversation_messages(conversation_id, limit=1000)
-        message_count = len(messages)
-
-        # Count by role
         role_counts = {}
         for msg in messages:
-            role = msg.role.value
-            role_counts[role] = role_counts.get(role, 0) + 1
-
-        # Get latest message timestamp
-        latest_message_time = max([msg.timestamp for msg in messages]) if messages else None
-
-        # Get metrics summary
-        metrics_summary = await db.get_metrics_summary(conversation_id)
+            role_counts[msg.role.value] = role_counts.get(msg.role.value, 0) + 1
 
         return {
             "conversation_id": conversation_id,
             "title": conversation.title,
             "created_at": conversation.created_at.isoformat(),
             "updated_at": conversation.updated_at.isoformat(),
-            "message_count": message_count,
+            "message_count": len(messages),
             "role_counts": role_counts,
-            "latest_message_time": (latest_message_time.isoformat() if latest_message_time else None),
-            "metrics": metrics_summary,
+            "latest_message_time": max([msg.timestamp for msg in messages]).isoformat() if messages else None,
+            "metrics": await db.get_metrics_summary(conversation_id),
             "is_active": conversation.is_active,
         }

@@ -69,6 +69,7 @@ def python_runner(
     filename: str | None = "analysis.py",
     files: dict[str, str] | None = None,
     timeout: int = 60,
+    max_output_chars: int = 50_000,
     save_artifacts: bool = True,
 ) -> dict[str, Any]:
     """
@@ -112,22 +113,46 @@ def python_runner(
                 timeout=max(1, int(timeout)),
             )
         except subprocess.TimeoutExpired as e:
+            stdout = e.stdout or ""
+            stderr = e.stderr or ""
+            truncated = False
+            if max_output_chars and max_output_chars > 0:
+                if len(stdout) > max_output_chars:
+                    stdout = stdout[:max_output_chars]
+                    truncated = True
+                if len(stderr) > max_output_chars:
+                    stderr = stderr[:max_output_chars]
+                    truncated = True
             return {
                 "status": "error",
                 "message": f"Execution timed out after {timeout}s",
-                "stdout": e.stdout or "",
-                "stderr": e.stderr or "",
+                "stdout": stdout,
+                "stderr": stderr,
                 "workspace_dir": ws_dir,
                 "artifacts": _collect_artifacts(ws_dir) if save_artifacts else None,
+                "output_truncated": truncated,
+                "output_char_limit": max_output_chars,
             }
 
         status = "success" if proc.returncode == 0 else "error"
+        stdout = proc.stdout or ""
+        stderr = proc.stderr or ""
+        truncated = False
+        if max_output_chars and max_output_chars > 0:
+            if len(stdout) > max_output_chars:
+                stdout = stdout[:max_output_chars]
+                truncated = True
+            if len(stderr) > max_output_chars:
+                stderr = stderr[:max_output_chars]
+                truncated = True
         result: dict[str, Any] = {
             "status": status,
-            "stdout": proc.stdout or "",
-            "stderr": proc.stderr or "",
+            "stdout": stdout,
+            "stderr": stderr,
             "return_code": proc.returncode,
             "workspace_dir": ws_dir,
+            "output_truncated": truncated,
+            "output_char_limit": max_output_chars,
         }
 
         if save_artifacts:

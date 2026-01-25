@@ -33,6 +33,7 @@ class ConversationData(BaseModel):
     """Data structure for conversation records."""
 
     conversation_id: str
+    user_id: str | None = None  # Auth0 user ID string
     title: str | None = None
     agent_id: str | None = None
     agent_config: dict[str, Any] | None = None
@@ -55,6 +56,10 @@ class MessageData(BaseModel):
     call_depth: int = 0
     timestamp: datetime
     metadata: dict[str, Any] | None = None
+    llm_params: dict[str, Any] | None = None
+    seq: int = 0  # Monotonically increasing within conversation
+    call_id: str | None = None  # This execution's ID (NULL for user messages)
+    root_call_id: str | None = None  # Links to root execution (same as call_id for root messages)
 
 
 class ToolCallData(BaseModel):
@@ -75,6 +80,8 @@ class ToolCallData(BaseModel):
     completed_at: datetime | None = None
     duration_ms: int | None = None
     status: str = "running"  # running, completed, failed, cancelled
+    display_metadata: dict[str, Any] | None = None  # icon, icon_color, animation_type, content_type, etc.
+    seq: int = 0  # Monotonically increasing within conversation
 
 
 class ExecutionMetricData(BaseModel):
@@ -117,6 +124,21 @@ class AttachmentData(BaseModel):
 # This provides a single source of truth for agent configuration and persistence
 
 
+
+
+class UserSettingsData(BaseModel):
+    """Data structure for user settings records.
+    
+    In database-per-tenant architecture, user_id is the Auth0 user ID string.
+    """
+
+    id: str
+    user_id: str  # Auth0 user ID string
+    settings: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+
 class DatabaseInterface(ABC):
     """Abstract interface for database operations."""
 
@@ -156,9 +178,14 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def list_conversations(
-        self, limit: int = 50, offset: int = 0, agent_id: str | None = None
+        self, 
+        user_id: str | None = None,
+        limit: int = 50, 
+        offset: int = 0, 
+        agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination."""
+        """List conversations with pagination, optionally filtered by user.
+        """
         pass
 
     @abstractmethod
@@ -335,4 +362,29 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def get_agent_stats(self) -> dict[str, Any]:
         """Get aggregated statistics about agents."""
+        pass
+
+
+    # User settings operations
+    @abstractmethod
+    async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
+        """Get user settings by Auth0 user ID."""
+        pass
+
+    @abstractmethod
+    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
+        """Create or update user settings.
+        
+        Args:
+            user_id: Auth0 user ID string
+            settings: Settings dictionary
+        """
+        pass
+
+    # Access control operations
+    @abstractmethod
+    async def verify_conversation_access(
+        self, conversation_id: str, user_id: str | None = None
+    ) -> bool:
+        """Verify user has access to conversation within this tenant's database."""
         pass

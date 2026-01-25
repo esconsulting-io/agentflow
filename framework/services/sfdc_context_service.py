@@ -1,0 +1,493 @@
+"""
+Salesforce Context Service.
+
+Fetches and formats SFDC record context for inclusion in agent prompts.
+"""
+
+from typing import Any
+
+from framework.logging.enhanced_logger import get_logger
+from tools.salesforce.client_singleton import get_salesforce_client
+from tools.salesforce.core import run_in_threadpool
+
+logger = get_logger()
+
+
+# Field definitions for each object type
+ACCOUNT_FIELDS = [
+    "Id", "Name", "Website", "Industry", "Type", "AnnualRevenue",
+    "BillingCity", "BillingState", "BillingCountry", "Phone",
+    "Owner.Name", "Description"
+]
+
+OPPORTUNITY_FIELDS = [
+    "Id", "Name", "StageName", "Amount", "CloseDate", "Probability",
+    "Account.Name", "Account.Id", "Owner.Name", "Type", "Description"
+]
+
+CONTACT_FIELDS = [
+    "Id", "Name", "FirstName", "LastName", "Email", "Phone", "Title",
+    "Account.Name", "Account.Id", "Owner.Name", "MailingCity", "MailingState"
+]
+
+def _safe_str(value: Any) -> str:
+    try:
+        return "" if value is None else str(value)
+    except Exception:
+        return ""
+
+
+async def build_sfdc_user_context_block() -> str:
+    """
+    Build a compact SFDC user/org context block for inclusion in system prompts.
+
+    IMPORTANT:
+    - Best-effort: returns "" if SFDC isn't available/authorized.
+    - No placeholder defaults.
+    """
+    try:
+        # Prefer the Syncly GraphQL API for rep book-of-business + hierarchy + fiscal quarters.
+        # This avoids SOQL fallbacks that can misidentify the current SFDC user.
+        from framework.context.tool_context import get_bearer_token
+        from tools.graphql.client_singleton import get_graphql_client
+
+        bearer = get_bearer_token()
+        if not isinstance(bearer, str) or not bearer.strip():
+            return ""
+
+        gql = await get_graphql_client()
+        if gql is None:
+            return ""
+
+        me_query = (
+            "query Me {\n"
+            "  me {\n"
+            "    userId\n"
+            "    title\n"
+            "    department\n"
+            "  }\n"
+            "}"
+        )
+        owned_accounts_query = (
+            "query GetOwnedAccounts($userId: String!) {\n"
+            "  getOwnedAccounts(query: { userId: $userId }) {\n"
+            "    id\n"
+            "    name\n"
+            "  }\n"
+            "}"
+        )
+        rep_hierarchy_query = (
+            "query GetRepHierarchy {\n"
+            "  getRepHierarchy {\n"
+            "    reps\n"
+            "    tree\n"
+            "  }\n"
+            "}"
+        )
+        fiscal_quarters_query = (
+            "query GetAllFiscalQuarters {\n"
+            "  getAllFiscalQuarters {\n"
+            "    uuid\n"
+            "    year\n"
+            "    quarter\n"
+            "    startDate\n"
+            "    endDate\n"
+            "  }\n"
+            "}"
+        )
+
+        me_data = await gql.execute("Me", me_query, bearer_token_override=bearer)
+        me = (me_data or {}).get("me") if isinstance(me_data, dict) else None
+        if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
+            return ""
+        user_id = _safe_str(me.get("userId")).strip()
+
+        owned = await gql.execute(
+            "GetOwnedAccounts",
+            owned_accounts_query,
+            variables={"userId": user_id},
+            bearer_token_override=bearer,
+        )
+        owned_accounts = (
+            (owned or {}).get("getOwnedAccounts")
+            if isinstance(owned, dict)
+            else None
+        )
+        account_count = len(owned_accounts) if isinstance(owned_accounts, list) else None
+
+        hierarchy_data = await gql.execute(
+            "GetRepHierarchy", rep_hierarchy_query, bearer_token_override=bearer
+        )
+        rep_h = (
+            (hierarchy_data or {}).get("getRepHierarchy")
+            if isinstance(hierarchy_data, dict)
+            else None
+        )
+        reps = rep_h.get("reps") if isinstance(rep_h, dict) else None
+        tree = rep_h.get("tree") if isinstance(rep_h, dict) else None
+
+        direct_report_ids: list[str] = []
+        if isinstance(tree, dict):
+            maybe = tree.get(user_id)
+            if isinstance(maybe, list):
+                direct_report_ids = [_safe_str(x) for x in maybe if _safe_str(x).strip()]
+
+        is_manager = bool(direct_report_ids)
+
+        fiscal = await gql.execute(
+            "GetAllFiscalQuarters",
+            fiscal_quarters_query,
+            bearer_token_override=bearer,
+        )
+        q_list = (
+            (fiscal or {}).get("getAllFiscalQuarters")
+            if isinstance(fiscal, dict)
+            else None
+        )
+
+        lines: list[str] = ["<salesforce_context>"]
+
+        # SFDC user info (avoid duplicating/conflicting Auth0 identity).
+        title = _safe_str(me.get("title")).strip()
+        dept = _safe_str(me.get("department")).strip()
+        if title or dept:
+            lines.append("  <user>")
+            if title:
+                lines.append(f"    title: {title}")
+            if dept:
+                lines.append(f"    department: {dept}")
+            lines.append("  </user>")
+
+        if account_count is not None:
+            lines.append(f"  accounts_managed: {_safe_str(account_count)}")
+
+        # Hierarchy (IC vs manager + direct reports)
+        lines.append("  rep_hierarchy:")
+        lines.append(f"    role: {'manager' if is_manager else 'ic'}")
+        if direct_report_ids:
+            lines.append(f"    direct_reports: {len(direct_report_ids)}")
+            # Include a small, deterministic sample.
+            sample_ids = direct_report_ids[:10]
+            if isinstance(reps, dict) and sample_ids:
+                lines.append("    direct_report_sample:")
+                for rid in sample_ids:
+                    rep = reps.get(rid) if isinstance(reps.get(rid), dict) else None
+                    rep_email = _safe_str(rep.get("email")).strip() if rep else ""
+                    rep_title = _safe_str(rep.get("title")).strip() if rep else ""
+                    if rep_email or rep_title:
+                        extra = " ".join([x for x in [rep_email, rep_title] if x]).strip()
+                        lines.append(f"      - {rid}: {extra}")
+                    else:
+                        lines.append(f"      - {rid}")
+
+        # Fiscal quarter dates (company calendar via Syncly API)
+        if isinstance(q_list, list) and q_list:
+            lines.append("  fiscal_quarters:")
+            for q in q_list[:8]:
+                if not isinstance(q, dict):
+                    continue
+                year = q.get("year")
+                quarter = q.get("quarter")
+                start = q.get("startDate")
+                end = q.get("endDate")
+                parts = []
+                if year is not None and quarter is not None:
+                    parts.append(f"FY{_safe_str(year)} Q{_safe_str(quarter)}")
+                if start:
+                    parts.append(f"start: {_safe_str(start).split()[0]}")
+                if end:
+                    parts.append(f"end: {_safe_str(end).split()[0]}")
+                if parts:
+                    lines.append(f"    - {' | '.join(parts)}")
+
+        lines.append("</salesforce_context>")
+
+        # If block is effectively empty, return "" (no placeholders).
+        if len(lines) <= 2:
+            return ""
+        return "\n".join(lines).strip()
+    except Exception:
+        return ""
+
+
+async def build_salesforce_defaults_block() -> str:
+    """
+    Build a compact block describing tenant-specific SFDC field locators.
+
+    Source of truth: Syncly GraphQL `mappings` table (no fallbacks).
+    Best-effort: returns "" if GraphQL/mappings not available.
+    """
+    try:
+        from tools.salesforce.context_tools import get_salesforce_default_field_locators
+
+        defaults = await get_salesforce_default_field_locators()
+        accounts = defaults.get("accounts") if isinstance(defaults, dict) else None
+        if not isinstance(accounts, dict) or not accounts:
+            return ""
+
+        lines: list[str] = ["<salesforce_defaults>"]
+        for key in ["accountHealthKey", "renewalDateKey", "revenueKey", "customerStartDateKey"]:
+            locator = accounts.get(key)
+            if isinstance(locator, str) and locator.strip():
+                lines.append(f"accounts.{key}: {locator.strip()}")
+        lines.append(
+            "rep_owned_accounts: use Syncly GraphQL integrationAccounts(input={repIds:['self'],limit:10000,offset:0,fields:[]})"
+        )
+        lines.append("</salesforce_defaults>")
+        return "\n".join(lines).strip()
+    except Exception:
+        return ""
+
+
+async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
+    """
+    Fetch and format SFDC context for the given record IDs.
+    
+    Args:
+        context_ids: List of dicts with 'type' and 'id' keys
+                    e.g., [{"type": "account", "id": "001xxx"}, {"type": "contact", "id": "003xxx"}]
+    
+    Returns:
+        Formatted context string ready for prompt inclusion
+    """
+    if not context_ids:
+        return ""
+    
+    sf_client = await get_salesforce_client()
+    if not sf_client or not sf_client.sf:
+        logger.warning("Salesforce client not available for context fetching")
+        return ""
+    
+    if not await sf_client.ensure_valid_token():
+        logger.warning("Failed to ensure valid Salesforce token for context")
+        return ""
+    
+    context_parts = []
+    
+    for item in context_ids:
+        record_type = item.get("type", "").lower()
+        record_id = item.get("id", "")
+        
+        if not record_type or not record_id:
+            continue
+        
+        try:
+            if record_type == "account":
+                context = await _fetch_account_context(sf_client, record_id)
+            elif record_type == "opportunity":
+                context = await _fetch_opportunity_context(sf_client, record_id)
+            elif record_type == "contact":
+                context = await _fetch_contact_context(sf_client, record_id)
+            else:
+                logger.warning(f"Unknown SFDC context type: {record_type}")
+                continue
+            
+            if context:
+                context_parts.append(context)
+        except Exception as e:
+            logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
+            continue
+    
+    if not context_parts:
+        return ""
+    
+    return f"""<sfdc_context>
+{chr(10).join(context_parts)}
+</sfdc_context>"""
+
+
+async def get_sfdc_entity_contexts(
+    context_ids: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """
+    Fetch SFDC context as per-entity payloads suitable for context aggregation.
+
+    Returns a list of dicts:
+      { system: "salesforce", type: "...", id: "...", name: "...", content: "..." }
+    """
+    if not context_ids:
+        return []
+
+    sf_client = await get_salesforce_client()
+    if not sf_client or not sf_client.sf:
+        logger.warning("Salesforce client not available for context fetching")
+        return []
+
+    if not await sf_client.ensure_valid_token():
+        logger.warning("Failed to ensure valid Salesforce token for context")
+        return []
+
+    entities: list[dict[str, Any]] = []
+    for item in context_ids:
+        record_type = item.get("type", "").lower()
+        record_id = item.get("id", "")
+        record_name = item.get("name", "") or ""
+
+        if not record_type or not record_id:
+            continue
+
+        try:
+            if record_type == "account":
+                content = await _fetch_account_context(sf_client, record_id)
+            elif record_type == "opportunity":
+                content = await _fetch_opportunity_context(sf_client, record_id)
+            elif record_type == "contact":
+                content = await _fetch_contact_context(sf_client, record_id)
+            else:
+                logger.warning(f"Unknown SFDC context type: {record_type}")
+                continue
+
+            if not content:
+                continue
+
+            entities.append(
+                {
+                    "system": "salesforce",
+                    "type": record_type,
+                    "id": record_id,
+                    "name": record_name,
+                    "content": content,
+                }
+            )
+        except Exception as e:
+            logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
+            continue
+
+    return entities
+
+
+async def _fetch_account_context(sf_client, account_id: str) -> str | None:
+    """Fetch and format account context."""
+    fields = ", ".join(ACCOUNT_FIELDS)
+    soql = f"SELECT {fields} FROM Account WHERE Id = '{account_id}' LIMIT 1"
+    
+    result = await run_in_threadpool(sf_client.sf.query, soql)
+    records = result.get("records", [])
+    
+    if not records:
+        return None
+    
+    rec = records[0]
+    name = rec.get("Name", "Unknown")
+    
+    lines = [f'<account_context id="{account_id}" name="{name}">']
+    
+    if rec.get("Industry"):
+        lines.append(f"- Industry: {rec['Industry']}")
+    if rec.get("Website"):
+        lines.append(f"- Website: {rec['Website']}")
+    if rec.get("Type"):
+        lines.append(f"- Type: {rec['Type']}")
+    if rec.get("AnnualRevenue"):
+        lines.append(f"- Annual Revenue: ${rec['AnnualRevenue']:,.0f}")
+    if rec.get("Phone"):
+        lines.append(f"- Phone: {rec['Phone']}")
+    
+    # Location
+    location_parts = []
+    if rec.get("BillingCity"):
+        location_parts.append(rec["BillingCity"])
+    if rec.get("BillingState"):
+        location_parts.append(rec["BillingState"])
+    if rec.get("BillingCountry"):
+        location_parts.append(rec["BillingCountry"])
+    if location_parts:
+        lines.append(f"- Location: {', '.join(location_parts)}")
+    
+    # Owner
+    if rec.get("Owner") and rec["Owner"].get("Name"):
+        lines.append(f"- Owner: {rec['Owner']['Name']}")
+    
+    if rec.get("Description"):
+        desc = rec["Description"][:200] + "..." if len(rec.get("Description", "")) > 200 else rec["Description"]
+        lines.append(f"- Description: {desc}")
+    
+    lines.append(f"To query more about this account: SELECT ... FROM Account WHERE Id = '{account_id}'")
+    lines.append("</account_context>")
+    
+    return "\n".join(lines)
+
+
+async def _fetch_opportunity_context(sf_client, opp_id: str) -> str | None:
+    """Fetch and format opportunity context."""
+    fields = ", ".join(OPPORTUNITY_FIELDS)
+    soql = f"SELECT {fields} FROM Opportunity WHERE Id = '{opp_id}' LIMIT 1"
+    
+    result = await run_in_threadpool(sf_client.sf.query, soql)
+    records = result.get("records", [])
+    
+    if not records:
+        return None
+    
+    rec = records[0]
+    name = rec.get("Name", "Unknown")
+    
+    lines = [f'<opportunity_context id="{opp_id}" name="{name}">']
+    
+    if rec.get("Account") and rec["Account"].get("Name"):
+        lines.append(f"- Account: {rec['Account']['Name']}")
+    if rec.get("StageName"):
+        lines.append(f"- Stage: {rec['StageName']}")
+    if rec.get("Amount"):
+        lines.append(f"- Amount: ${rec['Amount']:,.0f}")
+    if rec.get("CloseDate"):
+        lines.append(f"- Close Date: {rec['CloseDate']}")
+    if rec.get("Probability"):
+        lines.append(f"- Probability: {rec['Probability']}%")
+    if rec.get("Type"):
+        lines.append(f"- Type: {rec['Type']}")
+    if rec.get("Owner") and rec["Owner"].get("Name"):
+        lines.append(f"- Owner: {rec['Owner']['Name']}")
+    
+    if rec.get("Description"):
+        desc = rec["Description"][:200] + "..." if len(rec.get("Description", "")) > 200 else rec["Description"]
+        lines.append(f"- Description: {desc}")
+    
+    lines.append(f"To query more about this opportunity: SELECT ... FROM Opportunity WHERE Id = '{opp_id}'")
+    lines.append("</opportunity_context>")
+    
+    return "\n".join(lines)
+
+
+async def _fetch_contact_context(sf_client, contact_id: str) -> str | None:
+    """Fetch and format contact context."""
+    fields = ", ".join(CONTACT_FIELDS)
+    soql = f"SELECT {fields} FROM Contact WHERE Id = '{contact_id}' LIMIT 1"
+    
+    result = await run_in_threadpool(sf_client.sf.query, soql)
+    records = result.get("records", [])
+    
+    if not records:
+        return None
+    
+    rec = records[0]
+    name = rec.get("Name", "Unknown")
+    
+    lines = [f'<contact_context id="{contact_id}" name="{name}">']
+    
+    if rec.get("Account") and rec["Account"].get("Name"):
+        lines.append(f"- Account: {rec['Account']['Name']}")
+    if rec.get("Email"):
+        lines.append(f"- Email: {rec['Email']}")
+    if rec.get("Title"):
+        lines.append(f"- Title: {rec['Title']}")
+    if rec.get("Phone"):
+        lines.append(f"- Phone: {rec['Phone']}")
+    
+    # Location
+    location_parts = []
+    if rec.get("MailingCity"):
+        location_parts.append(rec["MailingCity"])
+    if rec.get("MailingState"):
+        location_parts.append(rec["MailingState"])
+    if location_parts:
+        lines.append(f"- Location: {', '.join(location_parts)}")
+    
+    if rec.get("Owner") and rec["Owner"].get("Name"):
+        lines.append(f"- Owner: {rec['Owner']['Name']}")
+    
+    lines.append(f"To query more about this contact: SELECT ... FROM Contact WHERE Id = '{contact_id}'")
+    lines.append("</contact_context>")
+    
+    return "\n".join(lines)
+

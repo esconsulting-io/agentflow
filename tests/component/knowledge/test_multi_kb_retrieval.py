@@ -286,8 +286,10 @@ class TestMultiKBRetrieval:
         """Test that each KB returns content from its specific domain"""
         kbs = multi_kb_fixture
 
+        from framework.knowledge.search_models import SearchParams
+
         # Test tech KB returns ML content
-        tech_results = await kbs["tech"].search("machine learning neural networks", top_k=2)
+        tech_results = await kbs["tech"].search("machine learning neural networks", params=SearchParams(limit=2))
         assert len(tech_results) > 0
         tech_content = " ".join([doc.content.lower() for doc in tech_results])
         assert any(
@@ -295,7 +297,7 @@ class TestMultiKBRetrieval:
         ), f"Tech KB should contain ML content, got: {tech_content[:200]}..."
 
         # Test business KB returns customer success content
-        business_results = await kbs["business"].search("customer success onboarding", top_k=2)
+        business_results = await kbs["business"].search("customer success onboarding", params=SearchParams(limit=2))
         assert len(business_results) > 0
         business_content = " ".join([doc.content.lower() for doc in business_results])
         assert any(
@@ -303,7 +305,7 @@ class TestMultiKBRetrieval:
         ), f"Business KB should contain customer success content, got: {business_content[:200]}..."
 
         # Test product KB returns product management content
-        product_results = await kbs["product"].search("product strategy roadmap", top_k=2)
+        product_results = await kbs["product"].search("product strategy roadmap", params=SearchParams(limit=2))
         assert len(product_results) > 0
         product_content = " ".join([doc.content.lower() for doc in product_results])
         assert any(
@@ -927,9 +929,11 @@ class TestRetrievalToolIntegration:
         # Get a sample of content from each KB
         kb_contents = {}
 
+        from framework.knowledge.search_models import SearchParams
+
         for kb_name, kb in kbs.items():
             # Search for general terms to get some content
-            results = await kb.search("development", top_k=1)
+            results = await kb.search("development", params=SearchParams(limit=1))
             if results:
                 content = results[0].content.lower()
                 kb_contents[kb_name] = content

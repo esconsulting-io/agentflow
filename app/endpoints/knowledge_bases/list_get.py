@@ -1,24 +1,80 @@
-from fastapi import HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.middleware.auth0_middleware import Auth0User, get_optional_user
+from framework.database.connection import get_database
+from framework.database.migration_models import KnowledgeBaseModel
+
+import asyncio
+import sqlalchemy as sa
 
 
 @router.get("")
-async def list_knowledge_bases():
+async def list_knowledge_bases(
+    current_user: Auth0User | None = Depends(get_optional_user)
+):
     try:
-        all_kbs = KnowledgeBase.list()
+        # Load KBs from database
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            if current_user:
+                # Authenticated: show all KBs in tenant's database
+                query = sa.select(KnowledgeBaseModel).limit(100)
+            else:
+                # Unauthenticated: show only public KBs
+                query = sa.select(KnowledgeBaseModel).where(
+                    KnowledgeBaseModel.is_public == True
+                ).limit(100)
+            
+            result = await session.execute(query)
+            kb_records = result.scalars().all()
+        
+        # Load each KB from database and cache in memory
+        all_kbs = []
+        for record in kb_records:
+            kb = await KnowledgeBase.load_from_database(record.id)
+            if kb:
+                # Ensure KB is initialized to access vector_db for stats
+                if not kb._initialized:
+                    try:
+                        await kb.initialize()
+                    except Exception as e:
+                        logger.warning(f"Could not initialize KB '{kb.name}': {e}")
+                all_kbs.append(kb)
+        
         kb_info_list = []
         for kb in all_kbs:
             kb_info = kb.to_dict()
-            kb_stats = kb.get_stats()
+            kb_stats = await kb.get_stats()
+
+            # Get actual file count from PGVector
+            file_count = 0
+            try:
+                if kb.vector_db_type == "pgvector" and kb._initialized:
+                    documents = await kb.vector_db.list_documents()
+                    file_count = len(documents)
+                else:
+                    # Fallback to source_paths for non-PGVector KBs
+                    file_count = len(kb.source_paths)
+            except Exception as e:
+                logger.warning(f"Could not get file count for KB '{kb.name}': {e}")
+                file_count = len(kb.source_paths)
 
             agents_using = []
             agent_access = []
             try:
-                from main import agent_registry
+                from app.endpoints.shared import get_agent_registry
 
-                for _agent_id, agent in agent_registry.list_all():
+                registry = get_agent_registry()
+                agent_configs = await registry.list_active_agents()
+                loaded_agents = await asyncio.gather(
+                    *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+                    return_exceptions=True,
+                )
+                for agent in loaded_agents:
+                    if isinstance(agent, Exception) or agent is None:
+                        continue
                     if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                         kb_list = getattr(agent, "knowledge_bases", [])
                         if kb.name in kb_list:
@@ -30,20 +86,14 @@ async def list_knowledge_bases():
             kb_info.update(
                 {
                     "id": kb.id,
-                    "file_count": len(kb.source_paths),
+                    "file_count": file_count,
                     "chunk_count": kb_stats.get("total_chunks", 0),
                     "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
-                    "top_k": kb.top_k,
-                    "similarity_threshold": kb.similarity_threshold,
                     "agents_using": agents_using,
                     "agent_access": agent_access,
-                    "enable_reranking": kb.enable_reranking,
-                    "enable_query_rewrite": kb.enable_query_rewriting,
-                    "enable_query_expansion": True,
-                    "enable_hyde": True,
-                    "enable_surrounding_chunks": getattr(kb, "enable_surrounding_chunks", True),
+                    "is_public": kb.is_public,
+                    "created_by_user_id": kb.created_by_user_id,
                 }
             )
 
@@ -60,35 +110,85 @@ async def list_knowledge_bases():
 
 
 @router.get("/{id}")
-async def get_knowledge_base(id: str = Path(...)):
+async def get_knowledge_base(
+    id: str = Path(...),
+    current_user: Auth0User | None = Depends(get_optional_user)
+):
     try:
-        kb = KnowledgeBase.get(id)
+        # Load KB from database (PGVector migration requirement)
+        kb = await KnowledgeBase.load_from_database(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        
+        # Verify access - in database-per-tenant architecture, all KBs in database are accessible
+        # For unauthenticated users, only allow public KBs
+        if not current_user and not kb.is_public:
+            raise HTTPException(status_code=401, detail="Authentication required for private knowledge bases")
 
         kb_info = kb.to_dict()
-        kb_stats = kb.get_stats()
+        
+        # Ensure KB is initialized to access vector_db
+        if not kb._initialized:
+            try:
+                await kb.initialize()
+            except Exception as e:
+                logger.warning(f"Could not initialize KB '{kb.name}': {e}")
+        
+        kb_stats = await kb.get_stats()
 
         files_data: list[dict] = []
         total_size = 0
-        for file_path in kb.source_paths:
+        
+        # Get files from PGVector for database-backed KBs
+        if kb.vector_db_type == "pgvector" and kb._initialized:
             try:
-                from framework.utils.file_utils import get_file_metadata
-
-                file_info = await get_file_metadata(file_path)
-                files_data.append(file_info)
-                total_size += file_info.get("size_bytes", 0)
+                documents = await kb.vector_db.list_documents()
+                for doc in documents:
+                    # Build file info from PGVector data
+                    from pathlib import Path as PathLibPath
+                    filename = PathLibPath(doc["source_file"]).name if doc["source_file"] else doc["document_id"]
+                    
+                    files_data.append({
+                        "filename": filename,
+                        "filepath": doc["source_file"] or doc["document_id"],
+                        "document_id": doc["document_id"],
+                        "s3_key": doc.get("s3_key"),
+                        "file_hash": doc.get("file_hash"),
+                        "chunk_count": doc.get("chunk_count", 0),
+                        "size_bytes": 0,  # Not tracked in PGVector
+                    })
+                    # Estimate size from chunk count
+                    total_size += doc.get("chunk_count", 0) * 500  # Rough estimate
             except Exception as e:
-                logger.warning(f"Could not get file info for '{file_path}': {e}")
+                logger.error(f"Error getting files from PGVector for KB '{id}': {e}")
+        else:
+            # Fallback to source_paths for non-PGVector KBs
+            for file_path in kb.source_paths:
+                try:
+                    from framework.utils.file_utils import get_file_metadata
+
+                    file_info = await get_file_metadata(file_path)
+                    files_data.append(file_info)
+                    total_size += file_info.get("size_bytes", 0)
+                except Exception as e:
+                    logger.warning(f"Could not get file info for '{file_path}': {e}")
 
         total_chunks = kb_stats.get("total_chunks", 0)
 
         agents_using = []
         agent_access = []
         try:
-            from main import agent_registry
+            from app.endpoints.shared import get_agent_registry
 
-            for _agent_id, agent in agent_registry.list_all():
+            registry = get_agent_registry()
+            agent_configs = await registry.list_active_agents()
+            loaded_agents = await asyncio.gather(
+                *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+                return_exceptions=True,
+            )
+            for agent in loaded_agents:
+                if isinstance(agent, Exception) or agent is None:
+                    continue
                 if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                     kb_list = getattr(agent, "knowledge_bases", [])
                     if kb.name in kb_list:
@@ -104,11 +204,9 @@ async def get_knowledge_base(id: str = Path(...)):
                 "chunk_count": total_chunks,
                 "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                 "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
-                "top_k": kb.top_k,
-                "similarity_threshold": kb.similarity_threshold,
                 "agents_using": agents_using,
                 "agent_access": agent_access,
+                "files": files_data,
                 "processing_stats": {
                     "total_files": len(files_data),
                     "total_chunks": total_chunks,
@@ -116,11 +214,8 @@ async def get_knowledge_base(id: str = Path(...)):
                     "total_words": total_size // 5,
                     "avg_chunk_size": kb_stats.get("avg_chunk_size", 500),
                 },
-                "enable_reranking": kb.enable_reranking,
-                "enable_query_rewrite": kb.enable_query_rewriting,
-                "enable_query_expansion": True,
-                "enable_hyde": True,
-                "enable_surrounding_chunks": getattr(kb, "enable_surrounding_chunks", True),
+                "is_public": kb.is_public,
+                "created_by_user_id": kb.created_by_user_id,
             }
         )
 

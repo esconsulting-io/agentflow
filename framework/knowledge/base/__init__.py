@@ -98,6 +98,13 @@ class BaseEmbedder(ABC):
 
 
 class BaseVectorDB(ABC):
+    """
+    Base vector database interface.
+    
+    Defines core operations for document storage and retrieval with vector embeddings.
+    Implementations should support multi-vector fields for advanced retrieval.
+    """
+    
     @abstractmethod
     async def add_documents(
         self,
@@ -106,6 +113,22 @@ class BaseVectorDB(ABC):
         title_embeddings: list[list[float]] | None = None,
         additional_field_embeddings: dict[str, list[list[float]]] | None = None,
     ):
+        """Add documents with their embeddings to the vector database."""
+        pass
+
+    @abstractmethod
+    async def add_document_chunks(
+        self,
+        document_id: str,
+        chunks: list[Document],
+        embeddings: list[list[float]],
+        file_hash: str,
+        s3_key: str,
+        source_file: str,
+        title_embeddings: list[list[float]] | None = None,
+        additional_field_embeddings: dict[str, list[list[float]]] | None = None,
+    ):
+        """Add chunks for a specific document with file tracking."""
         pass
 
     @abstractmethod
@@ -114,21 +137,33 @@ class BaseVectorDB(ABC):
         query_embedding: list[float],
         top_k: int,
         threshold: float,
-        query: str | None = None,
+        query: str,
         **kwargs,
     ) -> list[tuple[Document, float]]:
+        """Search for similar documents using vector similarity."""
         pass
 
     @abstractmethod
-    async def save(self, path: str):
+    async def document_count(self) -> int:
+        """Get total number of documents/chunks in the database."""
         pass
 
     @abstractmethod
+    async def document_exists(self, document_id: str) -> bool:
+        """Check if a document exists by ID."""
+        pass
+
+    @abstractmethod
+    async def delete_document_chunks(self, document_id: str) -> int:
+        """Delete all chunks for a document. Returns count deleted."""
+        pass
+
+    async def get_document_info(self, document_id: str) -> dict[str, Any] | None:
+        """Get document metadata (file_hash, chunk_count, etc.). Optional."""
+        return None
+
     async def load(self, path: str):
-        pass
-
-    @abstractmethod
-    def index_exists(self, path: str) -> bool:
+        """Optional: Initialize/bootstrap the vector database."""
         pass
 
 

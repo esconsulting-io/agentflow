@@ -1,118 +1,14 @@
-from typing import Any, Literal
+from typing import Any
 
-from fastapi import HTTPException, Path  # type: ignore
-from pydantic import BaseModel, Field, field_validator
+from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from framework.knowledge.knowledge_base import KnowledgeBase
-
-
-class SearchRequestModel(BaseModel):
-    """Request model for knowledge base search with validation and documentation."""
-
-    # Required fields
-    query: str = Field(
-        ...,
-        min_length=1,
-        max_length=2000,
-        description="The search query string to find relevant documents",
-    )
-
-    # Search configuration
-    search_type: Literal["semantic", "keyword", "hybrid"] = Field(
-        default="hybrid",
-        description="Type of search to perform - hybrid combines semantic and keyword search for best results",
-    )
-
-    top_k: int = Field(
-        default=10,
-        ge=1,
-        le=100,
-        description="Maximum number of results to return (1-100)",
-    )
-
-    similarity_threshold: float | None = Field(
-        default=0.1,
-        ge=0.0,
-        le=1.0,
-        description="Minimum similarity score for results (0.0-1.0, applies to semantic search)",
-    )
-
-    # Advanced search options
-    enable_query_rewrite: bool = Field(
-        default=False,
-        description="Enable LLM-powered query rewriting for better search results",
-    )
-
-    enable_query_expansion: bool = Field(
-        default=False,
-        description="Expand query with related terms for broader coverage",
-    )
-
-    enable_hyde: bool = Field(
-        default=False,
-        description="Use HyDE (Hypothetical Document Embeddings) technique",
-    )
-
-    enable_surrounding_chunks: bool = Field(
-        default=False,
-        description="Include neighboring chunks around matches for more context",
-    )
-
-    neighboring_chunks_count: int = Field(
-        default=0,
-        ge=0,
-        le=10,
-        description="Number of neighboring chunks to include (0-10)",
-    )
-
-    # Filtering options
-    metadata_filters: dict[str, Any] | None = Field(
-        default=None, description="Filters for document metadata to narrow search scope"
-    )
-
-    filters_sql: str | None = Field(
-        default=None,
-        max_length=1000,
-        description="SQL-style filter string for advanced filtering",
-    )
-
-    # Search tuning parameters
-    alpha: float | None = Field(
-        default=None,
-        ge=0.0,
-        le=1.0,
-        description="Weighting parameter for hybrid search (0=keyword only, 1=semantic only)",
-    )
-
-    rrf_k: float | None = Field(
-        default=None,
-        ge=1.0,
-        description="RRF (Reciprocal Rank Fusion) parameter for result merging",
-    )
-
-    freshness_boost: float | None = Field(default=None, ge=0.0, description="Boost factor for newer documents")
-
-    freshness_half_life_days: float | None = Field(
-        default=None, ge=1.0, description="Half-life in days for freshness scoring"
-    )
-
-    title_alpha: float | None = Field(
-        default=None,
-        ge=0.0,
-        le=1.0,
-        description="Weighting for title field in multi-field search",
-    )
-
-    field_alphas: dict[str, float] | None = Field(
-        default=None, description="Per-field weighting for multi-field search"
-    )
-
-    # Reranking options
-    rerank: bool | None = Field(default=None, description="Enable result reranking for improved relevance")
-
-    reranker_model: str | None = Field(default=None, max_length=200, description="Model to use for reranking results")
-
+from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
+from app.endpoints.knowledge_bases.serialization import search_documents_payload
+from framework.middleware.auth0_middleware import Auth0User, get_optional_user
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.knowledge.search_config import get_search_defaults
+from framework.knowledge.multi_kb_search import search_multiple_kbs
 
 
 @router.post(
@@ -154,8 +50,9 @@ class SearchRequestModel(BaseModel):
     },
 )
 async def search_knowledge_base(
-    search_request: SearchRequestModel,
+    search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
+    current_user: Auth0User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
@@ -169,36 +66,163 @@ async def search_knowledge_base(
     Search results are ranked by relevance and can be filtered using metadata
     or SQL-style filters for precise control over returned documents.
     """
-    from tools.internal.retrieval import search_knowledge_bases
+    # Get KB from database and ensure it's initialized
+    kb = await get_kb_from_database(id)
+    
+    if not kb._initialized:
+        try:
+            await kb.initialize()
+        except Exception as e:
+            logger.error(f"Failed to initialize KB '{kb.name}' for search: {e}")
+            raise HTTPException(status_code=500, detail=f"Failed to initialize knowledge base: {str(e)}")
 
-    # Get KB
-    kb = KnowledgeBase.get(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base with ID '{id}' not found")
+    # Search using SearchParams
+    from framework.knowledge.search_models import SearchParams
+    
+    try:
+        params = SearchParams(
+            top_k=search_request.limit,
+            search_type=search_request.search_type,
+            similarity_threshold=search_request.similarity_threshold,
+            enable_query_rewrite=search_request.enable_query_rewrite or False,
+            enable_query_expansion=search_request.enable_query_expansion or False,
+            enable_hyde=search_request.enable_hyde or False,
+            enable_surrounding_chunks=search_request.enable_surrounding_chunks or False,
+            neighboring_chunks_count=search_request.neighboring_chunks_count or 0,
+            enable_mmr=search_request.enable_mmr or False,
+            mmr_lambda=search_request.mmr_lambda or 0.5,
+            metadata_filters=search_request.metadata_filters,
+            filters_sql=search_request.filters_sql,
+            alpha=search_request.alpha or 0.5,
+            rrf_k=search_request.rrf_k or 60,
+            freshness_boost=search_request.freshness_boost,
+            freshness_half_life_days=search_request.freshness_half_life_days,
+            title_alpha=search_request.title_alpha,
+            field_alphas=search_request.field_alphas,
+            rerank=search_request.rerank,
+            reranker_model=search_request.reranker_model,
+        )
+        search_results = await kb.search(query=search_request.query, params=params)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except Exception as e:
+        logger.error(f"Search failed for KB '{kb.name}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
 
-    # Search
-    result = await search_knowledge_bases(
-        query=search_request.query,
-        top_k=search_request.top_k,
-        search_type=search_request.search_type,
-        similarity_threshold=search_request.similarity_threshold,
-        enable_query_rewrite=search_request.enable_query_rewrite,
-        enable_query_expansion=search_request.enable_query_expansion,
-        enable_hyde=search_request.enable_hyde,
-        enable_surrounding_chunks=search_request.enable_surrounding_chunks,
-        neighboring_chunks_count=search_request.neighboring_chunks_count,
-        metadata_filters=search_request.metadata_filters,
-        filters_sql=search_request.filters_sql,
-        alpha=search_request.alpha,
-        rrf_k=search_request.rrf_k,
-        freshness_boost=search_request.freshness_boost,
-        freshness_half_life_days=search_request.freshness_half_life_days,
-        title_alpha=search_request.title_alpha,
-        field_alphas=search_request.field_alphas,
-        rerank=search_request.rerank,
-        reranker_model=search_request.reranker_model,
-        kb_filter=[kb.id],
-        agent_name=None,
-    )
+    documents = search_documents_payload(search_results)
+    return {
+        # Search results as UI-friendly chunks.
+        "documents": documents,
+        "total_results": len(documents),
+        "search_metadata": {
+            "query": search_request.query,
+            "search_type": search_request.search_type,
+            "limit": search_request.limit,
+            "similarity_threshold": search_request.similarity_threshold,
+            "knowledge_bases_searched": [kb.name],
+        },
+    }
 
-    return result
+
+@router.post(
+    "/search",
+    summary="Search Multiple Knowledge Bases",
+    description="Search across multiple knowledge bases with RRF fusion for consistent ranking",
+)
+async def search_multiple_knowledge_bases(
+    search_request: MultiKBSearchRequest,
+    current_user: Auth0User | None = Depends(get_optional_user),
+) -> dict[str, Any]:
+    """
+    Search across multiple knowledge bases and return fused results.
+    
+    Uses Reciprocal Rank Fusion (RRF) to combine results from multiple KBs
+    into a single, consistently ranked result set.
+    """
+    # Load all requested KBs
+    knowledge_bases = []
+    for kb_id in search_request.kb_ids:
+        try:
+            kb = await get_kb_from_database(kb_id)
+            knowledge_bases.append(kb)
+        except HTTPException as e:
+            if e.status_code == 404:
+                logger.warning(f"KB '{kb_id}' not found, skipping")
+                continue
+            raise
+    
+    if not knowledge_bases:
+        raise HTTPException(status_code=404, detail="No valid knowledge bases found")
+    
+    per_kb_limit = search_request.per_kb_limit or search_request.limit
+    
+    try:
+        # Use shared multi-KB search utility with RRF fusion
+        result = await search_multiple_kbs(
+            query=search_request.query,
+            knowledge_bases=knowledge_bases,
+            limit=search_request.limit,
+            per_kb_limit=per_kb_limit,
+            search_type=search_request.search_type,
+            similarity_threshold=search_request.similarity_threshold,
+            enable_query_rewrite=search_request.enable_query_rewrite,
+            enable_query_expansion=search_request.enable_query_expansion,
+            enable_hyde=search_request.enable_hyde,
+            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
+            neighboring_chunks_count=search_request.neighboring_chunks_count,
+            enable_mmr=search_request.enable_mmr,
+            mmr_lambda=search_request.mmr_lambda,
+            metadata_filters=search_request.metadata_filters,
+            filters_sql=search_request.filters_sql,
+            alpha=search_request.alpha,
+            rrf_k=search_request.rrf_k,
+            freshness_boost=search_request.freshness_boost,
+            freshness_half_life_days=search_request.freshness_half_life_days,
+            title_alpha=search_request.title_alpha,
+            field_alphas=search_request.field_alphas,
+            rerank=search_request.rerank,
+            reranker_model=search_request.reranker_model,
+        )
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except Exception as e:
+        logger.error(f"Multi-KB search failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+    
+    # Convert results to API format (results -> documents)
+    # The shared utility returns "results", API expects "documents"
+    documents = []
+    for item in result.get("results", []):
+        chunk = item.get("chunk", {})
+        documents.append({
+            "id": chunk.get("id", ""),
+            "content": chunk.get("content", ""),
+            "metadata": chunk.get("metadata", {}),
+            "source_file": chunk.get("source_file", ""),
+            "chunk_index": chunk.get("chunk_index", 0),
+            "char_count": chunk.get("char_count", 0),
+            "word_count": chunk.get("word_count", 0),
+        })
+    
+    return {
+        "documents": documents,
+        "total_results": len(documents),
+        "search_metadata": {
+            "query": search_request.query,
+            "search_type": search_request.search_type,
+            "limit": search_request.limit,
+            "per_kb_limit": per_kb_limit,
+            "knowledge_bases_searched": result["search_metadata"].get("knowledge_bases_searched", []),
+            "processing_time_ms": result["search_metadata"].get("processing_time_ms"),
+            "fusion_method": "rrf",
+        },
+    }
+
+
+@router.get(
+    "/search-defaults",
+    summary="Get Knowledge Base Search Defaults",
+    description="Returns the server-side YAML-derived defaults for KB search parameters.",
+)
+async def get_kb_search_defaults() -> dict[str, Any]:
+    return get_search_defaults()

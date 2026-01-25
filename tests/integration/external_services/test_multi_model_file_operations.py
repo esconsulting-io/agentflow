@@ -25,7 +25,7 @@ parent_dir = os.path.dirname(os.path.dirname(current_dir))
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
-from framework.models.enums import SupportedModel
+from framework.llm.model_registry import is_supported_model
 from tools.basic.file_operations import (
     list_directory,
     read_file,
@@ -55,7 +55,7 @@ class TestFileOperationsAcrossModelProviders:
         """Test that file tools work with each supported model provider."""
 
         # Verify model is supported
-        if not SupportedModel.is_valid(model_name):
+        if not is_supported_model(model_name):
             pytest.skip(f"Model {model_name} not in supported models list")
 
         # Test 1: list_directory should work regardless of model

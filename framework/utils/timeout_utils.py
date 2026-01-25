@@ -10,7 +10,7 @@ import functools
 from collections.abc import Callable
 from typing import TypeVar
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 
 T = TypeVar("T")
 
@@ -27,9 +27,10 @@ DEFAULT_TIMEOUTS = {
 
 async def run_with_timeout(
     func: Callable[..., T],
+    *args,
     timeout: float | None = None,
     timeout_type: str = "general",
-    *args,
+    wrap_errors: bool = True,
     **kwargs,
 ) -> T:
     """
@@ -51,13 +52,23 @@ async def run_with_timeout(
         timeout = DEFAULT_TIMEOUTS.get(timeout_type, DEFAULT_TIMEOUTS["general"])
 
     try:
-        loop = asyncio.get_event_loop()
-        result = await asyncio.wait_for(
-            loop.run_in_executor(None, functools.partial(func, *args, **kwargs)),
-            timeout=timeout,
-        )
+        # Check if func is async (coroutine function) or sync
+        import inspect
+        
+        if inspect.iscoroutinefunction(func):
+            # Async function - call directly with wait_for
+            result = await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
+        else:
+            # Sync function - use run_in_executor
+            loop = asyncio.get_running_loop()
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, functools.partial(func, *args, **kwargs)),
+                timeout=timeout,
+            )
         return result
     except asyncio.TimeoutError as e:
+        if not wrap_errors:
+            raise
         raise ToolError(
             tool_name="timeout_utils",
             message=f"Operation timed out after {timeout} seconds",
@@ -65,6 +76,8 @@ async def run_with_timeout(
             inputs={"timeout": timeout, "timeout_type": timeout_type},
         ) from e
     except Exception as e:
+        if not wrap_errors:
+            raise
         raise ToolError(
             tool_name="timeout_utils",
             message=f"Operation failed: {str(e)}",

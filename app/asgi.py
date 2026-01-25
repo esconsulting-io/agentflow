@@ -1,0 +1,258 @@
+import logging
+import os
+from datetime import datetime
+import asyncio
+import psutil
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.endpoints import (
+    attachments_router,
+    batches_router,
+    cancellation_router,
+    capabilities_router,
+    completions_router,
+    emails_router,
+    execution_router,
+    files_router,
+    kb_router as agent_kb_router,
+    llm_router,
+    management_router,
+    prompts_router,
+    s3_management_router,
+    settings_router,
+    sfdc_router,
+    subagents_router,
+    tasks_router,
+    tool_cache_router,
+    universal_attachments_router,
+)
+from app.endpoints.approval import router as approval_router
+from app.endpoints.conversations import router as conversations_router
+from app.endpoints.knowledge_bases import doc_router, router as kb_router
+from app.endpoints.shared import get_agent_registry
+from app.ui_formatting import format_model_display_name
+from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
+from framework.logging.enhanced_logger import LogEventType, get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services import ServiceRegistry
+
+from app.lifespan import lifespan
+
+logger = get_logger()
+
+
+# Set Log Level
+log_level = os.getenv("LOG_LEVEL", "INFO")
+try:
+    logger.set_verbosity(log_level)
+    logger.info(f"Log level set to {log_level.upper()}")
+except ValueError as e:
+    logger.set_verbosity(logging.INFO)
+    logger.warning(f"Invalid LOG_LEVEL '{log_level}': {e}. Defaulting to INFO.")
+
+
+app = FastAPI(
+    title="AgentFlow API",
+    description="AI agent orchestration framework with knowledge base integration and streaming support.",
+    version="1.0.0",
+    servers=[
+        {"url": "http://localhost:8000", "description": "Development server"},
+    ],
+    lifespan=lifespan,
+)
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# Mount static files for custom SVG icons
+try:
+    assets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets")
+    if os.path.exists(assets_path):
+        app.mount("/assets", StaticFiles(directory=assets_path), name="assets")
+        logger.info(f"Mounted assets directory at {assets_path}")
+    else:
+        logger.warning(f"Assets directory not found at {assets_path}")
+except Exception as e:
+    logger.error(f"Failed to mount assets directory: {e}", exc_info=True)
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc: Exception):
+    logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
+    return JSONResponse(status_code=500, content={"detail": str(exc)})
+
+
+# Include API routers
+app.include_router(kb_router)
+app.include_router(doc_router)
+app.include_router(management_router)
+app.include_router(execution_router)
+app.include_router(capabilities_router)
+app.include_router(agent_kb_router)
+app.include_router(cancellation_router)
+app.include_router(attachments_router)
+app.include_router(universal_attachments_router)
+app.include_router(emails_router)
+app.include_router(prompts_router)
+app.include_router(s3_management_router)
+app.include_router(approval_router)
+app.include_router(llm_router)
+app.include_router(completions_router)
+app.include_router(batches_router)
+app.include_router(files_router)
+app.include_router(tool_cache_router)
+app.include_router(conversations_router)
+app.include_router(settings_router)
+app.include_router(sfdc_router)
+app.include_router(subagents_router)
+app.include_router(tasks_router)
+
+
+@app.get("/", tags=["system"], summary="Health Check")
+async def root():
+    return {
+        "status": "ok",
+        "message": "AgentFlow API is running",
+        "version": "1.0.0",
+        "docs_url": "/docs",
+        "redoc_url": "/redoc",
+    }
+
+
+@app.get("/health", tags=["system"], summary="Health Check Endpoint")
+async def health_check():
+    health_status = {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "checks": {
+            "api": "healthy",
+            "memory": "healthy",
+        },
+    }
+
+    process = psutil.Process()
+    memory_percent = process.memory_percent()
+    if memory_percent > 90:
+        health_status["checks"]["memory"] = "warning"
+        health_status["status"] = "degraded"
+
+    status_code = 200 if health_status["status"] != "unhealthy" else 503
+    return JSONResponse(content=health_status, status_code=status_code)
+
+
+@app.get(
+    "/agents/stats",
+    tags=["system"],
+    summary="Get Agent Registry Statistics",
+    dependencies=[Depends(get_current_user)],
+)
+async def get_agent_stats():
+    try:
+        registry = get_agent_registry()
+        cache_stats = registry.get_cache_stats()
+        agent_count = await registry.get_agent_count()
+        agent_configs = await registry.list_active_agents()
+        agent_names = [config.name for config in agent_configs]
+
+        return {
+            "total_agents": agent_count,
+            "active_agents": len(agent_names),
+            "agent_names": agent_names,
+            "cache_stats": cache_stats,
+            "source": "database",
+        }
+    except Exception as e:
+        logger.error(f"Error getting agent stats: {e}", exc_info=True)
+        return {"error": str(e), "total_agents": 0, "source": "error"}
+
+
+@app.get(
+    "/agents",
+    tags=["agents"],
+    summary="List All Agents",
+    dependencies=[Depends(get_current_user)],
+)
+async def list_agents():
+    registry = get_agent_registry()
+    response_agents = []
+
+    agent_configs = await registry.list_active_agents()
+    loaded_agents = await asyncio.gather(
+        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+        return_exceptions=True,
+    )
+    for cfg, agent in zip(agent_configs, loaded_agents):
+        if isinstance(agent, Exception) or agent is None:
+            continue
+        try:
+            agent_dict = agent.to_dict()
+            agent_dict["id"] = cfg.agent_id
+            agent_dict["status"] = "active"
+            response_agents.append(agent_dict)
+        except Exception as e:
+            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
+
+    logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
+    return response_agents
+
+
+@app.get("/models", tags=["models"], summary="List Available Models")
+async def list_available_models(current_user: Auth0User = Depends(get_current_user)):
+    try:
+        try:
+            ServiceRegistry.get("llm_service")
+        except ValueError:
+            pass
+
+        available_models = []
+
+        for model_str in get_supported_model_ids():
+            provider = model_str.split("/")[0] if "/" in model_str else "unknown"
+
+            spec = get_model_spec(model_str)
+            if not spec:
+                continue
+
+            model_name = model_str.split("/")[-1] if "/" in model_str else model_str
+            display_name = format_model_display_name(model_name, provider)
+
+            model_info = {
+                "id": model_str,
+                "name": display_name,
+                "provider": provider,
+                "description": spec.description or f"{display_name} model",
+                "capabilities": {
+                    "contextWindow": spec.context_window,
+                    "supportsVision": supports_vision(model_str),
+                    "supportsStreaming": True,
+                    "supportsTools": True,
+                    "supportsReasoning": spec.supported_reasoning_efforts is not None,
+                },
+                "supportedReasoningEfforts": spec.supported_reasoning_efforts,
+                "available": True,
+            }
+            if spec.cost_per_1k_tokens is not None:
+                model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
+            if spec.max_tokens is not None:
+                model_info["maxTokens"] = spec.max_tokens
+
+            if "/" in model_str:
+                available_models.append(model_info)
+
+        logger.info(f"Returning {len(available_models)} available models")
+        return available_models
+    except Exception as e:
+        logger.error(f"Error fetching available models: {e}", exc_info=True)
+        return []
+
+

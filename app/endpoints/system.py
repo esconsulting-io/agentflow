@@ -1,7 +1,11 @@
-from fastapi import APIRouter
+import asyncio
+from fastapi import APIRouter, Depends
+import os
 
 from app.endpoints.shared import get_agent_registry
+from framework.middleware.auth0_middleware import get_current_user
 from framework.logging.enhanced_logger import get_logger
+from framework.database.connection import health_check_database, set_current_tenant
 
 router = APIRouter(tags=["system"])
 
@@ -19,14 +23,21 @@ async def root():
     }
 
 
-@router.get("/agents")
+@router.get("/agents", dependencies=[Depends(get_current_user)])
 async def list_agents():
     response_agents = []
     registry = get_agent_registry()
-    for agent_id, agent in registry.list_all():
+    agent_configs = await registry.list_active_agents()
+    loaded_agents = await asyncio.gather(
+        *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+        return_exceptions=True,
+    )
+    for cfg, agent in zip(agent_configs, loaded_agents):
+        if isinstance(agent, Exception) or agent is None:
+            continue
         try:
             agent_dict = agent.to_dict()
-            agent_dict["id"] = agent_id
+            agent_dict["id"] = cfg.agent_id
             agent_dict["status"] = "active"
             response_agents.append(agent_dict)
         except Exception as e:
@@ -35,19 +46,30 @@ async def list_agents():
     return response_agents
 
 
-@router.get("/tools")
+@router.get("/tools", dependencies=[Depends(get_current_user)])
 async def list_all_tools():
     try:
         from framework.registry import global_tool_registry
+        from framework.utils.icon_resolver import IconResolver
 
         all_tools = []
         global_tools = global_tool_registry.list_all_tools()
         for tool in global_tools:
             target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
-                primary_agent_name = "MasterAgent" if "MasterAgent" in target_agents else next(iter(target_agents))
+                primary_agent_name = "MainAgent" if "MainAgent" in target_agents else next(iter(target_agents))
             else:
-                primary_agent_name = "MasterAgent"
+                primary_agent_name = "MainAgent"
+            
+            # Resolve icon metadata
+            icon_metadata = IconResolver.get_icon_metadata(
+                icon=getattr(tool, "icon", None),
+                icon_type=getattr(tool, "icon_type", None),
+                icon_color=getattr(tool, "icon_color", None),
+                icon_variant=getattr(tool, "icon_variant", None),
+                animation_type=getattr(tool, "animation_type", None)
+            )
+            
             tool_entry = {
                 "id": tool.id,
                 "name": tool.name,
@@ -55,7 +77,10 @@ async def list_all_tools():
                 "parameters": tool.input_schema_openai or {},
                 "group": getattr(tool, "group", None),
                 "tags": getattr(tool, "tags", []),
-                "icon": getattr(tool, "icon", None),
+                "icon": icon_metadata.get("icon"),
+                "icon_type": icon_metadata.get("type"),
+                "icon_url": icon_metadata.get("url"),
+                "icon_display": icon_metadata.get("display"),
                 "icon_variant": getattr(tool, "icon_variant", None),
                 "icon_color": getattr(tool, "icon_color", None),
                 "animation_type": getattr(tool, "animation_type", None),
@@ -69,12 +94,30 @@ async def list_all_tools():
     except Exception as e:
         logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
         # Fallback to per-agent enumeration
+        from framework.utils.icon_resolver import IconResolver
+        
         all_tools = []
         registry = get_agent_registry()
-        for agent_id, agent in registry.list_all():
+        agent_configs = await registry.list_active_agents()
+        loaded_agents = await asyncio.gather(
+            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+            return_exceptions=True,
+        )
+        for cfg, agent in zip(agent_configs, loaded_agents):
+            if isinstance(agent, Exception) or agent is None:
+                continue
             try:
                 tools_internal = agent.tool_manager.list_tools(format="internal")
                 for tool_dict in tools_internal:
+                    # Resolve icon metadata
+                    icon_metadata = IconResolver.get_icon_metadata(
+                        icon=tool_dict.get("icon"),
+                        icon_type=tool_dict.get("icon_type"),
+                        icon_color=tool_dict.get("icon_color"),
+                        icon_variant=tool_dict.get("icon_variant"),
+                        animation_type=tool_dict.get("animation_type")
+                    )
+                    
                     tool_with_agent = {
                         "id": tool_dict.get("id", tool_dict.get("name", "")),
                         "name": tool_dict.get("name", ""),
@@ -82,11 +125,14 @@ async def list_all_tools():
                         "parameters": tool_dict.get("input_schema_openai", {}),
                         "group": tool_dict.get("group", None),
                         "tags": tool_dict.get("tags", []),
-                        "icon": tool_dict.get("icon", None),
+                        "icon": icon_metadata.get("icon"),
+                        "icon_type": icon_metadata.get("type"),
+                        "icon_url": icon_metadata.get("url"),
+                        "icon_display": icon_metadata.get("display"),
                         "icon_variant": tool_dict.get("icon_variant", None),
                         "icon_color": tool_dict.get("icon_color", None),
                         "animation_type": tool_dict.get("animation_type", None),
-                        "agent_id": agent_id,
+                        "agent_id": cfg.agent_id,
                         "agent_name": agent.name,
                     }
                     all_tools.append(tool_with_agent)
@@ -96,24 +142,32 @@ async def list_all_tools():
         return all_tools
 
 
-@router.get("/system/info")
+@router.get("/system/info", dependencies=[Depends(get_current_user)])
 async def get_system_info():
     try:
         registry = get_agent_registry()
         agent_count = len(registry)
         agents_info = []
-        for agent_id, agent in registry.list_all():
+        agent_configs = await registry.list_active_agents()
+        loaded_agents = await asyncio.gather(
+            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
+            return_exceptions=True,
+        )
+        for cfg, agent in zip(agent_configs, loaded_agents):
+            if isinstance(agent, Exception) or agent is None:
+                continue
             try:
                 agent_dict = agent.to_dict()
-                agent_dict["id"] = agent_id
+                agent_dict["id"] = cfg.agent_id
                 agent_dict["status"] = "active"
                 agents_info.append(agent_dict)
             except Exception as e:
-                logger.warning(f"Error getting info for agent {agent_id}: {e}")
+                logger.warning(f"Error getting info for agent {cfg.agent_id}: {e}")
         try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
+            from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-            kb_count = len(KnowledgeBase.list())
+            kbs = await list_kbs_from_database()
+            kb_count = len(kbs)
         except Exception as e:
             logger.warning(f"Error getting KB count: {e}")
             kb_count = 0
@@ -152,20 +206,22 @@ async def health_check():
 
         # Check database health
         try:
-            from framework.database.connection import health_check_database, is_database_configured
 
-            if is_database_configured():
+            tenant_name = os.getenv("TENANT")
+            if tenant_name:
+                set_current_tenant(tenant_name)
                 db_healthy = await health_check_database()
                 health_status["checks"]["database"] = {
                     "status": "healthy" if db_healthy else "unhealthy",
-                    "message": "Database connection verified" if db_healthy else "Database connection failed"
+                    "message": "Database connection verified" if db_healthy else "Database connection failed",
+                    "tenant": tenant_name,
                 }
                 if not db_healthy:
                     health_status["status"] = "unhealthy"
             else:
                 health_status["checks"]["database"] = {
-                    "status": "not_configured",
-                    "message": "Database not configured, using in-memory storage"
+                    "status": "skipped",
+                    "message": "TENANT not set; skipping database check",
                 }
         except Exception as e:
             health_status["checks"]["database"] = {
@@ -187,9 +243,10 @@ async def health_check():
             }
             health_status["status"] = "unhealthy"
         try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
+            from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-            kb_count = len(KnowledgeBase.list())
+            kbs = await list_kbs_from_database()
+            kb_count = len(kbs)
             health_status["checks"]["knowledge_bases"] = {
                 "status": "healthy",
                 "kb_count": kb_count,
@@ -201,20 +258,26 @@ async def health_check():
             }
             health_status["status"] = "degraded"
         try:
-            # Master agent optional; if not present, mark degraded
+            # Main agent optional; if not present, mark degraded
             registry = get_agent_registry()
-            master_agent = registry.get_by_name("MasterAgent")
-            if master_agent:
-                master_agent_id = registry.get_id_by_name("MasterAgent")
-                health_status["checks"]["master_agent"] = {
+            main_agent = await registry.get_agent_by_name("MainAgent")
+            if main_agent:
+                # Resolve ID via DB lookup
+                main_agent_id = None
+                try:
+                    agent_data = await registry._db.get_agent_by_name("MainAgent")  # type: ignore[attr-defined]
+                    main_agent_id = getattr(agent_data, "agent_id", None)
+                except Exception:
+                    main_agent_id = None
+                health_status["checks"]["main_agent"] = {
                     "status": "healthy",
-                    "agent_id": master_agent_id,
-                    "agent_name": master_agent.name,
+                    "agent_id": main_agent_id,
+                    "agent_name": main_agent.name,
                 }
             else:
-                raise Exception("Master agent not found")
+                raise Exception("Main agent not found")
         except Exception as e:
-            health_status["checks"]["master_agent"] = {
+            health_status["checks"]["main_agent"] = {
                 "status": "unhealthy",
                 "error": str(e),
             }

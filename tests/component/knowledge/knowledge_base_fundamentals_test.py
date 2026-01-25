@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 # Add agentflow root to path
 current_dir = Path(__file__).parent
 agentflow_root = current_dir
@@ -29,6 +31,7 @@ sys.path.append(str(agentflow_root))
 
 # Import knowledge base components
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_models import SearchType
 
 # Mark all tests in this module
@@ -325,7 +328,10 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
 
     # Test 3.2: Basic semantic search
     try:
-        search_results = await kb_search.search(query="machine learning algorithms", top_k=3)
+        search_results = await kb_search.search(
+            query="machine learning algorithms",
+            params=SearchParams(limit=3),
+        )
 
         assert isinstance(search_results, list)
         assert len(search_results) > 0
@@ -350,7 +356,10 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
 
         for query, search_type in queries:
             try:
-                search_results = await kb_search.search(query=query, search_type=search_type, top_k=2)
+                search_results = await kb_search.search(
+                    query=query,
+                    params=SearchParams(search_type=search_type, limit=2),
+                )
 
                 assert isinstance(search_results, list)
                 assert len(search_results) > 0

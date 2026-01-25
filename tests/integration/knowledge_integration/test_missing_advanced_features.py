@@ -60,7 +60,7 @@ class TestMissingAdvancedFeatures:
             baseline_search = {
                 "query": "How can I improve client relationships?",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
                 "enable_query_rewrite": False,
             }
 
@@ -76,7 +76,7 @@ class TestMissingAdvancedFeatures:
             enhanced_search = {
                 "query": "How can I improve client relationships?",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
                 "enable_query_rewrite": True,
             }
 
@@ -114,7 +114,7 @@ class TestMissingAdvancedFeatures:
             baseline_search = {
                 "query": "customer success management strategies",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "rerank": False,
             }
 
@@ -124,14 +124,14 @@ class TestMissingAdvancedFeatures:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_results = baseline_data["results"]
+            baseline_results = baseline_data["documents"]
             baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with reranking
             enhanced_search = {
                 "query": "customer success management strategies",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "rerank": True,
                 "reranker_model": "ms-marco-TinyBERT-L-2-v2",
             }
@@ -142,7 +142,7 @@ class TestMissingAdvancedFeatures:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_results = enhanced_data["results"]
+            enhanced_results = enhanced_data["documents"]
             enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             time_increase = enhanced_time - baseline_time
@@ -156,8 +156,8 @@ class TestMissingAdvancedFeatures:
 
             # Check if result order changed (proof of reranking)
             if baseline_results and enhanced_results and len(baseline_results) >= 2 and len(enhanced_results) >= 2:
-                baseline_order = [r.get("chunk", {}).get("id", "") for r in baseline_results[:3]]
-                enhanced_order = [r.get("chunk", {}).get("id", "") for r in enhanced_results[:3]]
+                baseline_order = [r.get("id", "") for r in baseline_results[:3]]
+                enhanced_order = [r.get("id", "") for r in enhanced_results[:3]]
 
                 order_changed = baseline_order != enhanced_order
                 print(f"   Result order changed: {order_changed}")
@@ -182,7 +182,7 @@ class TestMissingAdvancedFeatures:
             sql_search = {
                 "query": "customer management",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "filters_sql": "metadata->>'source_file' LIKE '%customer%'",
             }
 
@@ -193,7 +193,7 @@ class TestMissingAdvancedFeatures:
 
             if sql_response.status_code == 200:
                 sql_data = sql_response.json()
-                results = sql_data.get("results", [])
+                results = sql_data.get("documents", [])
                 processing_time = sql_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
                 print(f"   Results: {len(results)}")
@@ -205,7 +205,7 @@ class TestMissingAdvancedFeatures:
                     compliant_results = sum(
                         1
                         for r in results
-                        if "customer" in r.get("chunk", {}).get("metadata", {}).get("source_file", "").lower()
+                        if "customer" in r.get("metadata", {}).get("source_file", "").lower()
                     )
                     print(f"   Filter compliance: {compliant_results}/{len(results)} results match filter")
             else:
@@ -232,7 +232,7 @@ class TestMissingAdvancedFeatures:
                 mmr_search = {
                     "query": "business process customer management",
                     "search_type": "hybrid",
-                    "top_k": 4,
+                    "limit": 4,
                     # Note: MMR is typically applied in the retrieval tool, not directly in KB search
                 }
 
@@ -243,13 +243,13 @@ class TestMissingAdvancedFeatures:
 
                 if response.status_code == 200:
                     data = response.json()
-                    results = data.get("results", [])
+                    documents = data.get("documents", [])
                     processing_time = data.get("search_metadata", {}).get("processing_time_ms", 0)
 
                     results_by_config[config["mmr_lambda"]] = {
-                        "results": len(results),
+                        "results": len(documents),
                         "time": processing_time,
-                        "first_result": (results[0].get("chunk", {}).get("content", "")[:50] if results else ""),
+                        "first_result": (documents[0].get("content", "")[:50] if documents else ""),
                     }
 
             print("📊 MMR Test Results:")
@@ -410,19 +410,21 @@ The system supports title_alpha weighting and field_alphas configuration for fin
             await kb.initialize()
 
             # Test title-weighted search
+            from framework.knowledge.search_models import SearchParams
+
             title_results = await kb.search(
                 query="Advanced Multi-Vector",
-                search_type="hybrid",
-                top_k=2,
-                title_alpha=0.8,  # Heavy title weighting
+                params=SearchParams(search_type="hybrid", limit=2, title_alpha=0.8),  # Heavy title weighting
             )
 
             # Test field-weighted search
             field_results = await kb.search(
                 query="embeddings capabilities",
-                search_type="hybrid",
-                top_k=2,
-                field_alphas={"summary": 0.5, "description": 0.3},
+                params=SearchParams(
+                    search_type="hybrid",
+                    limit=2,
+                    field_alphas={"summary": 0.5, "description": 0.3},
+                ),
             )
 
             print("📊 Multi-Vector Field Embeddings Test Results:")
@@ -484,7 +486,9 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
             await kb.initialize()
 
             # Test search
-            results = await kb.search(query="customer onboarding process", search_type="hybrid", top_k=2)
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search(query="customer onboarding process", params=SearchParams(search_type="hybrid", limit=2))
 
             print("📊 Contextual Retrieval Test Results:")
             print(f"   Results: {len(results)}")
@@ -574,10 +578,11 @@ Strategy selection impacts both chunking quality and search effectiveness.
                     chunk_count = kb_stats.get("total_chunks", 0)
 
                     # Test search functionality
+                    from framework.knowledge.search_models import SearchParams
+
                     search_results = await kb.search(
                         query="chunking strategy implementation",
-                        search_type="hybrid",
-                        top_k=2,
+                        params=SearchParams(search_type="hybrid", limit=2),
                     )
 
                     chunking_results[f"{strategy}_{backend}"] = {
@@ -623,7 +628,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
             comprehensive_search = {
                 "query": "customer success business optimization",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "similarity_threshold": 0.2,
                 # Query enhancement
                 "enable_query_expansion": True,
@@ -633,11 +638,11 @@ Strategy selection impacts both chunking quality and search effectiveness.
                 "neighboring_chunks_count": 1,
                 # Fusion and weighting
                 "alpha": 0.7,
-                "rrf_k": 40.0,
+                "rrf_k": 40,
                 "title_alpha": 0.25,
                 "field_alphas": {"summary": 0.2},
                 # Filtering and boosting
-                "freshness_boost": 1.5,
+                "freshness_boost": True,
                 "freshness_half_life_days": 30.0,
                 # Reranking
                 "rerank": True,
@@ -654,7 +659,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
 
             if response.status_code == 200:
                 data = response.json()
-                results = data.get("results", [])
+                results = data.get("documents", [])
                 metadata = data.get("search_metadata", {})
                 features = metadata.get("advanced_features", {})
                 processing_time = metadata.get("processing_time_ms", 0)

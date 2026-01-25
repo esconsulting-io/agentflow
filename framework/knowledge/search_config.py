@@ -6,7 +6,7 @@ extending your existing configuration system for search constants.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any
 
@@ -141,7 +141,7 @@ def _create_fallback_config() -> SearchConfig:
             "reciprocal_rank_fusion": FusionConfig(k_parameter=60, semantic_weight=1.0, keyword_weight=1.0)
         },
         scoring={"bm25_normalization_factor": 10.0, "context_score_decay": 0.8},
-        performance={"default_search_timeout": 30.0, "max_concurrent_searches": 5},
+        performance={"default_search_timeout": 30.0, "max_concurrent_searches": 1},
         reliability={"default_max_retries": 3, "default_retry_delay": 1.0},
         tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={
@@ -205,6 +205,25 @@ def get_global_mmr_lambda(default: float = 0.5) -> float:
     """Get global default for MMR lambda."""
     config = _load_search_config()
     return float(config.global_defaults.get("mmr_lambda", default))
+
+
+def get_search_defaults() -> dict[str, Any]:
+    """
+    Return the loaded search defaults as a JSON-serializable dict.
+
+    This is intentionally a small "read-only config" surface to support an API endpoint
+    and reduce duplicated defaulting logic across clients.
+    """
+    config = _load_search_config()
+    return {
+        "search_quality_presets": {k: asdict(v) for k, v in (config.quality_presets or {}).items()},
+        "fusion_algorithms": {k: asdict(v) for k, v in (config.fusion_algorithms or {}).items()},
+        "scoring": dict(config.scoring or {}),
+        "performance": dict(config.performance or {}),
+        "reliability": dict(config.reliability or {}),
+        "tokenization": dict(config.tokenization or {}),
+        "global_search_defaults": dict(config.global_defaults or {}),
+    }
 
 
 # ============ UTILITY FUNCTIONS ============

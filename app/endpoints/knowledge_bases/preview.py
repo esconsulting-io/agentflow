@@ -49,25 +49,25 @@ async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
                 for root, _, filenames in _os.walk(extract_dir):
                     for fn in filenames:
                         full = _os.path.join(root, fn)
-                        from pathlib import Path as _Path
+                        
 
-                        ext = _Path(full).suffix.lower()
+                        ext = Path(full).suffix.lower()
                         if ext not in SUPPORTED_FILE_TYPES:
                             continue
-                        paths.append({"path": full, "original_name": _Path(full).name})
+                        paths.append({"path": full, "original_name": Path(full).name})
             else:
                 data = await f.read()
                 if not data:
                     continue
-                from pathlib import Path as _Path
+                
 
-                ext = _Path(filename).suffix or ""
+                ext = Path(filename).suffix or ""
                 tmp = await save_temp_file(data, suffix=ext or "", prefix="kb_preview_")
                 # Preserve the original upload filename for display
                 paths.append(
                     {
                         "path": tmp,
-                        "original_name": getattr(f, "filename", _Path(tmp).name),
+                        "original_name": getattr(f, "filename", Path(tmp).name),
                     }
                 )
         except Exception as e:
@@ -76,9 +76,9 @@ async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
 
 
 def _source_type_from_ext(path: str) -> str:
-    from pathlib import Path as _Path
+    
 
-    ext = _Path(path).suffix.lower()
+    ext = Path(path).suffix.lower()
     if ext == ".pdf":
         return "pdf"
     elif ext in (".docx", ".doc"):
@@ -99,8 +99,8 @@ def _source_type_from_ext(path: str) -> str:
 @router.post("/preview")
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
-    chunk_size: int = Form(500),
-    chunk_overlap: int = Form(50),
+    chunk_size: int = Form(1200),
+    overlap_percentage: float = Form(0.15),
     chunking_strategy: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),
     kb_metadata: str | None = Form(None),
@@ -124,6 +124,9 @@ async def preview_knowledge_base(
         paths = await _materialize_uploads(files)
         if not paths:
             raise HTTPException(status_code=400, detail="No valid files found in upload for preview")
+
+        # Calculate chunk_overlap from percentage
+        chunk_overlap = int(chunk_size * overlap_percentage)
 
         # Parse JSON inputs if provided
         default_metadata: dict[str, Any] | None = None
@@ -281,11 +284,11 @@ async def preview_knowledge_base(
             except Exception as e:
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
 
-            from pathlib import Path as _Path
+            
 
             return {
-                "filename": _Path(file_path).name,
-                "original_name": original_name or _Path(file_path).name,
+                "filename": Path(file_path).name,
+                "original_name": original_name or Path(file_path).name,
                 "source_type": source_type,
                 "chunks": chunks,
                 "metrics": {
@@ -307,7 +310,7 @@ async def preview_knowledge_base(
                     header = {
                         "chunking": {
                             "chunk_size": chunk_size,
-                            "chunk_overlap": chunk_overlap,
+                            "overlap_percentage": overlap_percentage,
                             "chunking_strategy": chunking_strategy,
                         },
                         "supported_strategies": supported_strategies,

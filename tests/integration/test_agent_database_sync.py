@@ -7,7 +7,9 @@ and the database, with stable IDs from migration 002_seed_default_agents.
 
 import pytest
 
-from framework.database.connection import get_database, is_database_configured
+import os
+
+from framework.database.connection import get_database
 
 # Default agent IDs from migration 002_seed_default_agents
 EXPECTED_DEFAULT_AGENTS = {
@@ -20,7 +22,10 @@ EXPECTED_DEFAULT_AGENTS = {
 
 @pytest.mark.integration
 @pytest.mark.database
-@pytest.mark.skipif(not is_database_configured(), reason="DATABASE_URL not set")
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
 class TestAgentDatabaseSync:
     """Test suite for agent database synchronization."""
 

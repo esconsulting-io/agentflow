@@ -13,9 +13,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
+    DEFAULT_RESEARCH_MAX_ITERATIONS,
+    DEFAULT_RESEARCH_QUALITY_THRESHOLD,
+    DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
+    DEFAULT_RESEARCH_PLANNING_LLM_CONFIG,
+    DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+    DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG,
     MASTER_AGENT_NAME,
 )
 from framework import tool
@@ -24,7 +29,7 @@ from framework.models.agent_models import DeepResearchOutcome
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
-from framework.tools.exceptions import ToolError
+from framework.exceptions import ToolError
 from tools.research.search_web import search_web
 
 logger = get_logger()
@@ -137,8 +142,8 @@ class ResearchState:
 
     query: str
     iterations_completed: int = 0
-    max_iterations: int = DEFAULT_AGENT_LLM_CONFIG.get("max_iterations", 3)
-    quality_threshold: float = DEFAULT_AGENT_LLM_CONFIG.get("quality_threshold", 0.6)
+    max_iterations: int = DEFAULT_RESEARCH_MAX_ITERATIONS
+    quality_threshold: float = DEFAULT_RESEARCH_QUALITY_THRESHOLD
 
     # Research data
     all_findings: list[dict[str, Any]] = field(default_factory=list)
@@ -165,11 +170,9 @@ class ResearchState:
 )
 async def deep_research(
     query: str,
-    max_iterations: int = DEFAULT_AGENT_LLM_CONFIG.get("max_iterations", 3),
-    quality_threshold: float = DEFAULT_AGENT_LLM_CONFIG.get(
-        "quality_threshold", 0.6
-    ),  # Lowered from 0.8 for more iterations
-    sources_per_iteration: int = DEFAULT_AGENT_LLM_CONFIG.get("sources_per_iteration", 3),
+    max_iterations: int = DEFAULT_RESEARCH_MAX_ITERATIONS,
+    quality_threshold: float = DEFAULT_RESEARCH_QUALITY_THRESHOLD,
+    sources_per_iteration: int = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
     # Optional cognitive phases
     use_planning: bool = DEFAULT_ENABLE_PLANNING,  # Strategic research planning
     use_reflection: bool = DEFAULT_ENABLE_REFLECTION,  # Quality evaluation and completion assessment
@@ -301,7 +304,7 @@ async def deep_research(
                 logger.info(f"Preparing search task for: {search_query}")
                 task = search_web(
                     query=search_query,
-                    num_results=DEFAULT_AGENT_LLM_CONFIG.get("sources_per_iteration", 3),
+                    num_results=sources_per_iteration,
                     include_metadata=True,
                 )
                 search_tasks.append((search_query, task))
@@ -430,24 +433,6 @@ async def deep_research(
                     # Add top domains for preview
                     domains = [url.split("/")[2] if "/" in url else url for url in unique_urls[:3]]
                     completion_message += f" including {', '.join(domains)}"
-
-            # Enhanced metadata for frontend display
-            {
-                "results_count": iteration_results_count,
-                "parallel_queries": len(limited_queries),
-                "source_urls": iteration_source_urls[:8],  # Limit to first 8 URLs for display
-                "unique_domains": list(
-                    {url.split("/")[2] if "/" in url else url for url in iteration_source_urls[:15]}
-                ),
-                "total_word_count": iteration_total_word_count,
-                "search_iteration": state.iterations_completed,
-                "total_searches_in_iteration": len(limited_queries),
-                "quality_indicator": (
-                    "high" if iteration_results_count >= 4 else "medium" if iteration_results_count >= 2 else "low"
-                ),
-                "ui_hint": "expandable_source_list",
-                "search_mode": "parallel",
-            }
 
             # Phase 3: Gap Analysis - Analyze findings and identify gaps
             try:
@@ -607,12 +592,8 @@ Return your response as JSON with this structure:
 
     try:
         logger.debug("Starting planning phase LLM call")
-        # Use config for planning
-        planning_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
-            "temperature": 0.3,
-        }
-        result = await _parse_llm_json_response(llm_service, planning_prompt, planning_config)
+        # Use dedicated research planning config
+        result = await _parse_llm_json_response(llm_service, planning_prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
         logger.debug(f"Planning phase result: {result}")
         return result
     except Exception as e:
@@ -633,12 +614,8 @@ Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
 
     try:
         logger.debug("Starting initial query generation LLM call")
-        # Use config for query generation
-        query_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
-            "temperature": 0.3,
-        }
-        result = await _parse_llm_json_response(llm_service, prompt, query_config)
+        # Use planning config for query generation
+        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
         return result.get("queries", [query])
     except Exception as e:
         logger.error(f"Initial query generation failed: {e}")
@@ -673,12 +650,8 @@ Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
 
     try:
         logger.debug("Starting gap-targeted query generation LLM call")
-        # Use config for gap-targeted queries
-        query_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
-            "temperature": 0.3,
-        }
-        result = await _parse_llm_json_response(llm_service, prompt, query_config)
+        # Use planning config for gap-targeted queries
+        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG)
         return result.get("queries", [f"{original_query} additional information"])
     except Exception as e:
         logger.warning(f"Gap-targeted query generation failed: {e}")
@@ -713,12 +686,8 @@ Return JSON:
 
     try:
         logger.debug("Starting gap analysis LLM call")
-        # Use config for gap analysis
-        analysis_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
-            "temperature": 0.3,
-        }
-        result = await _parse_llm_json_response(llm_service, prompt, analysis_config)
+        # Use reflection config for gap analysis
+        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG)
         logger.debug(f"Gap analysis result: {result}")
         return result
     except Exception as e:
@@ -766,12 +735,8 @@ Return JSON:
 
     try:
         logger.debug("Starting quality assessment LLM call")
-        # Use config for quality assessment
-        assessment_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
-            "temperature": 0.2,
-        }
-        result = await _parse_llm_json_response(llm_service, prompt, assessment_config)
+        # Use reflection config for quality assessment
+        result = await _parse_llm_json_response(llm_service, prompt, DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG)
         logger.debug(f"Quality assessment result: {result}")
         return result
     except Exception as e:
@@ -823,10 +788,9 @@ Write in a professional, analytical tone suitable for business/research use."""
     try:
         logger.debug("Starting synthesis LLM call")
 
-        # Use config for synthesis
-        synthesis_config = DEFAULT_AGENT_LLM_CONFIG.get("synthesis_llm_config", {})
-        model = synthesis_config.get("model") if isinstance(synthesis_config, dict) else DEFAULT_AGENT_LLM_CONFIG["model"]
-        temperature = synthesis_config.get("temperature") if isinstance(synthesis_config, dict) else 0.2
+        # Use dedicated research synthesis config
+        model = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG["model"]
+        temperature = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG.get("temperature", 0.2)
 
         logger.debug(f"Using model: {model}, temperature: {temperature}")
 

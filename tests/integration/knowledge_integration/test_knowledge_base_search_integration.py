@@ -30,8 +30,8 @@ sys.path.append(str(agentflow_root))
 
 from typing import Any
 
-from config.settings import GLOBAL_KNOWLEDGE_BASES
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.search_models import SearchParams
 
 
 class TestKnowledgeBaseSearchIntegration:
@@ -240,7 +240,10 @@ class TestKnowledgeBaseSearchIntegration:
         kb = kb_with_reranking
 
         # This MUST NOT FAIL - if it does, search with reranking is broken
-        results = await kb.search(query="machine learning algorithms", search_type="hybrid", top_k=5)
+        results = await kb.search(
+            query="machine learning algorithms",
+            params=SearchParams(search_type="hybrid", limit=5),
+        )
 
         # Basic functionality checks
         assert isinstance(results, list)
@@ -304,7 +307,7 @@ class TestKnowledgeBaseSearchIntegration:
 
         # Test each search type with accuracy validation
         for search_type in ["semantic", "keyword", "hybrid"]:
-            results = await kb.search(query=query, search_type=search_type, top_k=3)
+            results = await kb.search(query=query, params=SearchParams(search_type=search_type, limit=3))
 
             assert isinstance(results, list), f"{search_type} search failed"
             assert len(results) > 0, f"{search_type} search returned no results"
@@ -350,10 +353,16 @@ class TestKnowledgeBaseSearchIntegration:
         query = "machine learning"
 
         # Get results with reranking
-        results_with_reranking = await kb_with_reranking.search(query=query, search_type="hybrid", top_k=5)
+        results_with_reranking = await kb_with_reranking.search(
+            query=query,
+            params=SearchParams(search_type="hybrid", limit=5),
+        )
 
         # Get results without reranking
-        results_without_reranking = await kb_without_reranking.search(query=query, search_type="hybrid", top_k=5)
+        results_without_reranking = await kb_without_reranking.search(
+            query=query,
+            params=SearchParams(search_type="hybrid", limit=5),
+        )
 
         # Both should return results
         assert len(results_with_reranking) > 0
@@ -400,7 +409,7 @@ class TestKnowledgeBaseSearchIntegration:
             search_data = {
                 "query": "customer success",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "similarity_threshold": 0.3,
             }
 
@@ -414,57 +423,54 @@ class TestKnowledgeBaseSearchIntegration:
 
             search_results = response.json()
             assert isinstance(search_results, dict)
-            assert "results" in search_results
+            assert "documents" in search_results
             assert "total_results" in search_results
             assert "search_metadata" in search_results
 
-            results = search_results["results"]
-            assert isinstance(results, list)
-            assert len(results) > 0, "Search returned no results"
-            assert len(results) <= 5, "Search returned too many results"
+            documents = search_results["documents"]
+            assert isinstance(documents, list)
+            assert len(documents) > 0, "Search returned no results"
+            assert len(documents) <= 5, "Search returned too many results"
 
             # Verify result structure
-            for result in results:
-                assert "chunk" in result
-                assert "score" in result
-
-                chunk = result["chunk"]
-                assert "content" in chunk
-                assert "metadata" in chunk
-                assert len(chunk["content"]) > 0
+            for doc in documents:
+                assert "content" in doc
+                assert "metadata" in doc
+                assert len(doc["content"]) > 0
 
     @pytest.mark.asyncio
     async def test_global_kb_configuration(self):
-        """Test that global KB configuration is actually working."""
+        """Test that KB configuration is loaded from database correctly."""
 
-        # Check that the playbook KB from settings is configured correctly
-        playbook_config = None
-        for kb_config in GLOBAL_KNOWLEDGE_BASES:
-            if kb_config["name"] == "playbook":
-                playbook_config = kb_config
-                break
-
-        assert playbook_config is not None, "Playbook configuration not found"
-        assert playbook_config["enable_reranking"] is True
-        assert playbook_config["reranker_model"] == "ms-marco-TinyBERT-L-2-v2"
-        assert playbook_config["search_type"] == "hybrid"
-
-        # Manually register the global KB since the test doesn't run the full startup process
-        try:
-            # Create and register the KB from the global config
-            kb = KnowledgeBase(**playbook_config)
-            await kb.initialize()
-            await KnowledgeBase.register(kb)
-        except Exception:
-            # KB might already be registered, which is fine
-            pass
-
-        # Verify the KB was actually created with these settings
-        kb = KnowledgeBase.get("playbook")
-        assert kb is not None, "Playbook KB not registered"
-        assert kb.enable_reranking is True
-        assert kb.reranker_model == "ms-marco-TinyBERT-L-2-v2"
-        assert kb.search_type.value == "hybrid"
+        # Check that KBs are loaded from database (migration 017)
+        from framework.database.connection import get_database
+        from framework.database.migration_models import KnowledgeBaseModel
+        import sqlalchemy as sa
+        
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(
+                    sa.or_(
+                        KnowledgeBaseModel.name == "Customer Success Playbook",
+                        KnowledgeBaseModel.name == "playbook"
+                    )
+                ).limit(1)  # Just get one record
+            )
+            playbook_record = result.scalar_one_or_none()
+        
+        assert playbook_record is not None, "Customer Success Playbook not found in database"
+        assert playbook_record.config["vector_db_type"] == "pgvector"
+        
+        # Load KB from database
+        kb = await KnowledgeBase.load_from_database(str(playbook_record.id))
+        assert kb is not None, "KB should load from database"
+        assert kb.name in ["Customer Success Playbook", "playbook"]
+        assert kb.vector_db_type == "pgvector"
+        
+        # Verify KB has proper multi-tenancy fields
+        assert kb.tenant_id is not None, "KB should have tenant_id"
+        assert isinstance(kb.is_public, bool), "KB should have is_public field"
 
 
 if __name__ == "__main__":

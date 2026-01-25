@@ -19,12 +19,10 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         self,
         urls: list[str],
         chunking_config: ChunkingConfig,
-        enable_llm_enrichment: bool = False,
         enrichment_schema=None,
         kb_metadata: dict | None = None,
     ):
         self.urls = urls
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -195,7 +193,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                     url_data["content"],
                     url_data["url"],
                     url_data["metadata"],
-                    enable_llm_enrichment=self.enable_llm_enrichment,
+                    enable_llm_enrichment=bool(self.enrichment_schema),
                 )
 
                 for enhanced_doc in enhanced_chunks:

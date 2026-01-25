@@ -9,13 +9,19 @@ to prevent API spam from rapid tool selection changes.
 import time
 from typing import Dict, List
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Depends
 from pydantic import BaseModel
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from framework.logging.enhanced_logger import get_logger
 from .shared import get_agent_by_id
 
-router = APIRouter(prefix="/api/agents", tags=["cache"])
+# Router with authentication required for all routes
+router = APIRouter(
+    prefix="/api/agents",
+    tags=["cache"],
+    dependencies=[Depends(get_current_user)]
+)
 logger = get_logger()
 
 
@@ -138,7 +144,7 @@ async def warm_tool_cache(
                 detail=f"Cache warming rate limit exceeded. Try again later. Remaining requests: {remaining}"
             )
         
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         
         # Check if already cached
         cache_key = "|".join(sorted(request.selected_tools)) if request.selected_tools else "all_tools"
@@ -177,7 +183,7 @@ async def invalidate_tool_cache(
     Useful for development or when tool configurations change.
     """
     try:
-        agent = get_agent_by_id(agent_id)
+        agent = await get_agent_by_id(agent_id)
         agent.invalidate_tool_cache()
         
         logger.info(f"Invalidated tool cache for agent {agent_id}")

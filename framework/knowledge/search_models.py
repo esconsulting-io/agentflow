@@ -1,8 +1,8 @@
 """
 Search request and response models for the knowledge base system.
 
-This module provides structured data models to replace the massive parameter
-lists and improve type safety for search operations.
+This module provides structured data models for search operations.
+SearchParams is the primary model for configuring KB searches.
 """
 
 from dataclasses import dataclass, field
@@ -12,7 +12,6 @@ from typing import Any
 from framework.knowledge.base import Document
 
 
-# SearchType defined locally to avoid circular imports
 class SearchType(Enum):
     """Supported search types for knowledge base queries."""
 
@@ -21,124 +20,171 @@ class SearchType(Enum):
     HYBRID = "hybrid"
 
 
+class ResultSource(Enum):
+    """
+    Source of a search result - how the document was found.
+    
+    Different from SearchType which is the search mode/strategy.
+    ResultSource indicates which retrieval method(s) returned this result.
+    """
+    
+    SEMANTIC = "semantic"  # Found via semantic/vector search
+    KEYWORD = "keyword"    # Found via keyword/BM25 search
+    BOTH = "both"          # Found in both semantic and keyword results
+    FUSED = "fused"        # Result of multi-query RRF fusion
+    UNKNOWN = "unknown"    # Fallback when source cannot be determined
+
+
+class DocumentSourceType(Enum):
+    """
+    Type of document source for KB ingestion.
+    
+    This indicates the format/origin of documents added to a knowledge base.
+    """
+    
+    FILE = "file"          # Generic text file
+    PDF = "pdf"            # PDF document
+    DOCX = "docx"          # Word document
+    POWERPOINT = "powerpoint"  # PowerPoint/PPTX
+    EXCEL = "excel"        # Excel/XLSX
+    URL = "url"            # Single URL/webpage
+    WEBSITE = "website"    # Crawled website (multiple pages)
+    CODE = "code"          # Source code files
+    MARKDOWN = "markdown"  # Markdown files
+    HTML = "html"          # HTML content
+
+
 from framework.knowledge.search_config import validate_search_config
 
 
 @dataclass
-class SearchRequest:
+class SearchParams:
     """
-    Encapsulates all search parameters in a structured, validated format.
-
-    This replaces the massive parameter list in the original search method,
-    providing better type safety, validation, and maintainability.
+    Encapsulates all search parameters for KnowledgeBase.search().
+    
+    This is the primary search configuration object, providing:
+    - Type safety and validation
+    - Clean API ergonomics
+    - All search features in one place
+    
+    Example:
+        params = SearchParams(
+            query="my question",
+            top_k=10,
+            search_type=SearchType.HYBRID,
+            enable_mmr=True,
+        )
+        results = await kb.search(params)
     """
-
-    # Core search parameters
-    query: str
-    top_k: int = 5
-    similarity_threshold: float = 0.5  # Will be overridden by YAML config
-    search_type: str | SearchType = SearchType.SEMANTIC
-
-    # Advanced search features
-    enable_query_rewrite: bool | None = None
+    
+    # Core parameters
+    query: str = ""  # Required for search execution
+    top_k: int = 10  # Number of results to return
+    limit: int | None = None  # Deprecated alias for top_k (for backwards compatibility)
+    search_type: SearchType | str = SearchType.HYBRID
+    similarity_threshold: float | None = None  # Uses YAML config default if None
+    
+    # Query enhancement
+    enable_query_rewrite: bool = False
     enable_query_expansion: bool = False
     enable_hyde: bool = False
-    enable_surrounding_chunks: bool = False
-    neighboring_chunks_count: int = 0  # Will be overridden by YAML config
-
-    # Query processing
     enable_query_processors: bool | None = None
     query_processor_config: dict[str, dict[str, Any]] | None = None
-
-    # Metadata filtering
+    
+    # Result processing
+    enable_mmr: bool = True
+    mmr_lambda: float = 0.5
+    enable_surrounding_chunks: bool = False
+    neighboring_chunks_count: int = 0
+    
+    # Filtering
     metadata_filters: dict[str, Any] | None = None
-    filter_by_document_type: str | None = None
-    filter_by_author: str | None = None
-    filter_by_date_range: tuple[str, str] | None = None
-    filter_by_language: str | None = None
-    filter_by_file_size_range: tuple[int, int] | None = None
-
-    # Fusion parameters
-    fusion_alpha: float | None = None  # RRF semantic/keyword weight (0.0-1.0)
-    fusion_rrf_k: int | None = None  # RRF k parameter for rank fusion
-    fusion_title_alpha: float | None = None  # Title embedding weight
-    fusion_field_alphas: dict[str, float] | None = None  # Field-specific weights
-
-    # Additional parameters
+    filters_sql: str | None = None
+    
+    # Fusion tuning
+    alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
+    rrf_k: int = 60
+    
+    # Reranking
+    rerank: bool | None = None
+    reranker_model: str | None = None
+    
+    # Multi-vector
+    title_alpha: float | None = None
+    field_alphas: dict[str, float] | None = None
+    
+    # Freshness
+    freshness_boost: bool | None = None
+    freshness_half_life_days: float | None = None
+    
+    # Additional parameters (for pass-through to lower layers)
     additional_params: dict[str, Any] = field(default_factory=dict)
-
+    
     def __post_init__(self):
         """Validate and normalize parameters after initialization."""
-        # Auto-enable surrounding chunks if count is specified
+        # Handle deprecated 'limit' alias -> 'top_k'
+        if self.limit is not None:
+            self.top_k = self.limit
+            self.limit = None  # Clear the alias
+        
+        # Normalize search_type to SearchType enum
+        if isinstance(self.search_type, str):
+            try:
+                self.search_type = SearchType(self.search_type.lower())
+            except ValueError:
+                valid_types = [t.value for t in SearchType]
+                raise ValueError(f"Invalid search_type '{self.search_type}'. Valid types: {valid_types}")
+        
+        # Auto-enable surrounding chunks if count specified
         if self.neighboring_chunks_count > 0:
             self.enable_surrounding_chunks = True
-
-        # Validate search configuration
+        
+        # Validate alpha range
+        if not (0.0 <= self.alpha <= 1.0):
+            raise ValueError("alpha must be between 0.0 and 1.0")
+        
+        # Validate rrf_k
+        if self.rrf_k <= 0:
+            raise ValueError("rrf_k must be positive")
+        
+        # Apply YAML config validation
         config = {
-            "similarity_threshold": self.similarity_threshold,
+            "similarity_threshold": self.similarity_threshold or 0.5,
             "top_k": self.top_k,
             "context_window": self.neighboring_chunks_count,
         }
         validated = validate_search_config(config)
-
-        self.similarity_threshold = validated["similarity_threshold"]
+        
+        if self.similarity_threshold is None:
+            self.similarity_threshold = validated["similarity_threshold"]
         self.top_k = validated["top_k"]
         self.neighboring_chunks_count = validated["context_window"]
-
-        # Set fusion parameter defaults if not provided
-        if self.fusion_alpha is None:
-            self.fusion_alpha = 0.5
-        if self.fusion_rrf_k is None:
-            self.fusion_rrf_k = 60
-
-        # Validate fusion parameters
-        if not (0.0 <= self.fusion_alpha <= 1.0):
-            raise ValueError("fusion_alpha must be between 0.0 and 1.0")
-        if self.fusion_rrf_k <= 0:
-            raise ValueError("fusion_rrf_k must be positive")
-
-        # Validate query
-        if not self.query or not self.query.strip():
-            raise ValueError("Search query cannot be empty")
-
+        
+        # Build additional_params from optional fields
+        self._build_additional_params()
+    
+    def _build_additional_params(self):
+        """Build additional_params dict from optional fields."""
+        if self.filters_sql is not None:
+            self.additional_params["filters_sql"] = self.filters_sql
+        if self.rerank is not None:
+            self.additional_params["rerank"] = self.rerank
+        if self.reranker_model is not None:
+            self.additional_params["reranker_model"] = self.reranker_model
+        if self.freshness_boost is not None:
+            self.additional_params["freshness_boost"] = self.freshness_boost
+        if self.freshness_half_life_days is not None:
+            self.additional_params["freshness_half_life_days"] = self.freshness_half_life_days
+        if self.title_alpha is not None:
+            self.additional_params["title_alpha"] = self.title_alpha
+        if self.field_alphas is not None:
+            self.additional_params["field_alphas"] = self.field_alphas
+    
     def get_enhanced_filters(self) -> dict[str, Any] | None:
-        """
-        Build enhanced metadata filters from all filter parameters.
+        """Get metadata filters for the search."""
+        return self.metadata_filters
 
-        Returns:
-            Combined metadata filters or None if no filters specified
-        """
-        enhanced_filters = {}
-
-        # Base metadata filters
-        if self.metadata_filters:
-            enhanced_filters.update(self.metadata_filters)
-
-        # Enhanced filtering options
-        if self.filter_by_document_type:
-            enhanced_filters["document_type"] = self.filter_by_document_type
-        if self.filter_by_author:
-            enhanced_filters["author"] = self.filter_by_author
-        if self.filter_by_language:
-            enhanced_filters["language"] = self.filter_by_language
-
-        # Range filters
-        if self.filter_by_date_range:
-            start, end = self.filter_by_date_range
-            # Map to created_date and modified_date via boolean OR
-            enhanced_filters["$or"] = [
-                {"created_date": {"$gte": start, "$lte": end}},
-                {"modified_date": {"$gte": start, "$lte": end}},
-            ]
-        if self.filter_by_file_size_range:
-            enhanced_filters["file_size"] = {
-                "$gte": self.filter_by_file_size_range[0],
-                "$lte": self.filter_by_file_size_range[1],
-            }
-
-        return enhanced_filters if enhanced_filters else None
-
-    def get_expanded_top_k(self, expansion_factor: int = None) -> int:
+    def get_expanded_top_k(self, expansion_factor: int | None = None) -> int:
         """Get top_k with expansion factor for processing."""
         from framework.knowledge.search_config import SearchQuality, get_search_preset
 
@@ -149,18 +195,30 @@ class SearchRequest:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for logging and debugging."""
+        query_preview = self.query[:100] + "..." if len(self.query) > 100 else self.query
         return {
-            "query": self.query[:100] + "..." if len(self.query) > 100 else self.query,
+            "query": query_preview,
             "top_k": self.top_k,
             "similarity_threshold": self.similarity_threshold,
-            "search_type": str(self.search_type),
+            "search_type": str(self.search_type.value) if isinstance(self.search_type, SearchType) else str(self.search_type),
             "enable_query_expansion": self.enable_query_expansion,
             "enable_hyde": self.enable_hyde,
             "enable_surrounding_chunks": self.enable_surrounding_chunks,
             "neighboring_chunks_count": self.neighboring_chunks_count,
+            "enable_mmr": self.enable_mmr,
             "has_metadata_filters": bool(self.get_enhanced_filters()),
-            "filter_count": len(self.get_enhanced_filters() or {}),
         }
+    
+    def with_query(self, query: str) -> "SearchParams":
+        """Return a copy with the query set (for fluent API)."""
+        import copy
+        params = copy.copy(self)
+        params.query = query
+        return params
+
+
+# Backwards compatibility alias
+SearchRequest = SearchParams
 
 
 @dataclass
@@ -174,7 +232,7 @@ class ProcessedQuery:
     processing_steps: list[str] = field(default_factory=list)
     processing_metadata: dict[str, Any] = field(default_factory=dict)
 
-    def add_processing_step(self, step: str, details: dict[str, Any] = None):
+    def add_processing_step(self, step: str, details: dict[str, Any] | None = None):
         """Add a processing step with optional details."""
         self.processing_steps.append(step)
         if details:
@@ -190,49 +248,41 @@ class SearchResult:
     document: Document
     score: float
     source_query: str
-    source_type: str  # 'semantic', 'keyword', 'hybrid', 'both'
+    source_type: ResultSource | str  # How the result was found
     processing_metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        """Normalize source_type to ResultSource enum."""
+        if isinstance(self.source_type, str):
+            try:
+                self.source_type = ResultSource(self.source_type.lower())
+            except ValueError:
+                self.source_type = ResultSource.UNKNOWN
 
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
-        # Pydantic v2: copy via model_copy to avoid deprecation
-        # Create a shallow copy of the pydantic model then update fields via attribute assignment
-        base = (
-            self.document.metadata.model_copy()
-            if hasattr(self.document.metadata, "model_copy")
-            else self.document.metadata.copy()
-        )
-        # Ensure we don't mutate the original metadata by creating a new instance
-        from framework.knowledge.base.document import DocumentMetadata as PydanticDocumentMetadata
+        metadata_dict = dict(self.document.metadata) if isinstance(self.document.metadata, dict) else {}
+        
+        existing_source = metadata_dict.get("source")
+        source_value = self.source_type.value if isinstance(self.source_type, ResultSource) else str(self.source_type)
+        
+        # Add search metadata fields directly at top level
+        metadata_dict.update({
+            "score": float(self.score),
+            "knowledge_base": kb_name,
+            "source_query": self.source_query,
+            "source_type": source_value,
+            "neighboring_chunks_applied": enable_surrounding_chunks,
+            **self.processing_metadata,
+        })
+        
+        # Only set "source" if fusion didn't already set it
+        if existing_source:
+            metadata_dict["source"] = existing_source  # Preserve fusion value
+        elif "source" not in metadata_dict:
+            metadata_dict["source"] = source_value  # Fallback to search mode
 
-        if isinstance(base, PydanticDocumentMetadata):
-            metadata = base.model_copy()
-            metadata.custom = dict(getattr(metadata, "custom", {}) or {})
-            metadata.custom.update(
-                {
-                    "score": float(self.score),
-                    "knowledge_base": kb_name,
-                    "source_query": self.source_query,
-                    "source_type": self.source_type,
-                    "neighboring_chunks_applied": enable_surrounding_chunks,
-                    **self.processing_metadata,
-                }
-            )
-        else:
-            # Fallback for dict-like metadata
-            metadata = base.copy() if hasattr(base, "copy") else dict(base or {})
-            metadata.update(
-                {
-                    "score": float(self.score),
-                    "knowledge_base": kb_name,
-                    "source_query": self.source_query,
-                    "source_type": self.source_type,
-                    "neighboring_chunks_applied": enable_surrounding_chunks,
-                    **self.processing_metadata,
-                }
-            )
-
-        return Document(id=self.document.id, content=self.document.content, metadata=metadata)
+        return Document(id=self.document.id, content=self.document.content, metadata=metadata_dict)
 
 
 @dataclass
@@ -281,15 +331,20 @@ class SearchResponse:
         }
 
 
-# NOTE: Use SearchQuality from search_config to avoid duplication
+# Import SearchQuality from search_config
 from framework.knowledge.search_config import SearchQuality
 
-# ============ PRESET FACTORY FUNCTIONS ============
+
+# ============ FACTORY FUNCTIONS ============
 
 
-def create_search_request(query: str, quality: SearchQuality = SearchQuality.BALANCED, **overrides) -> SearchRequest:
+def create_search_params(
+    query: str = "",
+    quality: SearchQuality = SearchQuality.BALANCED,
+    **overrides,
+) -> SearchParams:
     """
-    Create a SearchRequest with predefined quality settings from YAML config.
+    Create SearchParams with predefined quality settings from YAML config.
 
     Args:
         query: Search query string
@@ -297,36 +352,31 @@ def create_search_request(query: str, quality: SearchQuality = SearchQuality.BAL
         **overrides: Override any default settings
 
     Returns:
-        Configured SearchRequest
+        Configured SearchParams
 
     Example:
-        >>> request = create_search_request(
-        ...     "machine learning",
-        ...     quality=SearchQuality.STRICT,
-        ...     top_k=10
-        ... )
+        >>> params = create_search_params("machine learning", quality=SearchQuality.STRICT, top_k=10)
+        >>> results = await kb.search(params)
     """
     from framework.knowledge.search_config import get_search_preset
 
     # Get preset configuration from YAML
     preset = get_search_preset(quality)
 
-    # Create request with preset + overrides
-    params = {
-        "query": query,
-        "similarity_threshold": preset.similarity_threshold,
-        "enable_surrounding_chunks": preset.context_window > 0,
-        "neighboring_chunks_count": preset.context_window,
+    # Create params with preset + overrides
+    return SearchParams(
+        query=query,
+        similarity_threshold=preset.similarity_threshold,
+        enable_surrounding_chunks=preset.context_window > 0,
+        neighboring_chunks_count=preset.context_window,
         **overrides,
-    }
-
-    return SearchRequest(**params)
+    )
 
 
-def create_research_search_request(query: str, **overrides) -> SearchRequest:
-    """Create a search request optimized for research with high recall."""
-    return create_search_request(
-        query,
+def create_research_params(query: str = "", **overrides) -> SearchParams:
+    """Create search params optimized for research with high recall."""
+    return create_search_params(
+        query=query,
         quality=SearchQuality.PERMISSIVE,
         enable_query_expansion=True,
         enable_surrounding_chunks=True,
@@ -335,12 +385,24 @@ def create_research_search_request(query: str, **overrides) -> SearchRequest:
     )
 
 
-def create_fast_search_request(query: str, **overrides) -> SearchRequest:
-    """Create a search request optimized for speed."""
-    return create_search_request(
-        query,
+def create_fast_params(query: str = "", **overrides) -> SearchParams:
+    """Create search params optimized for speed."""
+    return create_search_params(
+        query=query,
         quality=SearchQuality.FAST,
         enable_query_expansion=False,
         enable_surrounding_chunks=False,
         **overrides,
     )
+
+
+# Backwards compatibility aliases for old factory functions
+def create_search_request(query: str, quality: SearchQuality = SearchQuality.BALANCED, **overrides) -> SearchParams:
+    """Deprecated: Use create_search_params instead."""
+    return create_search_params(query=query, quality=quality, **overrides)
+
+
+def create_research_search_request(query: str, **overrides) -> SearchParams:
+    """Deprecated: Use create_research_params instead."""
+    return create_research_params(query=query, **overrides)
+

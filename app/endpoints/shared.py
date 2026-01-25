@@ -5,32 +5,16 @@ This module contains common models, utilities, and helper functions
 used across all agent endpoint modules.
 """
 
-import time
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Import framework components
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import (
-    AgentInfoResponse,
-)
-from framework.models.enums import SupportedModel
-from framework.models.executable import Event
-
-# Import kwargs building utilities
-from framework.utils.kwargs_utils import (
-    build_capability_overrides,
-    build_execution_kwargs,
-    extract_client_ids,
-)
-
-# Import centralized SSE utilities
-from framework.utils.sse import safe_json_serialize
-
-# Removed sys.path manipulation; rely on package-relative imports
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.utils.event_collection import collect_events_to_json
 
 logger = get_logger()
 
@@ -49,15 +33,15 @@ class ToolInfo(BaseModel):
     group: str | None = None
     tags: list[str] = Field(default_factory=list)
     icon: str | None = None
+    icon_type: str | None = None
+    icon_url: str | None = None
+    icon_display: str | None = None
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
     requires_approval: bool | None = None
-    # Agent context (for agent-scoped tool listings)
     agent_id: str | None = None
     agent_name: str | None = None
-
-    # SubAgentInfo centralized in framework.models.agent_models
 
 
 class BaseAgentRequest(BaseModel):
@@ -66,9 +50,9 @@ class BaseAgentRequest(BaseModel):
     model_config = {"protected_namespaces": ()}
 
     message: str
-    conversation_id: str  # Required for conversation tracking
-    message_id: str  # Required for message tracking
-    call_id: str | None = None  # Optional call_id for tracing
+    conversation_id: str
+    message_id: str
+    call_id: str | None = None
     conversation_history: list[dict[str, Any]] | None = None
 
     # File attachments
@@ -77,6 +61,9 @@ class BaseAgentRequest(BaseModel):
     # Knowledge base integration
     knowledge_base_ids: list[str] | None = None  # List of knowledge base IDs to search
 
+    # Salesforce context integration
+    sfdc_context_ids: list[dict[str, str]] | None = None  # [{"type": "account", "id": "001xxx"}]
+
     # Execution control
     stream: bool = True
     verbose: bool = False
@@ -84,6 +71,7 @@ class BaseAgentRequest(BaseModel):
     # LLM overrides
     model_override: str | None = None
     temperature_override: float | None = None
+
     # Fine-grained generation overrides
     max_tokens_override: int | None = None
     top_p_override: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -97,22 +85,24 @@ class BaseAgentRequest(BaseModel):
     # Capability overrides
     enable_retrieval: bool | None = None
     enable_planning: bool | None = None
-    enable_reasoning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
 
     # Reasoning parameters (for GPT-5, o1, etc.)
-    reasoning_effort: str | None = None  # "low", "medium", "high"
+    reasoning_effort: str | None = None  # "none", "minimal", "low", "medium", "high"
 
     # Tool selection (for UI-based tool filtering)
     selected_tools: list[str] | None = None  # List of enabled tool names/IDs
+
+    # Client context
+    client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
 
     @field_validator("model_override")
     @classmethod
     def validate_model_override(cls, v):
         """Validate that model_override is a supported model."""
-        if v is not None and not SupportedModel.is_valid(v):
-            supported_models = SupportedModel.get_supported_models()
+        if v is not None and not is_supported_model(v):
+            supported_models = get_supported_model_ids()
             raise ValueError(f"Unsupported model '{v}'. " f"Supported models are: {', '.join(supported_models)}")
         return v
 
@@ -129,8 +119,8 @@ class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
 
     arguments: dict[str, Any]
-    conversation_id: str  # Required for conversation tracking
-    message_id: str  # Required for message tracking
+    conversation_id: str
+    message_id: str
     conversation_history: list[dict[str, Any]] | None = None
     stream: bool = True
 
@@ -138,11 +128,9 @@ class ToolCallRequest(BaseModel):
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
 
-    additional_context: str = ""
+    # Hard-breaking: reject legacy/unknown fields like `additional_context`
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
     reset_conversation_history: bool | None = None
-    # Note: Inherits all common fields from BaseAgentRequest including stream/verbose
-    # Only overrides max_reflection_attempts since sub-agents don't support max_turns
-    max_turns: int | None = None  # Not used for sub-agents
 
 
 class CapabilityRequest(BaseModel):
@@ -168,7 +156,9 @@ class ToolRegistrationRequest(BaseModel):
     group: str | None = None
     # UI/visual metadata
     icon: str | None = None
+    icon_type: str | None = None
     icon_color: str | None = None
+    icon_variant: str | None = None
     require_approval: bool = False
     # Schema/UX
     args_schema: dict[str, Any] | None = None
@@ -194,7 +184,7 @@ class ToolGenerationRequest(BaseModel):
     specification: str
     # Optional structured inputs definition from UI
     inputs: list[dict[str, Any]] | None = None  # [{name, type, required, description}]
-    output_structure: dict[str, Any] | None = None  # optional JSON schema
+    output_structure: dict[str, Any] | None = None
     system_prompt: str | None = None
     model_override: str | None = None
     temperature_override: float | None = None
@@ -239,26 +229,6 @@ class ToolPersistenceRequest(BaseModel):
     module_name: str | None = None  # optional preferred filename (without .py)
 
 
-class SubAgentRegistrationRequest(BaseModel):
-    """Request model for registering sub-agents."""
-
-    name: str
-    description: str
-    icon: str | None = None
-    system_prompt: str | None = None
-    llm_config: dict[str, Any] | None = None
-    enable_retrieval: bool = True
-    enable_planning: bool = True
-    enable_reasoning: bool = True
-    enable_reflection: bool = True
-
-
-class SubAgentToolRegistrationRequest(BaseModel):
-    """Request model for registering existing tools to sub-agents."""
-
-    tool_identifier: str  # Tool ID or name to lookup from master agent
-
-
 class KnowledgeBaseSearchRequest(BaseModel):
     """Request model for KB search."""
 
@@ -268,8 +238,6 @@ class KnowledgeBaseSearchRequest(BaseModel):
 
 
 # Response Models
-# AgentInfoResponse centralized in framework.models.agent_models
-
 
 class ToolInfoResponse(BaseModel):
     """Response model for tool information."""
@@ -287,8 +255,6 @@ class ToolInfoResponse(BaseModel):
     examples: list[dict[str, Any]] | None = Field(default_factory=list)
     requires_approval: bool | None = None
 
-    # SubAgentInfoResponse centralized in framework.models.agent_models
-
 
 class AgentConfigResponse(BaseModel):
     """Response model for agent configuration."""
@@ -303,12 +269,10 @@ class AgentConfigResponse(BaseModel):
     examples: list[dict[str, Any]] | None
     max_turns: int
     enable_planning: bool
-    enable_reasoning: bool
     enable_reflection: bool
     enable_retrieval: bool
     max_reflection_attempts: int
     planning_config: dict[str, Any] | None
-    reasoning_config: dict[str, Any] | None
     reflection_config: dict[str, Any] | None
     retrieval_config: dict[str, Any] | None
     knowledge_bases: list[str] | None
@@ -326,66 +290,13 @@ class AgentConfigUpdate(BaseModel):
     examples: list[dict[str, Any]] | None = None
     max_turns: int | None = None
     enable_planning: bool | None = None
-    enable_reasoning: bool | None = None
     enable_reflection: bool | None = None
     enable_retrieval: bool | None = None
     max_reflection_attempts: int | None = None
     planning_config: dict[str, Any] | None = None
-    reasoning_config: dict[str, Any] | None = None
     reflection_config: dict[str, Any] | None = None
     retrieval_config: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
-
-
-class SubAgentConfigUpdate(BaseModel):
-    """Request model for updating sub-agent configuration."""
-
-    llm_config: dict[str, Any] | None = None
-    system_prompt: str | None = None
-    custom_instructions: str | None = None
-    additional_context: dict[str, Any] | None = None
-    examples: list[dict[str, Any]] | None = None
-    max_turns: int | None = None
-    enable_planning: bool | None = None
-    enable_reasoning: bool | None = None
-    enable_reflection: bool | None = None
-    enable_retrieval: bool | None = None
-    max_reflection_attempts: int | None = None
-    planning_config: dict[str, Any] | None = None
-    reasoning_config: dict[str, Any] | None = None
-    reflection_config: dict[str, Any] | None = None
-    retrieval_config: dict[str, Any] | None = None
-    knowledge_bases: list[str] | None = None
-
-
-class SubAgentConfigResponse(BaseModel):
-    """Response model for subagent configuration."""
-
-    name: str
-    description: str | None
-    icon: str | None
-    llm_config: dict[str, Any]
-    system_prompt: str
-    custom_instructions: str | None
-    additional_context: dict[str, Any] | None
-    examples: list[dict[str, Any]] | None
-    max_turns: int
-    enable_planning: bool
-    enable_reasoning: bool
-    enable_reflection: bool
-    enable_retrieval: bool
-    max_reflection_attempts: int
-    planning_config: dict[str, Any] | None
-    reasoning_config: dict[str, Any] | None
-    reflection_config: dict[str, Any] | None
-    retrieval_config: dict[str, Any] | None
-    knowledge_bases: list[str] | None
-    tool_count: int
-    sub_agent_count: int
-
-
-class AgentListResponse(BaseModel):
-    agents: list[AgentInfoResponse]
 
 
 # =============================================================================
@@ -398,7 +309,6 @@ class PromptConfigurationRequest(BaseModel):
 
     selected_blocks: list[str]
     include_datetime: bool = True
-    include_tools: bool = True
     custom_instructions: str | None = None
 
     # Enhanced fields for block editing and reordering
@@ -413,7 +323,6 @@ class PromptConfigurationResponse(BaseModel):
     agent_name: str
     selected_blocks: list[str]
     include_datetime: bool
-    include_tools: bool
     custom_instructions: str | None = None
     last_updated: str | None = None
 
@@ -476,203 +385,30 @@ def get_agent_registry():
     )
 
 
-def get_agent_by_id(agent_id: str) -> Agent:
+async def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
-    from main import agent_registry
-
-    agent = agent_registry.get_by_id(agent_id)
+    registry = get_agent_registry()
+    
+    agent = await registry.get_agent_by_id(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
 
 
-async def collect_events_to_json(event_generator):
-    """Collect all events from generator and return as JSON."""
-
-    async def collect():
-        events = []
-        try:
-            async for event in event_generator:
-                if isinstance(event, Event):
-                    events.append(
-                        {
-                            "type": event.type.value,
-                            "call_id": event.call_id,
-                            "parent_call_id": event.parent_call_id,
-                            "root_call_id": event.root_call_id,
-                            "content": safe_json_serialize(event.content),
-                            "timestamp": event.timestamp.isoformat(),
-                            "metadata": (
-                                {
-                                    "icon": (event.metadata.icon if event.metadata else None),
-                                    "display_name": (event.metadata.display_name if event.metadata else None),
-                                    "description": (event.metadata.description if event.metadata else None),
-                                    # Include additional data (e.g., reflection metadata)
-                                    **(
-                                        event.metadata.additional_data
-                                        if hasattr(event.metadata, "additional_data")
-                                        else {}
-                                    ),
-                                }
-                                if event.metadata
-                                else None
-                            ),
-                        }
-                    )
-                else:
-                    # Handle non-Event objects with safe serialization
-                    events.append({"content": safe_json_serialize(event)})
-        except Exception as e:
-            logger.error(f"Error collecting events: {e}")
-            events.append(
-                {
-                    "type": "error",
-                    "content": {
-                        "error_message": str(e),
-                        "error_type": type(e).__name__,
-                    },
-                    "timestamp": time.time(),
-                }
-            )
-        return events
-
-    return await collect()
-
-
-def build_capability_overrides(request: BaseAgentRequest) -> dict[str, Any]:
+async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     """
-    Build capability overrides from request parameters.
-
-    Extracts capability settings from the request and builds a dictionary
-    of overrides to pass to agent.run() for per-request capability control.
-
+    Get sub-agent by ID from parent agent.
+    
+    Supports both database-driven and in-memory architectures.
+    
     Args:
-        request: The chat request containing capability overrides
-
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+        
     Returns:
-        dict: Dictionary of capability overrides with non-None values
+        Sub-agent instance or None if not found
     """
-    overrides = {}
-
-    # Extract capability overrides from request if they are not None
-    if request.enable_retrieval is not None:
-        overrides["enable_retrieval"] = request.enable_retrieval
-
-    if request.enable_planning is not None:
-        overrides["enable_planning"] = request.enable_planning
-
-    if request.enable_reasoning is not None:
-        overrides["enable_reasoning"] = request.enable_reasoning
-
-    if request.enable_reflection is not None:
-        overrides["enable_reflection"] = request.enable_reflection
-
-    if request.max_reflection_attempts is not None:
-        overrides["max_reflection_attempts"] = request.max_reflection_attempts
-
-    return overrides
+    # Database-driven architecture: use async lazy loading
+    return await agent.get_sub_agent(subagent_id)
 
 
-def build_execution_kwargs(
-    request: BaseAgentRequest,
-    include_ids: bool = True,
-    include_capabilities: bool = True,
-    additional_overrides: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    Build execution kwargs from request parameters.
-
-    Extracts various execution parameters from the request to pass to agent methods.
-
-    Args:
-        request: The chat request containing execution parameters
-        include_ids: Whether to include conversation/message IDs
-        include_capabilities: Whether to include capability settings
-        additional_overrides: Additional field names to extract from request
-
-    Returns:
-        dict: Dictionary of execution parameters with non-None values
-    """
-    kwargs = {}
-
-    # Basic execution control
-    if hasattr(request, "stream") and request.stream is not None:
-        kwargs["stream"] = request.stream
-
-    if hasattr(request, "verbose") and request.verbose is not None:
-        kwargs["verbose"] = request.verbose
-
-    # LLM overrides
-    if request.model_override is not None:
-        kwargs["model_override"] = request.model_override
-
-    if request.temperature_override is not None:
-        kwargs["temperature_override"] = request.temperature_override
-
-    if request.max_tokens_override is not None:
-        kwargs["max_tokens_override"] = request.max_tokens_override
-
-    if request.top_p_override is not None:
-        kwargs["top_p_override"] = request.top_p_override
-
-    if request.frequency_penalty_override is not None:
-        kwargs["frequency_penalty_override"] = request.frequency_penalty_override
-
-    if request.presence_penalty_override is not None:
-        kwargs["presence_penalty_override"] = request.presence_penalty_override
-
-    # Vision options
-    if request.image_detail is not None:
-        kwargs["image_detail"] = request.image_detail
-
-    # Reasoning parameters
-    if request.reasoning_effort is not None:
-        kwargs["reasoning_effort"] = request.reasoning_effort
-
-    # Include IDs if requested
-    if include_ids:
-        if hasattr(request, "conversation_id") and request.conversation_id is not None:
-            kwargs["conversation_id"] = request.conversation_id
-
-        if hasattr(request, "message_id") and request.message_id is not None:
-            kwargs["message_id"] = request.message_id
-
-        if hasattr(request, "call_id") and request.call_id is not None:
-            kwargs["call_id"] = request.call_id
-
-    # Include capabilities if requested
-    if include_capabilities:
-        capability_overrides = build_capability_overrides(request)
-        kwargs.update(capability_overrides)
-
-    # Include additional overrides if specified
-    if additional_overrides:
-        for field_name in additional_overrides:
-            if hasattr(request, field_name):
-                value = getattr(request, field_name)
-                if value is not None:
-                    kwargs[field_name] = value
-
-    return kwargs
-
-
-def extract_client_ids(request: BaseAgentRequest) -> tuple[str, str]:
-    """
-    Extract client IDs from request.
-
-    Args:
-        request: The request containing conversation_id and message_id
-
-    Returns:
-        tuple: (conversation_id, message_id)
-
-    Raises:
-        ValueError: If required IDs are missing
-    """
-    if not hasattr(request, "conversation_id") or not request.conversation_id:
-        raise ValueError("conversation_id is required")
-
-    if not hasattr(request, "message_id") or not request.message_id:
-        raise ValueError("message_id is required")
-
-    return request.conversation_id, request.message_id

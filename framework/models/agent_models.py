@@ -148,11 +148,23 @@ class KnowledgeConfig(BaseModel):
 
 
 class AgentConfig(BaseAgentInfo):
-    """Configuration for an agent with optional database persistence support."""
+    """
+    Configuration for an agent with optional database persistence support.
+    
+    This is the single source of truth for agent configuration. All agent
+    configuration should flow through this model, whether from:
+    - Decorators (@agent, @sub_agent)
+    - Database records (AgentFactory)
+    - Direct instantiation (Agent(**kwargs))
+    """
 
-    # Database fields (optional for backward compatibility)
+    # Database fields (optional)
     agent_id: str | None = None  # UUID, optional for creation, required for persistence
-    agent_type: str | None = None  # Agent type (master, salesforce, meetings, etc.)
+    
+    # Agent ownership fields
+    created_by_user_id: str | None = None  # Auth0 user ID who created this agent
+    # implementation_type: 'system' (code-defined, has Python class) or 'user' (UI-created)
+    implementation_type: str = 'system'
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True
@@ -163,7 +175,6 @@ class AgentConfig(BaseAgentInfo):
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
-    examples: list[dict[str, Any]] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     
     # LLM generation parameters (agent-specific defaults)
@@ -192,7 +203,52 @@ class AgentConfig(BaseAgentInfo):
     target_conversation_messages: int = 30  # Target number of messages after pruning
     preserve_recent_turns: int = 10  # Always preserve this many recent complete turns
 
-    model_config = ConfigDict(extra="allow", from_attributes=True)
+    # Strict schema enforcement to catch invalid keys at validation time.
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+    
+    @classmethod
+    def merge(
+        cls,
+        base: "AgentConfig | None" = None,
+        override: "AgentConfig | None" = None,
+        **kwargs: Any,
+    ) -> "AgentConfig":
+        """
+        Merge multiple configuration sources into a single AgentConfig.
+        
+        Priority (highest to lowest): kwargs > override > base > defaults
+        
+        Args:
+            base: Base configuration (e.g., from class decorator)
+            override: Override configuration (e.g., from constructor arg)
+            **kwargs: Additional overrides (e.g., from constructor kwargs)
+        
+        Returns:
+            Merged AgentConfig instance
+        """
+        # Start with base config values or empty dict
+        merged: dict[str, Any] = {}
+        
+        if base is not None:
+            merged.update(base.model_dump(exclude_none=True))
+        
+        if override is not None:
+            for k, v in override.model_dump(exclude_none=True).items():
+                if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
+                    merged[k] = {**merged[k], **v}
+                else:
+                    merged[k] = v
+        
+        # Apply kwargs overrides (highest priority)
+        for k, v in kwargs.items():
+            if v is None:
+                continue
+            if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        
+        return cls(**merged)
 
 
 class DeepResearchOutcome(BaseModel):
@@ -293,6 +349,9 @@ class AgentInfo(BaseModel):
     name: str
     description: str | None = None
     icon: str | None = None
+    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
+    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
+    icon_display: str | None = None  # Display value for the icon
     tool_count: int = 0
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)
@@ -315,6 +374,9 @@ class AgentInfoResponse(BaseModel):
     name: str
     description: str | None = None
     icon: str | None = None
+    icon_type: str | None = None  # heroicon, custom, provider, emoji, url
+    icon_url: str | None = None  # URL to custom SVG if icon_type is custom/provider
+    icon_display: str | None = None  # Display value for the icon
     tool_count: int = 0
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)

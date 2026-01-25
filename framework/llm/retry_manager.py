@@ -61,7 +61,7 @@ from tenacity import (
     retry as tenacity_retry,
 )
 
-from config.error_handling import ToolNotFoundError, ToolRetryFailedError
+from framework.exceptions import ToolNotFoundError, ToolRetryFailedError
 from framework.models.core_models import RetryStrategy
 
 logger = logging.getLogger(__name__)

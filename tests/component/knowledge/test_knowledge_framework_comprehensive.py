@@ -530,19 +530,30 @@ class KnowledgeFrameworkTester:
 
             await kb.initialize()
 
+            from framework.knowledge.search_models import SearchParams
+
             # Test semantic search
-            semantic_results = await kb.search(query="machine learning algorithms", search_type="semantic", top_k=3)
+            semantic_results = await kb.search(
+                query="machine learning algorithms",
+                params=SearchParams(search_type="semantic", limit=3),
+            )
 
             assert len(semantic_results) > 0, "Semantic search returned no results"
             assert all(isinstance(r, Document) for r in semantic_results), "Results are not Document instances"
 
             # Test keyword search
-            keyword_results = await kb.search(query="artificial intelligence", search_type="keyword", top_k=3)
+            keyword_results = await kb.search(
+                query="artificial intelligence",
+                params=SearchParams(search_type="keyword", limit=3),
+            )
 
             assert len(keyword_results) > 0, "Keyword search returned no results"
 
             # Test hybrid search
-            hybrid_results = await kb.search(query="neural networks", search_type="hybrid", top_k=3)
+            hybrid_results = await kb.search(
+                query="neural networks",
+                params=SearchParams(search_type="hybrid", limit=3),
+            )
 
             assert len(hybrid_results) > 0, "Hybrid search returned no results"
 
@@ -666,7 +677,12 @@ class KnowledgeFrameworkTester:
                 await kb.initialize()
 
             # Perform search with metadata enrichment features
-            results = await kb.search(query="machine learning", search_type="hybrid", top_k=2)
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search(
+                query="machine learning",
+                params=SearchParams(search_type="hybrid", limit=2),
+            )
 
             # Verify metadata enrichment
             for result in results:
@@ -796,7 +812,12 @@ class KnowledgeFrameworkTester:
             for query in test_queries:
                 search_start = time.time()
 
-                results = await kb.search(query=query, search_type="hybrid", top_k=5)
+                from framework.knowledge.search_models import SearchParams
+
+                results = await kb.search(
+                    query=query,
+                    params=SearchParams(search_type="hybrid", limit=5),
+                )
 
                 search_time = time.time() - search_start
 
@@ -848,17 +869,21 @@ class KnowledgeFrameworkTester:
 
             # Test invalid search type
             try:
-                await kb.search(
-                    query="test",
-                    search_type="invalid_type",  # Invalid search type
-                )
+                from framework.knowledge.search_models import SearchParams
+
+                await kb.search(query="test", params=SearchParams(search_type="invalid_type"))
                 raise AssertionError("Should have failed with invalid search type")
             except ValueError:
                 pass  # Expected
 
             # Test empty query
-            await kb.search(query="", search_type="keyword", top_k=1)
-            # Should handle gracefully (may return empty results)
+            from framework.knowledge.search_models import SearchParams
+
+            try:
+                await kb.search(query="", params=SearchParams(search_type="keyword", limit=1))
+                raise AssertionError("Should have failed with empty query")
+            except ValueError:
+                pass  # Expected
 
             # Test with non-existent source files
             try:
@@ -1168,7 +1193,9 @@ Implementation details."""
             await kb.initialize()
 
             # Perform search
-            results = await kb.search("test", top_k=2)
+            from framework.knowledge.search_models import SearchParams
+
+            results = await kb.search("test", params=SearchParams(limit=2))
 
             # Verify results have neighbor pointers
             assert len(results) > 0, "No search results found"
@@ -1208,9 +1235,11 @@ Implementation details."""
             # Test with surrounding chunks to ensure compatibility
             context_results = await kb.search(
                 "test",
-                top_k=1,
-                enable_surrounding_chunks=True,
-                neighboring_chunks_count=1,
+                params=SearchParams(
+                    limit=1,
+                    enable_surrounding_chunks=True,
+                    neighboring_chunks_count=1,
+                ),
             )
 
             # Context results should also have basic positional fields

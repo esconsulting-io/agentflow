@@ -10,9 +10,12 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
-from config.error_handling import ToolError
+from framework.exceptions import ToolError
 from config.settings import MASTER_AGENT_NAME
 from framework.decorators import tool
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 # Default timeout for HTTP requests
 DEFAULT_TIMEOUT = 10
@@ -47,9 +50,9 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
             tag.decompose()
 
         # Get the main text, separating lines and stripping whitespace
-        text = soup.get_text(separator="\\n")
+        text = soup.get_text(separator="\n")
         lines = [line.strip() for line in text.splitlines()]
-        filtered_text = "\\n".join(line for line in lines if line)
+        filtered_text = "\n".join(line for line in lines if line)
 
         # Truncate to max_length to prevent overload
         return filtered_text[:MAX_CONTENT_LENGTH]
@@ -109,7 +112,7 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
                 # We don't know which URL failed here, this is a limitation of this error handling approach.
                 # A more complex setup would be needed to associate exceptions back to URLs.
                 # For now, we'll log it and skip.
-                print(f"Unexpected exception in asyncio.gather for get_url_context: {error_str}")
+                logger.warning(f"Unexpected exception in asyncio.gather for get_url_context: {error_str}")
             else:
                 url, content = res
                 final_results[url] = content

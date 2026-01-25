@@ -1,10 +1,10 @@
 """
 Vision Model Utilities
 
-Provides utilities for detecting and managing vision-capable OpenAI models.
+Thin wrappers around the model registry for vision support checks.
 """
 
-from framework.models.enums import SupportedModel
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model, supports_vision
 
 
 def supports_vision_model(model: str) -> bool:
@@ -17,7 +17,7 @@ def supports_vision_model(model: str) -> bool:
     Returns:
         True if model supports vision, False otherwise
     """
-    return SupportedModel.supports_vision(model)
+    return supports_vision(model)
 
 
 def get_vision_models() -> list[str]:
@@ -27,7 +27,7 @@ def get_vision_models() -> list[str]:
     Returns:
         List of vision-capable model names
     """
-    return SupportedModel.get_vision_models()
+    return [model for model in get_supported_model_ids() if supports_vision(model)]
 
 
 def get_default_vision_model() -> str:
@@ -37,7 +37,7 @@ def get_default_vision_model() -> str:
     Returns:
         Default vision model name (gpt-4o)
     """
-    return SupportedModel.get_default_vision_model()
+    return "openai/gpt-4o"
 
 
 def is_text_only_model(model: str) -> bool:
@@ -50,7 +50,7 @@ def is_text_only_model(model: str) -> bool:
     Returns:
         True if model is text-only, False if supports vision
     """
-    return SupportedModel.is_text_only(model)
+    return not supports_vision(model)
 
 
 def get_all_models() -> list[str]:
@@ -60,7 +60,7 @@ def get_all_models() -> list[str]:
     Returns:
         List of all supported model names
     """
-    return SupportedModel.get_supported_models()
+    return get_supported_model_ids()
 
 
 def is_valid_model(model: str) -> bool:
@@ -73,7 +73,7 @@ def is_valid_model(model: str) -> bool:
     Returns:
         True if model is supported, False otherwise
     """
-    return SupportedModel.is_valid(model)
+    return is_supported_model(model)
 
 
 # Vision-capable model set for fast lookups

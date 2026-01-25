@@ -95,64 +95,7 @@ class SearchFilesTool(Tool):
 
 # Note: Attachment file reading is now handled by the enhanced read_file tool in tools/basic/file_operations.py
 # which supports both filesystem paths and attachment UUIDs in a unified interface.
-
-
-class ReadFileTool(Tool):
-    """DEPRECATED: Tool for reading the full content of an uploaded file by its ID."""
-
-    def __init__(self):
-        super().__init__(
-            name="read_file_deprecated",
-            description="DEPRECATED: Use read_uploaded_file instead",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "file_id": {
-                        "type": "string",
-                        "description": "The file ID to read (obtain from search_files)",
-                    }
-                },
-                "required": ["file_id"],
-            },
-        )
-
-    async def _execute(self, file_id: str, **kwargs) -> str:
-        """Read and return the full content of a file."""
-
-        try:
-            # Get file content
-            file_content = await get_attachment_content(file_id)
-
-            if not file_content:
-                return f"File with ID '{file_id}' not found. Use search_files to find available files."
-
-            metadata = file_content["metadata"]
-            content = file_content["content"]
-
-            # Verify access (basic check - could be enhanced with proper authorization)
-            context = kwargs.get("_context", {})
-            agent_id = context.get("agent_id", "")
-
-            if agent_id and metadata.get("agent_id") != agent_id:
-                return "Access denied: File belongs to a different agent."
-
-            # Format the response with metadata and content
-            result_parts = [
-                f"**File:** {metadata['original_name']} ({metadata['file_type']})",
-                f"**Size:** {metadata['file_size']:,} bytes",
-                f"**Uploaded:** {metadata['uploaded_at'][:19].replace('T', ' ')}",
-                f"**Summary:** {content['summary']}",
-                f"**Estimated Tokens:** {metadata['estimated_tokens']:,}",
-                "",
-                "**Content:**",
-                content["text"],
-            ]
-
-            return "\n".join(result_parts)
-
-        except Exception as e:
-            logger.error(f"Error reading file {file_id}: {e}")
-            return f"Error reading file: {str(e)}"
+# The deprecated ReadFileTool class has been removed.
 
 
 class ListFileTypesTool(Tool):

@@ -299,20 +299,16 @@ async def vector_db_connection(vector_db_type: str, **kwargs):
     Context manager for vector database connections with automatic cleanup.
 
     Usage:
-        async with vector_db_connection("faiss"):
-            vdb = FaissVectorDB()
+        async with vector_db_connection("pgvector"):
+            vdb = PGVectorDB()
             # Use vdb
     """
-    if vector_db_type == "faiss":
-        from framework.knowledge.vectordb.faiss_db import FaissVectorDB
-
-        vdb_class = FaissVectorDB
-    elif vector_db_type == "pgvector":
+    if vector_db_type == "pgvector":
         from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
         vdb_class = PGVectorDB
     else:
-        raise ValueError(f"Unsupported vector database type: {vector_db_type} (supported: faiss, pgvector)")
+        raise ValueError(f"Unsupported vector database type: {vector_db_type}. Only 'pgvector' is supported.")
 
     async with managed_connection(
         f"vectordb_{vector_db_type}",
@@ -329,20 +325,20 @@ async def embedder_connection(embedder_type: str, **kwargs):
     Context manager for embedder connections with automatic cleanup.
 
     Usage:
-        async with embedder_connection("openai", model="text-embedding-3-small"):
-            embedder = OpenAIEmbedder(**kwargs)
+        async with embedder_connection("litellm", model="openai/text-embedding-3-small"):
+            embedder = LiteLLMEmbedder(**kwargs)
             # Use embedder
     """
-    if embedder_type == "openai":
-        from framework.knowledge.embedders.openai_embedder import OpenAIEmbedder
+    if embedder_type == "litellm":
+        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
-        embedder_class = OpenAIEmbedder
+        embedder_class = LiteLLMEmbedder
     elif embedder_type == "sentence_transformer":
         from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
 
         embedder_class = SentenceTransformerEmbedder
     else:
-        raise ValueError(f"Unsupported embedder type: {embedder_type}")
+        raise ValueError(f"Unsupported embedder type: {embedder_type}. Use 'litellm' or 'sentence_transformer'.")
 
     async with managed_connection(
         f"embedder_{embedder_type}",

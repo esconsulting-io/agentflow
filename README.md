@@ -48,8 +48,8 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 1. **Create and activate virtual environment:**
    ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate  # Windows: .venv\Scripts\activate
+   python3 -m venv venv
+   source venv/bin/activate  # Windows: venv\Scripts\activate
    ```
 
 2. **Install dependencies:**
@@ -164,27 +164,26 @@ make dev-db  # Development with database
 
 AgentFlow features a sophisticated memory management system that intelligently handles conversation history:
 
-- **🎯 Token-Based Limits**: Precise memory management using token counting instead of simple message limits
-- **📝 LLM-Based Summarization**: Intelligent conversation summarization to preserve context while reducing memory usage
-- **🔄 Smart Context Preservation**: Maintains tool call integrity and recent conversation turns
+- **🧠 Message-Based Pruning**: Keeps system context and the most recent conversation turns for LLM calls
+- **📝 Optional LLM Summarization**: Can summarize older messages into a single system message (requires an LLM service)
+- **🔄 Recent-Turn Preservation**: Preserves a configurable number of recent user turns (plus a minimum message floor)
 - **⚡ Async Support**: Modern async/await patterns for memory operations
-- **🛠️ Hybrid Strategies**: Multiple memory management approaches for different use cases
-- **🔧 Backward Compatible**: All existing code continues to work without modification
 
 **Usage Examples:**
 ```python
-# Basic usage (unchanged)
+# Basic usage
 memory_manager = ConversationMemoryManager()
-pruned_messages = memory_manager.prune_conversation(messages)
+pruned_messages = await memory_manager.manage_conversation_history(messages)
 
-# Enhanced usage with token limits and summarization
+# Custom configuration (summarization requires llm_service)
 config = MemoryConfig(
-    max_token_limit=4000,
-    target_tokens=2500,
+    max_conversation_messages=50,
+    target_conversation_messages=30,
+    preserve_recent_turns=10,
     enable_summarization=True
 )
-memory_manager = ConversationMemoryManager(config=config)
-pruned_messages = await memory_manager.aprune_conversation(messages)
+memory_manager = ConversationMemoryManager(config=config, llm_service=llm_service)
+pruned_messages = await memory_manager.manage_conversation_history(messages)
 ```
 
 ## 📁 **Project Structure**
@@ -376,7 +375,6 @@ config = AgentConfig(
         "max_tokens": 1500
     },
     enable_planning=True,
-    enable_reasoning=True,
     enable_reflection=True,
     enable_retrieval=True,
     max_turns=10
@@ -481,7 +479,6 @@ config = AgentConfig(
     },
     system_prompt="You are a helpful assistant...",
     enable_planning=True,
-    enable_reasoning=True,
     enable_reflection=False,
     enable_retrieval=True,
     max_turns=15,

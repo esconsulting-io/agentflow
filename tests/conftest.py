@@ -222,7 +222,7 @@ def mock_agent():
     Use this for tests that need a basic agent setup.
     """
     if TestServiceFactory:
-        agent = TestServiceFactory.create_test_agent(name="TestAgent", enable_planning=False, enable_reasoning=False)
+        agent = TestServiceFactory.create_test_agent(name="TestAgent", enable_planning=False)
     else:
         agent = None
     yield agent
@@ -259,7 +259,6 @@ def agent_with_tools():
         name="AgentWithTools",
         description="Test agent with tools pre-registered",
         enable_planning=True,
-        enable_reasoning=True,
     )
 
     # Register common tools
@@ -280,14 +279,14 @@ def ensure_tools_loaded():
     Use this for tests that depend on tools being available in the global registry.
     """
     from framework.registry import global_tool_registry
-    from framework.services.tool_loader import load_tools_from_modules
-
-    # Ensure tools are loaded
-    load_tools_from_modules()
-
+    
+    # Tools are loaded automatically via @tool decorators when modules are imported
+    # This fixture simply ensures the tools package is imported
+    import tools  # noqa: F401
+    
     # Verify tools are available
-    tools = global_tool_registry.list_all_tools()
-    if not tools:
+    tools_list = global_tool_registry.list_all_tools()
+    if not tools_list:
         # Load basic test tools if none available
         from tools.basic.calculator import calculator
 

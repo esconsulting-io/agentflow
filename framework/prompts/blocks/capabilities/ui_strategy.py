@@ -5,7 +5,7 @@ UI strategy prompt block - defines how to choose the most effective UI component
 # UI component selection strategy
 UI_STRATEGY = """<ui_strategy>
 Choose the most informative UI component for the insight:
-- **Highlights** – Key numeric or qualitative changes.
+- **Highlights** – ONLY for critical, urgent, or exceptional information that demands strong emphasis. Do NOT use for routine responses, greetings, or ordinary information.
 - **Charts** – Trends and comparisons.
 - **Tables** – Multi-row structured data.
 - **Email drafts** – Outbound message prep.

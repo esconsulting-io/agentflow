@@ -474,7 +474,6 @@ class TestRealToolSelectionScenarios:
             "verbose": True,
             "enable_retrieval": False,
             "enable_planning": True,
-            "enable_reasoning": True,
             "model_override": "gpt-4o"
         }
 

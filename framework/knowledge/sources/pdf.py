@@ -5,12 +5,12 @@ from collections.abc import AsyncGenerator
 
 import fitz  # PyMuPDF
 
-from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
     DocumentSplitter,
 )
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +24,10 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         self,
         paths: list[str],
         chunking_config: ChunkingConfig,
-        enable_llm_enrichment: bool = False,
         enrichment_schema=None,
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -62,8 +60,11 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
             doc.close()
             return "\n".join(text_parts), metadata
 
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, read_sync)
+        return await run_with_timeout(
+            read_sync,
+            timeout_type="general",
+            wrap_errors=False,
+        )
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """Load and chunk PDF files, yielding Documents with batch enrichment."""
@@ -76,14 +77,8 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             try:
-                # Try enhanced PDF parser, fallback to basic
-                try:
-                    parsed = await enhanced_pdf_parser.parse(file_path)
-                    content = parsed.get("text", "") or ""
-                    pdf_metadata = parsed.get("structured", {}) or {}
-                except Exception as e:
-                    logger.debug(f"Enhanced PDF parser unavailable for {file_path}, using basic parser: {e}")
-                    content, pdf_metadata = await self._read_pdf(file_path)
+                # Extract text and metadata from PDF
+                content, pdf_metadata = await self._read_pdf(file_path)
 
                 if not content.strip():
                     logger.warning(f"No text content found in PDF {file_path}. Skipping.")
@@ -146,7 +141,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     file_data["content"],
                     file_data["path"],
                     file_data["metadata"],
-                    enable_llm_enrichment=self.enable_llm_enrichment
+                    enable_llm_enrichment=bool(self.enrichment_schema)
                 )
 
                 for chunk in chunks:

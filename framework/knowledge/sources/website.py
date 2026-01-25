@@ -19,14 +19,6 @@ logger = logging.getLogger(__name__)
 class WebsiteKnowledgeSource(BaseKnowledgeSource):
     """
     A knowledge source that intelligently crawls and scrapes websites
-
-    Features:
-    - Intelligent crawling with depth limits
-    - Domain restriction to stay within the same site
-    - Content extraction with structure preservation
-    - Rate limiting and politeness
-    - Error handling for failed pages
-    - Memory-efficient processing
     """
 
     def __init__(
@@ -41,7 +33,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Content filtering
         exclude_patterns: list[str] | None = None,
         include_patterns: list[str] | None = None,
-        enable_llm_enrichment: bool = False,
         enrichment_schema=None,
         kb_metadata: dict | None = None,
         timeout: int = 30,
@@ -56,7 +47,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.include_patterns = include_patterns or []
         self.timeout = timeout
         self.user_agent = user_agent
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -364,18 +354,21 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 content,
                 None,  # Don't try to extract file metadata from URLs
                 chunking_metadata,  # This contains URL information
-                enable_llm_enrichment=self.enable_llm_enrichment,
+                enable_llm_enrichment=bool(self.enrichment_schema),
             )
 
             for enhanced_doc in enhanced_chunks:
                 # Convert to base Document format for compatibility
+                document_id = enhanced_doc.metadata.get("url") or enhanced_doc.metadata.get("source_file") or url
+                
                 yield Document(
                     id=enhanced_doc.id,
                     content=enhanced_doc.content,
                     metadata={
                         **enhanced_doc.metadata,
+                        "document_id": document_id,
                         "chunk_quality": (
-                            enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
+                            enhanced_doc.quality_metrics.model_dump() if enhanced_doc.quality_metrics else None
                         ),
                         "chunking_strategy": self.chunking_config.strategy.value,
                         "token_count": (

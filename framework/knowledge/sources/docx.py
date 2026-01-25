@@ -10,6 +10,7 @@ from framework.knowledge.chunking import (
     ChunkingConfig,
     DocumentSplitter,
 )
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -23,12 +24,10 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
         self,
         paths: list[str],
         chunking_config: ChunkingConfig,
-        enable_llm_enrichment: bool = False,
         enrichment_schema=None,
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self.enable_llm_enrichment = enable_llm_enrichment
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -83,8 +82,11 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
 
             return "\n".join(text_parts), metadata
 
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, read_sync)
+        return await run_with_timeout(
+            read_sync,
+            timeout_type="general",
+            wrap_errors=False,
+        )
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
@@ -174,7 +176,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                     file_data["content"],
                     file_data["path"],
                     file_data["metadata"],
-                    enable_llm_enrichment=self.enable_llm_enrichment,
+                    enable_llm_enrichment=bool(self.enrichment_schema),
                 )
 
                 for enhanced_doc in enhanced_chunks:

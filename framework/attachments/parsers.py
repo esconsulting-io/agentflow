@@ -16,29 +16,52 @@ from framework.models.enums import FileType
 logger = get_logger()
 
 
-# Simple fallback PDF parser when enhanced parser dependencies are missing
-class BasicPDFParser:
-    """Basic PDF parser fallback when PyMuPDF is not available."""
+class PDFParser:
+    """PDF parser using PyMuPDF."""
 
     async def parse(self, file_path: str) -> dict[str, Any]:
-        filename = os.path.basename(file_path)
-        message = f"PDF file '{filename}' detected, but enhanced PDF parsing is not available. Install PyMuPDF (pip install PyMuPDF) for full PDF text extraction."
-        return {
-            "text": message,
-            "structured": {"filename": filename},
-            "summary": f"PDF file: {filename} (parsing unavailable)",
-        }
+        try:
+            import fitz  # PyMuPDF
+
+            doc = fitz.open(file_path)
+            text_parts = []
+            
+            for page_num in range(doc.page_count):
+                page = doc.load_page(page_num)
+                page_text = page.get_text()
+                if page_text.strip():
+                    text_parts.append(page_text)
+            
+            text = "\n".join(text_parts)
+            page_count = doc.page_count
+            doc.close()
+
+            if len(text) > MAX_TEXT_LENGTH:
+                text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+
+            return {
+                "text": text,
+                "structured": {"page_count": page_count},
+                "summary": f"PDF with {page_count} page{'s' if page_count != 1 else ''}",
+            }
+        except ImportError:
+            filename = os.path.basename(file_path)
+            message = f"PDF file '{filename}' detected, but PyMuPDF is not installed. Install it with: pip install PyMuPDF"
+            return {
+                "text": message,
+                "structured": {"filename": filename},
+                "summary": f"PDF file: {filename} (parsing unavailable)",
+            }
+        except Exception as e:
+            logger.error(f"Error parsing PDF file {file_path}: {e}")
+            return {
+                "text": f"Error reading PDF file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading PDF file",
+            }
 
 
-# Try to import enhanced PDF parser, fall back to basic parser if dependencies missing
-try:
-    from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
-except ImportError as e:
-    logger.warning(f"Enhanced PDF parser not available ({e}), using basic PDF parser")
-    enhanced_pdf_parser = BasicPDFParser()
 from framework.vision.analyzer import VisionAnalyzer
-
-logger = get_logger()
 
 # Configuration constants
 MAX_PREVIEW_ROWS = 10
@@ -262,7 +285,7 @@ class ImageParser:
 # Parser Registry
 PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.TXT: TextParser(),
-    FileType.PDF: enhanced_pdf_parser,
+    FileType.PDF: PDFParser(),
     FileType.CSV: CSVParser(),
     FileType.DOCX: DocxParser(),
     FileType.XLSX: ExcelParser(),

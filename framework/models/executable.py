@@ -1,30 +1,24 @@
 """
-Executable Protocol and Event System
+Executable base class and event system for tools, agents, and sub-agents.
 
-This module provides the foundational `Executable` base class and `Event` system that serve as
-the universal interface for tools, agents, and sub-agents.
-
-This module focuses solely on execution lifecycle management and event streaming,
-with other concerns handled by dedicated modules:
-- LLM features: Direct LiteLLM integration for token counting and cost tracking
-- Retry logic: framework.llm.retry_manager
+Execution lifecycle management and event streaming.
+LLM features and retry logic handled by dedicated modules.
 """
-
 import asyncio
 import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, TypedDict
 
-# Import cancellation utilities - we'll handle missing module later if needed
 from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.exceptions import FrameworkError
 from framework.models.enums import ExecutionType
-
-# Constants
-DEFAULT_TIMEOUT_SECONDS = 300  # 5 minutes default timeout
+from framework.utils.icon_resolver import IconResolver
+from framework.utils.serialization import safe_json_loads
 
 
 class EventType(str, Enum):
@@ -46,55 +40,66 @@ class EventType(str, Enum):
     APPROVAL_ESCALATED = "approval_escalated"
 
 
+@dataclass(frozen=True)
 class EventMetadata:
     """Metadata for events."""
+    icon: str | None = None
+    display_name: str | None = None
+    description: str | None = None
+    content_type: str | None = None
+    icon_color: str | None = None
+    animation_type: str | None = None
+    additional_data: dict[str, Any] = field(default_factory=dict)
 
-    def __init__(
-        self,
-        icon: str | None = None,
-        display_name: str | None = None,
-        description: str | None = None,
-        content_type: str | None = None,
-        icon_color: str | None = None,
-        animation_type: str | None = None,
-    ):
-        self.icon = icon
-        self.display_name = display_name
-        self.description = description
-        self.content_type = content_type
-        self.icon_color = icon_color
-        self.animation_type = animation_type
+    def with_content_type(self, content_type: str) -> "EventMetadata":
+        """Return metadata with specified content_type."""
+        if self.content_type == content_type:
+            return self
+        return replace(self, content_type=content_type)
 
 
+@dataclass
 class ExecutionContext:
-    """Context object containing all execution-related information and metrics collection."""
+    """
+    Context for execution with metrics collection.
+    
+    Attributes:
+        call_id: Unique identifier for this execution.
+        parent_call_id: Parent execution ID for nested calls.
+        root_call_id: Root execution ID for the entire call chain.
+        stream: Controls response delivery mode.
+            - True: DELTA events are yielded immediately as they occur (streaming).
+            - False: DELTA events are aggregated and sent in the final END event.
+        verbose: Controls visibility of nested execution events (tools, sub-agents).
+            - True: All nested START/DELTA/END events are emitted to the client.
+            - False: Nested events are suppressed; only this execution's events are emitted.
+            Note: Approval events always emit regardless of this setting.
+    """
+    call_id: str
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
+    stream: bool = True
+    verbose: bool = False
+    metadata: EventMetadata | None = None
+    conversation_id: str | None = None
+    message_id: str | None = None
+    conversation_history: list[dict[str, Any]] | None = None
+    cancellation_token: asyncio.Event | None = None
+    bearer_token: str | None = None
+    tenant_id: str | None = None
+    user_id: str | None = None
+    class LLMMetrics(TypedDict):
+        total_tokens: int
+        input_tokens: int
+        output_tokens: int
+        total_cost: float
+        llm_calls: int
+        models_used: set[str]
+        context_window_size: int | None
+        context_usage_percentage: float | None
 
-    def __init__(
-        self,
-        call_id: str,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        stream: bool = True,
-        verbose: bool = False,
-        metadata: EventMetadata | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        conversation_history: list[dict[str, Any]] | None = None,
-        cancellation_token: asyncio.Event | None = None,
-    ):
-        self.call_id = call_id
-        self.parent_call_id = parent_call_id
-        self.root_call_id = root_call_id or call_id
-        self.stream = stream
-        self.verbose = verbose
-        self.metadata = metadata
-        self.conversation_id = conversation_id
-        self.message_id = message_id
-        self.conversation_history = conversation_history or []
-        self.cancellation_token = cancellation_token
-
-        # Metrics collector for the entire execution tree
-        self.metrics_collector = {
+    metrics_collector: "ExecutionContext.LLMMetrics" = field(
+        default_factory=lambda: {
             "total_tokens": 0,
             "input_tokens": 0,
             "output_tokens": 0,
@@ -104,35 +109,42 @@ class ExecutionContext:
             "context_window_size": None,
             "context_usage_percentage": None,
         }
+    )
+    custom_metrics: dict[str, Any] = field(default_factory=dict)
+    seq_counter: int = field(default=0)  # Monotonically increasing sequence for ordering
+    initial_seq: int | None = field(default=None)  # Starting seq from DB (if loading existing conversation)
 
-        # Custom metrics for storing additional execution information
-        self.custom_metrics = {}
+    def __post_init__(self):
+        # Initialize seq_counter from initial_seq if provided (continuing existing conversation)
+        if self.initial_seq is not None:
+            self.seq_counter = self.initial_seq
+        if self.root_call_id is None:
+            self.root_call_id = self.call_id
+        if self.conversation_history is None:
+            self.conversation_history = []
 
-    def add_llm_metrics(
-        self,
-        input_tokens: int,
-        output_tokens: int,
-        cost: float,
-        model: str,
-        context_window_size: int | None = None,
-        context_usage_percentage: float | None = None,
-    ):
-        """Add LLM usage metrics to the execution context."""
+    def next_seq(self) -> int:
+        """Get the next sequence number and increment the counter."""
+        current = self.seq_counter
+        self.seq_counter += 1
+        return current
+
+    def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str,
+                        context_window_size: int | None = None, context_usage_percentage: float | None = None):
+        """Add LLM usage metrics."""
         self.metrics_collector["input_tokens"] += input_tokens
         self.metrics_collector["output_tokens"] += output_tokens
         self.metrics_collector["total_tokens"] += input_tokens + output_tokens
         self.metrics_collector["total_cost"] += cost
         self.metrics_collector["llm_calls"] += 1
         self.metrics_collector["models_used"].add(model)
-
-        # Update context window metrics (use latest values from most recent call)
         if context_window_size is not None:
             self.metrics_collector["context_window_size"] = context_window_size
         if context_usage_percentage is not None:
             self.metrics_collector["context_usage_percentage"] = context_usage_percentage
 
     def get_llm_metrics(self) -> dict[str, Any]:
-        """Get aggregated LLM metrics from the execution context."""
+        """Get aggregated LLM metrics."""
         return {
             "total_tokens": self.metrics_collector["total_tokens"],
             "input_tokens": self.metrics_collector["input_tokens"],
@@ -145,60 +157,35 @@ class ExecutionContext:
         }
 
     def add_custom_metric(self, key: str, value: Any):
-        """Add a custom metric to the execution context."""
         self.custom_metrics[key] = value
 
     def get_custom_metrics(self) -> dict[str, Any]:
-        """Get all custom metrics from the execution context."""
         return self.custom_metrics
 
 
+@dataclass
 class ExecutionMetrics:
-    """Comprehensive metrics for execution performance and LLM usage."""
+    """Metrics for execution performance and LLM usage."""
+    duration: float | None = None
+    success: bool = True
+    error_type: str | None = None
+    error_message: str | None = None
+    total_tokens: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_cost: float = 0.0
+    llm_calls: int = 0
+    models_used: list[str] | None = None
+    context_window_size: int | None = None
+    context_usage_percentage: float | None = None
+    custom_metrics: dict[str, Any] | None = None
+    timestamp: datetime = field(default_factory=datetime.utcnow)
 
-    def __init__(
-        self,
-        duration: float | None = None,
-        success: bool = True,
-        error_type: str | None = None,
-        error_message: str | None = None,
-        # LLM metrics
-        total_tokens: int | None = None,
-        input_tokens: int | None = None,
-        output_tokens: int | None = None,
-        total_cost: float | None = None,
-        llm_calls: int | None = None,
-        models_used: list[str] | None = None,
-        # Context window metrics
-        context_window_size: int | None = None,
-        context_usage_percentage: float | None = None,
-        # Custom metrics
-        custom_metrics: dict[str, Any] | None = None,
-    ):
-        self.duration = duration
-        self.success = success
-        self.error_type = error_type
-        self.error_message = error_message
-
-        # LLM metrics
-        self.total_tokens = total_tokens or 0
-        self.input_tokens = input_tokens or 0
-        self.output_tokens = output_tokens or 0
-        self.total_cost = total_cost or 0.0
-        self.llm_calls = llm_calls or 0
-        self.models_used = models_used or []
-
-        # Context window metrics
-        self.context_window_size = context_window_size
-        self.context_usage_percentage = context_usage_percentage
-
-        # Custom metrics
-        self.custom_metrics = custom_metrics or {}
-        self.timestamp = datetime.utcnow()
-
-    def add_custom_metric(self, key: str, value: Any):
-        """Add a custom metric."""
-        self.custom_metrics[key] = value
+    def __post_init__(self):
+        if self.models_used is None:
+            self.models_used = []
+        if self.custom_metrics is None:
+            self.custom_metrics = {}
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for event content."""
@@ -207,188 +194,92 @@ class ExecutionMetrics:
             "success": self.success,
             "error_type": self.error_type,
             "error_message": self.error_message,
-            # LLM metrics
             "total_tokens": self.total_tokens,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "total_cost": self.total_cost,
             "llm_calls": self.llm_calls,
             "models_used": self.models_used,
-            # Context window metrics
             "context_window_size": self.context_window_size,
             "context_usage_percentage": self.context_usage_percentage,
-            # Custom metrics
             "custom_metrics": self.custom_metrics,
             "timestamp": self.timestamp.isoformat(),
         }
 
 
+@dataclass
 class Event:
     """Universal event object for streaming execution results."""
+    type: EventType
+    call_id: str
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
+    content: Any | None = None
+    metadata: EventMetadata | None = None
+    timestamp: datetime | None = None
+    seq: int | None = None  # Sequence number for deterministic ordering
 
-    def __init__(
-        self,
-        type: EventType,
-        call_id: str,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        content: Any | None = None,
-        metadata: EventMetadata | None = None,
-        timestamp: datetime | None = None,
-    ):
-        self.type = type
-        self.call_id = call_id
-        self.parent_call_id = parent_call_id
-        self.root_call_id = root_call_id
-        self.content = content
-        self.metadata = metadata
-        self.timestamp = timestamp or datetime.utcnow()
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.utcnow()
+        # Ensure root_call_id is always set for timeline reconstruction.
+        if self.root_call_id is None:
+            self.root_call_id = self.call_id
 
     @classmethod
-    def start(
-        cls,
-        call_id: str,
-        name: str,
-        role: ExecutionType | str,
-        input: Any,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        metadata: EventMetadata | None = None,
-    ) -> "Event":
-        """Create a start event with execution context."""
+    def start(cls, call_id: str, name: str, role: ExecutionType | str, input: Any,
+              parent_call_id: str | None = None, root_call_id: str | None = None,
+              metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
+        """Create a start event."""
         role_value = role.value if hasattr(role, "value") else str(role)
+        return cls(EventType.START, call_id, parent_call_id, root_call_id,
+                   {"name": name, "role": role_value, "input": input},
+                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                   seq=seq)
 
-        # Ensure START events always have content_type="json" since they always contain a dict
-        if metadata is not None:
-            # Create a copy to avoid modifying the original metadata
-            start_metadata = EventMetadata(
-                icon=metadata.icon,
-                display_name=metadata.display_name,
-                description=metadata.description,
-                content_type="json",  # Always json for START events
-                icon_color=metadata.icon_color,
-                animation_type=metadata.animation_type,
-            )
+    @classmethod
+    def delta(cls, call_id: str, content: Any, parent_call_id: str | None = None,
+              root_call_id: str | None = None, metadata: EventMetadata | None = None,
+              seq: int | None = None) -> "Event":
+        """Create a delta event."""
+        return cls(EventType.DELTA, call_id, parent_call_id, root_call_id, content, metadata,
+                   seq=seq)
+
+    @classmethod
+    def end(cls, call_id: str, result: Any = None, metrics: ExecutionMetrics | None = None,
+            parent_call_id: str | None = None, root_call_id: str | None = None,
+            metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
+        """Create an end event."""
+        content = {"result": result, **(metrics.to_dict() if metrics else {})}
+        if metadata and metadata.content_type:
+            resolved_metadata = metadata
         else:
-            start_metadata = EventMetadata(content_type="json")
-
-        return cls(
-            type=EventType.START,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            content={"name": name, "role": role_value, "input": input},
-            metadata=start_metadata,
-        )
-
-    @classmethod
-    def delta(
-        cls,
-        call_id: str,
-        content: Any,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        metadata: EventMetadata | None = None,
-    ) -> "Event":
-        """Create a delta event with incremental content."""
-        return cls(
-            type=EventType.DELTA,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            content=content,
-            metadata=metadata,
-        )
+            if isinstance(result, (dict, list)):
+                inferred = "json"
+            elif isinstance(result, str):
+                inferred = "markdown"
+            else:
+                inferred = "text"
+            resolved_metadata = (metadata or EventMetadata()).with_content_type(inferred)
+        return cls(EventType.END, call_id, parent_call_id, root_call_id, content,
+                   resolved_metadata,
+                   seq=seq)
 
     @classmethod
-    def end(
-        cls,
-        call_id: str,
-        result: Any = None,
-        metrics: ExecutionMetrics | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        metadata: EventMetadata | None = None,
-    ) -> "Event":
-        """Create an end event with final result and metrics."""
-        content = {"result": result}
-
-        if metrics:
-            content.update(metrics.to_dict())
-
-        # Ensure END events always have content_type="json" since they always contain a dict
-        if metadata is not None:
-            # Create a copy to avoid modifying the original metadata
-            end_metadata = EventMetadata(
-                icon=metadata.icon,
-                display_name=metadata.display_name,
-                description=metadata.description,
-                content_type="json",  # Always json for END events
-                icon_color=metadata.icon_color,
-                animation_type=metadata.animation_type,
-            )
-        else:
-            end_metadata = EventMetadata(content_type="json")
-
-        return cls(
-            type=EventType.END,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            content=content,
-            metadata=end_metadata,
-        )
-
-    @classmethod
-    def error(
-        cls,
-        call_id: str,
-        error_message: str,
-        error_type: str = "ExecutionError",
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        metadata: EventMetadata | None = None,
-    ) -> "Event":
+    def error(cls, call_id: str, error_message: str, error_type: str = "ExecutionError",
+              parent_call_id: str | None = None, root_call_id: str | None = None,
+              metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
         """Create an error event."""
-
-        # Ensure ERROR events always have content_type="json" since they always contain a dict
-        if metadata is not None:
-            # Create a copy to avoid modifying the original metadata
-            error_metadata = EventMetadata(
-                icon=metadata.icon,
-                display_name=metadata.display_name,
-                description=metadata.description,
-                content_type="json",  # Always json for ERROR events
-                icon_color=metadata.icon_color,
-                animation_type=metadata.animation_type,
-            )
-        else:
-            error_metadata = EventMetadata(content_type="json")
-
-        return cls(
-            type=EventType.ERROR,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            content={"error_message": error_message, "error_type": error_type},
-            metadata=error_metadata,
-        )
+        return cls(EventType.ERROR, call_id, parent_call_id, root_call_id,
+                   {"error_message": error_message, "error_type": error_type},
+                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                   seq=seq)
 
 
 class Executable(ABC):
     """
-    Clean, focused base class for executable components.
-
-    This class provides ONLY the core execution functionality:
-    - Basic metadata (name, description, icon)
-    - Execution lifecycle management (run method)
-    - Event streaming infrastructure
-    - Simple performance metrics
-
-    Production features are handled by separate modules:
-    - LLM token counting/cost: Direct LiteLLM integration
-    - Retry logic: framework.llm.retry_manager
-    - Timeouts: framework.knowledge.internals.timeout_utils (for knowledge operations)
+    Base class for executable components (agents, tools, sub-agents).
+    Provides execution lifecycle, event streaming, and performance metrics.
     """
 
     def __init__(
@@ -396,34 +287,20 @@ class Executable(ABC):
         name: str | None = None,
         description: str | None = None,
         icon: str | None = None,
+        icon_type: str | None = None,
         verbose: bool = False,
         timeout: float | None = None,
         enable_metrics: bool = True,
-        **kwargs,
     ):
-        """
-        Initialize an Executable with core functionality.
-
-        Args:
-            name: Name of the executable
-            description: Description of what it does
-            icon: Icon for UI display
-            verbose: Enable verbose logging
-            timeout: Execution timeout in seconds
-            enable_metrics: Enable basic metrics collection
-            **kwargs: Additional arguments (for backward compatibility)
-        """
+        """Initialize an Executable with core functionality."""
         self.name = name or getattr(self, "name", self.__class__.__name__)
         self.description = description or getattr(self, "description", f"Executable: {self.name}")
-
-        # Icon precedence: constructor param > class default > None
         self.icon = icon or getattr(self.__class__, "_default_icon", None)
-
+        self.icon_type = icon_type or getattr(self, "icon_type", "heroicon")
         self.verbose = verbose
-        self.timeout = timeout or DEFAULT_TIMEOUT_SECONDS  # 5 minutes default
+        self.timeout = 300 if timeout is None else timeout
         self.enable_metrics = enable_metrics
 
-        # Simple metrics tracking
         self.request_count = 0
         self.total_duration = 0.0
         self.success_count = 0
@@ -432,16 +309,11 @@ class Executable(ABC):
     @property
     def role(self) -> ExecutionType:
         """
-        Return the execution type/role of this executable.
-
-        Subclasses should override this to define their specific role.
+        Execution type for this executable (AGENT, SUB_AGENT, TOOL, SUB_TOOL).
         """
-        # Try to get role from class attribute first
         class_role = getattr(self.__class__, "_role", None)
         if class_role is not None:
             return class_role
-
-        # If no role is defined, this is an implementation error
         raise NotImplementedError(f"{self.__class__.__name__} must define a 'role' property or '_role' class attribute")
 
     async def run(
@@ -449,7 +321,7 @@ class Executable(ABC):
         input: str,
         *,
         stream: bool = True,
-        verbose: bool = False,
+        verbose: bool | None = None,
         call_id: str | None = None,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
@@ -457,44 +329,45 @@ class Executable(ABC):
         conversation_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
+        initial_seq: int | None = None,
         **kwargs,
     ) -> AsyncGenerator[Event, None]:
         """
-        Execute with full lifecycle management and streaming.
-
-        This method provides the unified execution interface for all executable types.
-        It handles START/END events automatically and delegates business logic to _do().
+        Execute with lifecycle management and streaming.
 
         Args:
-            input: Input to process
-            stream: Whether to emit DELTA events (incremental updates)
-            verbose: Whether to emit START events (lifecycle info)
-            call_id: Unique identifier for this execution
-            parent_call_id: Parent execution ID for nesting
-            root_call_id: Root execution ID for the entire call chain
-            metadata: Additional metadata
-            conversation_id: Conversation context ID
-            message_id: Message context ID
-            conversation_history: Thread-safe conversation history
+            input: Input to process.
+            stream: Controls response delivery mode.
+                - True: DELTA events are yielded immediately as they occur (streaming).
+                - False: DELTA events are aggregated; final result sent in END event only.
+            verbose: Controls visibility of nested execution events (tools, sub-agents).
+                - True: All nested START/DELTA/END events are emitted to the client.
+                - False: Nested events are suppressed; only this execution's events are emitted.
+                Note: Approval events always emit regardless of this setting.
+            call_id: Unique identifier for this execution.
+            parent_call_id: Parent execution ID for nesting.
+            root_call_id: Root execution ID for the entire call chain.
+            metadata: Additional metadata.
+            conversation_id: Conversation context ID.
+            message_id: Message context ID.
+            conversation_history: Conversation history for context.
+            initial_seq: Starting sequence number (for continuing existing conversations).
 
         Yields:
-            Event: Stream of execution events
+            Event: Stream of execution events (START, DELTA*, END or ERROR).
         """
-        # Generate unique call ID if not provided
         if call_id is None:
             call_id = str(uuid.uuid4())
 
-        # Use verbose setting (parameter overrides instance setting)
-        verbose = verbose or self.verbose
+        if verbose is None:
+            verbose = self.verbose
 
-        # Register call for cancellation tracking and get cancellation token
         cancellation_token = await register_call(call_id)
 
-        # Create execution context
         context = ExecutionContext(
             call_id=call_id,
             parent_call_id=parent_call_id,
-            root_call_id=root_call_id or call_id,
+            root_call_id=root_call_id,
             stream=stream,
             verbose=verbose,
             metadata=metadata or EventMetadata(icon=self.icon, display_name=self.name, description=self.description),
@@ -502,94 +375,84 @@ class Executable(ABC):
             message_id=message_id,
             conversation_history=conversation_history,
             cancellation_token=cancellation_token,
+            initial_seq=initial_seq,
         )
 
-        # Set a sensible default content type for inputs if not provided
-        try:
-            if getattr(context.metadata, "content_type", None) is None:
-                context.metadata.content_type = "json" if isinstance(input, (dict, list)) else "text"
-        except Exception:
-            # Never let metadata issues break execution
-            pass
+        # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
+        # Tools already provide an explicit content_type via Tool.run().
+        if context.metadata and not context.metadata.content_type:
+            if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
+                context.metadata = context.metadata.with_content_type("markdown")
 
-        # Emit START event (controlled by verbose)
-        if verbose:
+        # Emit START for the root execution regardless of verbose so clients can
+        # reliably bind stream lifecycle to a call_id. Nested START events remain
+        # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
+        if verbose or parent_call_id is None:
             yield Event.start(
                 call_id=call_id,
                 name=self.name,
                 role=self.role,
                 input=input,
                 parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
+                root_call_id=context.root_call_id,
                 metadata=context.metadata,
+                seq=context.next_seq(),
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
         success = True
-        final_result = None  # Initialize final_result before try block to avoid UnboundLocalError
+        final_result = None
 
         try:
-            # Execute business logic and collect all content
             full_result = []
 
             async for event in self._do(input, context, **kwargs):
-                # Check for cancellation before processing each event
-                # This provides responsive cancellation for all executable types
                 if context.cancellation_token and context.cancellation_token.is_set():
                     raise OperationCancelled(context.call_id)
 
-                # Control event emission based on stream and verbose parameters
-                if event.type == EventType.DELTA:
-                    if stream:
-                        yield event
-                elif event.type == EventType.START:
-                    if verbose:
-                        yield event
-                elif event.type == EventType.END:
-                    if stream or verbose or event.call_id == call_id:
-                        yield event
-                elif event.type == EventType.ERROR:
-                    yield event
+                is_nested_call = event.call_id != call_id
+                is_this_call = not is_nested_call
+                
+                # Approval events ALWAYS emit regardless of verbose/stream settings.
+                # Users must see and interact with approval prompts.
+                is_approval_event = event.type in (
+                    EventType.APPROVAL_REQUIRED,
+                    EventType.APPROVAL_PENDING,
+                    EventType.APPROVAL_APPROVED,
+                    EventType.APPROVAL_DENIED,
+                    EventType.APPROVAL_MODIFIED,
+                    EventType.APPROVAL_TIMEOUT,
+                    EventType.APPROVAL_BYPASSED,
+                    EventType.APPROVAL_ESCALATED,
+                )
+                
+                # Determine if this event should be yielded to the client
+                should_yield = False
+                
+                if is_approval_event:
+                    # Approval events always emit
+                    should_yield = True
+                elif is_nested_call:
+                    # Nested events (tools, sub-agents) only emit when verbose=True
+                    should_yield = verbose
+                elif event.type == EventType.DELTA:
+                    # This execution's DELTA events: yield immediately if streaming,
+                    # otherwise they're aggregated and included in END event
+                    should_yield = stream
                 else:
-                    # Pass through other event types
+                    # This execution's START/END/ERROR events always emit
+                    should_yield = True
+                
+                if should_yield:
                     yield event
 
-                # Collect delta content from this execution (not nested calls)
-                if event.type == EventType.DELTA and event.content is not None and event.call_id == call_id:
+                # Always aggregate this execution's deltas for the final result
+                if is_this_call and event.type == EventType.DELTA and event.content is not None:
                     full_result.append(event.content)
 
-            # Process final result and standardize for consistent END event format
             if full_result:
-                # Determine aggregation strategy based on content types
-                if len(full_result) == 1:
-                    # Single delta - use content directly
-                    raw_result = full_result[0]
-                elif all(isinstance(content, str) and content is not None for content in full_result):
-                    # All strings (non-None) - concatenate and try to parse as JSON
-                    # Double-check by filtering out any None values as additional safety
-                    filtered_result = [content for content in full_result if content is not None]
-                    concatenated = "".join(filtered_result)
-                    from framework.utils.serialization import safe_json_loads
+                final_result = self._aggregate_deltas(full_result)
 
-                    raw_result = safe_json_loads(concatenated) or concatenated
-                else:
-                    # Mixed types or multiple non-strings - use last non-string or concatenate strings
-                    # This handles streaming tools that yield strings + final dict
-                    non_string_items = [item for item in full_result if not isinstance(item, str)]
-                    if non_string_items:
-                        # Use the last non-string item (typically the final parsed result)
-                        raw_result = non_string_items[-1]
-                    else:
-                        # Fallback to list if no clear strategy applies
-                        raw_result = full_result
-
-                # Event.end() will wrap this in {"result": ...}, so pass raw result
-                final_result = raw_result
-            else:
-                # No deltas - tool returned a direct value (rare case)
-                final_result = None
-
-            # Update metrics
             self.success_count += 1
 
         except OperationCancelled:
@@ -597,163 +460,153 @@ class Executable(ABC):
             final_result = None
             self.error_count += 1
 
-            # Emit cancellation event (treated as error type but with specific message)
             yield Event.error(
                 call_id=call_id,
                 error_message="Operation cancelled by user request",
                 error_type="OperationCancelled",
                 parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
+                root_call_id=context.root_call_id,
                 metadata=context.metadata,
+                seq=context.next_seq(),
             )
-
-            # Don't re-raise cancellation exceptions - they are expected
             return
+
+        except asyncio.CancelledError:
+            # Preserve cooperative cancellation semantics end-to-end.
+            raise
 
         except Exception as e:
             success = False
             final_result = None
             self.error_count += 1
 
-            # Emit ERROR event
-            yield Event.error(
-                call_id=call_id,
-                error_message=str(e),
-                error_type=type(e).__name__,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                metadata=context.metadata,
-            )
+            error_info = None
+            if isinstance(e, FrameworkError):
+                try:
+                    error_info = e.to_error_info().model_dump()  # type: ignore[attr-defined]
+                except Exception:
+                    error_info = None
 
-            raise
+            # Preserve stable keys (error_message/error_type) while adding minimal context
+            # for debugging and downstream handling.
+            yield Event(
+                type=EventType.ERROR,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                content={
+                    "error_message": str(e),
+                    "error_type": type(e).__name__,
+                    "error_info": error_info,
+                    "executable": {
+                        "name": self.name,
+                        "role": self.role.value,
+                        "class": f"{self.__class__.__module__}.{self.__class__.__name__}",
+                    },
+                },
+                metadata=(context.metadata or EventMetadata(content_type="json")).with_content_type("json"),
+                seq=context.next_seq(),
+            )
+            return
 
         finally:
-            # Clean up cancellation registration
             await deregister_call(call_id)
 
-            # Always update basic metrics
-            duration = time.time() - start_time
+            duration = time.perf_counter() - start_time
             self.request_count += 1
             self.total_duration += duration
 
             if success:
-                # Check if final_result indicates an error (dict with "error" key)
-                has_error = isinstance(final_result, dict) and "error" in final_result
+                has_error = isinstance(final_result, dict) and "error_message" in final_result
                 result = success and not has_error
 
-                # Create comprehensive metrics from context
                 if self.enable_metrics:
                     llm_metrics = context.get_llm_metrics()
-                    error_message = None
-                    if has_error and isinstance(final_result, dict):
-                        error_message = str(final_result.get("error", ""))
-
                     metrics = ExecutionMetrics(
                         duration=duration,
                         success=result,
                         error_type="ToolError" if has_error else None,
-                        error_message=error_message,
-                        # Include LLM metrics from context
+                        error_message=str(final_result.get("error_message", "")) if has_error and isinstance(final_result, dict) else None,
                         total_tokens=llm_metrics["total_tokens"],
                         input_tokens=llm_metrics["input_tokens"],
                         output_tokens=llm_metrics["output_tokens"],
                         total_cost=llm_metrics["total_cost"],
                         llm_calls=llm_metrics["llm_calls"],
                         models_used=llm_metrics["models_used"],
-                        # Include context window metrics
                         context_window_size=llm_metrics["context_window_size"],
                         context_usage_percentage=llm_metrics["context_usage_percentage"],
-                        # Include any per-request custom metrics (e.g., primary_* fields)
                         custom_metrics=context.get_custom_metrics(),
                     )
                 else:
                     metrics = None
-
-                # Always emit END event
 
                 yield Event.end(
                     call_id=call_id,
                     result=final_result,
                     metrics=metrics,
                     parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
+                    root_call_id=context.root_call_id,
                     metadata=context.metadata,
+                    seq=context.next_seq(),
                 )
 
     def get_performance_stats(self) -> dict[str, Any]:
-        """Get basic performance statistics."""
-        avg_duration = self.total_duration / self.request_count if self.request_count > 0 else 0.0
-        success_rate = self.success_count / self.request_count if self.request_count > 0 else 0.0
-
+        """Get performance statistics."""
         return {
             "name": self.name,
             "total_requests": self.request_count,
             "success_count": self.success_count,
             "error_count": self.error_count,
-            "success_rate": success_rate,
+            "success_rate": self.success_count / self.request_count if self.request_count > 0 else 0.0,
             "total_duration": self.total_duration,
-            "avg_duration": avg_duration,
+            "avg_duration": self.total_duration / self.request_count if self.request_count > 0 else 0.0,
         }
 
-    def reset_stats(self):
-        """Reset performance statistics."""
-        self.request_count = 0
-        self.total_duration = 0.0
-        self.success_count = 0
-        self.error_count = 0
-
     def to_dict(self) -> dict[str, Any]:
-        """
-        Convert to dictionary for API responses.
-
-        Returns:
-            Dictionary with basic executable information
-        """
+        """Convert to dictionary for API responses."""
+        # Resolve icon metadata
+        icon_metadata = IconResolver.get_icon_metadata(
+            icon=self.icon,
+            icon_type=getattr(self, "icon_type", None)
+        )
+        
         return {
             "name": self.name,
             "description": self.description,
-            "icon": self.icon,
+            "icon": icon_metadata.get("icon"),
+            "icon_type": icon_metadata.get("type"),
+            "icon_url": icon_metadata.get("url"),
+            "icon_display": icon_metadata.get("display"),
             "role": self.role.value,
             "performance_stats": self.get_performance_stats(),
         }
 
     @abstractmethod
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """
-        Execute the core business logic.
-
-        Subclasses implement this method to define their specific behavior.
-        This method should yield Event.delta() for incremental results.
-
-        Args:
-            input: Input to process
-            context: Execution context with metadata
-            **kwargs: Additional context arguments
-
-        Yields:
-            Event: Delta events with incremental results
-        """
+        """Execute core business logic. Yield Event.delta() for results."""
         raise NotImplementedError("Subclasses must implement _do method")
-        yield  # This line will never be reached but satisfies the type checker
+        if False:  # pragma: no cover
+            yield Event.delta(call_id="noop", content=None)
+    
+    def _aggregate_deltas(self, full_result: list[Any]) -> Any:
+        """Aggregate delta events into final result."""
+        if not full_result:
+            return None
+        if len(full_result) == 1:
+            return full_result[0]
+        if all(isinstance(c, str) and c for c in full_result):
+            joined = "".join(full_result)
+            parsed = safe_json_loads(joined)
+            # Don't treat valid JSON "null"/"true"/"false"/numbers/strings as a failed parse.
+            if parsed is not None:
+                return parsed
+            stripped = joined.strip()
+            if stripped in {"null", "true", "false"}:
+                return parsed
+            return joined
+        return next((r for r in reversed(full_result) if not isinstance(r, str)), full_result[-1])
 
-    def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(name={self.name})"
 
-
-# Utility functions
-def is_executable(obj: Any) -> bool:
-    """Check if an object is an Executable."""
-    return isinstance(obj, Executable)
-
-
-def get_executable_role(obj: Any) -> ExecutionType:
-    """Get the role of an executable object."""
-    if is_executable(obj):
-        return obj.role
-    raise ValueError(f"Object {obj} is not an Executable")
-
-
-# Export core classes
 __all__ = [
     "EventType",
     "EventMetadata",
@@ -761,6 +614,4 @@ __all__ = [
     "ExecutionMetrics",
     "Event",
     "Executable",
-    "is_executable",
-    "get_executable_role",
 ]

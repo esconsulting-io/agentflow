@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed
+.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker
 
 # Default target
 .DEFAULT_GOAL := help
@@ -17,6 +17,8 @@ NC := \033[0m
 # Variables
 DOCKER_COMPOSE := docker-compose
 SCRIPT_DIR := ./scripts
+# When running scripts in Docker, force DB host to the compose service name
+DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
 
 help: ## Show this help message
 	@echo -e "$(BLUE)AgentFlow Docker Commands$(NC)\n"
@@ -115,13 +117,28 @@ db-setup: ## Set up local PostgreSQL database (non-Docker)
 	@echo -e "$(BLUE)Setting up local PostgreSQL database...$(NC)"
 	@bash scripts/local-postgres-setup.sh
 
-db-migrate: ## Run database migrations
+db-migrate: ## Run database migrations (main database)
 	@echo -e "$(BLUE)Running database migrations...$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && python scripts/db_migrate.py
+	@source venv/bin/activate 2>/dev/null || true && python scripts/db_migrate.py
+
+db-migrate-all: ## Run migrations on main and all tenant databases
+	@echo -e "$(BLUE)Running migrations on all databases...$(NC)"
+	@source venv/bin/activate 2>/dev/null || true && bash scripts/migrate_all_databases.sh
+
+db-migrate-docker: ## Run database migrations inside Docker (all databases)
+	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@sleep 3
+	@$(DOCKER_COMPOSE) --profile migrate run --rm db-migrate
+
+db-migrate-main-docker: ## Run migrations on main database only (Docker)
+	@echo -e "$(BLUE)Running main database migrations in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/db_migrate.py
 
 db-check: ## Verify database setup and health
 	@echo -e "$(BLUE)Checking database setup...$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && python scripts/check_database.py
+	@source venv/bin/activate 2>/dev/null || true && python scripts/check_database.py
 
 db-reset: ## Reset local database (WARNING: Deletes all data)
 	@echo -e "$(YELLOW)⚠️  WARNING: This will delete all data!$(NC)"
@@ -138,16 +155,16 @@ db-shell-local: ## Access local PostgreSQL shell (non-Docker)
 # Migration management commands
 db-current: ## Show current migration revision
 	@echo -e "$(BLUE)Current migration revision:$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && alembic current
+	@source venv/bin/activate 2>/dev/null || true && alembic current
 
 db-history: ## Show migration history
 	@echo -e "$(BLUE)Migration history:$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && alembic history --verbose
+	@source venv/bin/activate 2>/dev/null || true && alembic history --verbose
 
 db-heads: ## Show migration heads (detect conflicts)
 	@echo -e "$(BLUE)Checking migration heads...$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && alembic heads || echo -e "$(RED)Error checking heads$(NC)"
-	@HEAD_COUNT=$$(source .venv/bin/activate 2>/dev/null && alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
+	@source venv/bin/activate 2>/dev/null || true && alembic heads || echo -e "$(RED)Error checking heads$(NC)"
+	@HEAD_COUNT=$$(source venv/bin/activate 2>/dev/null && alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
 	if [ "$$HEAD_COUNT" -gt 1 ]; then \
 		echo -e "$(RED)❌ Multiple heads detected! Migration conflict exists.$(NC)"; \
 		echo -e "$(YELLOW)Run: alembic merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
@@ -157,15 +174,40 @@ db-heads: ## Show migration heads (detect conflicts)
 
 db-upgrade: ## Upgrade database to latest migration
 	@echo -e "$(BLUE)Upgrading database to latest migration...$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && alembic upgrade head
+	@source venv/bin/activate 2>/dev/null || true && alembic upgrade head
 
 db-downgrade: ## Downgrade database by one migration
 	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && alembic downgrade -1
+	@source venv/bin/activate 2>/dev/null || true && alembic downgrade -1
 
 db-seed: ## Seed database with development data
 	@echo -e "$(BLUE)Seeding database with development data...$(NC)"
-	@source .venv/bin/activate 2>/dev/null || true && python scripts/seed-dev-data.py
+	@source venv/bin/activate 2>/dev/null || true && python scripts/seed-dev-data.py
+
+# System agent and tool seeding
+seed-agents: ## Seed system agents from decorated classes to database
+	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
+	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
+
+seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
+	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py
+
+seed-tools: ## Validate and report on system tools
+	@echo -e "$(BLUE)Validating system tools...$(NC)"
+	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_tools.py
+
+seed-tools-docker: ## Seed system tools inside Docker (compose Postgres)
+	@echo -e "$(BLUE)Seeding system tools in Docker...$(NC)"
+	@$(DOCKER_COMPOSE) --profile database up -d postgres
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_tools.py
+
+seed-all: seed-agents seed-tools ## Seed all system agents and validate tools
+	@echo -e "$(GREEN)✅ System seeding complete!$(NC)"
+
+seed-all-docker: seed-agents-docker seed-tools-docker ## Seed all system agents/tools inside Docker
+	@echo -e "$(GREEN)✅ Docker system seeding complete!$(NC)"
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
@@ -236,6 +278,8 @@ deploy: ## Production deployment workflow
 	@echo -e "$(BLUE)Production deployment workflow...$(NC)"
 	@$(MAKE) build
 	@$(MAKE) start
+	@$(MAKE) db-migrate
+	@$(MAKE) seed-all
 	@$(MAKE) health
 	@echo -e "$(GREEN)✅ Deployment complete!$(NC)"
 

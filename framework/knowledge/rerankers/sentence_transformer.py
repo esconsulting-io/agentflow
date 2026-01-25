@@ -42,7 +42,7 @@ class SentenceTransformerReranker(BaseReranker):
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool with timeout."""
-        return await run_with_timeout(func, timeout_type="knowledge_reranking", *args)
+        return await run_with_timeout(func, *args, timeout_type="knowledge_reranking")
 
     async def rerank(self, query: str, documents: list[Document]) -> list[Document]:
         """

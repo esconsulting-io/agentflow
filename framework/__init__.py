@@ -21,43 +21,76 @@ except ImportError:
     except:
         pass
 
-# from .agents.base_agent import BaseAgent  # Temporarily disabled - using new Agent class
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
 
-# Import decorators (only tool decorator is still used)
-from framework.decorators import tool
-
-# LLMService imported lazily to avoid circular imports
-# Import model classes
-from framework.models.core_models import ToolRequest, ToolResponse
-from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventType, Executable, ExecutionContext
-from framework.services import ServiceRegistry
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
-
-# Define what gets imported with `from framework import *`
 __all__ = [
-    # Core classes
+    "Agent",
+    "SubAgent",
+    "tool",
+    "Tool",
+    "ToolManager",
+    "ServiceRegistry",
+    "ToolRequest",
+    "ToolResponse",
+    "ExecutionType",
     "Executable",
     "Event",
     "EventType",
     "ExecutionContext",
-    "ExecutionType",
-    # Agent classes
-    "Agent",
-    "SubAgent",
-    # 'BaseAgent',  # Temporarily disabled - using new Agent class
-    # Tool classes
-    "Tool",
-    # 'BaseTool',  # Temporarily disabled - using new Tool class
-    "ToolManager",
-    # Services
-    "ServiceRegistry",
-    # Decorators
-    "tool",
-    # Models
-    "ToolRequest",
-    "ToolResponse",
 ]
+
+
+def __getattr__(name: str):
+    if name == "Agent":
+        from framework.agents.agent import Agent
+
+        return Agent
+    if name == "SubAgent":
+        from framework.agents.sub_agent import SubAgent
+
+        return SubAgent
+    if name == "tool":
+        from framework.decorators import tool
+
+        return tool
+    if name == "Tool":
+        from framework.tools.tool import Tool
+
+        return Tool
+    if name == "ToolManager":
+        from framework.tools.tool_manager import ToolManager
+
+        return ToolManager
+    if name == "ServiceRegistry":
+        from framework.services import ServiceRegistry
+
+        return ServiceRegistry
+    if name == "ToolRequest":
+        from framework.models.core_models import ToolRequest
+
+        return ToolRequest
+    if name == "ToolResponse":
+        from framework.models.core_models import ToolResponse
+
+        return ToolResponse
+    if name == "ExecutionType":
+        from framework.models.enums import ExecutionType
+
+        return ExecutionType
+    if name == "Executable":
+        from framework.models.executable import Executable
+
+        return Executable
+    if name == "Event":
+        from framework.models.executable import Event
+
+        return Event
+    if name == "EventType":
+        from framework.models.executable import EventType
+
+        return EventType
+    if name == "ExecutionContext":
+        from framework.models.executable import ExecutionContext
+
+        return ExecutionContext
+
+    raise AttributeError(f"module 'framework' has no attribute {name!r}")

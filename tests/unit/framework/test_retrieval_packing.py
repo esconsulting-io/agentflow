@@ -1,0 +1,81 @@
+from framework.prompts.context_aggregation import add_prompt_context
+import uuid
+
+
+def test_pack_kb_only_context_includes_expected_tags_and_content():
+    kb_results = {
+        "total_results": 2,
+        "results": [
+            {
+                "kb_name": "AcmeKB",
+                "chunk": {"content": "KB fact about widgets", "source_file": "widgets.txt", "chunk_index": 0},
+                "score": 0.9,
+            },
+            {
+                "kb_name": "AcmeKB",
+                "chunk": {"content": "More KB facts", "source_file": "widgets.txt", "chunk_index": 1},
+                "score": 0.8,
+            },
+        ],
+    }
+    packed = add_prompt_context(message="Tell me about widgets", kb_results=kb_results)
+    assert "<KB" in packed.llm_input
+    assert 'name="AcmeKB"' in packed.llm_input
+    assert "KB fact about widgets" in packed.llm_input
+    assert "query=" not in packed.llm_input
+
+
+def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
+    kb_results = {
+        "total_results": 1,
+        "results": [
+            {
+                "kb_name": "AcmeKB",
+                "chunk": {"content": "KB content here", "source_file": "doc.txt", "chunk_index": 0},
+                "score": 0.9,
+            }
+        ],
+    }
+    file_contents = [
+        {
+            "metadata": {"file_id": "fileA", "original_name": "data.csv", "file_type": ".csv"},
+            "content": {"text": "col1,col2\n1,2"},
+        }
+    ]
+    packed = add_prompt_context(
+        message="Cross-reference file and KB",
+        kb_results=kb_results,
+        file_contents=file_contents,
+    )
+    assert "<KB" in packed.llm_input
+    assert "<DOCUMENT" in packed.llm_input
+    assert 'filename="data.csv"' in packed.llm_input
+    assert 'uuid="fileA"' in packed.llm_input
+    assert "KB content here" in packed.llm_input
+
+
+def test_pack_files_only_includes_uploaded_documents_block():
+    file_contents = [
+        {
+            "metadata": {"file_id": "file1", "original_name": "notes.txt", "file_type": ".txt"},
+            "content": {"text": "hello world"},
+        }
+    ]
+    packed = add_prompt_context(message="Use my file", file_contents=file_contents)
+    assert "<DOCUMENT" in packed.llm_input
+    assert 'filename="notes.txt"' in packed.llm_input
+
+
+def test_pack_document_middle_truncation_includes_truncated_marker():
+    file_id = str(uuid.uuid4())
+    long_text = "A" * 120_000
+    file_contents = [
+        {
+            "metadata": {"file_id": file_id, "original_name": "long.txt", "file_type": ".txt"},
+            "content": {"text": long_text},
+        }
+    ]
+    packed = add_prompt_context(message="Use my long file", file_contents=file_contents)
+    assert "(truncated " in packed.llm_input
+
+

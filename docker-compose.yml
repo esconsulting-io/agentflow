@@ -114,6 +114,8 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-agentflow}
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      # Tenant databases to create on init (space-separated)
+      - TENANT_DATABASES=${TENANT_DATABASES:-syncly}
     ports:
       - "5432:5432"
     volumes:
@@ -130,6 +132,32 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  # Database migrations runner (runs once on deployment)
+  db-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: agentflow-db-migrate
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-agentflow}
+      - AURORA_ENDPOINT=${AURORA_ENDPOINT:-postgres}
+      - AURORA_USERNAME=${AURORA_USERNAME:-postgres}
+      - AURORA_PASSWORD=${AURORA_PASSWORD:-postgres}
+      - AURORA_PORT=${AURORA_PORT:-5432}
+      # Tenant databases to migrate (space-separated)
+      - TENANT_DATABASES=${TENANT_DATABASES:-syncly}
+    networks:
+      - agentflow-network
+    profiles:
+      - database
+      - migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["bash", "scripts/migrate_all_databases.sh"]
+    restart: "no"
 
   # Optional: Nginx reverse proxy for production
   nginx:

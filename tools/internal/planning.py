@@ -12,7 +12,6 @@ from typing import Any
 
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
-from framework.llm.openai_utils import convert_to_openai_messages
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import Plan, PlanStep, StepStatus
 from framework.models.core_models import LLMParams
@@ -50,21 +49,25 @@ async def planning(
     # -----------------------------------------------------------------------------
     # Registry and settings import
     from config.settings import settings
-    from main import agent_registry
+    from app.endpoints.shared import get_agent_registry
+
+    registry = get_agent_registry()
 
     # Extract agent name from framework context if available
     agent_name = kwargs.get("agent_name")
-    agent = agent_registry.get(agent_name) if agent_name else None
+    agent = await registry.get_agent_by_name(agent_name) if agent_name else None
 
     # Fallback 1 → MASTER_AGENT_NAME from settings (allows env override)
     if not agent and settings and settings.MASTER_AGENT_NAME:
-        agent = agent_registry.get(settings.MASTER_AGENT_NAME)
+        agent = await registry.get_agent_by_name(settings.MASTER_AGENT_NAME)
 
     # Fallback 2 → If exactly one agent is registered, use that (helpful in unit tests or minimal setups)
-    if not agent and len(agent_registry) == 1:
-        all_agents = agent_registry.list_all()
-        if all_agents:
-            agent = all_agents[0][1]  # Get the agent from (id, agent) tuple
+    if not agent:
+        agent_count = await registry.get_agent_count()
+        if agent_count == 1:
+            agent_configs = await registry.list_active_agents()
+            if len(agent_configs) == 1:
+                agent = await registry.get_agent_by_id(agent_configs[0].agent_id, use_cache=True)
 
     # Abort if we still don't have an agent reference
     # Note: Capability enable/disable settings only affect automatic execution in
@@ -77,8 +80,7 @@ async def planning(
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
-        normalized_history = convert_to_openai_messages(conversation_history)
-        conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
+        conversation_text = format_conversation_history(conversation_history[-5:])  # Last 5 messages
 
     # Prepare plan context for LLM (hidden from user but visible to LLM)
     plan_context = ""
@@ -121,7 +123,7 @@ async def planning(
     llm_config["response_format"] = {"type": "json_object"}
 
     # Get prompt template
-    from framework.prompts.system_prompts import DEFAULT_PLANNING_PROMPT
+    from framework.prompts.templates import PLANNING_PROMPT as DEFAULT_PLANNING_PROMPT
 
     prompt_template = (
         planning_config.prompt_template

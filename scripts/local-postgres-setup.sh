@@ -94,13 +94,18 @@ if [ -f "$ENV_FILE" ]; then
             echo "   Current value:"
             grep "^DATABASE_URL=" "$ENV_FILE"
             echo ""
-            read -p "   Replace with new value? (y/N): " -n 1 -r
-            echo
-            if [[ $REPLY =~ ^[Yy]$ ]]; then
+            if [[ "${AUTO_CONFIRM:-}" == "yes" ]]; then
                 sed -i.bak "s|^DATABASE_URL=.*|DATABASE_URL=$DATABASE_URL|" "$ENV_FILE"
-                echo "✅ Updated DATABASE_URL in $ENV_FILE"
+                echo "AUTO_CONFIRM=yes: Updated DATABASE_URL in $ENV_FILE"
             else
-                echo "⚠️  Keeping existing DATABASE_URL"
+                read -p "   Replace with new value? (y/N): " -n 1 -r
+                echo
+                if [[ $REPLY =~ ^[Yy]$ ]]; then
+                    sed -i.bak "s|^DATABASE_URL=.*|DATABASE_URL=$DATABASE_URL|" "$ENV_FILE"
+                    echo "✅ Updated DATABASE_URL in $ENV_FILE"
+                else
+                    echo "⚠️  Keeping existing DATABASE_URL"
+                fi
             fi
         fi
     else
@@ -135,9 +140,9 @@ if [ ! -f "scripts/db_migrate.py" ]; then
 fi
 
 # Activate virtual environment if it exists
-if [ -d ".venv" ]; then
+if [ -d "venv" ]; then
     echo "   Activating virtual environment..."
-    source .venv/bin/activate || {
+    source venv/bin/activate || {
         echo "❌ Failed to activate virtual environment"
         exit 1
     }

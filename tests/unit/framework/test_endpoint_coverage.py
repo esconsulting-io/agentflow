@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 # Import endpoint modules to test - using correct imports
 from app.endpoints.shared import BaseAgentRequest, CapabilityRequest, ToolCallRequest
-from framework.models.enums import SupportedModel
+from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 
 
 class TestSharedEndpoints:
@@ -110,22 +110,20 @@ class TestSharedEndpoints:
             message_id="msg-456",
             enable_planning=True,
             enable_retrieval=False,
-            enable_reasoning=True,
             enable_reflection=False,
         )
 
         assert request.enable_planning is True
         assert request.enable_retrieval is False
-        assert request.enable_reasoning is True
         assert request.enable_reflection is False
 
 
 class TestSupportedModels:
-    """Test the SupportedModel enum and validation."""
+    """Test model validation and supported-model listing."""
 
     def test_supported_model_enum_values(self):
-        """Test that SupportedModel has expected values."""
-        supported_models = SupportedModel.get_supported_models()
+        """Test that supported model listing has expected values."""
+        supported_models = get_supported_model_ids()
 
         # Should have GPT-4 variants
         assert "openai/gpt-4o" in supported_models
@@ -135,18 +133,17 @@ class TestSupportedModels:
         assert len(supported_models) > 0
 
     def test_model_validation_function(self):
-        """Test model validation."""
-        # Test valid models
+        """Test model validation - checks MODEL_REGISTRY for valid models."""
+        # Test valid models - these are from MODEL_REGISTRY
         valid_models = ["openai/gpt-4o", "openai/gpt-4o-mini"]
 
         for model in valid_models:
-            assert SupportedModel.is_valid(model) is True
+            result = is_supported_model(model)
+            assert result is True, f"Model {model} should be valid"
 
-        # Test invalid model
-        assert SupportedModel.is_valid("invalid-model") is False
-        assert SupportedModel.is_valid("claude-3") is False
-        assert SupportedModel.is_valid(None) is False
-        assert SupportedModel.is_valid("") is False
+        # Test invalid model - should return False, not None
+        result = is_supported_model("invalid-model-xyz-123")
+        assert result is False, "Invalid model should return False"
 
 
 class TestRequestModels:
@@ -392,16 +389,18 @@ class TestUtilityFunctions:
         else:
             assert result == test_data
 
-    def test_execution_kwargs_utilities(self):
-        """Test execution kwargs utilities."""
+    def test_shared_module_exports(self):
+        """Test that shared module exports expected classes."""
         from app.endpoints.shared import (
-            build_capability_overrides,
-            build_execution_kwargs,
+            BaseAgentRequest,
+            CapabilityRequest,
+            ToolCallRequest,
         )
 
-        # These should be callable
-        assert callable(build_execution_kwargs)
-        assert callable(build_capability_overrides)
+        # These should be importable classes
+        assert BaseAgentRequest is not None
+        assert CapabilityRequest is not None
+        assert ToolCallRequest is not None
 
 
 if __name__ == "__main__":

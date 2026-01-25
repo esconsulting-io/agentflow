@@ -60,9 +60,10 @@ def upgrade() -> None:
     # This migration maps known agent names to their types
     op.execute("""
         UPDATE agents SET agent_type = CASE
-            WHEN name = 'MainAgent' THEN 'master'
+            WHEN name = 'MainAgent' THEN 'main'
             WHEN name = 'SalesforceAgent' THEN 'salesforce'
             WHEN name = 'MeetingsAgent' THEN 'meetings'
+            WHEN name = 'EmailsAgent' THEN 'emails'
             WHEN name = 'WordOfTheDayAgent' THEN 'secret'
             ELSE 'generic'
         END
@@ -78,7 +79,7 @@ def upgrade() -> None:
             agent_id,
             'sub_agent'
         FROM agents
-        WHERE name IN ('SalesforceAgent', 'MeetingsAgent', 'WordOfTheDayAgent')
+        WHERE name IN ('SalesforceAgent', 'MeetingsAgent', 'EmailsAgent', 'WordOfTheDayAgent')
         AND EXISTS (SELECT 1 FROM agents WHERE name = 'MainAgent')
     """)
 

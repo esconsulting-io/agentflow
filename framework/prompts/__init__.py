@@ -1,116 +1,142 @@
-# API functions for frontend
-from framework.prompts.api import (
-    build_prompt_preview,
-    export_prompt_configuration,
-    get_block_details,
-    import_prompt_configuration,
-    list_prompt_blocks,
-    validate_prompt_configuration,
+"""
+Prompt system for building agent system prompts.
+"""
+
+# Core building functions
+from framework.prompts.builder import build_prompt, list_available_blocks, PromptBuilder
+
+# Block content and categories
+from framework.prompts.blocks import (
+    BLOCKS,
+    DYNAMIC_BLOCKS,
+    BLOCK_CATEGORIES,
+    get_block_category,
+    ROLE,
+    BACKGROUND,
+    COMMUNICATION,
+    INSTRUCTIONS,
+    ANSWER_FORMAT,
+    ERROR_HANDLING,
+    TOOL_GUIDANCE,
+    UI_FORMATTING,
+    UI_STRATEGY,
+    UI,
+    SALESFORCE_OPERATIONS,
+    SOURCE_ATTRIBUTION,
+    STRUCTURED_OUTPUT_ENFORCEMENT,
+    get_datetime_context,
+    get_examples_context,
+    get_custom_context,
+    get_structured_output_enforcement,
+    get_salesforce_mappings_context,
+    get_salesforce_user_summary_context,
+    get_salesforce_fiscal_quarters_context,
+    get_salesforce_rep_hierarchy_context,
+    get_salesforce_agent_context,
 )
 
-# Modular prompt system
-from framework.prompts.builder import PromptBuilder
-from framework.prompts.builder.registry import get_agent_default_blocks, list_all_agents
+# Registry
+from framework.prompts.registry import AGENT_BLOCKS, get_agent_blocks, list_agents
+
+# Models
 from framework.prompts.models import (
-    CompanyContext,
-    ProductContext,
-    PromptAssemblyResult,
+    PromptResult,
     PromptBlock,
-    PromptBlockCategory,
-    PromptBlockMetadata,
-    PromptBlockType,
-    PromptBuilderConfig,
     PromptContext,
-    TaskContext,
-    TeamContext,
     UserContext,
 )
-from framework.prompts.system_prompts import (
-    DEFAULT_BASE_SYSTEM_PROMPT,
-    DEFAULT_COMBINED_CONTEXT_PROMPT,
-    DEFAULT_PLANNING_CONTEXT_PROMPT,
-    DEFAULT_PLANNING_PROMPT,
-    DEFAULT_QUERY_REWRITE_PROMPT,
-    DEFAULT_REFINEMENT_PROMPT,
-    DEFAULT_REFLECTION_CONTEXT_PROMPT,
-    DEFAULT_RETRIEVAL_CONTEXT_PROMPT,
-    DEFAULT_SELF_REFLECTION_PROMPT,
-    build_agent_prompt,
-    create_system_prompt,
-    estimate_attachment_tokens,
-    format_context_section,
-    format_datetime_section,
-    format_documents,
-    format_examples,
-    format_file_attachments,
-    format_file_documents_for_context,
-    format_key_insights,
-    format_plan_steps,
-    format_single_file_attachment,
-    format_tools_section,
-    get_current_time_info,
-    get_modular_system_prompt,
-    get_system_prompt,
+
+# Templates
+from framework.prompts.templates import (
+    PLANNING_PROMPT,
+    REFLECTION_PROMPT,
+    REFINEMENT_PROMPT,
+    RETRIEVAL_CONTEXT_PROMPT,
+    COMBINED_CONTEXT_PROMPT,
+    QUERY_REWRITE_PROMPT,
 )
 
-# Complete list of exports
+# Formatters
+from framework.prompts.formatters import (
+    format_documents,
+    format_file_attachments,
+    format_file_documents,
+    format_single_file_attachment,
+)
+
+# Utilities
+from framework.prompts.utils import format_conversation_history, truncate_text, extract_text_from_content
+
+# API functions (now in builder module)
+from framework.prompts.builder import (
+    list_prompt_blocks,
+    build_prompt_preview,
+    validate_prompt_configuration,
+    get_block_details,
+    get_agent_defaults,
+)
+
 __all__ = [
-    # System prompt creation
-    "build_agent_prompt",
-    "create_system_prompt",
-    "get_system_prompt",
-    "get_modular_system_prompt",
-    "DEFAULT_BASE_SYSTEM_PROMPT",
-    # Capability execution prompts
-    "DEFAULT_PLANNING_PROMPT",
-    "DEFAULT_SELF_REFLECTION_PROMPT",
-    "DEFAULT_REFINEMENT_PROMPT",
-    "DEFAULT_QUERY_REWRITE_PROMPT",
-    # Context integration prompts
-    "DEFAULT_RETRIEVAL_CONTEXT_PROMPT",
-    "DEFAULT_COMBINED_CONTEXT_PROMPT",
-    "DEFAULT_PLANNING_CONTEXT_PROMPT",
-    "DEFAULT_REFLECTION_CONTEXT_PROMPT",
-    # Formatting helper functions
-    "format_plan_steps",
-    "format_key_insights",
-    "format_documents",
-    "format_file_documents_for_context",
-    # File attachment formatting
-    "format_file_attachments",
-    "format_single_file_attachment",
-    "estimate_attachment_tokens",
-    # Utility functions
-    "get_current_time_info",
-    "format_datetime_section",
-    "format_examples",
-    "format_context_section",
-    "format_tools_section",
-    # Modular prompt system
+    # Core
+    "build_prompt",
+    "list_available_blocks",
     "PromptBuilder",
-    "get_agent_default_blocks",
-    "list_all_agents",
+    # Blocks
+    "BLOCKS",
+    "DYNAMIC_BLOCKS",
+    "BLOCK_CATEGORIES",
+    "get_block_category",
+    "ROLE",
+    "BACKGROUND",
+    "COMMUNICATION",
+    "INSTRUCTIONS",
+    "ANSWER_FORMAT",
+    "ERROR_HANDLING",
+    "TOOL_GUIDANCE",
+    "UI_FORMATTING",
+    "UI_STRATEGY",
+    "UI",
+    "SALESFORCE_OPERATIONS",
+    "SOURCE_ATTRIBUTION",
+    "STRUCTURED_OUTPUT_ENFORCEMENT",
+    "get_datetime_context",
+    "get_examples_context",
+    "get_custom_context",
+    "get_structured_output_enforcement",
+    "get_salesforce_mappings_context",
+    "get_salesforce_user_summary_context",
+    "get_salesforce_fiscal_quarters_context",
+    "get_salesforce_rep_hierarchy_context",
+    "get_salesforce_agent_context",
+    # Registry
+    "AGENT_BLOCKS",
+    "get_agent_blocks",
+    "list_agents",
     # Models
+    "PromptResult",
     "PromptBlock",
-    "PromptBlockMetadata",
-    "PromptBuilderConfig",
-    "PromptAssemblyResult",
-    "PromptBlockType",
-    "PromptBlockCategory",
     "PromptContext",
     "UserContext",
-    "TeamContext",
-    "ProductContext",
-    "CompanyContext",
-    "TaskContext",
-    "SalesforceOrgContext",
-    "SalesforceOperationContext",
-    "SalesforceDataContext",
-    # API functions
+    # Templates
+    "PLANNING_PROMPT",
+    "REFLECTION_PROMPT",
+    "REFINEMENT_PROMPT",
+    "RETRIEVAL_CONTEXT_PROMPT",
+    "COMBINED_CONTEXT_PROMPT",
+    "QUERY_REWRITE_PROMPT",
+    # Formatters
+    "format_documents",
+    "format_file_documents",
+    "format_file_attachments",
+    "format_single_file_attachment",
+    # Utilities
+    "format_conversation_history",
+    "truncate_text",
+    "extract_text_from_content",
+    # API
     "list_prompt_blocks",
     "build_prompt_preview",
     "validate_prompt_configuration",
-    "export_prompt_configuration",
-    "import_prompt_configuration",
     "get_block_details",
+    "get_agent_defaults",
 ]

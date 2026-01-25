@@ -178,9 +178,15 @@ class DatabaseBackedRegistry:
             logger.error(f"Error listing agents: {e}")
             return []
 
-    async def list_active_agents(self) -> list[AgentConfig]:
+    async def list_active_agents(self, include_system_agents: bool = True) -> list[AgentConfig]:
         """
         List only active agents from database.
+
+        In database-per-tenant architecture, all agents in the database belong to that tenant.
+        No tenant filtering needed - the database IS the tenant.
+
+        Args:
+            include_system_agents: Whether to include system agents in results (default True)
 
         Returns:
             List of active agent configurations
@@ -192,7 +198,13 @@ class DatabaseBackedRegistry:
             raise RuntimeError("Registry not initialized. Call initialize() first.")
 
         try:
-            return await self._db.list_agents(active_only=True)
+            all_agents = await self._db.list_agents(active_only=True)
+            
+            if include_system_agents:
+                return all_agents
+            
+            # Filter out system agents if not wanted
+            return [agent for agent in all_agents if getattr(agent, 'implementation_type', 'system') != 'system']
         except Exception as e:
             logger.error(f"Error listing active agents: {e}")
             return []

@@ -2,7 +2,9 @@
 # This must be set before importing torch-based libraries
 import os
 
-os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# Ensure env defaults are applied from the centralized config module.
+# `config.settings` sets KMP_DUPLICATE_LIB_OK before any torch-based imports.
+from config import settings as _settings  # noqa: F401
 
 try:
     from sentence_transformers import SentenceTransformer  # type: ignore
@@ -97,7 +99,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool with timeout."""
-        return await run_with_timeout(func, timeout_type="knowledge_embedding", *args)
+        return await run_with_timeout(func, *args, timeout_type="knowledge_embedding")
 
     async def embed_documents(self, documents: list[str]) -> list[list[float]]:
         """

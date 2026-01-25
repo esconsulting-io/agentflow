@@ -1,6 +1,9 @@
 import asyncio
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from framework.llm.llm_protocol import LLMService
 
 from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
@@ -15,6 +18,18 @@ from framework.services.service_registry import ServiceRegistry
 from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
+
+# Lazy import to avoid circular dependency
+_MULTI_QUERY_PROMPT = None
+
+
+def _get_multi_query_prompt() -> str:
+    """Get multi-query prompt with lazy loading to avoid circular imports."""
+    global _MULTI_QUERY_PROMPT
+    if _MULTI_QUERY_PROMPT is None:
+        from framework.prompts.kb_prompts import MULTI_QUERY_EXPANSION_PROMPT
+        _MULTI_QUERY_PROMPT = MULTI_QUERY_EXPANSION_PROMPT
+    return _MULTI_QUERY_PROMPT
 
 
 class MultiQueryProcessor(BaseQueryProcessor):
@@ -36,20 +51,6 @@ class MultiQueryProcessor(BaseQueryProcessor):
             "What are machine learning algorithms?"
         ]
     """
-
-    # Default prompt template enforcing strict, newline-only outputs
-    DEFAULT_PROMPT_TEMPLATE = """You are a retrieval assistant. Generate {num_queries} diverse alternative queries for the user's question to improve recall.
-
-Rules:
-- Return EXACTLY {num_queries} lines
-- Each line is ONE alternative query
-- NO numbering, NO bullets, NO explanations
-- Do NOT repeat the original wording verbatim
-
-Original question:
-{question}
-
-Output (newline-separated, exactly {num_queries} lines):"""
 
     def __init__(
         self,
@@ -74,7 +75,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
                 "model": "gpt-4o-mini",
                 "temperature": 0.3,
                 "max_tokens": 200,
-                "prompt_template": self.DEFAULT_PROMPT_TEMPLATE,
+                "prompt_template": None,  # Will use lazy-loaded prompt at runtime
             },
         )
 
@@ -125,10 +126,10 @@ Output (newline-separated, exactly {num_queries} lines):"""
             model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
             temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
             max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 200))
-            prompt_template = kwargs.get(
-                "prompt_template",
-                self.get_config("prompt_template", self.DEFAULT_PROMPT_TEMPLATE),
-            )
+            config_template = self.get_config("prompt_template", None)
+            if config_template is None:
+                config_template = _get_multi_query_prompt()
+            prompt_template = kwargs.get("prompt_template", config_template)
 
             logger.debug(f"Generating {num_queries} query variants for: '{query}'")
 

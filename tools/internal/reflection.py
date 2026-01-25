@@ -9,7 +9,6 @@ from collections.abc import AsyncGenerator
 
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
-from framework.llm.openai_utils import convert_to_openai_messages
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionResult
 from framework.models.core_models import LLMParams
@@ -42,9 +41,10 @@ async def reflection(
     """
 
     # Get agent for reflection configuration
-    from main import agent_registry
+    from app.endpoints.shared import get_agent_registry
 
-    agent = agent_registry.get(agent_name) if agent_name else None
+    registry = get_agent_registry()
+    agent = await registry.get_agent_by_name(agent_name) if agent_name else None
 
     # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
     # When tools are called directly by LLM, they should always be available
@@ -55,8 +55,7 @@ async def reflection(
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
-        normalized_history = convert_to_openai_messages(conversation_history)
-        conversation_text = format_conversation_history(normalized_history[-5:])
+        conversation_text = format_conversation_history(conversation_history[-5:])
 
     # Get reflection configuration
     reflection_config = agent.config.reflection_config
@@ -82,7 +81,7 @@ async def reflection(
     llm_config["response_format"] = {"type": "json_object"}
 
     # Get the proper reflection prompt
-    from framework.prompts.system_prompts import DEFAULT_SELF_REFLECTION_PROMPT
+    from framework.prompts.templates import REFLECTION_PROMPT as DEFAULT_SELF_REFLECTION_PROMPT
 
     # Format the reflection prompt with actual content
     reflection_prompt = DEFAULT_SELF_REFLECTION_PROMPT.format(

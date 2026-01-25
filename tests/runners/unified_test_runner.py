@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -441,7 +442,7 @@ class UnifiedTestRunner:
             TestFile(
                 "tests/e2e/system_scenarios/test_integration_mock.py",
                 "Mock Integration",
-                TestCategory.INTEGRATION,
+                TestCategory.E2E,
                 TestSpeed.SLOW,
                 "python tests/e2e/system_scenarios/test_integration_mock.py",
                 90,
@@ -451,7 +452,7 @@ class UnifiedTestRunner:
             TestFile(
                 "tests/e2e/user_journeys/test_salesforce_integration.py",
                 "Salesforce Integration",
-                TestCategory.INTEGRATION,
+                TestCategory.E2E,
                 TestSpeed.MEDIUM,
                 "python -m pytest tests/e2e/user_journeys/test_salesforce_integration.py -v",
                 60,
@@ -460,7 +461,7 @@ class UnifiedTestRunner:
             TestFile(
                 "tests/integration/knowledge_integration/test_knowledge_base_search_integration.py",
                 "KB Search Integration",
-                TestCategory.INTEGRATION,
+                TestCategory.KNOWLEDGE,
                 TestSpeed.MEDIUM,
                 "python tests/integration/knowledge_integration/test_knowledge_base_search_integration.py",
                 60,
@@ -556,6 +557,9 @@ class UnifiedTestRunner:
         """Filter tests based on criteria."""
         tests = self.test_files.copy()
 
+        requires_server = kwargs.get("requires_server")
+        requires_api_key = kwargs.get("requires_api_key")
+
         # Apply profile-based filtering first
         if profile and profile in self.config["profiles"]:
             profile_config = self.config["profiles"][profile]
@@ -565,6 +569,10 @@ class UnifiedTestRunner:
                 speeds = profile_config["speeds"]
             if "exclude_markers" in profile_config:
                 exclude_markers = profile_config["exclude_markers"]
+            if requires_server is None and "requires_server" in profile_config:
+                requires_server = profile_config["requires_server"]
+            if requires_api_key is None and "requires_api_key" in profile_config:
+                requires_api_key = profile_config["requires_api_key"]
 
             # Apply profile-specific filters
             for key, value in profile_config.items():
@@ -590,11 +598,11 @@ class UnifiedTestRunner:
             tests = [t for t in tests if not any(marker in t.markers for marker in exclude_markers)]
 
         # Apply other filters
-        if kwargs.get("requires_server") is not None:
-            tests = [t for t in tests if t.requires_server == kwargs["requires_server"]]
+        if requires_server is not None:
+            tests = [t for t in tests if t.requires_server == requires_server]
 
-        if kwargs.get("requires_api_key") is not None:
-            tests = [t for t in tests if t.requires_api_key == kwargs["requires_api_key"]]
+        if requires_api_key is not None:
+            tests = [t for t in tests if t.requires_api_key == requires_api_key]
 
         if kwargs.get("parallel_safe") is not None:
             tests = [t for t in tests if t.parallel_safe == kwargs["parallel_safe"]]
@@ -614,8 +622,17 @@ class UnifiedTestRunner:
         start_time = time.time()
 
         try:
+            command = test_file.command
+            # Ensure subprocess uses the current interpreter (venv-safe).
+            # Many test definitions use "python ..." which may resolve to system python.
+            command = re.sub(
+                r"^\s*python(\s+)",
+                shlex.quote(sys.executable) + r"\1",
+                command,
+                count=1,
+            )
             result = subprocess.run(
-                test_file.command,
+                command,
                 shell=True,
                 capture_output=True,
                 text=True,

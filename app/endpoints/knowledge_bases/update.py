@@ -4,14 +4,13 @@ from fastapi import Body, File, Form, HTTPException, Path, UploadFile  # type: i
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.put("/{id}")
 async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
     try:
-        kb = KnowledgeBase.get(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        kb = await get_kb_from_database(id)
 
         updated_fields: list[str] = []
         if (desc := request.get("description")) is not None:
@@ -35,49 +34,31 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
                 updated_fields.append("animation_type")
             except Exception:
                 pass
-        if (st := request.get("search_type")) is not None:
-            kb.search_type = kb._validate_search_type(st)
-            updated_fields.append("search_type")
-        if (tk := request.get("top_k")) is not None:
-            kb.top_k = tk
-            updated_fields.append("top_k")
-        if (th := request.get("similarity_threshold")) is not None:
-            kb.similarity_threshold = th
-            updated_fields.append("similarity_threshold")
+        # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
+        # They are passed to kb.search() method, not stored on the KB instance
         if (cs := request.get("chunk_size")) is not None:
             try:
                 kb.chunk_size = int(cs)
                 updated_fields.append("chunk_size")
             except Exception:
                 pass
-        if (co := request.get("chunk_overlap")) is not None:
+        if (op := request.get("overlap_percentage")) is not None:
             try:
-                kb.chunk_overlap = int(co)
-                updated_fields.append("chunk_overlap")
+                kb.overlap_percentage = float(op)
+                updated_fields.append("overlap_percentage")
             except Exception:
                 pass
 
         from datetime import datetime, timezone
 
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
-        try:
-            from framework.knowledge.registry_persistence import save_kb_manifest_entry
-
-            save_kb_manifest_entry(
-                kb.name,
-                {
-                    "description": kb.description,
-                    "group": kb.group,
-                    "tags": kb.tags,
-                    "vector_db_type": kb.vector_db_type,
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
-                    "chunk_size": kb.chunk_size,
-                    "chunk_overlap": kb.chunk_overlap,
-                    "files": kb.source_paths,
-                },
-            )
-        except Exception:
-            pass
+        kb.updated_at = datetime.now(timezone.utc)
+        
+        # Save changes to database (critical - this was missing!)
+        if updated_fields:
+            await kb.save_to_database()
+            logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
+        
+        # No manifest persistence (database is the source of truth)
 
         result = {
             "message": f"Knowledge base '{id}' updated successfully",
@@ -102,7 +83,7 @@ async def update_kb_files(
     remove_filenames: str | None = Form(None),  # JSON array of basenames
 ):
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
@@ -134,7 +115,7 @@ async def update_kb_files(
                     # Fallback: comma-separated
                     names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
             # Map basenames (with and without random prefix) to full paths in current kb
-            from pathlib import Path as _Path
+            
 
             def _strip_random_prefix(filename: str) -> str:
                 # If filename starts with 8-hex chars + '_' then strip that prefix
@@ -145,7 +126,7 @@ async def update_kb_files(
 
             existing = {}
             for p in kb.source_paths:
-                fname = _Path(p).name
+                fname = Path(p).name
                 existing[fname] = p
                 existing[_strip_random_prefix(fname)] = p
 
@@ -167,26 +148,9 @@ async def update_kb_files(
 
         from datetime import datetime, timezone
 
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
-        try:
-            from framework.knowledge.registry_persistence import save_kb_manifest_entry
-
-            save_kb_manifest_entry(
-                kb.name,
-                {
-                    "description": kb.description,
-                    "group": kb.group,
-                    "tags": kb.tags,
-                    "vector_db_type": kb.vector_db_type,
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
-                    "chunk_size": kb.chunk_size,
-                    "chunk_overlap": kb.chunk_overlap,
-                    "files": kb.source_paths,
-                },
-            )
-        except Exception:
-            pass
-        stats = kb.get_stats()
+        kb.updated_at = datetime.now(timezone.utc)
+        # No manifest persistence (database is the source of truth)
+        stats = await kb.get_stats()
         return {
             "message": f"KB '{kb.name}' {action} completed",
             "action": action,
@@ -217,7 +181,7 @@ async def update_kb_files_json(
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
     try:
-        kb = KnowledgeBase.get(id)
+        kb = await get_kb_from_database(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
@@ -232,7 +196,7 @@ async def update_kb_files_json(
                 parts = [s.strip() for s in raw.split(",") if s.strip()]
                 names = parts if parts else [raw]
 
-            from pathlib import Path as _Path
+            
 
             # Support matching either the stored filename (with random prefix) or the original basename
             def _strip_random_prefix(filename: str) -> str:
@@ -243,7 +207,7 @@ async def update_kb_files_json(
 
             existing = {}
             for p in kb.source_paths:
-                fname = _Path(p).name
+                fname = Path(p).name
                 existing[fname] = p
                 existing[_strip_random_prefix(fname)] = p
             targets: list[str] = []
@@ -266,13 +230,13 @@ async def update_kb_files_json(
                 )
 
             # Sanitize and validate paths; allow only paths under uploads/knowledge_bases
-            from pathlib import Path as _Path
+            
 
             sanitized: list[str] = []
-            kb_root = _Path("uploads/knowledge_bases").resolve(strict=False)
+            kb_root = Path("uploads/knowledge_bases").resolve(strict=False)
             for p in paths_raw:
-                sp = _Path(str(p)).expanduser()
-                sp = (_Path.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
+                sp = Path(str(p)).expanduser()
+                sp = (Path.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
                 # Ensure the resolved path is within kb_root
                 try:
                     # Python 3.11: use is_relative_to for clarity
@@ -295,27 +259,14 @@ async def update_kb_files_json(
 
         from datetime import datetime, timezone
 
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
-        try:
-            from framework.knowledge.registry_persistence import save_kb_manifest_entry
+        kb.updated_at = datetime.now(timezone.utc)
+        
+        # Save changes to database (critical - this was missing!)
+        await kb.save_to_database()
+        logger.info(f"Saved KB '{id}' file updates to database")
+        # No manifest persistence (database is the source of truth)
 
-            save_kb_manifest_entry(
-                kb.name,
-                {
-                    "description": kb.description,
-                    "group": kb.group,
-                    "tags": kb.tags,
-                    "vector_db_type": kb.vector_db_type,
-                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
-                    "chunk_size": kb.chunk_size,
-                    "chunk_overlap": kb.chunk_overlap,
-                    "files": kb.source_paths,
-                },
-            )
-        except Exception:
-            pass
-
-        stats = kb.get_stats()
+        stats = await kb.get_stats()
         return {
             "message": f"KB '{kb.name}' {action} completed",
             "action": action,

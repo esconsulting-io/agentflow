@@ -1,0 +1,324 @@
+"""
+Prompt context aggregation utilities.
+
+This module centralizes how we turn:
+- KB search results (from `framework.knowledge.multi_kb_search`)
+- Uploaded file attachments (from `framework.attachments`)
+and additional entity context (e.g. Salesforce @ mentions)
+into a compact, deterministic LLM input string.
+
+Goals:
+- Single source of truth (avoid duplicated template logic in endpoints)
+- Deterministic output ordering
+- Token/char minimization with sane caps
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+@dataclass(frozen=True)
+class PromptContext:
+    llm_input: str
+    kb_ids: list[str]
+    kb_results_total: int
+    kb_results_included: int
+    file_count: int
+    entity_count: int
+
+
+def _safe_str(value: Any) -> str:
+    try:
+        return "" if value is None else str(value)
+    except Exception:
+        return ""
+
+
+def _xml_attr(value: Any) -> str:
+    """Best-effort escaping for XML-like attributes (we control parsing; keep it simple)."""
+    s = _safe_str(value)
+    return s.replace('"', "'").replace("\n", " ").strip()
+
+
+def _middle_truncate(
+    text: str,
+    *,
+    max_chars: int,
+    head_chars: int,
+    tail_chars: int,
+) -> str:
+    if max_chars <= 0:
+        return text
+    if len(text) <= max_chars:
+        return text
+    head = text[: max(0, head_chars)]
+    tail = text[-max(0, tail_chars) :] if tail_chars > 0 else ""
+    skipped = max(0, len(text) - len(head) - len(tail))
+    return f"{head}(truncated {skipped} characters){tail}"
+
+
+def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
+    metadata = file_info.get("metadata", {}) or {}
+    content = file_info.get("content", {}) or {}
+
+    structured = content.get("structured") if isinstance(content, dict) else None
+    page_count = None
+    if isinstance(structured, dict):
+        pc = structured.get("page_count")
+        if isinstance(pc, int):
+            page_count = pc
+
+    processing = bool(metadata.get("processing", False))
+    if processing:
+        return _safe_str(metadata.get("summary") or "Processing..."), page_count
+
+    text = _safe_str(content.get("text"))
+    if text:
+        return text, page_count
+
+    # Fallback to summary if parser didn't produce text.
+    return _safe_str(content.get("summary") or metadata.get("summary") or ""), page_count
+
+
+def _format_document_tag(
+    file_info: dict[str, Any],
+    *,
+    max_chars: int,
+    head_chars: int,
+    tail_chars: int,
+) -> str:
+    metadata = file_info.get("metadata", {}) or {}
+    filename = _safe_str(metadata.get("original_name") or "unknown")
+    file_id = _safe_str(metadata.get("file_id") or "unknown")
+    file_type = _safe_str(metadata.get("file_type") or "unknown")
+
+    text, page_count = _get_attachment_text(file_info)
+    text = _middle_truncate(
+        text,
+        max_chars=max_chars,
+        head_chars=head_chars,
+        tail_chars=tail_chars,
+    )
+
+    attrs = f'filename="{_xml_attr(filename)}" uuid="{_xml_attr(file_id)}" type="{_xml_attr(file_type)}"'
+    if page_count is not None:
+        attrs += f' page_count="{page_count}"'
+
+    hint = f'Use read_file("{file_id}") for full content.'
+    body = f"{hint}\n{text}".strip()
+    return f"<DOCUMENT {attrs}>\n{body}\n</DOCUMENT>"
+
+
+def _group_kb_results(
+    kb_results: dict[str, Any],
+    *,
+    max_results_per_kb: int,
+    snippet_chars: int,
+) -> tuple[list[str], int, int, list[str]]:
+    """
+    Return:
+      (kb_tag_blocks, total_results, included_results, kb_ids_in_order)
+    """
+    results = (kb_results or {}).get("results") or []
+    total = int((kb_results or {}).get("total_results") or 0)
+
+    # Preserve first-seen order of KBs as they appear in results.
+    kb_order: list[tuple[str, str]] = []  # (kb_id, kb_name)
+    per_kb: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        kb_id = _safe_str(r.get("kb_id") or r.get("kb_uuid") or "")
+        kb_name = _safe_str(r.get("kb_name") or "Unknown")
+        key = (kb_id, kb_name)
+        if key not in per_kb:
+            per_kb[key] = []
+            kb_order.append(key)
+        per_kb[key].append(r)
+
+    blocks: list[str] = []
+    included = 0
+    kb_ids_in_order: list[str] = []
+    kb_sources: list[str] = []
+
+    for kb_id, kb_name in kb_order:
+        kb_ids_in_order.append(kb_id)
+        kb_sources.append(kb_name)
+        attrs = f'name="{_xml_attr(kb_name)}"'
+        if kb_id:
+            attrs += f' uuid="{_xml_attr(kb_id)}"'
+
+        result_lines: list[str] = []
+        for i, r in enumerate(per_kb[(kb_id, kb_name)][:max_results_per_kb], 1):
+            chunk = r.get("chunk") or {}
+            if not isinstance(chunk, dict):
+                continue
+            chunk_id = _safe_str(chunk.get("id") or "")
+            source_file = _safe_str(chunk.get("source_file") or "unknown")
+            chunk_index = chunk.get("chunk_index")
+            snippet = _safe_str(chunk.get("content"))
+            snippet = _middle_truncate(
+                snippet,
+                max_chars=snippet_chars,
+                head_chars=snippet_chars,
+                tail_chars=0,
+            )
+            r_attrs = f'index="{i}" source_file="{_xml_attr(source_file)}"'
+            if kb_id:
+                r_attrs += f' kb_id="{_xml_attr(kb_id)}"'
+            if chunk_id:
+                r_attrs += f' chunk_id="{_xml_attr(chunk_id)}"'
+            if chunk_index is not None:
+                r_attrs += f' chunk_index="{_xml_attr(chunk_index)}"'
+            result_lines.append(f"<RESULT {r_attrs}>{snippet}</RESULT>")
+            included += 1
+
+        hint = "Use retrieval(...) to search this knowledge base further."
+        body = "\n".join([hint, *result_lines]).strip()
+        blocks.append(f"<KB {attrs}>\n{body}\n</KB>")
+
+    return blocks, total, included, kb_ids_in_order
+
+
+def _format_entity_tags(
+    entities: list[dict[str, Any]],
+    *,
+    max_chars: int,
+    head_chars: int,
+    tail_chars: int,
+) -> list[str]:
+    tags: list[str] = []
+    for ent in entities:
+        if not isinstance(ent, dict):
+            continue
+        system = _safe_str(ent.get("system") or "salesforce")
+        ent_type = _safe_str(ent.get("type") or "")
+        ent_id = _safe_str(ent.get("id") or "")
+        name = _safe_str(ent.get("name") or "")
+        content = _safe_str(ent.get("content") or "")
+
+        content = _middle_truncate(
+            content,
+            max_chars=max_chars,
+            head_chars=head_chars,
+            tail_chars=tail_chars,
+        )
+
+        attrs = f'system="{_xml_attr(system)}"'
+        if ent_type:
+            attrs += f' type="{_xml_attr(ent_type)}"'
+        if ent_id:
+            attrs += f' id="{_xml_attr(ent_id)}"'
+        if name:
+            attrs += f' name="{_xml_attr(name)}"'
+        tags.append(f"<ENTITY {attrs}>\n{content}\n</ENTITY>")
+    return tags
+
+
+def build_llm_input_with_context_tags(
+    *,
+    message: str,
+    kb_results: dict[str, Any] | None = None,
+    file_contents: list[dict[str, Any]] | None = None,
+    entities: list[dict[str, Any]] | None = None,
+    max_kb_results_per_kb: int = 5,
+    kb_snippet_chars: int = 800,
+    max_document_chars: int = 50_000,
+    document_head_chars: int = 10_000,
+    document_tail_chars: int = 10_000,
+    max_entity_chars: int = 50_000,
+    entity_head_chars: int = 10_000,
+    entity_tail_chars: int = 10_000,
+) -> PromptContext:
+    file_contents = file_contents or []
+    kb_results = kb_results or {}
+    entities = entities or []
+
+    entity_tags = _format_entity_tags(
+        entities,
+        max_chars=max_entity_chars,
+        head_chars=entity_head_chars,
+        tail_chars=entity_tail_chars,
+    )
+
+    kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
+        kb_results,
+        max_results_per_kb=max_kb_results_per_kb,
+        snippet_chars=kb_snippet_chars,
+    )
+
+    doc_tags = [
+        _format_document_tag(
+            fi,
+            max_chars=max_document_chars,
+            head_chars=document_head_chars,
+            tail_chars=document_tail_chars,
+        )
+        for fi in file_contents
+        if isinstance(fi, dict)
+    ]
+
+    # Deterministic ordering: ENTITY -> KB -> DOCUMENT -> message
+    parts: list[str] = []
+    parts.extend(entity_tags)
+    parts.extend(kb_blocks)
+    parts.extend(doc_tags)
+    parts.append(message)
+
+    llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()
+    return PromptContext(
+        llm_input=llm_input,
+        kb_ids=[kid for kid in kb_ids if kid],
+        kb_results_total=kb_total,
+        kb_results_included=kb_included,
+        file_count=len(file_contents),
+        entity_count=len(entity_tags),
+    )
+
+
+def add_prompt_context(
+    *,
+    message: str,
+    kb_results: dict[str, Any] | None = None,
+    file_contents: list[dict[str, Any]] | None = None,
+    entities: list[dict[str, Any]] | None = None,
+    **kwargs: Any,
+) -> PromptContext:
+    """Standard API for adding <DOCUMENT>/<KB>/<ENTITY> prompt context tags."""
+    return build_llm_input_with_context_tags(
+        message=message,
+        kb_results=kb_results,
+        file_contents=file_contents,
+        entities=entities,
+        **kwargs,
+    )
+
+
+# Backward-compatible alias used by existing call-sites (will be updated over time).
+def pack_retrieval_context(
+    *,
+    user_message: str,
+    kb_results: dict[str, Any] | None = None,
+    file_contents: list[dict[str, Any]] | None = None,
+    entities: list[dict[str, Any]] | None = None,
+    **kwargs: Any,
+) -> PromptContext:
+    return add_prompt_context(
+        message=user_message,
+        kb_results=kb_results,
+        file_contents=file_contents,
+        entities=entities,
+        **kwargs,
+    )
+
+
+__all__ = [
+    "PromptContext",
+    "build_llm_input_with_context_tags",
+    "add_prompt_context",
+    "pack_retrieval_context",
+]
+
+

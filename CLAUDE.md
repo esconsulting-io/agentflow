@@ -39,7 +39,7 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
    ```python
    from framework import sub_agent
 
-   @sub_agent(master="MasterAgent")
+   @sub_agent(master="MainAgent")
    class MyAgent(Agent):
        pass
    ```
@@ -329,9 +329,9 @@ mypy framework/
 1. **Python Version**: 3.11+ required
 2. **Virtual Environment**:
    ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # Unix/macOS
-   .venv\Scripts\activate     # Windows
+   python -m venv venv
+   source venv/bin/activate  # Unix/macOS
+   venv\Scripts\activate     # Windows
    ```
 3. **Dependencies**:
    ```bash
@@ -459,7 +459,7 @@ These files exceed 2000 lines and should be split:
 **Memory issues**: Large files may cause issues - use chunking for document processing
 
 ## Development Workflow
-0. This is a python environment, use python3 and ensure you are using the virtual environment by doing `source .venv/bin/activate`
+0. This is a python environment, use python3 and ensure you are using the virtual environment by doing `source venv/bin/activate`
 1. Create feature branch from main
 2. Set up database (optional): `export DATABASE_URL="postgresql://localhost/agentflow"`
 3. Run migrations (if using database): `python scripts/db_migrate.py`

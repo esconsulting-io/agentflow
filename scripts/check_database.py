@@ -135,25 +135,21 @@ async def main():
 
     print()
 
-    # Test agent persistence service
-    print("Testing agent persistence service...")
+    # Test agent loading from database
+    print("Testing agent loading from database...")
     try:
-        from framework.services.agent_persistence_service import AgentPersistenceService
-
-        # Test default agent creation
-        default_agent = await AgentPersistenceService.create_default_agent()
-        print(f"  ✅ Default agent created: {default_agent.name} (ID: {default_agent.agent_id})")
-
-        # Test loading agents from database
-        agents = await AgentPersistenceService.load_agents_from_database()
+        # Test loading agents directly from database
+        agents = await db.list_agents(active_only=True, limit=10)
         print(f"  ✅ Loaded {len(agents)} agents from database")
-
-        # Clean up test agent if created
-        if default_agent.agent_id and default_agent.agent_id.startswith("test-"):
-            await db.delete_agent(default_agent.agent_id)
+        
+        if agents:
+            first_agent = agents[0]
+            print(f"  ✅ Sample agent: {first_agent.name} (ID: {first_agent.agent_id})")
+        else:
+            print("  ⚠️  No agents found - run migrations to seed default agents")
 
     except Exception as e:
-        print(f"  ❌ Agent persistence service failed: {e}")
+        print(f"  ❌ Agent loading failed: {e}")
         import traceback
 
         traceback.print_exc()

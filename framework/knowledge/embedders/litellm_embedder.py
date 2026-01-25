@@ -1,0 +1,246 @@
+"""
+LiteLLM Embedder - Multi-provider embeddings via LiteLLM
+
+Supports 100+ embedding providers through LiteLLM:
+- OpenAI (text-embedding-3-small, text-embedding-ada-002)
+- Cohere (embed-english-v3.0, embed-multilingual-v3.0)
+- AWS Bedrock (amazon.titan-embed-text-v1)
+- Azure OpenAI (custom deployments)
+- Vertex AI (textembedding-gecko)
+- Voyage AI (voyage-01, voyage-02)
+- And many more...
+
+Advantages over SentenceTransformers:
+- Consistent API across all providers
+- Better embedding quality (state-of-the-art models)
+- No local model downloads
+- Automatic retry and error handling
+- Cost tracking built-in
+"""
+
+import litellm
+from typing import Any
+
+from framework.knowledge.base import BaseEmbedder
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+
+class LiteLLMEmbedder(BaseEmbedder):
+    """
+    Embedder using LiteLLM for multi-provider support.
+    
+    Usage:
+        # OpenAI (default)
+        embedder = LiteLLMEmbedder()
+        
+        # Cohere
+        embedder = LiteLLMEmbedder(model="cohere/embed-english-v3.0")
+        
+        # Bedrock
+        embedder = LiteLLMEmbedder(model="bedrock/amazon.titan-embed-text-v1")
+    """
+    
+    def __init__(
+        self,
+        model: str = "openai/text-embedding-3-small",
+        dimensions: int | None = None,
+        encoding_format: str = "float",
+    ):
+        """
+        Initialize LiteLLM embedder.
+        
+        Args:
+            model: LiteLLM model identifier (e.g., "openai/text-embedding-3-small")
+            dimensions: Optional output dimensions (for models that support it)
+            encoding_format: Encoding format ("float" or "base64")
+        """
+        self.model = model
+        self.dimensions = dimensions
+        self.encoding_format = encoding_format
+        self._embedding_dim = None
+        
+        # Detect if model supports asymmetric embeddings
+        self.supports_input_type = self._check_input_type_support(model)
+        
+        logger.info(f"LiteLLMEmbedder initialized with model: {model}")
+    
+    def _check_input_type_support(self, model: str) -> bool:
+        """
+        Check if model supports input_type parameter for asymmetric embeddings.
+        
+        Providers that support it:
+        - Cohere: input_type="search_document" | "search_query"
+        - Voyage AI: input_type="document" | "query"
+        - Some others
+        
+        Providers that don't:
+        - OpenAI: Symmetric only
+        - Bedrock Titan: Symmetric only
+        """
+        model_lower = model.lower()
+        
+        if "cohere" in model_lower:
+            return True
+        elif "voyage" in model_lower:
+            return True
+        else:
+            return False
+    
+    async def initialize(self) -> None:
+        """
+        Initialize embedder (no-op for LiteLLM, models are cloud-based).
+        
+        Safe to call multiple times.
+        """
+        # Test connection and get dimension
+        if self._embedding_dim is None:
+            try:
+                test_response = await litellm.aembedding(
+                    model=self.model,
+                    input=["test"],
+                    dimensions=self.dimensions,
+                )
+                
+                if test_response.data and len(test_response.data) > 0:
+                    self._embedding_dim = len(test_response.data[0]["embedding"])
+                    logger.info(f"LiteLLM embedder ready: {self.model} (dim={self._embedding_dim})")
+            
+            except Exception as e:
+                logger.warning(f"Failed to initialize LiteLLM embedder: {e}")
+                # Set default dimension based on model
+                if "text-embedding-3-small" in self.model:
+                    self._embedding_dim = 1536
+                elif "text-embedding-ada-002" in self.model:
+                    self._embedding_dim = 1536
+                elif "cohere" in self.model:
+                    self._embedding_dim = 1024
+                else:
+                    self._embedding_dim = 768  # Reasonable default
+    
+    async def embed_documents(self, documents: list[str]) -> list[list[float]]:
+        """
+        Embed a list of documents using LiteLLM.
+        
+        Uses input_type="search_document" for asymmetric embedding models (Cohere, Voyage).
+        This optimizes for passage/document embedding vs query embedding.
+        
+        Args:
+            documents: List of text documents to embed
+            
+        Returns:
+            List of embedding vectors
+        """
+        if not documents:
+            return []
+        
+        try:
+            # Prepare kwargs
+            kwargs = {
+                "model": self.model,
+                "input": documents,
+                "encoding_format": self.encoding_format,
+            }
+            
+            # Add dimensions if specified
+            if self.dimensions:
+                kwargs["dimensions"] = self.dimensions
+            
+            # Add input_type for asymmetric models (improves recall 10-15%)
+            if self.supports_input_type:
+                # Use appropriate input_type based on provider
+                if "cohere" in self.model.lower():
+                    kwargs["input_type"] = "search_document"
+                elif "voyage" in self.model.lower():
+                    kwargs["input_type"] = "document"
+            
+            # Call LiteLLM embeddings API
+            response = await litellm.aembedding(**kwargs)
+            
+            # Extract embeddings from response
+            embeddings = [item["embedding"] for item in response.data]
+            
+            logger.debug(
+                f"Embedded {len(documents)} documents via LiteLLM ({self.model})"
+                + (f" with input_type={kwargs.get('input_type')}" if self.supports_input_type else "")
+            )
+            
+            return embeddings
+        
+        except Exception as e:
+            logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
+            raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
+    
+    async def embed_query(self, query: str) -> list[float]:
+        """
+        Embed a single query using LiteLLM.
+        
+        Uses input_type="search_query" for asymmetric embedding models (Cohere, Voyage).
+        This optimizes for query embedding vs passage embedding.
+        
+        Args:
+            query: Query text to embed
+            
+        Returns:
+            Embedding vector
+        """
+        if not query:
+            return []
+        
+        try:
+            # Prepare kwargs
+            kwargs = {
+                "model": self.model,
+                "input": [query],
+                "encoding_format": self.encoding_format,
+            }
+            
+            # Add dimensions if specified
+            if self.dimensions:
+                kwargs["dimensions"] = self.dimensions
+            
+            # Add input_type for asymmetric models (critical for recall!)
+            if self.supports_input_type:
+                # Use appropriate input_type for queries
+                if "cohere" in self.model.lower():
+                    kwargs["input_type"] = "search_query"
+                elif "voyage" in self.model.lower():
+                    kwargs["input_type"] = "query"
+            
+            # Call LiteLLM embeddings API
+            response = await litellm.aembedding(**kwargs)
+            
+            # Extract embedding from response
+            embedding = response.data[0]["embedding"]
+            
+            logger.debug(
+                f"Embedded query via LiteLLM ({self.model})"
+                + (f" with input_type={kwargs.get('input_type')}" if self.supports_input_type else "")
+            )
+            
+            return embedding
+        
+        except Exception as e:
+            logger.error(f"LiteLLM query embedding failed: {e}", exc_info=True)
+            raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e
+    
+    def get_embedding_dimension(self) -> int | None:
+        """
+        Get embedding dimension for this model.
+        
+        Returns:
+            Embedding dimension or None if not yet determined
+        """
+        return self._embedding_dim
+    
+    def get_chroma_embedding_function(self):
+        """
+        ChromaDB support removed - returns None.
+        Kept for backwards compatibility.
+        """
+        return None
+
+
+__all__ = ["LiteLLMEmbedder"]
+

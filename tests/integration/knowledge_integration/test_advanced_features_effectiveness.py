@@ -131,7 +131,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "ML",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
                 "enable_query_expansion": False,
             }
 
@@ -141,14 +141,14 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_results = baseline_data["results"]
+            baseline_results = baseline_data["documents"]
             baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with query expansion
             enhanced_search = {
                 "query": "ML",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
                 "enable_query_expansion": True,
             }
 
@@ -158,7 +158,7 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_results = enhanced_data["results"]
+            enhanced_results = enhanced_data["documents"]
             enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Verify query expansion is actually working by checking processing time
@@ -192,7 +192,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "What are effective customer retention strategies?",
                 "search_type": "semantic",
-                "top_k": 3,
+                "limit": 3,
                 "enable_hyde": False,
             }
 
@@ -202,14 +202,14 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_results = baseline_data["results"]
+            baseline_results = baseline_data["documents"]
             baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Semantic search with HyDE
             enhanced_search = {
                 "query": "What are effective customer retention strategies?",
                 "search_type": "semantic",
-                "top_k": 3,
+                "limit": 3,
                 "enable_hyde": True,
             }
 
@@ -219,7 +219,7 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_results = enhanced_data["results"]
+            enhanced_results = enhanced_data["documents"]
             enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Verify HyDE is actually working by checking processing time
@@ -253,7 +253,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "customer onboarding",
                 "search_type": "hybrid",
-                "top_k": 2,
+                "limit": 2,
                 "enable_surrounding_chunks": False,
             }
 
@@ -262,13 +262,13 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Search with surrounding chunks
             enhanced_search = {
                 "query": "customer onboarding",
                 "search_type": "hybrid",
-                "top_k": 2,
+                "limit": 2,
                 "enable_surrounding_chunks": True,
                 "neighboring_chunks_count": 2,
             }
@@ -278,7 +278,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify surrounding chunks effectiveness
             comparison = self.compare_search_results(baseline_results, enhanced_results, "surrounding_chunks")
@@ -325,20 +325,20 @@ class TestAdvancedFeaturesEffectiveness:
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             # Baseline: Search without metadata filtering
-            baseline_search = {"query": "customer", "search_type": "hybrid", "top_k": 5}
+            baseline_search = {"query": "customer", "search_type": "hybrid", "limit": 5}
 
             baseline_response = await client.post(
                 f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Search with metadata filtering
             enhanced_search = {
                 "query": "customer",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "metadata_filters": {"source_file": "customer_success_playbook.txt"},
             }
 
@@ -347,7 +347,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify filtering effectiveness
             comparison = self.compare_search_results(baseline_results, enhanced_results, "metadata_filtering")
@@ -377,7 +377,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "customer success",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
                 "alpha": 0.5,
             }
 
@@ -386,13 +386,13 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Semantic-heavy hybrid search (alpha=0.9)
             enhanced_search = {
                 "query": "customer success",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
                 "alpha": 0.9,  # Heavily favor semantic over keyword
             }
 
@@ -401,7 +401,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify alpha weighting effectiveness
             comparison = self.compare_search_results(baseline_results, enhanced_results, "alpha_weighting")
@@ -430,8 +430,8 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "business process optimization",
                 "search_type": "hybrid",
-                "top_k": 4,
-                "rrf_k": 60.0,  # Default RRF parameter
+                "limit": 4,
+                "rrf_k": 60,  # Default RRF parameter
             }
 
             baseline_response = await client.post(
@@ -439,14 +439,14 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: Different RRF parameter
             enhanced_search = {
                 "query": "business process optimization",
                 "search_type": "hybrid",
-                "top_k": 4,
-                "rrf_k": 20.0,  # Different RRF parameter (more aggressive fusion)
+                "limit": 4,
+                "rrf_k": 20,  # Different RRF parameter (more aggressive fusion)
             }
 
             enhanced_response = await client.post(
@@ -454,7 +454,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             # Verify RRF parameter effectiveness
             baseline_scores = [r.get("score", 0) for r in baseline_results]
@@ -492,7 +492,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "customer management",
                 "search_type": "hybrid",
-                "top_k": 3,
+                "limit": 3,
             }
 
             baseline_response = await client.post(
@@ -500,14 +500,14 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: With freshness boosting
             enhanced_search = {
                 "query": "customer management",
                 "search_type": "hybrid",
-                "top_k": 3,
-                "freshness_boost": 2.0,
+                "limit": 3,
+                "freshness_boost": True,
                 "freshness_half_life_days": 30.0,
             }
 
@@ -516,7 +516,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             print("📊 Freshness Boosting Test Results:")
             print(f"   Without boosting: {len(baseline_results)} results")
@@ -543,7 +543,7 @@ class TestAdvancedFeaturesEffectiveness:
             baseline_search = {
                 "query": "business strategy",
                 "search_type": "semantic",
-                "top_k": 10,
+                "limit": 10,
                 "similarity_threshold": 0.1,  # Low threshold
             }
 
@@ -552,13 +552,13 @@ class TestAdvancedFeaturesEffectiveness:
                 json=baseline_search,
             )
             assert baseline_response.status_code == 200
-            baseline_results = baseline_response.json()["results"]
+            baseline_results = baseline_response.json()["documents"]
 
             # Enhanced: High threshold (fewer results)
             enhanced_search = {
                 "query": "business strategy",
                 "search_type": "semantic",
-                "top_k": 10,
+                "limit": 10,
                 "similarity_threshold": 0.7,  # High threshold
             }
 
@@ -567,7 +567,7 @@ class TestAdvancedFeaturesEffectiveness:
                 json=enhanced_search,
             )
             assert enhanced_response.status_code == 200
-            enhanced_results = enhanced_response.json()["results"]
+            enhanced_results = enhanced_response.json()["documents"]
 
             baseline_count = len(baseline_results)
             enhanced_count = len(enhanced_results)
@@ -630,19 +630,29 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 await kb.initialize()
 
                 # Test advanced search features
+                from framework.knowledge.search_models import SearchParams
+
                 feature_tests = {
-                    "hybrid_search": await kb.search("database technology", search_type="hybrid", top_k=2),
-                    "query_expansion": await kb.search("ML algorithms", enable_query_expansion=True, top_k=2),
-                    "hyde": await kb.search("What is customer success?", enable_hyde=True, top_k=2),
+                    "hybrid_search": await kb.search(
+                        "database technology", params=SearchParams(search_type="hybrid", limit=2)
+                    ),
+                    "query_expansion": await kb.search(
+                        "ML algorithms", params=SearchParams(enable_query_expansion=True, limit=2)
+                    ),
+                    "hyde": await kb.search("What is customer success?", params=SearchParams(enable_hyde=True, limit=2)),
                     "surrounding_chunks": await kb.search(
                         "database",
-                        enable_surrounding_chunks=True,
-                        neighboring_chunks_count=1,
-                        top_k=2,
+                        params=SearchParams(
+                            enable_surrounding_chunks=True,
+                            neighboring_chunks_count=1,
+                            limit=2,
+                        ),
                     ),
-                    "title_weighting": await kb.search("Database Technology", title_alpha=0.6, top_k=2),
+                    "title_weighting": await kb.search(
+                        "Database Technology", params=SearchParams(title_alpha=0.6, limit=2)
+                    ),
                     "metadata_filtering": await kb.search(
-                        "customer", metadata_filters={"domain": "technology"}, top_k=2
+                        "customer", params=SearchParams(metadata_filters={"domain": "technology"}, limit=2)
                     ),
                 }
 
@@ -696,15 +706,15 @@ Neural networks and embedding models enable semantic understanding. Similarity a
             comprehensive_search = {
                 "query": "customer success and business optimization strategies",
                 "search_type": "hybrid",
-                "top_k": 5,
+                "limit": 5,
                 "similarity_threshold": 0.2,
                 "enable_query_expansion": True,
                 "enable_hyde": True,
                 "enable_surrounding_chunks": True,
                 "neighboring_chunks_count": 1,
                 "alpha": 0.7,
-                "rrf_k": 45.0,
-                "freshness_boost": 1.5,
+                "rrf_k": 45,
+                "freshness_boost": True,
                 "title_alpha": 0.25,
                 "field_alphas": {"summary": 0.2},
                 "rerank": True,
@@ -722,7 +732,7 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 assert response.status_code == 200, f"Comprehensive search failed on KB {i+1}"
 
                 result_data = response.json()
-                results = result_data.get("results", [])
+                results = result_data.get("documents", [])
                 metadata = result_data.get("search_metadata", {})
                 features = metadata.get("advanced_features", {})
 

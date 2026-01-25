@@ -97,7 +97,7 @@ class TestNestedToolEventStreaming:
 
         # Execute the sub-agent tool and collect all events
         async for event in sub_agent_tool.run(
-            input='{"message": "Please add 5 and 3", "additional_context": "Use the math_tool for this calculation"}',
+            input='{"message": "Please add 5 and 3. Use the math_tool for this calculation."}',
             call_id=build_call_id("sub_agent_call"),
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,

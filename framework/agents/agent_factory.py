@@ -1,17 +1,16 @@
 """
 Agent Factory - Creates agent instances from database records.
 
-This is the ONLY way agents should be instantiated in the new architecture.
-The factory maintains a mapping between database agent_type values and
-Python implementation classes.
+This is the ONLY way agents should be instantiated.
+The factory maintains a mapping between agent names and Python implementation classes.
 """
 
 import logging
 from typing import Any
 
 from framework.agents.agent import Agent
+from framework.registry import global_tool_registry
 from framework.database.connection import get_database
-from framework.models.agent_models import AgentConfig
 
 logger = logging.getLogger(__name__)
 
@@ -20,46 +19,34 @@ class AgentFactory:
     """
     Factory for creating agent instances from database records.
 
-    This factory maintains a mapping between database agent_type values
-    (or name for backward compatibility) and Python implementation classes.
+    This factory maintains a mapping between agent names and Python implementation classes.
     It ensures all agents are created with proper database-backed configuration.
     """
 
-    # Mapping of agent_type (from DB) to implementation class
-    # This replaces the decorator-based registration
+    # Mapping of agent name to implementation class
     _implementations: dict[str, type[Agent]] = {}
 
-    # Cache name-to-type mappings for backward compatibility
-    _name_to_type: dict[str, str] = {
-        "MainAgent": "master",
-        "MasterAgent": "master",
-        "SalesforceAgent": "salesforce",
-        "MeetingsAgent": "meetings",
-        "WordOfTheDayAgent": "secret",
-        "SecretAgent": "secret",
-    }
-
     @classmethod
-    def register_implementation(cls, agent_type: str, implementation_class: type[Agent]) -> None:
+    def register_implementation(cls, agent_name: str, implementation_class: type[Agent]) -> None:
         """
         Register an agent implementation class.
 
         Args:
-            agent_type: The agent type string (e.g., 'master', 'salesforce')
-            implementation_class: The Python class implementing this agent type
+            agent_name: The agent name (e.g., 'MainAgent', 'SalesforceAgent')
+            implementation_class: The Python class implementing this agent
 
         Raises:
-            ValueError: If agent type is already registered
+            ValueError: If agent name is already registered
         """
-        if agent_type in cls._implementations:
-            existing = cls._implementations[agent_type]
+        if agent_name in cls._implementations:
+            existing = cls._implementations[agent_name]
             if existing != implementation_class:
-                raise ValueError(f"Agent type '{agent_type}' already registered to {existing.__name__}")
+                raise ValueError(f"Agent '{agent_name}' already registered to {existing.__name__}")
             # Same class, just return
             return
 
-        cls._implementations[agent_type] = implementation_class
-        logger.info(f"Registered agent implementation: {agent_type} -> {implementation_class.__name__}")
+        cls._implementations[agent_name] = implementation_class
+        logger.info(f"Registered agent implementation: {agent_name} -> {implementation_class.__name__}")
 
     @classmethod
     async def create_from_db(cls, agent_id: str, llm_service: Any = None) -> Agent:
@@ -91,35 +78,59 @@ class AgentFactory:
         if not agent_data:
             raise ValueError(f"Agent {agent_id} not found in database")
 
-        # Determine agent type (from metadata or name mapping)
-        agent_type = cls._get_agent_type(agent_data)
+        # Check implementation type: 'system' (code-defined) or 'user' (UI-created)
+        implementation_type = getattr(agent_data, 'implementation_type', 'system')
+        
+        if implementation_type == 'user':
+            # User-created agent: No Python class, use base SubAgent
+            from framework.agents.sub_agent import SubAgent
+            
+            logger.info(f"Creating user-defined agent '{agent_data.name}' without Python class")
+            
+            agent = SubAgent(
+                config=agent_data,
+                llm_service=llm_service,
+            )
+            
+            # Store database agent_id
+            agent._db_agent_id = agent_id
+            
+            # Initialize to register capability tools
+            agent._ensure_initialized()
+            
+            # Load tool assignments from metadata
+            tool_assignments = agent_data.metadata.get('tool_assignments', []) if agent_data.metadata else []
+            if tool_assignments:
+                from framework.registry import global_tool_registry
+                for tool_name in tool_assignments:
+                    tool = global_tool_registry.get_tool(tool_name)
+                    if tool:
+                        agent.register_tool(tool)
+                        logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
+                    else:
+                        logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
+            
+            logger.info(f"Created user agent '{agent.name}' with {len(tool_assignments)} assigned tools")
+            return agent
+        
+        # System agent: Has Python class
+        # Look up implementation by agent name
+        agent_name = agent_data.name
 
         # Get implementation class
-        impl_class = cls._implementations.get(agent_type)
+        impl_class = cls._implementations.get(agent_name)
         if not impl_class:
-            # Fallback to base Agent class for unknown types
+            # Fallback to base Agent class for unknown agents
             logger.warning(
-                f"No implementation registered for agent type '{agent_type}'. "
-                f"Using base Agent class. Available types: {list(cls._implementations.keys())}"
+                f"No implementation registered for agent '{agent_name}'. "
+                f"Using base Agent class. Available agents: {list(cls._implementations.keys())}"
             )
             impl_class = Agent
 
         # Create instance with DB configuration
         agent = impl_class(
-            name=agent_data.name,
-            description=agent_data.description,
+            config=agent_data,
             llm_service=llm_service,
-            llm_config=agent_data.llm_config,
-            system_prompt=agent_data.system_prompt,
-            enable_retrieval=agent_data.enable_retrieval,
-            enable_planning=agent_data.enable_planning,
-            enable_reasoning=agent_data.enable_reasoning,
-            enable_reflection=agent_data.enable_reflection,
-            max_reflection_attempts=agent_data.max_reflection_attempts,
-            max_turns=agent_data.max_turns,
-            max_conversation_messages=agent_data.max_conversation_messages,
-            target_conversation_messages=agent_data.target_conversation_messages,
-            preserve_recent_turns=agent_data.preserve_recent_turns,
         )
 
         # Store the database agent_id on the instance
@@ -129,54 +140,19 @@ class AgentFactory:
         # This will call _register_capability_tools and _register_agent_specific_tools
         agent._ensure_initialized()
 
-        # Reload tools from global registry to ensure we get all tools
-        # This is important because tools may have been loaded after agent creation
-        new_tools = agent.reload_tools_from_registry()
-        if new_tools > 0:
-            logger.debug(f"Loaded {new_tools} additional tools from registry for agent '{agent.name}'")
+        # Note: No need to reload_tools_from_registry() here since tools are loaded
+        # before agents during startup. _ensure_initialized() already registered all tools.
 
         # Load additional tools from database (if agent_tools table exists)
         # This is for future use when we have an agent_tools table
         await cls._load_agent_tools(agent, agent_id)
 
-        # Load sub-agents if this is a master agent
-        if agent_type == "master":
+        # Load sub-agents if this is the main agent
+        if agent_name == "MainAgent":
             await cls._load_sub_agents(agent, agent_id)
 
-        logger.info(f"Created agent '{agent.name}' (ID: {agent_id}, type: {agent_type}) from database")
+        logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
-
-    @classmethod
-    def _get_agent_type(cls, agent_data: AgentConfig) -> str:
-        """
-        Determine agent type from agent data.
-
-        Checks multiple sources in order:
-        1. agent_type field (from database column)
-        2. metadata.agent_type (backward compatibility)
-        3. Name-based mapping (backward compatibility)
-        4. Default to 'generic'
-
-        Args:
-            agent_data: Agent configuration from database
-
-        Returns:
-            Agent type string
-        """
-        # Check agent_type field first (most direct)
-        if hasattr(agent_data, "agent_type") and agent_data.agent_type:
-            return agent_data.agent_type
-
-        # Check metadata for agent_type (backward compatibility)
-        if agent_data.metadata and "agent_type" in agent_data.metadata:
-            return agent_data.metadata["agent_type"]
-
-        # Check name-based mapping for backward compatibility
-        if agent_data.name in cls._name_to_type:
-            return cls._name_to_type[agent_data.name]
-
-        # Default to generic
-        return "generic"
 
     @classmethod
     async def _load_agent_tools(cls, agent: Agent, agent_id: str) -> None:
@@ -195,32 +171,28 @@ class AgentFactory:
             if not db:
                 return
 
-            # Try to query agent_tools table
-            # This uses the PostgreSQL session directly for custom query
+            # Fetch tool names first, then close session before registering tools
+            tool_names: list[str] = []
+            
             if hasattr(db, "async_session_factory"):
                 from sqlalchemy import text
 
                 async with db.async_session_factory() as session:
                     result = await session.execute(
-                        text("SELECT tool_name, config FROM agent_tools WHERE agent_id = :agent_id"),
+                        text("SELECT tool_name FROM agent_tools WHERE agent_id = :agent_id"),
                         {"agent_id": agent_id},
                     )
                     tool_assignments = result.fetchall()
+                    tool_names = [row[0] for row in tool_assignments]
 
-                    for row in tool_assignments:
-                        tool_name = row[0]
-                        config = row[1] or {}
-
-                        # Get tool from global registry
-                        # Tools are registered globally, so we can look them up
-                        from framework.registry import global_tool_registry
-
-                        tool = global_tool_registry.get_tool(tool_name)
-                        if tool:
-                            agent.register_tool(tool, config)
-                            logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")
-                        else:
-                            logger.warning(f"Tool '{tool_name}' not found in registry for agent '{agent.name}'")
+            # Register tools outside the session context
+            for tool_name in tool_names:
+                tool = global_tool_registry.get_tool(tool_name)
+                if tool:
+                    agent.register_tool(tool)
+                    logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")
+                else:
+                    logger.warning(f"Tool '{tool_name}' not found in registry for agent '{agent.name}'")
 
         except Exception as e:
             # Table might not exist yet (before migration)
@@ -234,7 +206,7 @@ class AgentFactory:
         CRITICAL: Sub-agents must be registered as TOOLS with the master agent
         so the LLM can call them. Simply storing IDs is not enough!
 
-        Note: This requires the agent_relationships table from migration 003.
+        Note: This requires the agent_subagents table.
         If the table doesn't exist yet, this silently continues.
 
         Args:
@@ -246,44 +218,50 @@ class AgentFactory:
             if not db:
                 return
 
-            # Try to query agent_relationships table
+            # Fetch relationship IDs first, then close the session before loading sub-agents
+            # This prevents connection pool exhaustion from nested create_from_db calls
+            child_ids: list[str] = []
+            
             if hasattr(db, "async_session_factory"):
                 from sqlalchemy import text
 
                 async with db.async_session_factory() as session:
                     result = await session.execute(
-                        text("SELECT child_id FROM agent_relationships WHERE parent_id = :parent_id"),
+                        text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
                         {"parent_id": master_id},
                     )
                     relationships = result.fetchall()
+                    child_ids = [str(row[0]) for row in relationships]
+            
+            if not child_ids:
+                return
+                
+            logger.info(f"Loading {len(child_ids)} sub-agents for master agent '{master_agent.name}'")
 
-                    logger.info(f"Loading {len(relationships)} sub-agents for master agent '{master_agent.name}'")
+            # Now load each sub-agent outside the session context
+            for child_id in child_ids:
+                try:
+                    # Load the full sub-agent instance and register as tool
+                    # This ensures the master agent can call it via tool calling
+                    sub_agent = await cls.create_from_db(child_id, llm_service=master_agent._llm_service)
 
-                    for row in relationships:
-                        child_id = str(row[0])
+                    # Register the sub-agent both as an agent AND as a tool
+                    # register_sub_agent_id() for lazy loading reference
+                    if hasattr(master_agent, "register_sub_agent_id"):
+                        master_agent.register_sub_agent_id(child_id)
 
-                        try:
-                            # CRITICAL: Load the full sub-agent instance and register as tool
-                            # This ensures the master agent can call it via tool calling
-                            sub_agent = await cls.create_from_db(child_id, llm_service=master_agent._llm_service)
+                    # register_sub_agent() to create tool wrapper and make it callable
+                    if hasattr(master_agent, "register_sub_agent"):
+                        master_agent.register_sub_agent(sub_agent)
+                        logger.info(
+                            f"Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'"
+                        )
+                    else:
+                        logger.warning("Master agent missing register_sub_agent method")
 
-                            # Register the sub-agent both as an agent AND as a tool
-                            # register_sub_agent_id() for lazy loading reference
-                            if hasattr(master_agent, "register_sub_agent_id"):
-                                master_agent.register_sub_agent_id(child_id)
-
-                            # register_sub_agent() to create tool wrapper and make it callable
-                            if hasattr(master_agent, "register_sub_agent"):
-                                master_agent.register_sub_agent(sub_agent)
-                                logger.info(
-                                    f"✅ Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'"
-                                )
-                            else:
-                                logger.warning("Master agent missing register_sub_agent method")
-
-                        except Exception as e:
-                            logger.error(f"Failed to load and register sub-agent {child_id}: {e}")
-                            continue
+                except Exception as e:
+                    logger.error(f"Failed to load and register sub-agent {child_id}: {e}")
+                    continue
 
         except Exception as e:
             # Table might not exist yet (before migration)
@@ -295,22 +273,22 @@ class AgentFactory:
         Get all registered implementations.
 
         Returns:
-            Dictionary mapping agent types to implementation classes
+            Dictionary mapping agent names to implementation classes
         """
         return cls._implementations.copy()
 
     @classmethod
-    def is_registered(cls, agent_type: str) -> bool:
+    def is_registered(cls, agent_name: str) -> bool:
         """
-        Check if an agent type has a registered implementation.
+        Check if an agent has a registered implementation.
 
         Args:
-            agent_type: Agent type to check
+            agent_name: Agent name to check
 
         Returns:
             True if registered, False otherwise
         """
-        return agent_type in cls._implementations
+        return agent_name in cls._implementations
 
     @classmethod
     def clear_registrations(cls) -> None:

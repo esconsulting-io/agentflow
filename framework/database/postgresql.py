@@ -2,13 +2,20 @@
 PostgreSQL implementation of the database interface.
 
 This module provides the concrete implementation for PostgreSQL database operations.
+
+With the database-per-tenant architecture,
+each tenant gets their own PostgreSQL database. This means:
+- No tenant_id filtering needed (the database IS the tenant)
+- User identity comes from Auth0 JWT (stored as auth0_user_id string)
 """
 
-from datetime import datetime
-from typing import Any, Optional
+from __future__ import annotations
 
-from sqlalchemy import and_, desc, func, or_, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from datetime import datetime
+from typing import Any, Optional, TYPE_CHECKING
+
+from sqlalchemy import and_, desc, func, or_, select, text, case, cast, Integer
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -20,18 +27,25 @@ from framework.database.base import (
     ExecutionMetricData,
     MessageData,
     ToolCallData,
+    UserSettingsData,
 )
 from framework.database.migration_models import (
     Agent,
     Attachment,
     Conversation,
     ExecutionMetric,
+    KnowledgeBaseModel,
     Message,
     ToolCall,
+    ToolModel,
+    UserSettings,
 )
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.models.agent_models import AgentConfig
 
 
 class PostgreSQLDatabase(DatabaseInterface):
@@ -90,6 +104,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_conversation = Conversation(
                     conversation_id=conversation.conversation_id,
+                    user_id=conversation.user_id,  # Auth0 user ID string
                     title=conversation.title,
                     agent_id=conversation.agent_id,
                     agent_config=conversation.agent_config,
@@ -121,56 +136,60 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def update_conversation(self, conversation_id: str, updates: dict[str, Any]) -> ConversationData | None:
         """Update a conversation."""
-        logger.info(f"🔄 PostgreSQLDatabase.update_conversation called for {conversation_id}")
-        logger.debug(f"📝 Updates to apply: {updates}")
+        logger.info(f"PostgreSQLDatabase.update_conversation called for {conversation_id}")
+        logger.debug(f"Updates to apply: {updates}")
 
         try:
             async with self.async_session_factory() as session:
-                logger.debug(f"🔍 Looking up conversation {conversation_id} in database")
+                logger.debug(f"Looking up conversation {conversation_id} in database")
                 db_conversation = await session.get(Conversation, conversation_id)
                 if not db_conversation:
-                    logger.error(f"❌ Conversation {conversation_id} not found in database")
+                    logger.error(f"Conversation {conversation_id} not found in database")
                     return None
 
-                logger.info(f"✅ Found conversation {conversation_id} in database")
+                logger.info(f"Found conversation {conversation_id} in database")
 
                 # Apply updates
                 for key, value in updates.items():
                     if hasattr(db_conversation, key):
                         old_value = getattr(db_conversation, key)
                         setattr(db_conversation, key, value)
-                        logger.info(f"📝 Updated {key}: '{old_value}' → '{value}'")
+                        logger.info(f"Updated {key}: '{old_value}' → '{value}'")
                     else:
-                        logger.warning(f"⚠️ Field '{key}' not found on conversation model")
+                        logger.warning(f"Field '{key}' not found on conversation model")
 
                 db_conversation.updated_at = datetime.utcnow()
-                logger.debug(f"⏰ Updated timestamp to: {db_conversation.updated_at}")
+                logger.debug(f"Updated timestamp to: {db_conversation.updated_at}")
 
-                logger.debug("💾 Committing changes to database...")
+                logger.debug("Committing changes to database...")
                 await session.commit()
-                logger.debug("✅ Changes committed successfully")
+                logger.debug("Changes committed successfully")
 
                 await session.refresh(db_conversation)
-                logger.debug("🔄 Refreshed conversation data from database")
+                logger.debug("Refreshed conversation data from database")
 
                 result = self._conversation_to_data(db_conversation)
-                logger.info(f"✅ Successfully updated conversation {conversation_id} in database")
+                logger.info(f"Successfully updated conversation {conversation_id} in database")
                 return result
 
         except SQLAlchemyError as e:
             logger.error(
-                f"❌ SQLAlchemy error updating conversation {conversation_id}: {e}",
+                f"SQLAlchemy error updating conversation {conversation_id}: {e}",
                 exc_info=True,
             )
             raise
 
     async def list_conversations(
-        self, limit: int = 50, offset: int = 0, agent_id: str | None = None
+        self, user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination."""
+        """List conversations with pagination, optionally filtered by user.
+        """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Conversation).where(Conversation.is_active == True)
+
+                if user_id:
+                    stmt = stmt.where(Conversation.user_id == user_id)
 
                 if agent_id:
                     stmt = stmt.where(Conversation.agent_id == agent_id)
@@ -217,11 +236,24 @@ class PostgreSQLDatabase(DatabaseInterface):
                     call_depth=message.call_depth,
                     timestamp=message.timestamp,
                     extra_metadata=message.metadata,
+                    llm_params=message.llm_params,
+                    seq=message.seq,
+                    call_id=message.call_id,
+                    root_call_id=message.root_call_id,
                 )
                 session.add(db_message)
-                await session.commit()
-                await session.refresh(db_message)
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    # Idempotency: retries/double-submits may attempt to re-insert the same
+                    # message_id. Treat that as success and return the existing row.
+                    await session.rollback()
+                    existing = await session.get(Message, message.message_id)
+                    if existing is not None:
+                        return self._message_to_data(existing)
+                    raise
 
+                await session.refresh(db_message)
                 return self._message_to_data(db_message)
 
         except SQLAlchemyError as e:
@@ -240,37 +272,43 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Tool Call Operations
-    async def create_tool_call(self, tool_call_data: dict[str, Any]) -> Any | None:
+    async def create_tool_call(self, tool_call_data: ToolCallData) -> ToolCallData | None:
         """Create a new tool call record."""
         try:
             async with self.async_session_factory() as session:
-                # Create ToolCall model instance
                 db_tool_call = ToolCall(
-                    call_id=tool_call_data["call_id"],
-                    conversation_id=tool_call_data["conversation_id"],
-                    message_id=tool_call_data.get("message_id"),
-                    tool_name=tool_call_data["tool_name"],
-                    execution_type=tool_call_data["execution_type"],
-                    input_data=tool_call_data["input_data"],
-                    output_data=tool_call_data.get("output_data"),
-                    error_info=tool_call_data.get("error_info"),
-                    parent_call_id=tool_call_data.get("parent_call_id"),
-                    root_call_id=tool_call_data.get("root_call_id"),
-                    call_depth=tool_call_data.get("call_depth", 0),
-                    status=tool_call_data.get("status", "running"),
-                    duration_ms=tool_call_data.get("duration_ms"),
+                    call_id=tool_call_data.call_id,
+                    conversation_id=tool_call_data.conversation_id,
+                    message_id=tool_call_data.message_id,
+                    tool_name=tool_call_data.tool_name,
+                    execution_type=tool_call_data.execution_type.value
+                    if hasattr(tool_call_data.execution_type, "value")
+                    else tool_call_data.execution_type,
+                    input_data=tool_call_data.input_data,
+                    output_data=tool_call_data.output_data,
+                    error_info=tool_call_data.error_info,
+                    parent_call_id=tool_call_data.parent_call_id,
+                    root_call_id=tool_call_data.root_call_id,
+                    call_depth=tool_call_data.call_depth,
+                    started_at=tool_call_data.started_at,
+                    completed_at=tool_call_data.completed_at,
+                    status=tool_call_data.status,
+                    duration_ms=tool_call_data.duration_ms,
+                    display_metadata=tool_call_data.display_metadata,
+                    seq=tool_call_data.seq,
                 )
+                call_id_for_log = tool_call_data.call_id
 
                 session.add(db_tool_call)
                 await session.commit()
                 await session.refresh(db_tool_call)
 
-                logger.info(f"✅ Successfully created tool call {tool_call_data['call_id']} in database")
+                logger.info(f"✅ Successfully created tool call {call_id_for_log} in database")
                 return self._tool_call_to_data(db_tool_call)
 
         except SQLAlchemyError as e:
             logger.error(
-                f"❌ SQLAlchemy error creating tool call {tool_call_data.get('call_id')}: {e}",
+                f"❌ SQLAlchemy error creating tool call: {e}",
                 exc_info=True,
             )
             raise
@@ -323,11 +361,11 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def list_tool_calls(self, conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
-        """List tool calls for a conversation."""
+        """List tool calls for a conversation, ordered by seq."""
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ToolCall).where(ToolCall.conversation_id == conversation_id)
-                stmt = stmt.order_by(desc(ToolCall.started_at)).limit(limit).offset(offset)
+                stmt = stmt.order_by(ToolCall.seq).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 tool_calls = result.scalars().all()
 
@@ -368,18 +406,22 @@ class PostgreSQLDatabase(DatabaseInterface):
             "completed_at": db_tool_call.completed_at,
             "duration_ms": db_tool_call.duration_ms,
             "status": db_tool_call.status,
+            "display_metadata": db_tool_call.display_metadata,
+            "seq": db_tool_call.seq if db_tool_call.seq is not None else 0,
         }
 
     async def get_conversation_messages(
         self, conversation_id: str, limit: int = 100, offset: int = 0
     ) -> list[MessageData]:
-        """Get messages for a conversation."""
+        """Get messages for a conversation, ordered by seq."""
         try:
             async with self.async_session_factory() as session:
                 stmt = (
                     select(Message)
-                    .where(Message.conversation_id == conversation_id)
-                    .order_by(Message.timestamp)
+                    .where(
+                        Message.conversation_id == conversation_id,
+                    )
+                    .order_by(Message.seq)
                     .limit(limit)
                     .offset(offset)
                 )
@@ -555,7 +597,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     func.sum(ExecutionMetric.total_cost).label("total_cost"),
                     func.sum(ExecutionMetric.llm_calls).label("llm_calls"),
                     func.count(ExecutionMetric.metric_id).label("total_executions"),
-                    func.sum(func.case((ExecutionMetric.success == True, 1), else_=0)).label("successful_executions"),
+                    # Use boolean cast to integer to avoid SQLAlchemy case/else_ issues across versions
+                    func.sum(cast(ExecutionMetric.success, Integer)).label("successful_executions"),
                 ).where(ExecutionMetric.conversation_id == conversation_id)
 
                 result = await session.execute(stmt)
@@ -653,30 +696,25 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Create a new agent."""
         try:
             async with self.async_session_factory() as session:
-                # Determine agent_type (defaults to 'generic' via database column default)
-                agent_type = getattr(agent, "agent_type", None) or "generic"
-
                 db_agent = Agent(
                     agent_id=agent.agent_id,
                     name=agent.name,
                     description=agent.description,
                     icon=agent.icon,
-                    agent_type=agent_type,
+                    created_by_user_id=getattr(agent, 'created_by_user_id', None),  # Auth0 user ID string
+                    implementation_type=getattr(agent, 'implementation_type', 'system'),
                     tool_count=agent.tool_count,
                     sub_agent_count=agent.sub_agent_count,
                     llm_config=agent.llm_config,
                     system_prompt=agent.system_prompt,
                     custom_instructions=agent.custom_instructions,
                     additional_context=agent.additional_context,
-                    examples=agent.examples,
                     max_turns=agent.max_turns,
                     enable_planning=agent.enable_planning,
-                    enable_reasoning=agent.enable_reasoning,
                     enable_reflection=agent.enable_reflection,
                     enable_retrieval=agent.enable_retrieval,
                     max_reflection_attempts=agent.max_reflection_attempts,
                     planning_config=agent.planning_config,
-                    reasoning_config=agent.reasoning_config,
                     reflection_config=agent.reflection_config,
                     retrieval_config=agent.retrieval_config,
                     knowledge_bases=agent.knowledge_bases,
@@ -724,44 +762,44 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> Optional["AgentConfig"]:
         """Update an agent."""
-        logger.info(f"🔄 PostgreSQLDatabase.update_agent called for {agent_id}")
-        logger.debug(f"📝 Updates to apply: {updates}")
+        logger.info(f"PostgreSQLDatabase.update_agent called for {agent_id}")
+        logger.debug(f"Updates to apply: {updates}")
 
         try:
             async with self.async_session_factory() as session:
-                logger.debug(f"🔍 Looking up agent {agent_id} in database")
+                logger.debug(f"Looking up agent {agent_id} in database")
                 db_agent = await session.get(Agent, agent_id)
                 if not db_agent:
-                    logger.error(f"❌ Agent {agent_id} not found in database")
+                    logger.error(f"Agent {agent_id} not found in database")
                     return None
 
-                logger.info(f"✅ Found agent {agent_id} in database")
+                logger.info(f"Found agent {agent_id} in database")
 
                 # Apply updates
                 for key, value in updates.items():
                     if hasattr(db_agent, key):
                         old_value = getattr(db_agent, key)
                         setattr(db_agent, key, value)
-                        logger.info(f"📝 Updated {key}: '{old_value}' → '{value}'")
+                        logger.info(f"Updated {key}: '{old_value}' → '{value}'")
                     else:
-                        logger.warning(f"⚠️ Field '{key}' not found on agent model")
+                        logger.warning(f"Field '{key}' not found on agent model")
 
                 db_agent.updated_at = datetime.utcnow()
-                logger.debug(f"⏰ Updated timestamp to: {db_agent.updated_at}")
+                logger.debug(f"Updated timestamp to: {db_agent.updated_at}")
 
-                logger.debug("💾 Committing changes to database...")
+                logger.debug("Committing changes to database...")
                 await session.commit()
-                logger.debug("✅ Changes committed successfully")
+                logger.debug("Changes committed successfully")
 
                 await session.refresh(db_agent)
-                logger.debug("🔄 Refreshed agent data from database")
+                logger.debug("Refreshed agent data from database")
 
                 result = self._agent_to_data(db_agent)
-                logger.info(f"✅ Successfully updated agent {agent_id} in database")
+                logger.info(f"Successfully updated agent {agent_id} in database")
                 return result
 
         except SQLAlchemyError as e:
-            logger.error(f"❌ SQLAlchemy error updating agent {agent_id}: {e}", exc_info=True)
+            logger.error(f"SQLAlchemy error updating agent {agent_id}: {e}", exc_info=True)
             raise
 
     async def list_agents(self, limit: int = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
@@ -799,6 +837,91 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete agent {agent_id}: {e}")
             raise
 
+    async def upsert_agent(self, agent_data: dict[str, Any]) -> "AgentConfig":
+        """
+        Insert or update an agent based on agent_id or name.
+        
+        If agent_id is provided and exists, updates that agent.
+        If name is provided and exists, updates that agent.
+        Otherwise, creates a new agent.
+        
+        Args:
+            agent_data: Dictionary with agent fields. Must include either 'agent_id' or 'name'.
+            
+        Returns:
+            The created or updated AgentConfig.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                db_agent = None
+                
+                # Try to find existing agent by ID first, then by name
+                if agent_data.get("agent_id"):
+                    db_agent = await session.get(Agent, agent_data["agent_id"])
+                
+                if not db_agent and agent_data.get("name"):
+                    stmt = select(Agent).where(Agent.name == agent_data["name"])
+                    result = await session.execute(stmt)
+                    db_agent = result.scalar_one_or_none()
+                
+                now = datetime.utcnow()
+                
+                if db_agent:
+                    # Update existing agent
+                    for key, value in agent_data.items():
+                        if key in ("agent_id", "created_at", "tenant_id"):
+                            continue
+                        if hasattr(db_agent, key) and value is not None:
+                            setattr(db_agent, key, value)
+                    db_agent.updated_at = now
+                    logger.info(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                else:
+                    # Create new agent
+                    import uuid
+                    agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
+                    
+                    db_agent = Agent(
+                        agent_id=agent_id,
+                        name=agent_data.get("name"),
+                        description=agent_data.get("description"),
+                        icon=agent_data.get("icon"),
+                        icon_type=agent_data.get("icon_type", "heroicon"),
+                        created_by_user_id=agent_data.get("created_by_user_id"),  # Auth0 user ID string
+                        implementation_type=agent_data.get("implementation_type", "system"),
+                        tool_count=agent_data.get("tool_count", 0),
+                        sub_agent_count=agent_data.get("sub_agent_count", 0),
+                        llm_config=agent_data.get("llm_config"),
+                        system_prompt=agent_data.get("system_prompt"),
+                        custom_instructions=agent_data.get("custom_instructions"),
+                        additional_context=agent_data.get("additional_context"),
+                        max_turns=agent_data.get("max_turns", 10),
+                        enable_planning=agent_data.get("enable_planning", False),
+                        enable_reflection=agent_data.get("enable_reflection", False),
+                        enable_retrieval=agent_data.get("enable_retrieval", False),
+                        max_reflection_attempts=agent_data.get("max_reflection_attempts", 3),
+                        planning_config=agent_data.get("planning_config"),
+                        reflection_config=agent_data.get("reflection_config"),
+                        retrieval_config=agent_data.get("retrieval_config"),
+                        knowledge_bases=agent_data.get("knowledge_bases"),
+                        max_conversation_messages=agent_data.get("max_conversation_messages", 50),
+                        target_conversation_messages=agent_data.get("target_conversation_messages", 30),
+                        preserve_recent_turns=agent_data.get("preserve_recent_turns", 10),
+                        extra_metadata=agent_data.get("metadata"),
+                        created_at=now,
+                        updated_at=now,
+                        is_active=agent_data.get("is_active", True),
+                    )
+                    session.add(db_agent)
+                    logger.info(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
+                
+                await session.commit()
+                await session.refresh(db_agent)
+                return self._agent_to_data(db_agent)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert agent: {e}")
+            raise
+
     async def search_agents(self, query: str, limit: int = 20) -> list["AgentConfig"]:
         """Search agents by name or description."""
         try:
@@ -833,7 +956,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 capability_map = {
                     "planning": Agent.enable_planning,
-                    "reasoning": Agent.enable_reasoning,
                     "reflection": Agent.enable_reflection,
                     "retrieval": Agent.enable_retrieval,
                 }
@@ -864,11 +986,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 stmt = select(
                     func.count(Agent.agent_id).label("total_agents"),
-                    func.sum(func.case((Agent.is_active == True, 1), else_=0)).label("active_agents"),
-                    func.sum(func.case((Agent.enable_planning == True, 1), else_=0)).label("planning_agents"),
-                    func.sum(func.case((Agent.enable_reasoning == True, 1), else_=0)).label("reasoning_agents"),
-                    func.sum(func.case((Agent.enable_reflection == True, 1), else_=0)).label("reflection_agents"),
-                    func.sum(func.case((Agent.enable_retrieval == True, 1), else_=0)).label("retrieval_agents"),
+                    func.sum(cast(Agent.is_active, Integer)).label("active_agents"),
+                    func.sum(cast(Agent.enable_planning, Integer)).label("planning_agents"),
+                    func.sum(cast(Agent.enable_reflection, Integer)).label("reflection_agents"),
+                    func.sum(cast(Agent.enable_retrieval, Integer)).label("retrieval_agents"),
                     func.avg(Agent.tool_count).label("avg_tool_count"),
                     func.avg(Agent.sub_agent_count).label("avg_sub_agent_count"),
                 )
@@ -883,7 +1004,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     "total_agents": row.total_agents or 0,
                     "active_agents": row.active_agents or 0,
                     "planning_agents": row.planning_agents or 0,
-                    "reasoning_agents": row.reasoning_agents or 0,
                     "reflection_agents": row.reflection_agents or 0,
                     "retrieval_agents": row.retrieval_agents or 0,
                     "avg_tool_count": float(row.avg_tool_count or 0),
@@ -892,6 +1012,267 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get agent stats: {e}")
+            raise
+
+    # ==========================================================================
+    # Tool operations
+    # ==========================================================================
+
+    async def create_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
+        """Create a new tool."""
+        import uuid as uuid_module
+        
+        try:
+            async with self.async_session_factory() as session:
+                tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
+                now = datetime.utcnow()
+                
+                db_tool = ToolModel(
+                    tool_id=tool_id,
+                    created_by_user_id=tool_data.get("created_by_user_id"),  # Auth0 user ID string
+                    name=tool_data["name"],
+                    description=tool_data.get("description"),
+                    function_code=tool_data.get("function_code"),
+                    configuration=tool_data.get("configuration"),
+                    is_system_tool=tool_data.get("is_system_tool", False),
+                    tool_type=tool_data.get("tool_type", "custom"),
+                    created_at=now,
+                    updated_at=now,
+                    is_active=tool_data.get("is_active", True),
+                    extra_metadata=tool_data.get("metadata"),
+                )
+                session.add(db_tool)
+                await session.commit()
+                await session.refresh(db_tool)
+                
+                logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                return self._tool_to_data(db_tool)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create tool: {e}")
+            raise
+
+    async def get_tool(self, tool_id: str) -> dict[str, Any] | None:
+        """Get a tool by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = await session.get(ToolModel, tool_id)
+                return self._tool_to_data(db_tool) if db_tool else None
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool {tool_id}: {e}")
+            raise
+
+    async def get_tool_by_name(self, name: str) -> dict[str, Any] | None:
+        """Get a tool by name (globally unique)."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ToolModel).where(
+                    and_(
+                        ToolModel.name == name,
+                        ToolModel.is_active == True,
+                    )
+                )
+                result = await session.execute(stmt)
+                db_tool = result.scalar_one_or_none()
+                return self._tool_to_data(db_tool) if db_tool else None
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool by name {name}: {e}")
+            raise
+
+    async def update_tool(self, tool_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        """Update a tool."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = await session.get(ToolModel, tool_id)
+                if not db_tool:
+                    return None
+                
+                for key, value in updates.items():
+                    if key in ("tool_id", "created_at"):
+                        continue
+                    if hasattr(db_tool, key) and value is not None:
+                        setattr(db_tool, key, value)
+                
+                db_tool.updated_at = datetime.utcnow()
+                await session.commit()
+                await session.refresh(db_tool)
+                
+                logger.info(f"Updated tool '{db_tool.name}' (ID: {tool_id})")
+                return self._tool_to_data(db_tool)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update tool {tool_id}: {e}")
+            raise
+
+    async def delete_tool(self, tool_id: str) -> bool:
+        """Delete a tool."""
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = await session.get(ToolModel, tool_id)
+                if not db_tool:
+                    return False
+                
+                await session.delete(db_tool)
+                await session.commit()
+                
+                logger.info(f"Deleted tool '{db_tool.name}' (ID: {tool_id})")
+                return True
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete tool {tool_id}: {e}")
+            raise
+
+    async def list_tools(
+        self,
+        is_system_tool: bool | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List tools with optional filtering.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ToolModel).where(ToolModel.is_active == True)
+                
+                if is_system_tool is not None:
+                    stmt = stmt.where(ToolModel.is_system_tool == is_system_tool)
+                
+                stmt = stmt.order_by(ToolModel.name).limit(limit).offset(offset)
+                result = await session.execute(stmt)
+                tools = result.scalars().all()
+                
+                return [self._tool_to_data(t) for t in tools]
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list tools: {e}")
+            raise
+
+    async def upsert_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
+        """
+        Insert or update a tool based on tool_id or name (globally unique).
+        
+        Args:
+            tool_data: Dictionary with tool fields. Must include name.
+            
+        Returns:
+            The created or updated tool data.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                db_tool = None
+                
+                # Try to find existing tool by ID first
+                if tool_data.get("tool_id"):
+                    db_tool = await session.get(ToolModel, tool_data["tool_id"])
+                
+                # Try to find by name (globally unique)
+                if not db_tool and tool_data.get("name"):
+                    stmt = select(ToolModel).where(ToolModel.name == tool_data["name"])
+                    result = await session.execute(stmt)
+                    db_tool = result.scalar_one_or_none()
+                
+                now = datetime.utcnow()
+                
+                if db_tool:
+                    # Update existing tool
+                    for key, value in tool_data.items():
+                        if key in ("tool_id", "created_at", "tenant_id", "agent_id"):
+                            continue
+                        if hasattr(db_tool, key) and value is not None:
+                            setattr(db_tool, key, value)
+                    db_tool.updated_at = now
+                    logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                else:
+                    # Create new tool
+                    import uuid as uuid_module
+                    tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
+                    
+                    db_tool = ToolModel(
+                        tool_id=tool_id,
+                        created_by_user_id=tool_data.get("created_by_user_id"),  # Auth0 user ID string
+                        name=tool_data["name"],
+                        description=tool_data.get("description"),
+                        function_code=tool_data.get("function_code"),
+                        configuration=tool_data.get("configuration"),
+                        is_system_tool=tool_data.get("is_system_tool", False),
+                        tool_type=tool_data.get("tool_type", "custom"),
+                        created_at=now,
+                        updated_at=now,
+                        is_active=tool_data.get("is_active", True),
+                        extra_metadata=tool_data.get("metadata"),
+                    )
+                    session.add(db_tool)
+                    logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
+                
+                await session.commit()
+                await session.refresh(db_tool)
+                return self._tool_to_data(db_tool)
+                
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert tool: {e}")
+            raise
+
+    def _tool_to_data(self, db_tool: ToolModel) -> dict[str, Any]:
+        """Convert SQLAlchemy ToolModel to data dictionary."""
+        return {
+            "tool_id": str(db_tool.tool_id),
+            "created_by_user_id": db_tool.created_by_user_id,  # Auth0 user ID string
+            "name": db_tool.name,
+            "description": db_tool.description,
+            "function_code": db_tool.function_code,
+            "configuration": db_tool.configuration,
+            "is_system_tool": db_tool.is_system_tool,
+            "tool_type": db_tool.tool_type,
+            "created_at": db_tool.created_at,
+            "updated_at": db_tool.updated_at,
+            "is_active": db_tool.is_active,
+            "metadata": db_tool.extra_metadata,
+        }
+
+    # ==========================================================================
+    # Agent-Tool assignment operations (agent_tools table)
+    # ==========================================================================
+
+    async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
+        """Assign a tool to an agent in the agent_tools junction table."""
+        import json
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                # Serialize config to JSON string for asyncpg
+                config_json = json.dumps(config or {})
+                await session.execute(
+                    text("""
+                        INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
+                        VALUES (:agent_id, :tool_name, CAST(:config AS jsonb), true)
+                        ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                            config = COALESCE(CAST(:config AS jsonb), agent_tools.config),
+                            is_active = true,
+                            updated_at = CURRENT_TIMESTAMP
+                    """),
+                    {"agent_id": agent_id, "tool_name": tool_name, "config": config_json},
+                )
+                await session.commit()
+                logger.debug(f"Assigned tool '{tool_name}' to agent {agent_id}")
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to assign tool '{tool_name}' to agent {agent_id}: {e}")
+            raise
+
+    async def get_agent_tool_names(self, agent_id: str) -> list[str]:
+        """Get all tool names assigned to an agent."""
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                result = await session.execute(
+                    text("SELECT tool_name FROM agent_tools WHERE agent_id = :agent_id AND is_active = true"),
+                    {"agent_id": agent_id},
+                )
+                return [row[0] for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tools for agent {agent_id}: {e}")
             raise
 
     # Bulk operations
@@ -979,15 +1360,12 @@ class PostgreSQLDatabase(DatabaseInterface):
                         system_prompt=agent.system_prompt,
                         custom_instructions=agent.custom_instructions,
                         additional_context=agent.additional_context,
-                        examples=agent.examples,
                         max_turns=agent.max_turns,
                         enable_planning=agent.enable_planning,
-                        enable_reasoning=agent.enable_reasoning,
                         enable_reflection=agent.enable_reflection,
                         enable_retrieval=agent.enable_retrieval,
                         max_reflection_attempts=agent.max_reflection_attempts,
                         planning_config=agent.planning_config,
-                        reasoning_config=agent.reasoning_config,
                         reflection_config=agent.reflection_config,
                         retrieval_config=agent.retrieval_config,
                         knowledge_bases=agent.knowledge_bases,
@@ -1094,11 +1472,80 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get usage stats: {e}")
             raise
 
+
+    # User settings operations
+    async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
+        """Get user settings by Auth0 user ID."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(UserSettings).where(UserSettings.user_id == user_id)
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+                return self._user_settings_to_data(db_settings) if db_settings else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get user settings for {user_id}: {e}")
+            raise
+
+    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
+        """Create or update user settings.
+        
+        Args:
+            user_id: Auth0 user ID string
+            settings: Settings dictionary
+        """
+        try:
+            async with self.async_session_factory() as session:
+                # Try to get existing settings
+                stmt = select(UserSettings).where(UserSettings.user_id == user_id)
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+
+                if db_settings:
+                    # Update existing
+                    db_settings.settings = settings
+                    db_settings.updated_at = datetime.utcnow()
+                else:
+                    # Create new
+                    db_settings = UserSettings(
+                        user_id=user_id,  # Auth0 user ID string
+                        settings=settings,
+                    )
+                    session.add(db_settings)
+
+                await session.commit()
+                await session.refresh(db_settings)
+                return self._user_settings_to_data(db_settings)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert user settings for {user_id}: {e}")
+            raise
+
+    # Access control operations
+    async def verify_conversation_access(
+        self, conversation_id: str, user_id: str | None = None
+    ) -> bool:
+        """Verify user has access to conversation within this tenant's database.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Conversation).where(
+                    Conversation.conversation_id == conversation_id
+                )
+                
+                if user_id:
+                    stmt = stmt.where(Conversation.user_id == user_id)
+                
+                result = await session.execute(stmt)
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to verify conversation access: {e}")
+            return False
+
     # Helper methods to convert SQLAlchemy models to data classes
     def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:
         """Convert SQLAlchemy Conversation to ConversationData."""
         return ConversationData(
             conversation_id=db_conversation.conversation_id,
+            user_id=db_conversation.user_id,  # Auth0 user ID string
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
             agent_config=db_conversation.agent_config,
@@ -1120,9 +1567,13 @@ class PostgreSQLDatabase(DatabaseInterface):
             tool_calls=db_message.tool_calls,
             tool_call_id=db_message.tool_call_id,
             parent_call_id=db_message.parent_call_id,
-            call_depth=db_message.call_depth,
+            call_depth=db_message.call_depth if db_message.call_depth is not None else 0,
             timestamp=db_message.timestamp,
             metadata=db_message.extra_metadata,
+            llm_params=db_message.llm_params,
+            seq=db_message.seq if db_message.seq is not None else 0,
+            call_id=db_message.call_id,
+            root_call_id=db_message.root_call_id,
         )
 
     def _tool_call_to_data(self, db_tool_call: ToolCall) -> ToolCallData:
@@ -1145,6 +1596,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             completed_at=db_tool_call.completed_at,
             duration_ms=db_tool_call.duration_ms,
             status=db_tool_call.status,
+            display_metadata=db_tool_call.display_metadata,
+            seq=db_tool_call.seq if db_tool_call.seq is not None else 0,
         )
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:
@@ -1189,35 +1642,28 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Convert SQLAlchemy Agent to AgentConfig."""
         from framework.models.agent_models import AgentConfig
 
-        # Extract agent_type from database column
-        agent_type = getattr(db_agent, "agent_type", None)
-
-        # Build metadata dictionary with agent_type for backward compatibility
         metadata = db_agent.extra_metadata or {}
-        if agent_type:
-            metadata = {**metadata, "agent_type": agent_type}
 
         return AgentConfig(
             agent_id=db_agent.agent_id,
             name=db_agent.name,
             description=db_agent.description,
             icon=db_agent.icon,
-            agent_type=agent_type,
+            icon_type=getattr(db_agent, 'icon_type', 'heroicon'),
+            created_by_user_id=db_agent.created_by_user_id,  # Auth0 user ID string
+            implementation_type=getattr(db_agent, 'implementation_type', 'system'),
             tool_count=db_agent.tool_count,
             sub_agent_count=db_agent.sub_agent_count,
-            llm_config=db_agent.llm_config,
+            llm_config=db_agent.llm_config or {},
             system_prompt=db_agent.system_prompt,
             custom_instructions=db_agent.custom_instructions,
             additional_context=db_agent.additional_context,
-            examples=db_agent.examples,
             max_turns=db_agent.max_turns,
             enable_planning=db_agent.enable_planning,
-            enable_reasoning=db_agent.enable_reasoning,
             enable_reflection=db_agent.enable_reflection,
             enable_retrieval=db_agent.enable_retrieval,
             max_reflection_attempts=db_agent.max_reflection_attempts,
             planning_config=db_agent.planning_config,
-            reasoning_config=db_agent.reasoning_config,
             reflection_config=db_agent.reflection_config,
             retrieval_config=db_agent.retrieval_config,
             knowledge_bases=db_agent.knowledge_bases,
@@ -1228,4 +1674,15 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=db_agent.created_at,
             updated_at=db_agent.updated_at,
             is_active=db_agent.is_active,
+        )
+
+
+    def _user_settings_to_data(self, db_settings: UserSettings) -> UserSettingsData:
+        """Convert SQLAlchemy UserSettings to UserSettingsData."""
+        return UserSettingsData(
+            id=str(db_settings.id),
+            user_id=db_settings.user_id,  # Auth0 user ID string
+            settings=db_settings.settings,
+            created_at=db_settings.created_at,
+            updated_at=db_settings.updated_at,
         )
