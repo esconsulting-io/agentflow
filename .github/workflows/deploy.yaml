@@ -1,19 +1,11 @@
-name: Deploy to Environment
+name: Deploy to Dev (Testing)
 
 on:
   push:
     branches:
       - dev
-      - main
   workflow_dispatch:
     inputs:
-      environment:
-        description: 'Environment to deploy to'
-        required: true
-        type: choice
-        options:
-          - dev-next
-          - prod-next
       skip_tests:
         description: 'Skip test execution'
         required: false
@@ -45,27 +37,18 @@ jobs:
       - name: Set deployment context
         id: context
         run: |
+          # Always deploy to dev-next for testing
+          echo "environment=dev-next" >> $GITHUB_OUTPUT
+          
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "environment=${{ inputs.environment }}" >> $GITHUB_OUTPUT
             echo "skip_tests=${{ inputs.skip_tests }}" >> $GITHUB_OUTPUT
           else
-            # dev branch -> dev-next environment, main branch -> prod-next environment
-            if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-              echo "environment=prod-next" >> $GITHUB_OUTPUT
-            else
-              echo "environment=dev-next" >> $GITHUB_OUTPUT
-            fi
             echo "skip_tests=false" >> $GITHUB_OUTPUT
           fi
 
-          # Set image and cluster suffixes based on environment
-          if [ "${{ github.ref }}" = "refs/heads/main" ] || [ "${{ inputs.environment }}" = "prod-next" ]; then
-            echo "image_suffix=prod-next" >> $GITHUB_OUTPUT
-            echo "cluster_suffix=prod" >> $GITHUB_OUTPUT
-          else
-            echo "image_suffix=dev-next" >> $GITHUB_OUTPUT
-            echo "cluster_suffix=dev-next" >> $GITHUB_OUTPUT
-          fi
+          # Set image and cluster suffixes for dev-next
+          echo "image_suffix=dev-next" >> $GITHUB_OUTPUT
+          echo "cluster_suffix=dev-next" >> $GITHUB_OUTPUT
 
       - name: Display deployment context
         run: |
@@ -109,7 +92,7 @@ jobs:
     timeout-minutes: 30
     environment:
       name: ${{ needs.determine-context.outputs.environment }}
-      url: ${{ needs.determine-context.outputs.environment == 'prod-next' && env.PROD_NEXT_URL || env.DEV_URL }}
+      url: ${{ env.DEV_URL }}
 
     outputs:
       image: ${{ steps.image-meta.outputs.full-image }}
@@ -170,7 +153,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: ${{ needs.determine-context.outputs.environment }}
-      url: ${{ needs.determine-context.outputs.environment == 'prod-next' && env.PROD_NEXT_URL || env.DEV_URL }}
+      url: ${{ env.DEV_URL }}
 
     steps:
       - name: Configure AWS credentials
@@ -184,9 +167,9 @@ jobs:
         id: meta
         run: |
           CLUSTER_NAME="syncly-api-cluster-${{ needs.determine-context.outputs.cluster_suffix }}"
-          TASK_DEF="agentflow-${{ needs.determine-context.outputs.environment == 'prod-next' && 'prod-next' || 'next' }}"
-          SERVICE_NAME="agentflow-service-${{ needs.determine-context.outputs.environment == 'prod-next' && 'prod-next' || 'next' }}"
-          CONTAINER_NAME="agentflow-container-${{ needs.determine-context.outputs.environment == 'prod-next' && 'prod-next' || 'next' }}"
+          TASK_DEF="agentflow-next"
+          SERVICE_NAME="agentflow-service-next"
+          CONTAINER_NAME="agentflow-container-next"
 
           echo "cluster=$CLUSTER_NAME" >> $GITHUB_OUTPUT
           echo "task-def=$TASK_DEF" >> $GITHUB_OUTPUT
