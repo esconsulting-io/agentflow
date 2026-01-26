@@ -64,6 +64,13 @@ class SubAgentService:
         )
         created = await db.create_agent(agent_config)
         await SubAgentService._create_agent_relationship(parent_agent_id, agent_id)
+        
+        # Assign KBs using junction table
+        if knowledge_bases:
+            for kb_id in knowledge_bases:
+                await db.assign_kb_to_agent(agent_id, kb_id)
+            logger.debug(f"Assigned {len(knowledge_bases)} KBs to sub-agent '{name}'")
+        
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
         return created
 
@@ -82,6 +89,23 @@ class SubAgentService:
             current_metadata['tool_assignments'] = updates.pop('tool_assignments')
             updates['metadata'] = current_metadata
             updates['tool_count'] = len(current_metadata['tool_assignments'])
+        
+        # Handle knowledge_bases updates via junction table
+        if 'knowledge_bases' in updates:
+            new_kb_ids = updates.pop('knowledge_bases') or []
+            current_kb_ids = await db.get_agent_kb_ids(agent_id)
+            
+            # Unassign KBs that are no longer in the list
+            for kb_id in current_kb_ids:
+                if kb_id not in new_kb_ids:
+                    await db.unassign_kb_from_agent(agent_id, kb_id)
+            
+            # Assign new KBs
+            for kb_id in new_kb_ids:
+                if kb_id not in current_kb_ids:
+                    await db.assign_kb_to_agent(agent_id, kb_id)
+            
+            logger.debug(f"Updated KB assignments for sub-agent '{agent_id}': {new_kb_ids}")
         
         updates['updated_at'] = datetime.utcnow()
         updated = await db.update_agent(agent_id, updates)

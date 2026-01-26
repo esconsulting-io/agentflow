@@ -7,7 +7,6 @@ import asyncio
 import json
 from html.parser import HTMLParser
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from datetime import datetime, timezone
 from functools import cached_property
 from types import SimpleNamespace
@@ -18,14 +17,9 @@ if TYPE_CHECKING:
     from ..llm.llm_protocol import LLMService
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_AGENT_LLM_MODEL,
-    DEFAULT_ENABLE_PLANNING,
-    DEFAULT_ENABLE_REFLECTION,
-    DEFAULT_ENABLE_RETRIEVAL,
     DEFAULT_LLM_TIMEOUT,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
-    DEFAULT_MAX_TURNS,
     DEFAULT_TOOL_BACKOFF_FACTOR,
     DEFAULT_TOOL_MAX_RETRIES,
     DEFAULT_TOOL_RETRY_DELAY,
@@ -66,6 +60,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.tool_executor import ToolExecutor
 from framework.tools.discovery import import_internal_capability_modules
+from framework.streaming.artifact_middleware import ArtifactMiddleware
 
 if TYPE_CHECKING:
     from framework.agents.agent_factory import AgentFactory
@@ -1016,8 +1011,16 @@ class Agent(Executable):
             timeout=self._llm_timeout,
         )
 
-        content_buffer = ""
+        content_buffer = ""  # Raw LLM output (for logging/debugging)
+        processed_buffer = ""  # Processed output with artifact markers
         tool_calls_buffer = {}
+        
+        # Create artifact middleware for processing artifact XML during streaming
+        # This ensures clients receive [artifact:type:id] markers instead of raw XML
+        artifact_middleware = None
+        if context.conversation_id:
+            msg_id_for_artifacts = f"msg_asst_{context.call_id}"
+            artifact_middleware = ArtifactMiddleware(context.conversation_id, msg_id_for_artifacts)
 
         async for chunk in stream_generator:
             if not getattr(chunk, "choices", None):
@@ -1027,21 +1030,51 @@ class Agent(Executable):
 
             if getattr(delta, "content", None):
                 content_buffer += delta.content
-                # Emit content delta
-                yield Event.delta(
-                    call_id=context.call_id,
-                    content=delta.content,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
-                )
+                
+                # Process through artifact middleware if available
+                if artifact_middleware:
+                    processed_content = await artifact_middleware.process_chunk(delta.content)
+                    if processed_content:  # May be empty while buffering artifact
+                        processed_buffer += processed_content
+                        yield Event.delta(
+                            call_id=context.call_id,
+                            content=processed_content,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata,
+                            seq=context.next_seq(),
+                        )
+                else:
+                    # No middleware, emit raw content
+                    processed_buffer += delta.content
+                    yield Event.delta(
+                        call_id=context.call_id,
+                        content=delta.content,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
+                    )
 
             if getattr(delta, "tool_calls", None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
             if getattr(choice, "finish_reason", None):
                 break
+        
+        # Flush any remaining content from artifact middleware
+        if artifact_middleware:
+            final_content = await artifact_middleware.flush()
+            if final_content:
+                processed_buffer += final_content
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content=final_content,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                )
 
         # Filter out incomplete tool calls (e.g., fragments without a resolved function name).
         tool_calls_list = [
@@ -1049,10 +1082,13 @@ class Agent(Executable):
             for tc in tool_calls_buffer.values()
             if tc.get("id") and tc.get("function", {}).get("name")
         ]
+        
+        # Use processed_buffer (with artifact markers) as the final response
+        # This ensures database storage and client see consistent content
         yield Event.delta(
             call_id=context.call_id,
             content={
-                "final_response": content_buffer,
+                "final_response": processed_buffer,
                 "tool_calls": tool_calls_list,
             },
             parent_call_id=context.parent_call_id,
@@ -1318,6 +1354,10 @@ class Agent(Executable):
                                 }
                             )
                         continue
+
+                # Note: Artifact processing (detecting <artifact_type> XML, creating records,
+                # replacing with [artifact:type:id] markers) is now done during streaming
+                # in _call_model_streaming. The content_buffer already contains processed content.
 
                 if context.conversation_id and context.parent_call_id is None:
                     try:

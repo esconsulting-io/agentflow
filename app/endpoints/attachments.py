@@ -138,6 +138,7 @@ async def upload_attachment(
                 original_filename=file.filename,
                 agent_id=agent_id,
                 conversation_id=conversation_id,
+                tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
             )
 
             metadata = result["metadata"]
@@ -565,6 +566,7 @@ universal_router = APIRouter(
 # Universal attachment upload (no agent requirement)
 @universal_router.post("", response_model=AttachmentResponse)
 async def upload_universal_attachment(
+    current_user: Auth0User = Depends(get_current_user),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
 ):
@@ -628,6 +630,7 @@ async def upload_universal_attachment(
                 original_filename=file.filename,
                 agent_id="universal",  # Use universal agent_id
                 conversation_id=conversation_id,
+                tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
             )
 
             metadata = result["metadata"]
@@ -824,6 +827,7 @@ async def delete_universal_attachment(
 @universal_router.get("/{file_id}/download")
 async def download_universal_attachment(
     file_id: str = Path(..., description="The file ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Download the original attachment file."""
     from fastapi.responses import FileResponse

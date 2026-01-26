@@ -208,6 +208,10 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
     """Get complete agent configuration."""
     agent = await get_agent_by_id(agent_id)
 
+    # Get KB IDs from junction table
+    db = await get_database()
+    kb_ids = await db.get_agent_kb_ids(agent_id)
+
     return AgentConfigResponse(
         name=agent.name,
         description=getattr(agent, "description", None),
@@ -225,7 +229,7 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
         planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
         reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
         retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
-        knowledge_bases=getattr(agent, "knowledge_bases", None),
+        knowledge_bases=kb_ids,
         tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
         sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
     )
@@ -269,6 +273,9 @@ async def patch_agent_config(
         # Return updated config
         agent = await get_agent_by_id(agent_id)
         
+        # Get KB IDs from junction table
+        kb_ids = await db.get_agent_kb_ids(agent_id)
+        
         return AgentConfigResponse(
             name=agent.name,
             description=getattr(agent, "description", None),
@@ -286,7 +293,7 @@ async def patch_agent_config(
             planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
             reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
             retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
-            knowledge_bases=getattr(agent, "knowledge_bases", None),
+            knowledge_bases=kb_ids,
             tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
             sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
         )
@@ -340,6 +347,9 @@ async def update_agent_config(
         # Return updated config
         agent = await get_agent_by_id(agent_id)
 
+        # Get KB IDs from junction table
+        kb_ids = await db.get_agent_kb_ids(agent_id)
+
         return AgentConfigResponse(
             name=agent.name,
             description=getattr(agent, "description", None),
@@ -357,7 +367,7 @@ async def update_agent_config(
             planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
             reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
             retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
-            knowledge_bases=getattr(agent, "knowledge_bases", None),
+            knowledge_bases=kb_ids,
             tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
             sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
         )

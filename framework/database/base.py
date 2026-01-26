@@ -139,6 +139,25 @@ class UserSettingsData(BaseModel):
     updated_at: datetime
 
 
+class ArtifactData(BaseModel):
+    """Data structure for artifact records.
+    
+    Artifacts are first-class, backend-managed entities representing interactive
+    UI components (email drafts, meeting schedulers, etc.) with structured content
+    and user interaction state.
+    """
+
+    artifact_id: str
+    conversation_id: str
+    artifact_type: str  # e.g., "email_draft", "meeting_scheduler"
+    content: dict[str, Any]  # Structured artifact data
+    state: dict[str, Any] = {}  # User interaction state (sent, cancelled, etc.)
+    created_by_message_id: str | None = None
+    updated_by_message_id: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class DatabaseInterface(ABC):
     """Abstract interface for database operations."""
 
@@ -387,4 +406,32 @@ class DatabaseInterface(ABC):
         self, conversation_id: str, user_id: str | None = None
     ) -> bool:
         """Verify user has access to conversation within this tenant's database."""
+        pass
+
+    # Artifact operations
+    @abstractmethod
+    async def create_artifact(self, artifact: "ArtifactData") -> "ArtifactData":
+        """Create a new artifact."""
+        pass
+
+    @abstractmethod
+    async def get_artifact(self, artifact_id: str) -> Optional["ArtifactData"]:
+        """Get an artifact by ID."""
+        pass
+
+    @abstractmethod
+    async def get_artifacts_by_conversation(self, conversation_id: str) -> list["ArtifactData"]:
+        """Get all artifacts for a conversation."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> Optional["ArtifactData"]:
+        """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_content(
+        self, artifact_id: str, content: dict[str, Any], updated_by_message_id: str
+    ) -> Optional["ArtifactData"]:
+        """Update an artifact's content (agent updating an existing artifact)."""
         pass

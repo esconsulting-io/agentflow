@@ -1,12 +1,15 @@
-from fastapi import HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.post("/{id}/refresh")
-async def refresh_knowledge_base(id: str = Path(...)):
+async def refresh_knowledge_base(
+    id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+):
     kb = await get_kb_from_database(id)
 
     # Refresh from S3 incrementally
@@ -39,7 +42,8 @@ async def refresh_knowledge_base(id: str = Path(...)):
 @router.post("/{id}/documents/{document_id}/refresh")
 async def refresh_single_document(
     id: str = Path(..., description="Knowledge base ID"),
-    document_id: str = Path(..., description="Document ID to refresh")
+    document_id: str = Path(..., description="Document ID to refresh"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Refresh a single document in a knowledge base.

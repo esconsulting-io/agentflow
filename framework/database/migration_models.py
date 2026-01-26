@@ -515,6 +515,65 @@ class AgentTools(Base):
     )
 
 
+class AgentKBs(Base):
+    """Agent knowledge base assignments (many-to-many). FOR MIGRATIONS ONLY.
+    
+    Maps which knowledge bases are available to which agents.
+    """
+    
+    __tablename__ = "agent_kbs"
+    
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    kb_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True)
+    config = Column(JSONB, server_default='{}')
+    is_active = Column(Boolean, server_default=sa.text('true'), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    
+    __table_args__ = (
+        Index("idx_agent_kbs_agent", "agent_id"),
+        Index("idx_agent_kbs_kb", "kb_id"),
+        Index("idx_agent_kbs_active", "is_active"),
+    )
+
+
+class Artifact(Base):
+    """Artifact table storing interactive UI component data. FOR MIGRATIONS ONLY.
+    
+    Artifacts are first-class, backend-managed entities that represent interactive
+    UI components (email drafts, meeting schedulers, etc.) with structured content
+    and user interaction state.
+    """
+    
+    __tablename__ = "artifacts"
+    
+    artifact_id = Column(String(36), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    artifact_type = Column(String(50), nullable=False)  # e.g., "email_draft", "meeting_scheduler"
+    content = Column(JSONB, nullable=False)  # Structured artifact data
+    state = Column(JSONB, nullable=False, server_default='{}')  # User interaction state
+    created_by_message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
+    updated_by_message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    
+    # Relationships
+    conversation = relationship("Conversation")
+    created_by_message = relationship("Message", foreign_keys=[created_by_message_id])
+    updated_by_message = relationship("Message", foreign_keys=[updated_by_message_id])
+    
+    # Indexes
+    __table_args__ = (
+        Index("idx_artifacts_conversation", "conversation_id"),
+        Index("idx_artifacts_type", "artifact_type"),
+        Index("idx_artifacts_created_at", "created_at"),
+    )
+
+
 class LLMConfigurationModel(Base):
     """LLM configuration for API key management. FOR MIGRATIONS ONLY.
     """

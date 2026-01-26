@@ -109,3 +109,4 @@ xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
 # torchaudio>=2.1.0
 # --index-url https://pypi.org/simple/
 # flashrank>=0.2.0  # Lightweight document reranking with cross-encoders
+xmltodict>=0.13.0  # Generic XML to dict parsing for artifacts

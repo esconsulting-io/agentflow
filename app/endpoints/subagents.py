@@ -96,6 +96,7 @@ async def list_sub_agents(
     try:
         from framework.utils.icon_resolver import IconResolver
         
+        db = await get_database()
         sub_agents = await SubAgentService.list_sub_agents(
             parent_agent_id=agent_id,
             include_system_agents=True,
@@ -109,6 +110,9 @@ async def list_sub_agents(
                 icon_type=getattr(agent, 'icon_type', None),
                 icon_color=getattr(agent, 'icon_color', None)
             )
+            
+            # Get KB IDs from junction table
+            kb_ids = await db.get_agent_kb_ids(agent.agent_id)
             
             impl_type = getattr(agent, 'implementation_type', 'system')
             result.append(SubAgentResponse(
@@ -128,7 +132,7 @@ async def list_sub_agents(
                 enable_retrieval=agent.enable_retrieval,
                 enable_reflection=agent.enable_reflection,
                 tool_assignments=agent.metadata.get('tool_assignments', []) if agent.metadata else [],
-                knowledge_bases=agent.knowledge_bases or [],
+                knowledge_bases=kb_ids,
                 created_at=agent.created_at.isoformat(),
                 updated_at=agent.updated_at.isoformat(),
             ))
@@ -175,6 +179,10 @@ async def create_sub_agent(
         registry = get_agent_registry()
         await registry.invalidate_cache(agent_id)
         
+        # Get KB IDs from junction table
+        db = await get_database()
+        kb_ids = await db.get_agent_kb_ids(created.agent_id)
+        
         impl_type = getattr(created, 'implementation_type', 'user')
         return SubAgentResponse(
             id=created.agent_id,  # Map agent_id to id for cleaner API
@@ -189,7 +197,7 @@ async def create_sub_agent(
             enable_retrieval=created.enable_retrieval,
             enable_reflection=created.enable_reflection,
             tool_assignments=created.metadata.get('tool_assignments', []) if created.metadata else [],
-            knowledge_bases=created.knowledge_bases or [],
+            knowledge_bases=kb_ids,
             created_at=created.created_at.isoformat(),
             updated_at=created.updated_at.isoformat(),
         )
@@ -229,6 +237,9 @@ async def get_sub_agent(
             icon_color=getattr(agent, 'icon_color', None)
         )
         
+        # Get KB IDs from junction table
+        kb_ids = await db.get_agent_kb_ids(agent.agent_id)
+        
         impl_type = getattr(agent, 'implementation_type', 'system')
         return SubAgentResponse(
             id=agent.agent_id,  # Map agent_id to id for cleaner API
@@ -247,7 +258,7 @@ async def get_sub_agent(
             enable_retrieval=agent.enable_retrieval,
             enable_reflection=agent.enable_reflection,
             tool_assignments=agent.metadata.get('tool_assignments', []) if agent.metadata else [],
-            knowledge_bases=agent.knowledge_bases or [],
+            knowledge_bases=kb_ids,
             created_at=agent.created_at.isoformat(),
             updated_at=agent.updated_at.isoformat(),
         )
@@ -295,6 +306,10 @@ async def get_sub_agent_config(
             else:
                 return {}
         
+        # Get KB IDs from junction table
+        db = await get_database()
+        kb_ids = await db.get_agent_kb_ids(subagent_id)
+        
         # Build config response matching AgentConfigResponse structure
         config = {
             "name": sub_agent.name,
@@ -312,7 +327,7 @@ async def get_sub_agent_config(
             "planning_config": config_to_dict(getattr(sub_agent, "planning_config", {})),
             "reflection_config": config_to_dict(getattr(sub_agent, "reflection_config", {})),
             "retrieval_config": config_to_dict(getattr(sub_agent, "retrieval_config", {})),
-            "knowledge_bases": getattr(sub_agent, "knowledge_bases", None),
+            "knowledge_bases": kb_ids,
             "tool_count": len(sub_agent.get_tools()) if hasattr(sub_agent, "get_tools") else 0,
             "sub_agent_count": len(sub_agent.get_sub_agents()) if hasattr(sub_agent, "get_sub_agents") else 0,
         }
@@ -363,6 +378,10 @@ async def update_sub_agent(
         await registry.invalidate_cache(agent_id)
         await registry.invalidate_cache(subagent_id)
         
+        # Get KB IDs from junction table
+        db = await get_database()
+        kb_ids = await db.get_agent_kb_ids(updated.agent_id)
+        
         impl_type = getattr(updated, 'implementation_type', 'user')
         return SubAgentResponse(
             id=updated.agent_id,  # Map agent_id to id for cleaner API
@@ -377,7 +396,7 @@ async def update_sub_agent(
             enable_retrieval=updated.enable_retrieval,
             enable_reflection=updated.enable_reflection,
             tool_assignments=updated.metadata.get('tool_assignments', []) if updated.metadata else [],
-            knowledge_bases=updated.knowledge_bases or [],
+            knowledge_bases=kb_ids,
             created_at=updated.created_at.isoformat(),
             updated_at=updated.updated_at.isoformat(),
         )

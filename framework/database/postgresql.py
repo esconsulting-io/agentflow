@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from framework.database.base import (
+    ArtifactData,
     AttachmentData,
     ConversationData,
     DatabaseConfig,
@@ -31,6 +32,7 @@ from framework.database.base import (
 )
 from framework.database.migration_models import (
     Agent,
+    Artifact,
     Attachment,
     Conversation,
     ExecutionMetric,
@@ -691,6 +693,117 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete attachment {attachment_id}: {e}")
             raise
 
+    # Artifact operations
+    async def create_artifact(self, artifact: ArtifactData) -> ArtifactData:
+        """Create a new artifact record."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = Artifact(
+                    artifact_id=artifact.artifact_id,
+                    conversation_id=artifact.conversation_id,
+                    artifact_type=artifact.artifact_type,
+                    content=artifact.content,
+                    state=artifact.state,
+                    created_by_message_id=artifact.created_by_message_id,
+                    updated_by_message_id=artifact.updated_by_message_id,
+                )
+                session.add(db_artifact)
+                await session.commit()
+                await session.refresh(db_artifact)
+
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create artifact {artifact.artifact_id}: {e}")
+            raise
+
+    async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
+        """Get an artifact by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = await session.get(Artifact, artifact_id)
+                return self._artifact_to_data(db_artifact) if db_artifact else None
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get artifact {artifact_id}: {e}")
+            raise
+
+    async def get_artifacts_by_conversation(self, conversation_id: str) -> list[ArtifactData]:
+        """Get all artifacts for a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(Artifact)
+                    .where(Artifact.conversation_id == conversation_id)
+                    .order_by(Artifact.created_at)
+                )
+                result = await session.execute(stmt)
+                artifacts = result.scalars().all()
+
+                return [self._artifact_to_data(a) for a in artifacts]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get artifacts for conversation {conversation_id}: {e}")
+            raise
+
+    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
+        """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = await session.get(Artifact, artifact_id)
+                if not db_artifact:
+                    return None
+
+                # Merge new state with existing state
+                current_state = db_artifact.state or {}
+                current_state.update(state)
+                db_artifact.state = current_state
+
+                await session.commit()
+                await session.refresh(db_artifact)
+
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact state {artifact_id}: {e}")
+            raise
+
+    async def update_artifact_content(
+        self, artifact_id: str, content: dict[str, Any], updated_by_message_id: str
+    ) -> ArtifactData | None:
+        """Update an artifact's content (agent updating an existing artifact)."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = await session.get(Artifact, artifact_id)
+                if not db_artifact:
+                    return None
+
+                db_artifact.content = content
+                db_artifact.updated_by_message_id = updated_by_message_id
+
+                await session.commit()
+                await session.refresh(db_artifact)
+
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact content {artifact_id}: {e}")
+            raise
+
+    def _artifact_to_data(self, db_artifact: Artifact) -> ArtifactData:
+        """Convert SQLAlchemy Artifact to ArtifactData."""
+        return ArtifactData(
+            artifact_id=db_artifact.artifact_id,
+            conversation_id=db_artifact.conversation_id,
+            artifact_type=db_artifact.artifact_type,
+            content=db_artifact.content,
+            state=db_artifact.state or {},
+            created_by_message_id=db_artifact.created_by_message_id,
+            updated_by_message_id=db_artifact.updated_by_message_id,
+            created_at=db_artifact.created_at,
+            updated_at=db_artifact.updated_at,
+        )
+
     # Agent operations
     async def create_agent(self, agent: "AgentConfig") -> "AgentConfig":
         """Create a new agent."""
@@ -1273,6 +1386,72 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return [row[0] for row in result.fetchall()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get tools for agent {agent_id}: {e}")
+            raise
+
+    # ==========================================================================
+    # Agent-KB assignment operations (agent_kbs table)
+    # ==========================================================================
+
+    async def assign_kb_to_agent(self, agent_id: str, kb_id: str, config: dict[str, Any] | None = None) -> bool:
+        """Assign a knowledge base to an agent in the agent_kbs junction table."""
+        import json
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                # Serialize config to JSON string for asyncpg
+                config_json = json.dumps(config or {})
+                await session.execute(
+                    text("""
+                        INSERT INTO agent_kbs (agent_id, kb_id, config, is_active)
+                        VALUES (:agent_id, CAST(:kb_id AS uuid), CAST(:config AS jsonb), true)
+                        ON CONFLICT (agent_id, kb_id) DO UPDATE SET
+                            config = COALESCE(CAST(:config AS jsonb), agent_kbs.config),
+                            is_active = true,
+                            updated_at = CURRENT_TIMESTAMP
+                    """),
+                    {"agent_id": agent_id, "kb_id": kb_id, "config": config_json},
+                )
+                await session.commit()
+                logger.debug(f"Assigned KB '{kb_id}' to agent {agent_id}")
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to assign KB '{kb_id}' to agent {agent_id}: {e}")
+            raise
+
+    async def unassign_kb_from_agent(self, agent_id: str, kb_id: str) -> bool:
+        """Remove a knowledge base assignment from an agent (sets is_active=false)."""
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                result = await session.execute(
+                    text("""
+                        UPDATE agent_kbs 
+                        SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                        WHERE agent_id = :agent_id AND kb_id = CAST(:kb_id AS uuid)
+                    """),
+                    {"agent_id": agent_id, "kb_id": kb_id},
+                )
+                await session.commit()
+                if result.rowcount > 0:
+                    logger.debug(f"Unassigned KB '{kb_id}' from agent {agent_id}")
+                    return True
+                return False
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to unassign KB '{kb_id}' from agent {agent_id}: {e}")
+            raise
+
+    async def get_agent_kb_ids(self, agent_id: str) -> list[str]:
+        """Get all knowledge base IDs assigned to an agent."""
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                result = await session.execute(
+                    text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
+                    {"agent_id": agent_id},
+                )
+                return [row[0] for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get KBs for agent {agent_id}: {e}")
             raise
 
     # Bulk operations

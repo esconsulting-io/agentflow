@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 import asyncpg
 
+from framework.database.connection import get_current_tenant, _build_tenant_database_url
 from framework.knowledge.base import BaseVectorDB, Document
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.mixins import HybridSearchMixin
@@ -47,8 +48,19 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         additional_vector_fields: list[str] | None = None,
     ):
         super().__init__()
-        # Use DATABASE_URL as the single source of truth
-        self._dsn = dsn or os.getenv("DATABASE_URL")
+        # Use tenant-aware DSN building when tenant context exists
+        # Falls back to DATABASE_URL for backwards compatibility
+        if dsn:
+            self._dsn = dsn
+        else:
+            tenant = get_current_tenant()
+            if tenant:
+                # Build tenant-scoped DSN; asyncpg requires postgresql:// (not postgresql+asyncpg://)
+                tenant_dsn = _build_tenant_database_url(tenant)
+                self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
+            else:
+                self._dsn = os.getenv("DATABASE_URL")
+        
         if not self._dsn:
             raise ValueError(
                 "DATABASE_URL is required but not configured. "

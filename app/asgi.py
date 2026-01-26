@@ -30,6 +30,7 @@ from app.endpoints import (
     universal_attachments_router,
 )
 from app.endpoints.approval import router as approval_router
+from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router, router as kb_router
 from app.endpoints.shared import get_agent_registry
@@ -112,6 +113,7 @@ app.include_router(batches_router)
 app.include_router(files_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
+app.include_router(artifacts_router)
 app.include_router(settings_router)
 app.include_router(sfdc_router)
 app.include_router(subagents_router)

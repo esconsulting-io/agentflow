@@ -1,14 +1,19 @@
 from typing import Any
 
-from fastapi import Body, File, Form, HTTPException, Path, UploadFile  # type: ignore
+from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 
 
 @router.put("/{id}")
-async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
+async def update_knowledge_base(
+    request: dict[str, Any],
+    id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+):
     try:
         kb = await get_kb_from_database(id)
 
@@ -81,6 +86,7 @@ async def update_kb_files(
     action: str = Form(...),  # append | replace | remove
     files: list[UploadFile] | None = File(None),
     remove_filenames: str | None = Form(None),  # JSON array of basenames
+    current_user: Auth0User = Depends(get_current_user),
 ):
     try:
         kb = await get_kb_from_database(id)
@@ -169,6 +175,7 @@ async def update_kb_files(
 async def update_kb_files_json(
     request: dict[str, Any] = Body(...),
     id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """JSON body variant for file updates.
 

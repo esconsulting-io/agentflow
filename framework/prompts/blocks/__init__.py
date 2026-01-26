@@ -17,6 +17,7 @@ from framework.prompts.blocks.core import (
 )
 
 # Capability blocks
+from framework.prompts.blocks.capabilities.artifact_state import ARTIFACT_STATE_UPDATES
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
@@ -103,6 +104,7 @@ BLOCKS: dict[str, str] = {
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "source_attribution": SOURCE_ATTRIBUTION,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
+    "artifact_state_updates": ARTIFACT_STATE_UPDATES,
 }
 
 DYNAMIC_BLOCKS: dict[str, Any] = {
@@ -153,6 +155,7 @@ __all__ = [
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
+    "ARTIFACT_STATE_UPDATES",
     "CAPABILITIES",
     "ERROR_HANDLING",
     "TOOL_GUIDANCE",
