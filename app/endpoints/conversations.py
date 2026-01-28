@@ -5,8 +5,8 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
 from typing import Any
-
 from fastapi import APIRouter, HTTPException, Path, Query, Depends
+
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database

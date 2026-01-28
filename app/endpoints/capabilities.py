@@ -11,7 +11,7 @@ This module contains endpoints for agent capabilities:
 from fastapi import APIRouter, HTTPException, Path, Depends
 
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import get_current_user
 
 # Router with authentication required for all routes
 router = APIRouter(

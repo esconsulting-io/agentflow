@@ -11,7 +11,7 @@ from typing import Dict, List
 
 from fastapi import APIRouter, HTTPException, Path, Depends
 from pydantic import BaseModel
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import get_current_user
 
 from framework.logging.enhanced_logger import get_logger
 from .shared import get_agent_by_id

@@ -5,6 +5,8 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 
 import os
 from typing import Any
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from framework.logging.enhanced_logger import get_logger
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -55,7 +57,7 @@ DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
 
 # ============ AUTOCOMPLETE DEFAULTS ============
 # LLM defaults for chat input auto-completion
-DEFAULT_AUTOCOMPLETE_LLM_MODEL = "openai/gpt-4o-mini"
+DEFAULT_AUTOCOMPLETE_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = 0.7
 DEFAULT_AUTOCOMPLETE_MAX_TOKENS = 100
 
@@ -106,7 +108,6 @@ DEFAULT_PLANNING_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 DEFAULT_PLANNING_MAX_TOKENS = 768
 
-
 # Title Generation Configuration
 DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"
 DEFAULT_TITLE_LLM_TEMPERATURE = 0.3
@@ -143,7 +144,6 @@ DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_PLANNING_LLM_MODEL,
     "temperature": 0.5,
 }
-
 
 DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: dict[str, Any] = {
     "model": DEFAULT_REFLECTION_LLM_MODEL,
@@ -184,23 +184,6 @@ DEFAULT_RETRIEVAL_LLM_CONFIG: dict[str, Any] = {
     "temperature": DEFAULT_RETRIEVAL_LLM_TEMPERATURE,
 }
 
-
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-# Set tokenizers parallelism before any imports that might use tokenizers
-# This prevents the warning about forking after parallelism has been used
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-
-# Load .env file explicitly
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
-# Only import logger AFTER constants are defined
-from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

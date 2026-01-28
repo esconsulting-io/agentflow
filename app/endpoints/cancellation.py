@@ -10,7 +10,7 @@ This module provides endpoints for cancelling active agent executions:
 from fastapi import APIRouter, HTTPException, Path, Depends
 
 from framework.cancellation import cancel_all_calls, cancel_call, get_active_calls
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import get_current_user
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()

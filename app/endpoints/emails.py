@@ -8,8 +8,7 @@ This module provides REST API endpoints for email operations:
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from typing import Any
+from framework.middleware.auth0_middleware import get_current_user
 import logging
 
 from tools.graphql.client_singleton import get_graphql_client
