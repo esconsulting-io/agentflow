@@ -81,8 +81,9 @@ async def update_plan(
                 yield {"error": "step_content is required for add_step operation"}
                 return
 
-            # Generate new step ID
-            new_step_id = str(len(plan.steps) + 1)
+            # Generate new step ID using max existing ID + 1 to avoid collisions after removals
+            max_id = max((int(s.id) for s in plan.steps), default=0)
+            new_step_id = str(max_id + 1)
             new_step = PlanStep(
                 id=new_step_id,
                 content=step_content,

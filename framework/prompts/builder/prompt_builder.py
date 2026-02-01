@@ -6,9 +6,6 @@ Usage:
     
     result = build_prompt(agent_name="MainAgent")
     print(result.prompt)
-
-Note: Tool definitions are passed via the API's 'tools' parameter, not in the system prompt.
-This follows industry best practices and saves significant tokens.
 """
 
 import inspect
@@ -454,7 +451,6 @@ __all__ = [
     "build_prompt",
     "list_available_blocks",
     "PromptBuilder",
-    # API functions
     "list_prompt_blocks",
     "get_agent_defaults",
     "build_prompt_preview",

@@ -1,8 +1,12 @@
 """
-Artifact middleware for processing LLM streams.
+Stream middleware for processing LLM streams with XML tag buffering.
 
-This middleware buffers streaming output, detects artifact XML tags,
-creates artifacts in the database, and emits clean [artifact:type:id] references.
+This middleware buffers streaming output, detects XML tags (both artifacts and UI components),
+and ensures complete tags are emitted atomically to prevent partial rendering on the frontend.
+
+Two categories of tags are handled:
+1. Artifacts (email_draft, meeting_scheduler): Creates DB records, emits [artifact:type:id] markers
+2. UI Components (calendar, meetings, charts, etc.): Buffers until complete, emits raw XML
 """
 import re
 from typing import Any
@@ -10,20 +14,42 @@ from typing import Any
 from framework.attachments import search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
-from framework.streaming.artifact_parsers import ARTIFACT_TYPES, parse_artifact_xml
+from framework.streaming.artifact_parsers import (
+    ALL_BUFFERED_TAGS,
+    ARTIFACT_TYPES,
+    SELF_CLOSING_TAGS,
+    parse_artifact_xml,
+)
 
 logger = get_logger()
 
-# Pattern to detect artifact type opening tags (e.g., <email_draft>, <meeting_scheduler>)
-ARTIFACT_OPEN_PATTERN = re.compile(r"<(" + "|".join(ARTIFACT_TYPES) + r")(?:\s+[^>]*)?>")
+# Pattern to detect opening tags for all buffered tag types
+# Matches: <calendar>, <email_draft id="...">, <table data='...'>, etc.
+TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(ALL_BUFFERED_TAGS) + r")(?:\s+[^>]*)?>")
+
+# Pattern to detect self-closing tags: <table ... />, <sparkline ... />
+SELF_CLOSING_PATTERN = re.compile(
+    r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>"
+)
+
 # Pattern to detect potential partial opening tags at end of buffer
+# This prevents emitting incomplete tags like "<cale" when more data is coming
 PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_]*$")
+
+# Buffer size safeguards to prevent memory issues with malformed XML
+MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
+BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 
 
 class ArtifactMiddleware:
     """
-    Processes LLM stream, detects artifact XML, creates DB records,
-    emits clean [artifact:type:id] references.
+    Processes LLM stream, buffers XML tags until complete, and emits them atomically.
+    
+    Handles two categories:
+    1. Artifacts (email_draft, meeting_scheduler): Creates DB records, emits [artifact:type:id]
+    2. UI Components (calendar, meetings, charts, etc.): Emits complete XML for frontend parsing
+    
+    This prevents the frontend from seeing partial XML tags during streaming.
     
     Usage:
         middleware = ArtifactMiddleware(conversation_id, message_id)
@@ -46,41 +72,76 @@ class ArtifactMiddleware:
         self.conversation_id = conversation_id
         self.message_id = message_id
         self.buffer = ""
-        self.in_artifact = False
-        self.artifact_type: str | None = None
-        self.artifact_start_tag: str | None = None
+        self.in_tag = False  # True when buffering inside a tag
+        self.tag_type: str | None = None  # The current tag type being buffered
+        self.tag_start: str | None = None  # The opening tag string
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
         
         Returns:
             Processed chunk to emit to frontend. May return empty string
-            while buffering artifact content.
+            while buffering tag content.
         """
         self.buffer += chunk
         
-        if self.in_artifact:
-            return await self._process_artifact_buffer()
+        if self.in_tag:
+            return await self._process_tag_buffer()
         else:
             return await self._process_normal_buffer()
 
     async def _process_normal_buffer(self) -> str:
-        """Process buffer when not inside an artifact."""
-        # Check if we have an artifact opening tag
-        match = ARTIFACT_OPEN_PATTERN.search(self.buffer)
+        """Process buffer when not inside a tag.
+        
+        Handles:
+        1. Self-closing tags (emit complete tag immediately)
+        2. Opening tags (start buffering until closing tag)
+        3. Partial tags at buffer end (keep buffering)
+        """
+        # First, check for complete self-closing tags and emit them
+        # Process all self-closing tags in sequence
+        while True:
+            self_close_match = SELF_CLOSING_PATTERN.search(self.buffer)
+            if not self_close_match:
+                break
+            
+            # Emit everything before the self-closing tag, then the tag itself
+            before = self.buffer[:self_close_match.start()]
+            tag = self_close_match.group(0)
+            after = self.buffer[self_close_match.end():]
+            
+            # Update buffer to remaining content and continue processing
+            self.buffer = after
+            
+            # Emit: content before + complete tag + recursively process remaining
+            remaining = await self._process_normal_buffer()
+            return before + tag + remaining
+        
+        # Check if we have an opening tag for content-bearing tags
+        match = TAG_OPEN_PATTERN.search(self.buffer)
         
         if match:
-            # Found an artifact opening tag
-            self.artifact_type = match.group(1)
-            self.artifact_start_tag = match.group(0)
-            self.in_artifact = True
+            tag_type = match.group(1)
             
-            # Emit everything before the artifact tag
+            # Skip if this is a self-closing tag type but not self-closed
+            # (we already handled self-closing above, so this is <table ...> not <table .../>)
+            # These need to wait for </table> closing tag
+            
+            # Found an opening tag - start buffering
+            self.tag_type = tag_type
+            self.tag_start = match.group(0)
+            self.in_tag = True
+            
+            # Emit everything before the tag
             output = self.buffer[:match.start()]
             self.buffer = self.buffer[match.start():]
-            return output
+            
+            # Continue processing to check if closing tag is already in buffer
+            # This handles the case where entire tag is in one chunk
+            tag_output = await self._process_tag_buffer()
+            return output + tag_output
         
-        # Check for partial tag at end (could be start of artifact tag)
+        # Check for partial tag at end (could be start of a buffered tag)
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
             # Keep the partial tag in buffer, emit the rest
@@ -88,43 +149,71 @@ class ArtifactMiddleware:
             self.buffer = self.buffer[partial_match.start():]
             return output
         
-        # No artifact-related content, emit everything
+        # No tag-related content, emit everything
         output = self.buffer
         self.buffer = ""
         return output
 
-    async def _process_artifact_buffer(self) -> str:
-        """Process buffer when inside an artifact."""
+    async def _process_tag_buffer(self) -> str:
+        """Process buffer when inside a tag, waiting for closing tag.
+        
+        Includes safeguards for malformed XML that never closes.
+        """
+        buffer_size = len(self.buffer)
+        
+        # Safeguard: Warn if buffer is getting large
+        if buffer_size > BUFFER_WARNING_SIZE:
+            logger.warning(
+                f"Tag buffer for <{self.tag_type}> is large: {buffer_size} bytes. "
+                f"Possible unclosed tag or very large content."
+            )
+        
+        # Safeguard: Flush if buffer exceeds max size (malformed XML protection)
+        if buffer_size > MAX_BUFFER_SIZE:
+            logger.error(
+                f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
+                f"Flushing incomplete tag as raw content."
+            )
+            output = self.buffer
+            self.buffer = ""
+            self.in_tag = False
+            self.tag_type = None
+            self.tag_start = None
+            return output
+        
         # Look for closing tag
-        closing_tag = f"</{self.artifact_type}>"
+        closing_tag = f"</{self.tag_type}>"
         closing_idx = self.buffer.find(closing_tag)
         
         if closing_idx != -1:
-            # Found closing tag - extract complete artifact
-            artifact_end = closing_idx + len(closing_tag)
-            artifact_xml = self.buffer[:artifact_end]
-            remaining = self.buffer[artifact_end:]
+            # Found closing tag - extract complete tag content
+            tag_end = closing_idx + len(closing_tag)
+            tag_xml = self.buffer[:tag_end]
+            remaining = self.buffer[tag_end:]
             
-            # Parse and create/update artifact
-            try:
-                artifact_ref = await self._create_or_update_artifact(artifact_xml)
-                
-                # Reset state
-                self.buffer = remaining
-                self.in_artifact = False
-                self.artifact_type = None
-                self.artifact_start_tag = None
-                
-                # Return artifact reference + any remaining content processed
-                return artifact_ref + await self._process_normal_buffer()
-            except Exception as e:
-                logger.error(f"Failed to create artifact: {e}")
-                # On error, emit the raw XML and continue
-                self.buffer = remaining
-                self.in_artifact = False
-                self.artifact_type = None
-                self.artifact_start_tag = None
-                return artifact_xml + await self._process_normal_buffer()
+            # Determine how to handle based on tag type
+            if self.tag_type in ARTIFACT_TYPES:
+                # Artifact: Create DB record and emit marker
+                try:
+                    artifact_ref = await self._create_or_update_artifact(tag_xml)
+                    output = artifact_ref
+                except Exception as e:
+                    logger.error(f"Failed to create artifact: {e}")
+                    # On error, emit the raw XML
+                    output = tag_xml
+            else:
+                # UI Component: Emit complete XML directly (no DB storage)
+                # Frontend will parse and render the component
+                output = tag_xml
+            
+            # Reset state
+            self.buffer = remaining
+            self.in_tag = False
+            self.tag_type = None
+            self.tag_start = None
+            
+            # Return output + any remaining content processed
+            return output + await self._process_normal_buffer()
         
         # Still waiting for closing tag - keep buffering
         return ""
@@ -200,10 +289,10 @@ class ArtifactMiddleware:
         existing_id = id_match.group(1) if id_match else None
         
         # Parse the artifact content
-        content = parse_artifact_xml(self.artifact_type, artifact_xml)
+        content = parse_artifact_xml(self.tag_type, artifact_xml)
         
         # Enrich email_draft attachments with file sizes
-        if self.artifact_type == "email_draft":
+        if self.tag_type == "email_draft":
             content = self._enrich_email_attachments(content)
         
         if existing_id:
@@ -214,19 +303,19 @@ class ArtifactMiddleware:
                 updated_by_message_id=self.message_id,
             )
             if artifact:
-                return f"[artifact:{self.artifact_type}:{artifact.artifact_id}]"
+                return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
             else:
                 logger.warning(f"Artifact {existing_id} not found for update, creating new")
         
         # Create new artifact
         artifact = await ArtifactService.create_artifact(
             conversation_id=self.conversation_id,
-            artifact_type=self.artifact_type,
+            artifact_type=self.tag_type,
             content=content,
             created_by_message_id=self.message_id,
         )
         
-        return f"[artifact:{self.artifact_type}:{artifact.artifact_id}]"
+        return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
 
     async def flush(self) -> str:
         """Flush any remaining buffer content.
@@ -236,13 +325,14 @@ class ArtifactMiddleware:
         Returns:
             Any remaining buffer content
         """
-        if self.in_artifact:
-            # Stream ended with incomplete artifact - emit raw
-            logger.warning(f"Stream ended with incomplete {self.artifact_type} artifact")
+        if self.in_tag:
+            # Stream ended with incomplete tag - emit raw
+            logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             output = self.buffer
             self.buffer = ""
-            self.in_artifact = False
-            self.artifact_type = None
+            self.in_tag = False
+            self.tag_type = None
+            self.tag_start = None
             return output
         
         output = self.buffer

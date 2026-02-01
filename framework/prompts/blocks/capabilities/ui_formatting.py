@@ -22,11 +22,12 @@ def get_ui_formatting_context() -> str:
 **Highlights** (use sparingly):
 `<highlight>...</highlight>` - ONLY for critical warnings or exceptional data
 
-**Meetings/Calendar**:
-`<meetings>[{{"uuid":"MEETING_UUID", "name":"...", "startDateTime":"2025-01-15T10:00:00-05:00", "timezone":"America/New_York"}}]</meetings>`
-`<calendar>{{"events":[{{"id":"1","title":"...","date":"2025-01-15","startTime":"10:00 EDT"}}]}}</calendar>`
-- REQUIRED: Always include `uuid` field in meetings data for citation support
-- Use ISO 8601 datetime with timezone for meetings
+**Meetings**:
+`<meetings>[{{"uuid":"REAL_UUID_FROM_TOOL","name":"Team Sync","startDateTime":"2025-01-15T10:00:00-05:00","endDateTime":"2025-01-15T10:30:00-05:00","timezone":"America/New_York","attendees":[{{"name":"John","email":"john@example.com","responseStatus":"accepted"}}]}}]</meetings>`
+- CRITICAL: `uuid` MUST be the real UUID from meeting tool results - NEVER fabricate IDs like "1", "2", "3"
+- Include: uuid, name, startDateTime, endDateTime, timezone, attendees (when available)
+- Use ISO 8601 datetime with timezone offset
+- When MeetingsAgent returns meeting data, extract and preserve the real UUIDs
 - Don't wrap in code blocks; output XML directly
 
 **Email Drafts**:

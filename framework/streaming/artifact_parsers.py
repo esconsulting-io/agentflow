@@ -11,12 +11,54 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-# Registry of known artifact types
+# Registry of known artifact types (DB-backed, stateful components)
 # The middleware uses these to detect which XML tags are artifacts
 ARTIFACT_TYPES: set[str] = {
     "email_draft",
     "meeting_scheduler",
 }
+
+# UI component tags that need buffering but NOT database storage
+# These are display-only components parsed by the frontend
+UI_COMPONENT_TAGS: set[str] = {
+    # Data display
+    "meetings",
+    "table",
+    "timeline",
+    "kpi",
+    # Charts
+    "line_chart",
+    "bar_chart",
+    "donut_chart",
+    "sparkline",
+    # Text formatting
+    "highlight",
+    "code",
+    "json",
+    # Interactive elements
+    "quiz",
+    "map",
+    "badge",
+    "task_list",
+    "task",
+    "cta",
+    "word_cloud",
+    # Citations (inline, but may span chunks)
+    "cite",
+}
+
+# Tags that use self-closing syntax: <tag attr="..." />
+SELF_CLOSING_TAGS: set[str] = {
+    "table",
+    "line_chart",
+    "bar_chart",
+    "donut_chart",
+    "sparkline",
+    "badge",
+}
+
+# Combined set for pattern matching - all tags that need buffering
+ALL_BUFFERED_TAGS: set[str] = ARTIFACT_TYPES | UI_COMPONENT_TAGS
 
 
 def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:

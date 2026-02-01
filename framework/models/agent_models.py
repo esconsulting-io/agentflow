@@ -47,6 +47,14 @@ class PlanOperation(str, Enum):
     COMPLETE_STEP = "complete_step"
 
 
+class PlanStatus(str, Enum):
+    """Enumeration of possible plan statuses."""
+
+    ACTIVE = "active"
+    COMPLETED = "completed"
+    ARCHIVED = "archived"
+
+
 class QueryRewriterConfig(BaseModel):
     """Configuration for query rewriting."""
 
@@ -304,6 +312,7 @@ class Plan(BaseModel):
 
     uuid: str
     version: int = 1
+    status: PlanStatus = PlanStatus.ACTIVE
     steps: list[PlanStep] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)

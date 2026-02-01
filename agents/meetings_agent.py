@@ -36,7 +36,10 @@ MEETINGS_PROMPT = _prompt_result.prompt
         "To summarize recorded calls: use get_transcripts to find bots, then get_transcript(include_text=true) and summarize the transcript text. "
         "Use tenant_meeting_recording_settings and my_recall_bot_settings to explain why bot scheduling might be unavailable. "
         "Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified. "
-        "When listing meetings in your response, emit a <meetings> tag with the meeting data (uuid, name, startDateTime, timezone) for citation support."
+        "IMPORTANT: When listing meetings, you MUST emit a <meetings> tag containing a JSON array with the meeting data from your tool results. "
+        "Include uuid, name, startDateTime, endDateTime, timezone, and attendees for each meeting. "
+        'Example format: <meetings>[{"uuid":"abc-123","name":"Team Sync","startDateTime":"2026-02-02T08:00:00","endDateTime":"2026-02-02T08:30:00","timezone":"America/New_York","attendees":[{"name":"John","email":"john@example.com","responseStatus":"accepted"}]}]</meetings> '
+        "This enables users to click on meetings to see full details. Always include the <meetings> tag with real UUIDs from the tool results."
     ),
     system_prompt=MEETINGS_PROMPT,
     icon="google_calendar",

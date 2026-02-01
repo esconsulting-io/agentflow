@@ -244,6 +244,29 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
+    # Grok 4.1 Fast series - 2M context window, optimized for agentic workflows
+    "grok-4-1-fast-reasoning": ModelSpec("Grok 4.1 Fast Reasoning", 2000000, "xai", "Fast reasoning model with chain-of-thought for complex problems", default_temperature=0.7, max_temperature=1.0),
+    "xai/grok-4-1-fast-reasoning": ModelSpec(
+        "Grok 4.1 Fast Reasoning",
+        2000000,
+        "xai",
+        "Fast reasoning model with chain-of-thought for complex problems",
+        cost_per_1k_tokens={"input": 0.0002, "output": 0.0005},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+    ),
+    "grok-4-1-fast-non-reasoning": ModelSpec("Grok 4.1 Fast", 2000000, "xai", "Fast non-reasoning model optimized for speed and tool-calling", default_temperature=0.7, max_temperature=1.0),
+    "xai/grok-4-1-fast-non-reasoning": ModelSpec(
+        "Grok 4.1 Fast",
+        2000000,
+        "xai",
+        "Fast non-reasoning model optimized for speed and tool-calling",
+        cost_per_1k_tokens={"input": 0.0002, "output": 0.0005},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+    ),
     # ===========================================
     # Google Gemini 2.5+ Models (Latest Generation Only)
     # ===========================================
@@ -509,9 +532,11 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     else:
         spec = MODEL_REGISTRY.get(model)
     
-    # If OpenAI model spec explicitly sets supported_reasoning_efforts to None, don't use the parameter
-    if spec is not None and spec.supported_reasoning_efforts is None and spec.provider == "openai":
-        return None
+    # If model spec explicitly sets supported_reasoning_efforts to None, don't use the parameter
+    # This applies to OpenAI models that don't support it and xAI models (which never support it)
+    if spec is not None and spec.supported_reasoning_efforts is None:
+        if spec.provider in ("openai", "xai"):
+            return None
     
     # If we have a model spec with defined supported efforts, use it
     if spec and spec.supported_reasoning_efforts is not None:
