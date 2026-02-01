@@ -2,7 +2,7 @@
 Conversation service for managing conversations, messages, and chat history.
 """
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.base import AttachmentData, ConversationData, MessageData
@@ -11,6 +11,7 @@ from framework.database.base import ToolCallData
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import HistoryMessage
 from framework.models.enums import MessageRole
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -32,11 +33,12 @@ class ConversationService:
             agent_id=agent_id,
             agent_config=agent_config,
             metadata=metadata or {},
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=utc_now_naive(),
+            updated_at=utc_now_naive(),
             is_active=True,
         )
-        return await (await get_database()).create_conversation(conversation)
+        db = await get_database()
+        return await db.create_conversation(conversation)
 
     @staticmethod
     async def get_conversation(conversation_id: str) -> ConversationData | None:
@@ -64,24 +66,28 @@ class ConversationService:
 
         if not updates:
             return await ConversationService.get_conversation(conversation_id)
-        return await (await get_database()).update_conversation(conversation_id, updates)
+        db = await get_database()
+        return await db.update_conversation(conversation_id, updates)
 
     @staticmethod
     async def list_conversations(user_id: str | None = None, limit: int = 50,
                                  offset: int = 0, agent_id: str | None = None) -> list[ConversationData]:
         """List conversations with pagination.
         """
-        return await (await get_database()).list_conversations(user_id=user_id, limit=limit, offset=offset, agent_id=agent_id)
+        db = await get_database()
+        return await db.list_conversations(user_id=user_id, limit=limit, offset=offset, agent_id=agent_id)
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
-        return await (await get_database()).delete_conversation(conversation_id)
+        db = await get_database()
+        return await db.delete_conversation(conversation_id)
 
     @staticmethod
     async def search_conversations(query: str, limit: int = 20) -> list[ConversationData]:
         """Search conversations by content."""
-        return await (await get_database()).search_conversations(query, limit)
+        db = await get_database()
+        return await db.search_conversations(query, limit)
 
     @staticmethod
     async def add_message(conversation_id: str, role: MessageRole, content: str, message_id: str | None = None,
@@ -99,46 +105,53 @@ class ConversationService:
             tool_call_id=tool_call_id,
             parent_call_id=parent_call_id,
             call_depth=call_depth,
-            timestamp=datetime.utcnow(),
+            timestamp=utc_now_naive(),
             metadata=metadata,
             llm_params=llm_params,
             seq=seq,
             call_id=call_id,
             root_call_id=root_call_id,
         )
-        created_message = await (await get_database()).create_message(message)
-        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()})
+        db = await get_database()
+        created_message = await db.create_message(message)
+        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.now(timezone.utc).isoformat()})
         return created_message
 
     @staticmethod
     async def get_message(message_id: str) -> MessageData | None:
         """Get a message by ID."""
-        return await (await get_database()).get_message(message_id)
+        db = await get_database()
+        return await db.get_message(message_id)
 
     @staticmethod
     async def create_tool_call(tool_call_data: ToolCallData) -> Any | None:
         """Create a new tool call record."""
-        return await (await get_database()).create_tool_call(tool_call_data)
+        db = await get_database()
+        return await db.create_tool_call(tool_call_data)
 
     @staticmethod
     async def update_tool_call(call_id: str, updates: dict[str, Any]) -> Any | None:
         """Update an existing tool call record."""
-        return await (await get_database()).update_tool_call(call_id, updates)
+        db = await get_database()
+        return await db.update_tool_call(call_id, updates)
 
     @staticmethod
     async def list_tool_calls(conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
         """List tool calls for a conversation."""
-        return await (await get_database()).list_tool_calls(conversation_id, limit, offset)
+        db = await get_database()
+        return await db.list_tool_calls(conversation_id, limit, offset)
 
     @staticmethod
     async def get_tool_call(call_id: str) -> Any | None:
         """Get a specific tool call record."""
-        return await (await get_database()).get_tool_call(call_id)
+        db = await get_database()
+        return await db.get_tool_call(call_id)
 
     @staticmethod
     async def get_conversation_messages(conversation_id: str, limit: int = 100, offset: int = 0) -> list[MessageData]:
         """Get messages for a conversation."""
-        return await (await get_database()).get_conversation_messages(conversation_id, limit, offset)
+        db = await get_database()
+        return await db.get_conversation_messages(conversation_id, limit, offset)
 
     @staticmethod
     async def get_max_seq(conversation_id: str) -> int:
@@ -169,12 +182,14 @@ class ConversationService:
         }
         if not updates:
             return await ConversationService.get_message(message_id)
-        return await (await get_database()).update_message(message_id, updates)
+        db = await get_database()
+        return await db.update_message(message_id, updates)
 
     @staticmethod
     async def delete_message(message_id: str) -> bool:
         """Delete a message."""
-        return await (await get_database()).delete_message(message_id)
+        db = await get_database()
+        return await db.delete_message(message_id)
 
     @staticmethod
     async def get_conversation_history(
@@ -230,7 +245,7 @@ class ConversationService:
                 tool_call_id=msg.get("tool_call_id"),
                 parent_call_id=msg.get("parent_call_id"),
                 call_depth=msg.get("call_depth", 0),
-                timestamp=datetime.utcnow(),
+                timestamp=utc_now_naive(),
                 metadata=msg.get("metadata"),
                 llm_params=msg.get("llm_params"),
                 seq=msg.get("seq", 0),
@@ -239,8 +254,9 @@ class ConversationService:
             )
             for msg in messages
         ]
-        created_messages = await (await get_database()).bulk_create_messages(message_data_list)
-        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.utcnow().isoformat()})
+        db = await get_database()
+        created_messages = await db.bulk_create_messages(message_data_list)
+        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.now(timezone.utc).isoformat()})
         return created_messages
 
     @staticmethod
@@ -248,7 +264,8 @@ class ConversationService:
                              file_type: str, file_size: int, content_type: str, file_path: str,
                              metadata: dict[str, Any] | None = None) -> AttachmentData | None:
         """Add an attachment to a message."""
-        return await (await get_database()).create_attachment(AttachmentData(
+        db = await get_database()
+        return await db.create_attachment(AttachmentData(
             attachment_id=attachment_id,
             conversation_id=conversation_id,
             message_id=message_id,
@@ -258,13 +275,14 @@ class ConversationService:
             content_type=content_type,
             file_path=file_path,
             metadata=metadata or {},
-            uploaded_at=datetime.utcnow(),
+            uploaded_at=utc_now_naive(),
         ))
 
     @staticmethod
     async def get_message_attachments(message_id: str) -> list[AttachmentData]:
         """Get attachments for a message."""
-        return await (await get_database()).get_message_attachments(message_id)
+        db = await get_database()
+        return await db.get_message_attachments(message_id)
 
     @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:

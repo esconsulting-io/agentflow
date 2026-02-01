@@ -36,7 +36,6 @@ from framework.utils.sse import create_sse_response
 router = APIRouter(
     prefix="/api/llm",
     tags=["llm"],
-    dependencies=[Depends(get_current_user)]
 )
 logger = get_logger()
 
@@ -589,8 +588,6 @@ Rules:
 
         return AutocompleteResponse(completion=completion, model=model)
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Autocomplete error: {e}")
         raise HTTPException(status_code=500, detail=f"Autocomplete failed: {e}")
@@ -682,8 +679,6 @@ async def save_llm_configuration(
             model_preferences=config.model_preferences,
             is_active=config.is_active
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to save LLM configuration: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to save configuration: {e}")
@@ -738,10 +733,10 @@ async def test_api_key(
     """
     # Map provider to a test model
     test_models = {
-        "openai": "openai/gpt-4o-mini",
-        "anthropic": "anthropic/claude-3-haiku-20240307",
-        "google": "google/gemini-1.5-flash",
-        "xai": "xai/grok-beta",
+        "openai": "openai/gpt-5-nano",
+        "anthropic": "anthropic/claude-haiku-4.5-20251101",
+        "google": "google/gemini-2.5-flash",
+        "xai": "xai/grok-3",
     }
     
     test_model = test_models.get(request.provider.lower())
@@ -791,8 +786,6 @@ async def delete_llm_configuration(
             raise HTTPException(status_code=404, detail="Configuration not found")
         
         return {"success": True}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to delete LLM configuration: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to delete configuration: {e}")

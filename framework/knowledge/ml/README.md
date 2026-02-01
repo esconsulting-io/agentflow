@@ -117,18 +117,6 @@ print(f"  Available: {manager.is_available()}")
 - **Shape**: [rows, columns] dimensions
 - **Metadata**: Page numbers, extraction method, confidence
 
-## Integration with Hybrid Processor
-
-The system automatically uses these lightweight implementations through the `HybridVisionProcessor`:
-
-```python
-from framework.knowledge.processors.vision.hybrid_vision_processor import HybridVisionProcessor
-
-processor = HybridVisionProcessor()
-# Automatically detects and uses unstructured/pdfplumber if available
-# Falls back to rule-based processing if not available
-```
-
 ## Performance & Resource Usage
 
 ### ✅ **Lightweight Benefits**
@@ -155,7 +143,7 @@ The system gracefully handles missing dependencies:
 # If no libraries available:  
 # ⚠️ No table extraction libraries available
 
-# Always falls back to rule-based processing in HybridVisionProcessor
+# Rule-based processing is used as fallback when ML libraries are unavailable
 ```
 
 ## Future Enhancements

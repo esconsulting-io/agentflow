@@ -1,9 +1,10 @@
 """Tenant-aware LLM configuration and API key management"""
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
 from framework.database.connection import get_database
+from framework.utils.datetime_utils import utc_now_naive
 from framework.database.migration_models import LLMConfigurationModel
 from framework.services.secrets_manager import SecretsManagerService
 from framework.utils.encryption import get_encryption_service
@@ -317,7 +318,7 @@ class TenantLLMService:
                 return False
             
             # Soft delete
-            config.deleted_at = datetime.utcnow()
+            config.deleted_at = utc_now_naive()
             config.updated_by_user_id = user_id
             await session.commit()
             

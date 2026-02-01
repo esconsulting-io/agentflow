@@ -23,7 +23,6 @@ logger = get_logger()
 router = APIRouter(
     prefix="/sfdc",
     tags=["salesforce"],
-    dependencies=[Depends(get_current_user)]
 )
 security = HTTPBearer()
 

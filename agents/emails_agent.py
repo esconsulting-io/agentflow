@@ -22,7 +22,8 @@ EMAILS_PROMPT = _prompt_result.prompt
         "Use `email_threads(record_id=...)` or `account_email_threads(account_id=...)` to fetch threaded conversations. "
         "Use `draft_email` when the user wants to review before sending. "
         "Use `send_email` only when the user explicitly asks to send. "
-        "Use `email_volume_analytics` and `email_recipient_roles_analytics` when the user asks for email activity trends."
+        "Use `email_volume_analytics` and `email_recipient_roles_analytics` when the user asks for email activity trends. "
+        "When listing emails in your response, use a <table> tag with the email data (id/messageId, subject, from, date) for citation support."
     ),
     system_prompt=EMAILS_PROMPT,
     icon="gmail",

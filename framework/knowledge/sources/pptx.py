@@ -1,8 +1,7 @@
 """
 PowerPoint Knowledge Source
 
-Specialized knowledge source for PowerPoint presentations (.pptx, .ppt)
-with ML-powered layout detection and table extraction.
+Specialized knowledge source for PowerPoint presentations (.pptx, .ppt).
 """
 
 import logging
@@ -18,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 class PowerPointKnowledgeSource(BaseKnowledgeSource):
     """
-    Knowledge source for PowerPoint files with ML-enhanced processing.
+    Knowledge source for PowerPoint files.
 
     Extracts content from .pptx and .ppt files including:
     - Slide titles and content
@@ -88,7 +87,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Load and process PowerPoint files with ML enhancement and batch enrichment.
+        Load and process PowerPoint files with optional batch enrichment.
         """
         # Step 1: Load all files and prepare metadata
         files_to_process = []
@@ -118,41 +117,13 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                 }
 
                 # Merge user-supplied metadata
-                base = Path(file_path).name
                 if self.kb_metadata:
                     chunking_metadata.update(self.kb_metadata)
-
-                # Apply ML processing if enabled
-                ml_results = {}
-                if self.enable_ml_processing and self.ml_processor:
-                    try:
-                        ml_results = await self.ml_processor.process_document(
-                            file_path,
-                            enable_layout_detection=self.enable_layout_detection,
-                            enable_table_extraction=self.enable_table_extraction,
-                            confidence_threshold=self.ml_confidence_threshold,
-                        )
-
-                        # Enhance content with ML results
-                        if ml_results.get("tables") or ml_results.get("layout_elements"):
-                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
-                                content, file_path, ml_results
-                            )
-                            content = enhanced_content
-                            chunking_metadata.update(ml_metadata)
-                            logger.debug(
-                                f"ML processing enhanced {file_path}: "
-                                f"{len(ml_results.get('tables', []))} tables, "
-                                f"{len(ml_results.get('layout_elements', []))} elements"
-                            )
-                    except Exception as e:
-                        logger.warning(f"ML processing failed for {file_path}: {e}")
 
                 files_to_process.append({
                     "path": file_path,
                     "content": content,
                     "metadata": chunking_metadata,
-                    "ml_results": ml_results,  # Store ML results for later reference
                 })
 
             except Exception as e:
@@ -222,10 +193,6 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                             "character_count": (
                                 enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
-                            # ML processing results
-                            "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (len(file_data["ml_results"].get("tables", [])) if file_data["ml_results"] else 0),
-                            "ml_elements_extracted": (len(file_data["ml_results"].get("layout_elements", [])) if file_data["ml_results"] else 0),
                         },
                     )
 

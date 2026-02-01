@@ -6,7 +6,7 @@ Completely free, no API key required.
 """
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -49,7 +49,7 @@ async def fetch_company_filings_sec(
     Returns:
         dict with SEC filings data
     """
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
 
     if not filing_types:
         filing_types = ["10-K", "10-Q", "8-K", "DEF 14A"]
@@ -100,7 +100,7 @@ async def fetch_company_filings_sec(
                 "business_address": data.get("addresses", {}).get("business"),
             },
             "items_count": len(filings),
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except httpx.HTTPStatusError as e:
@@ -110,7 +110,7 @@ async def fetch_company_filings_sec(
             "success": False,
             "error": error_msg,
             "source": "SEC EDGAR",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except Exception as e:
@@ -119,7 +119,7 @@ async def fetch_company_filings_sec(
             "success": False,
             "error": str(e),
             "source": "SEC EDGAR",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
 
@@ -176,7 +176,7 @@ async def _search_cik_by_name(company_name: str, timeout: float) -> str | None:
 def _parse_sec_filings(data: dict[str, Any], filing_types: list[str], lookback_days: int) -> list[dict[str, Any]]:
     """Parse and filter SEC filings from submissions data."""
     filings = []
-    cutoff_date = datetime.utcnow() - timedelta(days=lookback_days)
+    cutoff_date = datetime.now(timezone.utc) - timedelta(days=lookback_days)
 
     recent_filings = data.get("filings", {}).get("recent", {})
 
@@ -232,10 +232,10 @@ _min_request_interval: float = 0.1  # 100ms = 10 requests/second
 async def _rate_limit():
     """Enforce SEC rate limit of 10 requests per second."""
     global _last_request_time
-    now = datetime.utcnow().timestamp()
+    now = datetime.now(timezone.utc).timestamp()
     elapsed = now - _last_request_time
 
     if elapsed < _min_request_interval:
         await asyncio.sleep(_min_request_interval - elapsed)
 
-    _last_request_time = datetime.utcnow().timestamp()
+    _last_request_time = datetime.now(timezone.utc).timestamp()

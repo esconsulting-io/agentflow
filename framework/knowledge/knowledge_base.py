@@ -49,13 +49,20 @@ from framework.knowledge.sources.website import WebsiteKnowledgeSource
 # Import VDB types
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
+# Import constants
+from framework.knowledge.constants import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_CONTEXT_MAX_CHARS,
+    DEFAULT_TITLE_ALPHA,
+    DEFAULT_FIELD_ALPHAS,
+    RERANKER_EXPANSION_FACTOR,
+)
+
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
-# Composition modules for better organization
-from framework.knowledge.kb_ingestion import KBIngestion
-# KBPersistence removed - persistence methods are on KnowledgeBase directly
+# KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
 
 logger = get_logger()
 
@@ -97,7 +104,7 @@ class KnowledgeBase:
         icon_color: str = "blue",
         animation_type: str = "none",
         # Chunking configuration
-        chunk_size: int = 1200,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
         overlap_percentage: float = 0.15,
         chunking_strategy: str | None = None,
         # Vector database configuration
@@ -112,7 +119,7 @@ class KnowledgeBase:
         # Contextual retrieval config
         contextual_mode: str = "field",
         contextual_batch_size: int = 10,
-        context_max_chars: int = 320,
+        context_max_chars: int = DEFAULT_CONTEXT_MAX_CHARS,
         # Multi-vector config
         default_title_alpha: float | None = None,
         default_field_alphas: dict[str, float] | None = None,
@@ -282,9 +289,6 @@ class KnowledgeBase:
 
         # Track last update time
         self.updated_at = datetime.now(timezone.utc)
-        
-        # Composition: delegate ingestion to separate module
-        self._ingestion = KBIngestion(self)
     
     @classmethod
     def from_config(cls, config: "KBConfig") -> "KnowledgeBase":
@@ -565,13 +569,16 @@ class KnowledgeBase:
 
     @property
     def contextual_processor(self):
-        """Get the contextual processor, creating if needed."""
+        """Get the contextual processor, creating if needed.
+        
+        Uses the configured contextual_model. If none is set, contextual
+        processing is disabled.
+        """
         if self._contextual_processor is None and self.contextual_model:
             try:
                 config = ContextualConfig(
                     model=self.contextual_model,
                     batch_size=self.contextual_batch_size,
-                    enable_prompt_caching=True,
                 )
                 self._contextual_processor = ContxtProcessor(config)
             except Exception as e:

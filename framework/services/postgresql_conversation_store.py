@@ -5,10 +5,9 @@ Stores sub-agent conversation threads in the messages table using thread_key
 in the extra_metadata field for efficient querying.
 """
 
-import asyncio
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
@@ -21,12 +20,33 @@ from framework.services.conversation_store import ConversationStore
 logger = get_logger()
 
 
+def _run_async(coro):
+    """
+    Run async coroutine from sync context.
+    
+    Warning: Only use from truly synchronous contexts (no running event loop).
+    Prefer async methods when in async code.
+    """
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+        # Already in async context - this won't work properly
+        logger.warning("_run_async called from async context - use async methods directly")
+        raise RuntimeError("Cannot run async from within async context. Use async methods.")
+    except RuntimeError:
+        # No running loop - safe to create one
+        return asyncio.run(coro)
+
+
 class PostgreSQLConversationStore(ConversationStore):
     """
     PostgreSQL-backed conversation store for sub-agent threads.
 
     Stores messages in the database with thread_key metadata for efficient
     retrieval and persistence across restarts.
+    
+    Note: Prefer async methods (*_async) when calling from async code.
+    Sync methods are provided for compatibility but have limitations.
     """
 
     def __init__(self):
@@ -39,34 +59,53 @@ class PostgreSQLConversationStore(ConversationStore):
             self._db = await get_database()
         return self._db
 
-    def load_messages(self, thread_key: str) -> list[dict[str, Any]]:
-        """
-        Load messages for a thread from database (sync version).
+    # -------------------------------------------------------------------------
+    # Sync methods (for ConversationStore ABC compliance)
+    # These delegate to async implementations via _run_async
+    # -------------------------------------------------------------------------
 
-        Note: Use load_messages_async() when calling from async context.
-        This sync version only works when NOT already in an event loop.
-        """
+    def load_messages(self, thread_key: str) -> list[dict[str, Any]]:
+        """Load messages (sync). Prefer load_messages_async() in async code."""
         try:
-            # Only works from sync context (no running loop)
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                return loop.run_until_complete(self._load_messages_async(thread_key))
-            finally:
-                loop.close()
+            return _run_async(self.load_messages_async(thread_key))
         except Exception as e:
             logger.error(f"Failed to load messages for thread {thread_key}: {e}")
             return []
+
+    def store_messages(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
+        """Store messages (sync). Prefer store_messages_async() in async code."""
+        try:
+            _run_async(self.store_messages_async(thread_key, messages))
+        except Exception as e:
+            logger.error(f"Failed to store messages for thread {thread_key}: {e}")
+
+    def apply_memory_management(self, thread_key: str) -> None:
+        """Apply memory management (sync). Prefer apply_memory_management_async() in async code."""
+        try:
+            _run_async(self.apply_memory_management_async(thread_key))
+        except Exception as e:
+            logger.error(f"Error applying memory management to thread {thread_key}: {e}")
+
+    def reset_thread(self, thread_key: str) -> None:
+        """Reset thread (sync). Prefer reset_thread_async() in async code."""
+        try:
+            _run_async(self.reset_thread_async(thread_key))
+        except Exception as e:
+            logger.error(f"Failed to reset thread {thread_key}: {e}")
+
+    # -------------------------------------------------------------------------
+    # Async methods (primary implementations)
+    # -------------------------------------------------------------------------
 
     async def load_messages_async(self, thread_key: str) -> list[dict[str, Any]]:
-        """Async variant of load_messages for use from async contexts."""
+        """Load messages for a thread from database."""
         try:
-            return await self._load_messages_async(thread_key)
+            return await self._load_messages_impl(thread_key)
         except Exception as e:
             logger.error(f"Failed to load messages for thread {thread_key}: {e}")
             return []
 
-    async def _load_messages_async(self, thread_key: str) -> list[dict[str, Any]]:
+    async def _load_messages_impl(self, thread_key: str) -> list[dict[str, Any]]:
         """Async implementation of load_messages."""
         try:
             db = await self._get_db()
@@ -113,36 +152,15 @@ class PostgreSQLConversationStore(ConversationStore):
             logger.error(f"Error loading messages for thread {thread_key}: {e}")
             return []
 
-    def store_messages(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
-        """
-        Store messages for a thread to database (sync version).
-
-        This replaces ALL messages for the thread. We delete existing messages
-        and insert the new ones to ensure consistency.
-
-        Note: Use store_messages_async() when calling from async context.
-        This sync version only works when NOT already in an event loop.
-        """
-        try:
-            # Only works from sync context (no running loop)
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(self._store_messages_async(thread_key, messages))
-            finally:
-                loop.close()
-        except Exception as e:
-            logger.error(f"Failed to store messages for thread {thread_key}: {e}")
-
     async def store_messages_async(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
-        """Async variant of store_messages for use from async contexts."""
+        """Store messages for a thread to database."""
         try:
-            await self._store_messages_async(thread_key, messages)
+            await self._store_messages_impl(thread_key, messages)
         except Exception as e:
             logger.error(f"Failed to store messages for thread {thread_key}: {e}")
 
-    async def _store_messages_async(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
-        """Async implementation of store_messages."""
+    async def _store_messages_impl(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
+        """Implementation of store_messages."""
         try:
             db = await self._get_db()
 
@@ -194,7 +212,7 @@ class PostgreSQLConversationStore(ConversationStore):
                                 "content": msg.get("content", ""),
                                 "tool_calls": tool_calls,
                                 "tool_call_id": msg.get("tool_call_id"),
-                                "timestamp": datetime.utcnow(),
+                                "timestamp": datetime.now(timezone.utc),
                                 "extra_metadata": json.dumps({"thread_key": thread_key}),
                             },
                         )
@@ -204,32 +222,8 @@ class PostgreSQLConversationStore(ConversationStore):
         except Exception as e:
             logger.error(f"Error storing messages for thread {thread_key}: {e}")
 
-    def apply_memory_management(self, thread_key: str) -> None:
-        """
-        Apply memory management to thread messages (sync version).
-
-        Loads messages, applies memory management logic, and stores back.
-
-        Note: Use apply_memory_management_async() when calling from async context.
-        This sync version only works when NOT already in an event loop.
-        """
-        try:
-            # Only works from sync context (no running loop)
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(self.apply_memory_management_async(thread_key))
-            finally:
-                loop.close()
-        except Exception as e:
-            logger.error(f"Error applying memory management to thread {thread_key}: {e}")
-
     async def apply_memory_management_async(self, thread_key: str) -> None:
-        """
-        Apply memory management to thread messages (async version).
-
-        Loads messages, applies memory management logic, and stores back.
-        """
+        """Apply memory management to thread messages."""
         try:
             messages = await self.load_messages_async(thread_key)
             if not messages:
@@ -255,33 +249,15 @@ class PostgreSQLConversationStore(ConversationStore):
         except Exception as e:
             logger.error(f"Error applying memory management to thread {thread_key}: {e}")
 
-    def reset_thread(self, thread_key: str) -> None:
-        """
-        Clear all messages for a thread (sync version).
-
-        Note: Use reset_thread_async() when calling from async context.
-        This sync version only works when NOT already in an event loop.
-        """
-        try:
-            # Only works from sync context (no running loop)
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(self._reset_thread_async(thread_key))
-            finally:
-                loop.close()
-        except Exception as e:
-            logger.error(f"Failed to reset thread {thread_key}: {e}")
-
     async def reset_thread_async(self, thread_key: str) -> None:
-        """Async variant of reset_thread for use from async contexts."""
+        """Clear all messages for a thread."""
         try:
-            await self._reset_thread_async(thread_key)
+            await self._reset_thread_impl(thread_key)
         except Exception as e:
             logger.error(f"Failed to reset thread {thread_key}: {e}")
 
-    async def _reset_thread_async(self, thread_key: str) -> None:
-        """Async implementation of reset_thread."""
+    async def _reset_thread_impl(self, thread_key: str) -> None:
+        """Implementation of reset_thread."""
         try:
             db = await self._get_db()
 

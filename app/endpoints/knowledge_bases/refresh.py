@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.utils.datetime_utils import utc_now_naive
 
 
 @router.post("/{id}/refresh")
@@ -22,8 +23,7 @@ async def refresh_knowledge_base(
     logger.info(f"Refreshing PGVector KB '{kb.name}' from S3 incrementally")
     refresh_result = await kb.refresh_from_s3()
     
-    from datetime import datetime, timezone
-    kb.updated_at = datetime.now(timezone.utc)
+    kb.updated_at = utc_now_naive()
     
     result = {
         "message": f"Knowledge base '{id}' refresh completed",

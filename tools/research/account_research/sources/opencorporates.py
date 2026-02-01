@@ -14,7 +14,7 @@ Jurisdiction Codes:
 """
 
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -52,7 +52,7 @@ async def search_company_opencorporates(
     Returns:
         dict with company search results (no API key required for free tier!)
     """
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
 
     try:
         api_key = os.getenv("OPENCORPORATES_API_KEY")  # Optional
@@ -108,7 +108,7 @@ async def search_company_opencorporates(
             "companies": companies,
             "items_count": len(companies),
             "rate_limit_remaining": int(rate_limit_remaining) if rate_limit_remaining else None,
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except httpx.HTTPStatusError as e:
@@ -123,7 +123,7 @@ async def search_company_opencorporates(
             "success": False,
             "error": error_msg,
             "source": "OpenCorporates",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except Exception as e:
@@ -132,5 +132,5 @@ async def search_company_opencorporates(
             "success": False,
             "error": str(e),
             "source": "OpenCorporates",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }

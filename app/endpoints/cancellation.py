@@ -7,24 +7,24 @@ This module provides endpoints for cancelling active agent executions:
 - GET /active-calls - Get list of active calls
 """
 
-from fastapi import APIRouter, HTTPException, Path, Depends
+from fastapi import APIRouter, Depends, HTTPException, Path
 
 from framework.cancellation import cancel_all_calls, cancel_call, get_active_calls
-from framework.middleware.auth0_middleware import get_current_user
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 logger = get_logger()
 
-# Router with authentication required for all routes
 router = APIRouter(
     prefix="/cancel",
     tags=["cancellation"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
 @router.post("/all")
-async def cancel_all_executions():
+async def cancel_all_executions(
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Cancel all active executions.
 
@@ -43,7 +43,9 @@ async def cancel_all_executions():
 
 
 @router.get("/active-calls")
-async def get_active_executions():
+async def get_active_executions(
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Get list of currently active call IDs.
 
@@ -60,7 +62,10 @@ async def get_active_executions():
 
 
 @router.post("/{call_id}")
-async def cancel_execution(call_id: str = Path(..., description="The call ID of the execution to cancel")):
+async def cancel_execution(
+    call_id: str = Path(..., description="The call ID of the execution to cancel"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Cancel a specific execution by call ID.
 

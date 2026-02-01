@@ -2,11 +2,12 @@
 Execution service for managing tool calls, agent executions, and metrics.
 """
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.base import ExecutionMetricData, ToolCallData
 from framework.database.connection import get_database
+from framework.utils.datetime_utils import utc_now_naive
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext, ExecutionMetrics
@@ -23,7 +24,8 @@ class ExecutionService:
                               root_call_id: str | None = None, call_depth: int = 0, display_metadata: dict[str, Any] | None = None,
                               seq: int = 0) -> ToolCallData | None:
         """Start tracking a new execution."""
-        return await (await get_database()).create_tool_call(ToolCallData(
+        db = await get_database()
+        return await db.create_tool_call(ToolCallData(
             call_id=call_id,
             conversation_id=conversation_id,
             message_id=message_id,
@@ -35,7 +37,7 @@ class ExecutionService:
             parent_call_id=parent_call_id,
             root_call_id=root_call_id or call_id,
             call_depth=call_depth,
-            started_at=datetime.utcnow(),
+            started_at=utc_now_naive(),
             completed_at=None,
             duration_ms=None,
             status="running",
@@ -51,7 +53,7 @@ class ExecutionService:
         original_call = await db.get_tool_call(call_id)
         if not original_call:
             return None
-        completed_at = datetime.utcnow()
+        completed_at = utc_now_naive()
         return await db.update_tool_call(call_id, {
             "output_data": output_data,
             "error_info": error_info,
@@ -63,12 +65,14 @@ class ExecutionService:
     @staticmethod
     async def get_execution(call_id: str) -> ToolCallData | None:
         """Get an execution by call ID."""
-        return await (await get_database()).get_tool_call(call_id)
+        db = await get_database()
+        return await db.get_tool_call(call_id)
 
     @staticmethod
     async def get_conversation_executions(conversation_id: str, limit: int = 100, offset: int = 0) -> list[ToolCallData]:
         """Get all executions for a conversation."""
-        return await (await get_database()).get_conversation_tool_calls(conversation_id, limit, offset)
+        db = await get_database()
+        return await db.get_conversation_tool_calls(conversation_id, limit, offset)
 
     @staticmethod
     async def get_execution_hierarchy(root_call_id: str) -> list[ToolCallData]:
@@ -100,7 +104,7 @@ class ExecutionService:
             error_type=metrics.error_type,
             error_message=metrics.error_message,
             custom_metrics=metrics.custom_metrics,
-            timestamp=datetime.utcnow(),
+            timestamp=utc_now_naive(),
         )
         db = await get_database()
         return await db.create_execution_metric(metric_data)
@@ -129,17 +133,20 @@ class ExecutionService:
     @staticmethod
     async def get_execution_metrics(call_id: str) -> list[ExecutionMetricData]:
         """Get all metrics for an execution."""
-        return await (await get_database()).get_execution_metrics(call_id)
+        db = await get_database()
+        return await db.get_execution_metrics(call_id)
 
     @staticmethod
     async def get_conversation_metrics(conversation_id: str) -> list[ExecutionMetricData]:
         """Get all metrics for a conversation."""
-        return await (await get_database()).get_conversation_metrics(conversation_id)
+        db = await get_database()
+        return await db.get_conversation_metrics(conversation_id)
 
     @staticmethod
     async def get_conversation_metrics_summary(conversation_id: str) -> dict[str, Any]:
         """Get aggregated metrics summary for a conversation."""
-        return await (await get_database()).get_metrics_summary(conversation_id)
+        db = await get_database()
+        return await db.get_metrics_summary(conversation_id)
 
     @staticmethod
     async def get_execution_stats(conversation_id: str | None = None, start_date: datetime | None = None,
@@ -223,7 +230,7 @@ class ExecutionService:
                 parent_call_id=exec_data.get("parent_call_id"),
                 root_call_id=exec_data.get("root_call_id"),
                 call_depth=exec_data.get("call_depth", 0),
-                started_at=exec_data.get("started_at", datetime.utcnow()),
+                started_at=exec_data.get("started_at", utc_now_naive()),
                 completed_at=exec_data.get("completed_at"),
                 duration_ms=exec_data.get("duration_ms"),
                 status=exec_data.get("status", "completed"),

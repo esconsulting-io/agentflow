@@ -33,7 +33,6 @@ logger = get_logger()
 router = APIRouter(
     prefix="/agents",
     tags=["attachments"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -160,9 +159,6 @@ async def upload_attachment(
                 os.remove(file_path)
             raise HTTPException(status_code=400, detail=str(e)) from e
 
-    except HTTPException:
-        # Re-raise HTTP exceptions
-        raise
     except Exception as e:
         # Clean up on unexpected error
         logger.error(f"Error processing upload: {e}")
@@ -275,8 +271,6 @@ async def get_attachment_details(
             },
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting attachment details: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -333,8 +327,6 @@ async def update_attachment_metadata_endpoint(
             "updated_metadata": (updated_file_content["metadata"] if updated_file_content else None),
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error updating attachment metadata: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -377,8 +369,6 @@ async def delete_attachment_endpoint(
 
         return {"message": f"Attachment {file_id} deleted successfully"}
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting attachment: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -424,8 +414,6 @@ async def get_attachment_content_endpoint(
             "summary": content["summary"],
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting attachment content: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -548,8 +536,6 @@ async def download_attachment(
 
         raise HTTPException(status_code=404, detail="Original file not found in local storage or S3")
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error downloading attachment: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -559,7 +545,6 @@ async def download_attachment(
 universal_router = APIRouter(
     prefix="/api/attachments",
     tags=["universal-attachments"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -652,9 +637,6 @@ async def upload_universal_attachment(
                 os.remove(file_path)
             raise HTTPException(status_code=400, detail=str(e)) from e
 
-    except HTTPException:
-        # Re-raise HTTP exceptions
-        raise
     except Exception as e:
         # Clean up on unexpected error
         logger.error(f"Error processing universal upload: {e}")
@@ -749,8 +731,6 @@ async def get_universal_attachment_details(
             },
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting universal attachment details: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -785,8 +765,6 @@ async def get_universal_attachment_content(
             "summary": content["summary"],
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting universal attachment content: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -816,8 +794,6 @@ async def delete_universal_attachment(
 
         return {"message": f"Attachment {file_id} deleted successfully"}
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting universal attachment: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -936,8 +912,6 @@ async def download_universal_attachment(
 
         raise HTTPException(status_code=404, detail="Original file not found in local storage or S3")
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error downloading universal attachment: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

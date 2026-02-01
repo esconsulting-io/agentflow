@@ -7,9 +7,7 @@ These are kept in a small, router-free module so they can be reused across:
 """
 
 from __future__ import annotations
-
 from typing import Any, Literal
-
 from pydantic import BaseModel, Field, model_validator
 
 from framework.knowledge.search_config import get_global_default, get_global_mmr_lambda

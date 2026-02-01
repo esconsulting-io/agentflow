@@ -44,9 +44,9 @@ class MessageResponse(BaseModel):
     message: str
 
 
-@router.get("", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
+@router.get("", response_model=SettingsResponse)
 async def get_settings(
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User = Depends(get_current_user),
 ) -> SettingsResponse:
     """
     Get settings for the authenticated user.
@@ -80,10 +80,10 @@ async def get_settings(
         )
 
 
-@router.patch("", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
+@router.patch("", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User = Depends(get_current_user),
 ) -> SettingsResponse:
     """
     Update user-level settings (partial update supported).
@@ -120,9 +120,9 @@ async def update_settings(
         )
 
 
-@router.post("/reset", response_model=SettingsResponse, dependencies=[Depends(get_current_user)])
+@router.post("/reset", response_model=SettingsResponse)
 async def reset_settings(
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User = Depends(get_current_user),
 ) -> SettingsResponse:
     """
     Reset user settings to defaults.

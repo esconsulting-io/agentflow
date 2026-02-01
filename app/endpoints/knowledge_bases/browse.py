@@ -1,11 +1,13 @@
 import json
 from typing import Any
 
-from fastapi import HTTPException, Path, Query  # type: ignore
+from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.knowledge.search_models import SearchParams
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.knowledge.base import Document as KBDocument
 
 @router.get("/{id}/content")
 async def browse_kb_content(
@@ -14,6 +16,7 @@ async def browse_kb_content(
     page_size: int = Query(20, ge=1, le=100),
     source_file: str | None = Query(None),
     flatten: bool = Query(False),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     try:
         kb = await get_kb_from_database(id)
@@ -59,7 +62,6 @@ async def browse_kb_content(
                             src = md.get("source_file", "")
                             if source_file not in src and not src.endswith(source_file):
                                 continue
-                        from framework.knowledge.base import Document as KBDocument
 
                         items.append(KBDocument(id=_id, content=docs[i], metadata=md))
                     items.sort(
@@ -226,8 +228,6 @@ async def browse_kb_content(
             }
         logger.info(f"Returning page {page} of content for knowledge base '{id}'")
         return content_result
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}") from e

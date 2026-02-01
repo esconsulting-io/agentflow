@@ -104,8 +104,6 @@ async def list_kb_files(
 
         logger.info(f"Returning {len(files_data)} files for knowledge base '{id}'")
         return files_data
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error listing files for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}") from e

@@ -6,7 +6,7 @@ UI components (email drafts, meeting schedulers, etc.) with structured content
 and user interaction state.
 """
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.base import ArtifactData
@@ -49,20 +49,23 @@ class ArtifactService:
             state=state or {},
             created_by_message_id=created_by_message_id,
             updated_by_message_id=None,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
-        return await (await get_database()).create_artifact(artifact)
+        db = await get_database()
+        return await db.create_artifact(artifact)
 
     @staticmethod
     async def get_artifact(artifact_id: str) -> ArtifactData | None:
         """Get an artifact by ID."""
-        return await (await get_database()).get_artifact(artifact_id)
+        db = await get_database()
+        return await db.get_artifact(artifact_id)
 
     @staticmethod
     async def get_artifacts_by_conversation(conversation_id: str) -> list[ArtifactData]:
         """Get all artifacts for a conversation."""
-        return await (await get_database()).get_artifacts_by_conversation(conversation_id)
+        db = await get_database()
+        return await db.get_artifacts_by_conversation(conversation_id)
 
     @staticmethod
     async def update_artifact_state(
@@ -81,7 +84,8 @@ class ArtifactService:
         Returns:
             Updated ArtifactData or None if artifact not found
         """
-        return await (await get_database()).update_artifact_state(artifact_id, state)
+        db = await get_database()
+        return await db.update_artifact_state(artifact_id, state)
 
     @staticmethod
     async def update_artifact_content(
@@ -102,7 +106,8 @@ class ArtifactService:
         Returns:
             Updated ArtifactData or None if artifact not found
         """
-        return await (await get_database()).update_artifact_content(
+        db = await get_database()
+        return await db.update_artifact_content(
             artifact_id, content, updated_by_message_id
         )
 

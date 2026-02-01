@@ -63,7 +63,7 @@ async def main():
 
         # Test basic operations
         print("  - Testing conversation operations...")
-        from datetime import datetime
+        from datetime import datetime, timezone
 
         from framework.database.base import ConversationData
 
@@ -71,8 +71,8 @@ async def main():
             conversation_id="test-validation-conv",
             title="Test Conversation",
             agent_id="test-agent-001",
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
 
         # Try to create and retrieve a conversation
@@ -104,8 +104,8 @@ async def main():
                 icon="test",
                 tool_count=0,
                 sub_agent_count=0,
-                created_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                created_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
             )
 
             await db.create_agent(test_agent)

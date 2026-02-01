@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable
 import sqlalchemy as sa
 
@@ -75,7 +75,7 @@ async def create_job(
                     "user_id": user_id,
                     "total": len(item_list),
                     "metadata": metadata.to_json(),
-                    "created": datetime.utcnow(),
+                    "created": datetime.now(timezone.utc),
                 },
             )
 
@@ -123,7 +123,7 @@ async def mark_processing(job_id: str) -> None:
                 WHERE job_id = :job_id
                 """
             ),
-            {"job_id": job_id, "now": datetime.utcnow()},
+            {"job_id": job_id, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
 
@@ -141,7 +141,7 @@ async def mark_completed(job_id: str) -> None:
                 WHERE job_id = :job_id
                 """
             ),
-            {"job_id": job_id, "now": datetime.utcnow()},
+            {"job_id": job_id, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
 
@@ -160,7 +160,7 @@ async def mark_failed(job_id: str, error: str) -> None:
                 WHERE job_id = :job_id
                 """
             ),
-            {"job_id": job_id, "error": error, "now": datetime.utcnow()},
+            {"job_id": job_id, "error": error, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
 
@@ -187,7 +187,7 @@ async def save_results(
                 payload = {
                     "job_id": job_id,
                     "index": record["index"],
-                    "now": datetime.utcnow(),
+                    "now": datetime.now(timezone.utc),
                 }
 
                 if record["success"]:

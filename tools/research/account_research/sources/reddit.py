@@ -13,7 +13,7 @@ Setup:
 
 import base64
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -56,7 +56,7 @@ async def search_company_reddit(
     Returns:
         dict with Reddit posts and metadata
     """
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
 
     try:
         # Get OAuth token
@@ -133,7 +133,7 @@ async def search_company_reddit(
             },
             "subreddits_searched": subreddits or ["all"],
             "time_filter": time_filter,
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except httpx.HTTPStatusError as e:
@@ -148,7 +148,7 @@ async def search_company_reddit(
             "success": False,
             "error": error_msg,
             "source": "Reddit",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except Exception as e:
@@ -157,7 +157,7 @@ async def search_company_reddit(
             "success": False,
             "error": str(e),
             "source": "Reddit",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
 

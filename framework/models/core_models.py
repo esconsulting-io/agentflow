@@ -22,6 +22,7 @@ class BaseAgentInfo(BaseModel):
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None
+    icon_color: str | None = None  # Icon color (e.g., blue, red, green)
     tool_count: int = 0
     sub_agent_count: int = 0
 

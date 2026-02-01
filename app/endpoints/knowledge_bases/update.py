@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from framework.utils.datetime_utils import utc_now_naive
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
@@ -54,9 +55,7 @@ async def update_knowledge_base(
             except Exception:
                 pass
 
-        from datetime import datetime, timezone
-
-        kb.updated_at = datetime.now(timezone.utc)
+        kb.updated_at = utc_now_naive()
         
         # Save changes to database (critical - this was missing!)
         if updated_fields:
@@ -73,8 +72,6 @@ async def update_knowledge_base(
         }
         logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
         return result
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error updating knowledge base '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}") from e
@@ -152,9 +149,7 @@ async def update_kb_files(
                 detail="Invalid action. Use append, replace, or remove.",
             )
 
-        from datetime import datetime, timezone
-
-        kb.updated_at = datetime.now(timezone.utc)
+        kb.updated_at = utc_now_naive()
         # No manifest persistence (database is the source of truth)
         stats = await kb.get_stats()
         return {
@@ -164,8 +159,6 @@ async def update_kb_files(
             "chunks": stats.get("total_chunks", 0),
             "status": "completed",
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error updating files for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}") from e
@@ -264,9 +257,7 @@ async def update_kb_files_json(
                 detail="Invalid action. Use append, replace, or remove.",
             )
 
-        from datetime import datetime, timezone
-
-        kb.updated_at = datetime.now(timezone.utc)
+        kb.updated_at = utc_now_naive()
         
         # Save changes to database (critical - this was missing!)
         await kb.save_to_database()
@@ -281,8 +272,6 @@ async def update_kb_files_json(
             "chunks": stats.get("total_chunks", 0),
             "status": "completed",
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}")

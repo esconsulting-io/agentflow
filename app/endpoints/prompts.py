@@ -5,7 +5,7 @@ Simple endpoints for managing agent prompt configurations using the existing
 modular prompt system.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import litellm
@@ -50,7 +50,6 @@ from framework.services.prompt_config_store import (
 router = APIRouter(
     prefix="/agent",
     tags=["prompt-configuration"],
-    dependencies=[Depends(get_current_user)]
 )
 
 # =============================================================================
@@ -109,7 +108,7 @@ async def _save_config(config_key: str, agent_name: str, request: PromptConfigur
         raise HTTPException(status_code=400, detail=f"Invalid configuration: {validation['errors']}")
 
     # Save configuration
-    timestamp = datetime.utcnow().isoformat()
+    timestamp = datetime.now(timezone.utc).isoformat()
     config = {
         "selected_blocks": request.selected_blocks,
         "include_datetime": request.include_datetime,
@@ -286,8 +285,6 @@ async def preview_system_prompt(
 
         return SystemPromptPreviewResponse(system_prompt=final_prompt, tokens_estimated=estimated_tokens)
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error previewing system prompt for agent {agent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

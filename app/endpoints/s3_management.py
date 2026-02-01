@@ -31,7 +31,6 @@ logger = get_logger()
 router = APIRouter(
     prefix="/api/s3",
     tags=["s3-management"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -359,8 +358,6 @@ async def delete_s3_file(
         else:
             raise HTTPException(status_code=500, detail="Failed to delete file")
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting S3 file: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -391,8 +388,6 @@ async def get_s3_download_url(
             "file_key": file_key,
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error generating download URL: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

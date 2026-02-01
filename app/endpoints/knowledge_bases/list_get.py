@@ -223,8 +223,6 @@ async def get_knowledge_base(
             del kb_info["defaults"]
 
         return kb_info
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting knowledge base '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error getting knowledge base: {str(e)}") from e

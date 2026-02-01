@@ -8,16 +8,14 @@ This module contains endpoints for agent capabilities:
 - POST /capability/reflect - Reflection capability
 """
 
-from fastapi import APIRouter, HTTPException, Path, Depends
+from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
-from framework.middleware.auth0_middleware import get_current_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-# Router with authentication required for all routes
 router = APIRouter(
     prefix="/agent",
     tags=["agent-capabilities"],
-    dependencies=[Depends(get_current_user)]
 )
 
 # =============================================================================
@@ -26,7 +24,11 @@ router = APIRouter(
 
 
 @router.post("/{agent_id}/capability/retrieve")
-async def call_retrieval_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
+async def call_retrieval_capability(
+    request: CapabilityRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Call the retrieval capability of an agent."""
     agent = await get_agent_by_id(agent_id)
 
@@ -59,7 +61,11 @@ async def call_retrieval_capability(request: CapabilityRequest, agent_id: str = 
 
 
 @router.post("/{agent_id}/capability/plan")
-async def call_planning_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
+async def call_planning_capability(
+    request: CapabilityRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Call the planning capability of an agent."""
     agent = await get_agent_by_id(agent_id)
 
@@ -94,7 +100,11 @@ async def call_planning_capability(request: CapabilityRequest, agent_id: str = P
 
 
 @router.post("/{agent_id}/capability/reflect")
-async def call_reflection_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
+async def call_reflection_capability(
+    request: CapabilityRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Call the reflection capability of an agent."""
     agent = await get_agent_by_id(agent_id)
 

@@ -199,6 +199,7 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
                                 "display_config": {
                                     "icon": "exclamation-circle",
                                     "title": tc.get("tool_name"),
+                                    "duration_ms": tc.get("duration_ms"),
                                 },
                                 "metadata": {"display_name": tc.get("tool_name")},
                                 "timestamp": tc.get("completed_at") or tc.get("started_at"),
@@ -283,7 +284,6 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
 router = APIRouter(
     prefix="/api/conversations",
     tags=["conversations"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -377,8 +377,6 @@ async def get_conversation_timeline(
             },
             "messages": ui_messages,
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error retrieving UI view for conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -386,7 +384,8 @@ async def get_conversation_timeline(
 
 @router.get("/{conversation_id}/llm-format")
 async def get_conversation_llm_format(
-    conversation_id: str = Path(..., description="The conversation ID")
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Get conversation history in the exact format passed to the LLM.
@@ -504,15 +503,16 @@ async def get_conversation_llm_format(
             "turn_contexts": turn_contexts,
             "raw_messages": message_dicts,
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/{conversation_id}")
-async def delete_conversation(conversation_id: str = Path(..., description="The conversation ID")):
+async def delete_conversation(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Delete a conversation and all associated data.
     
@@ -536,8 +536,6 @@ async def delete_conversation(conversation_id: str = Path(..., description="The 
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
         
         return {"success": True, "conversation_id": conversation_id, "message": "Conversation deleted successfully"}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -547,6 +545,7 @@ async def delete_conversation(conversation_id: str = Path(..., description="The 
 async def update_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     updates: dict[str, Any] | None = None,
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Update conversation metadata.
@@ -586,8 +585,6 @@ async def update_conversation(
                 "updated_at": updated_conv.updated_at.isoformat(),
             }
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error updating conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

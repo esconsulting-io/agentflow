@@ -13,6 +13,7 @@ TASKS_CUSTOM_INSTRUCTIONS = """When managing tasks:
 - Answer task questions directly rather than asking for more information.
 - Present results concisely with task name, status, due date, and assignees.
 - When creating tasks, the name is required; other fields are optional.
+- When referencing specific tasks in your response, always include the task uuid in parentheses after the name, e.g., 'Follow up with client (uuid: task-abc-123)'.
 """
 
 # Build the system prompt

@@ -22,7 +22,6 @@ from .completions import (
 router = APIRouter(
     prefix="/api/batches",
     tags=["batches"],
-    dependencies=[Depends(get_current_user)],
 )
 logger = get_logger()
 

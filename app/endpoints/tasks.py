@@ -314,8 +314,6 @@ async def get_task(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch task: {e.message}",
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Unexpected error fetching task: {e}")
         raise HTTPException(
@@ -421,8 +419,6 @@ async def update_task(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to update task: {e.message}",
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Unexpected error updating task: {e}")
         raise HTTPException(

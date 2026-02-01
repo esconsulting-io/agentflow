@@ -7,7 +7,7 @@ Handles the processing pipeline: upload -> parse -> validate -> store metadata.
 import json
 import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -67,7 +67,7 @@ def save_metadata(metadata: dict[str, Any]) -> None:
         raise
 
 
-def estimate_tokens(text: str, model: str = "gpt-4o") -> int:
+def estimate_tokens(text: str, model: str = "gpt-5.2") -> int:
     """
     Fast token estimation using LiteLLM.
 
@@ -180,7 +180,7 @@ async def ingest_file(
             "file_size": file_size,
             "agent_id": agent_id,
             "conversation_id": conversation_id,
-            "uploaded_at": datetime.utcnow().isoformat(),
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "estimated_tokens": estimated_tokens,
             "summary": parsed_content["summary"],
             "file_path": file_path,
@@ -405,7 +405,7 @@ def cleanup_old_attachments(days: int = 30) -> int:
     """
     from datetime import timedelta
 
-    cutoff_date = datetime.utcnow() - timedelta(days=days)
+    cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
     all_metadata = load_metadata()
 
     to_delete = []

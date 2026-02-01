@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -117,7 +118,7 @@ class EnrichmentCache:
             record = result.scalar_one_or_none()
             
             if record:
-                record.accessed_at = datetime.now(timezone.utc)
+                record.accessed_at = utc_now_naive()
                 record.access_count += 1
                 await session.commit()
                 return {
@@ -150,9 +151,9 @@ class EnrichmentCache:
             if existing:
                 existing.enriched_metadata = enrichment_result.get("metadata", {})
                 existing.model_used = enrichment_result.get("model_used")
-                existing.accessed_at = datetime.now(timezone.utc)
+                existing.accessed_at = utc_now_naive()
                 existing.access_count += 1
-                existing.expires_at = datetime.now(timezone.utc) + timedelta(days=self.ttl_days)
+                existing.expires_at = utc_now_naive() + timedelta(days=self.ttl_days)
             else:
                 session.add(EnrichmentCacheModel(
                     id=uuid.uuid4(),

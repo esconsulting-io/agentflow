@@ -18,7 +18,7 @@ import os
 import tempfile
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -57,7 +57,7 @@ class RealTestDataFactory:
 
         agent = Agent(
             name=agent_name,
-            description=f"Real test agent created at {datetime.utcnow()}",
+            description=f"Real test agent created at {datetime.now(timezone.utc)}",
             enable_planning=True,
             enable_retrieval=True,
         )
@@ -161,7 +161,7 @@ class RealTestDataFactory:
             call_id=RealTestDataFactory.create_unique_id("call"),
             session_id=RealTestDataFactory.create_unique_id("session"),
             timeout_seconds=300,
-            expires_at=datetime.utcnow() + timedelta(minutes=5),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
 
         logger.info(f"Created real approval request {request.id} for tool '{tool_name}'")
@@ -235,7 +235,7 @@ class RealTestDataFactory:
         # Create knowledge base with real documents
         kb = KnowledgeBase(
             name=kb_name,
-            description=f"Real test knowledge base created at {datetime.utcnow()}",
+            description=f"Real test knowledge base created at {datetime.now(timezone.utc)}",
             source_paths=document_paths,
             search_type="semantic",
             chunk_size=200,
@@ -265,7 +265,7 @@ class RealTestDataFactory:
 
             content = f"""
 Test file {i}
-Created: {datetime.utcnow()}
+Created: {datetime.now(timezone.utc)}
 Content: This is test file number {i} with some meaningful content.
 Size: {len(f"Test file content {i}")} characters
             """.strip()
@@ -392,7 +392,7 @@ class TestDataValidator:
                 raise ValueError(f"Approval request contains fake data with pattern '{fake_pattern}'")
 
         # Check that timestamps are recent (within last hour)
-        if request.timestamp < datetime.utcnow() - timedelta(hours=1):
+        if request.timestamp < datetime.now(timezone.utc) - timedelta(hours=1):
             raise ValueError("Approval request timestamp is too old - not real test data")
 
         # Check that arguments contain meaningful data

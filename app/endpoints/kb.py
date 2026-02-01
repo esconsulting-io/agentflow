@@ -18,7 +18,6 @@ from app.endpoints.shared import get_agent_by_id, logger
 router = APIRouter(
     prefix="/agent",
     tags=["agent-knowledge"],
-    dependencies=[Depends(get_current_user)]
 )
 
 # =============================================================================

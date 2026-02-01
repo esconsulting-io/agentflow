@@ -5,7 +5,7 @@ Extracted from Agent to reduce complexity and improve maintainability.
 """
 import asyncio
 import contextlib
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -214,13 +214,17 @@ class ToolExecutor:
                                 "description": getattr(display_obj, "description", None),
                                 "source_type": getattr(display_obj, "source_type", None),
                             }
+                        # Link to assistant message that requested this tool call
+                        # Only set when at root level (parent_call_id is None) since that's when
+                        # assistant messages are persisted and the FK can be satisfied
+                        asst_message_id = f"msg_asst_{context.call_id}" if context.parent_call_id is None else None
                         await ExecutionService.start_execution(
                             call_id=tool_call_id,
                             conversation_id=context.conversation_id,
                             tool_name=tool_name,
                             execution_type=exec_type,
                             input_data=tool_args,
-                            message_id=context.message_id,
+                            message_id=asst_message_id,
                             parent_call_id=context.call_id,
                             root_call_id=context.root_call_id,
                             call_depth=1,
@@ -244,6 +248,7 @@ class ToolExecutor:
                         model_override=model_override,
                         temperature_override=temperature_override,
                         request_context=request_context,
+                        cancellation_token=context.cancellation_token,
                     )
                 elif is_sub_agent:
                     sub_agent = self.sub_agents[tool_name]
@@ -260,6 +265,7 @@ class ToolExecutor:
                         model_override=model_override,
                         temperature_override=temperature_override,
                         request_context=request_context,
+                        cancellation_token=context.cancellation_token,
                     )
                 else:
                     raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
@@ -443,7 +449,7 @@ class ToolExecutor:
             if existing is None:
                 base_meta: dict[str, Any] = {
                     "has_tool_calls": True,
-                    "timestamp": datetime.utcnow().isoformat(),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
                 if sources:
                     try:

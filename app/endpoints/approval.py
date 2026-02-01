@@ -5,7 +5,7 @@ FastAPI endpoints for managing human approval workflows in tool execution.
 Provides comprehensive approval management with better error handling.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -27,7 +27,6 @@ logger = get_logger()
 router = APIRouter(
     prefix="/api/approvals",
     tags=["approvals"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -189,8 +188,6 @@ async def get_approval_request(
 
         return approval
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to get approval request {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -246,8 +243,6 @@ async def respond_to_approval(
         raise HTTPException(status_code=404, detail="Approval request not found") from None
     except ApprovalPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to approve this request") from None
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to respond to approval {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -289,8 +284,6 @@ async def cancel_approval(
             "cancelled_by": current_user.auth0_user_id,
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to cancel approval {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -332,8 +325,6 @@ async def get_tool_approval_stats(
             avg_response_time=stats.avg_response_time,
         )
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to get approval stats for tool {tool_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -370,7 +361,7 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
         total_today = sum(
             stats.total_requests
             for stats in all_stats.values()
-            if stats.last_request and (datetime.utcnow() - stats.last_request).days == 0
+            if stats.last_request and (datetime.now(timezone.utc) - stats.last_request).days == 0
         )
 
         # Overall approval rate

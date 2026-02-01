@@ -22,7 +22,6 @@ logger = get_logger()
 router = APIRouter(
     prefix="/agent/{agent_id}/subagents",
     tags=["Sub-Agents"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -34,6 +33,9 @@ class SubAgentCreateRequest(BaseModel):
     system_prompt: str | None = Field(None, description="Custom system prompt")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     icon: str | None = Field(default="users", description="UI icon name")
+    icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
+    icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
+    animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_planning: bool = Field(default=False, description="Enable planning capability")
     enable_retrieval: bool = Field(default=False, description="Enable retrieval capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
@@ -50,6 +52,9 @@ class SubAgentUpdateRequest(BaseModel):
     system_prompt: str | None = None
     llm_config: dict[str, Any] | None = None
     icon: str | None = None
+    icon_type: str | None = None
+    icon_color: str | None = None
+    animation_type: str | None = None
     enable_planning: bool | None = None
     enable_retrieval: bool | None = None
     enable_reflection: bool | None = None
@@ -166,6 +171,9 @@ async def create_sub_agent(
             system_prompt=request.system_prompt,
             llm_config=request.llm_config,
             icon=request.icon,
+            icon_type=request.icon_type,
+            icon_color=request.icon_color,
+            animation_type=request.animation_type,
             enable_planning=request.enable_planning,
             enable_retrieval=request.enable_retrieval,
             enable_reflection=request.enable_reflection,
@@ -189,6 +197,8 @@ async def create_sub_agent(
             name=created.name,
             description=created.description or "",
             icon=created.icon,
+            icon_type=getattr(created, 'icon_type', None),
+            icon_color=getattr(created, 'icon_color', None),
             is_system_agent=impl_type == 'system',  # Derived from implementation_type
             implementation_type=impl_type,
             created_by_user_id=getattr(created, 'created_by_user_id', None),
@@ -262,8 +272,6 @@ async def get_sub_agent(
             created_at=agent.created_at.isoformat(),
             updated_at=agent.updated_at.isoformat(),
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting sub-agent: {e}", exc_info=True)
         raise HTTPException(
@@ -333,8 +341,6 @@ async def get_sub_agent_config(
         }
         
         return config
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error getting sub-agent config: {e}", exc_info=True)
         raise HTTPException(
@@ -405,8 +411,6 @@ async def update_sub_agent(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(e)
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error updating sub-agent: {e}", exc_info=True)
         raise HTTPException(
@@ -449,8 +453,6 @@ async def delete_sub_agent(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(e)
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting sub-agent: {e}", exc_info=True)
         raise HTTPException(
@@ -492,8 +494,6 @@ async def list_subagent_tools(
         
         return tools
         
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error listing sub-agent tools: {e}", exc_info=True)
         raise HTTPException(
@@ -571,8 +571,6 @@ async def assign_tool_to_subagent(
         logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
         return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
         
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error assigning tool to sub-agent: {e}", exc_info=True)
         raise HTTPException(
@@ -643,8 +641,6 @@ async def remove_tool_from_subagent(
         logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
         return None
         
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error removing tool from sub-agent: {e}", exc_info=True)
         raise HTTPException(

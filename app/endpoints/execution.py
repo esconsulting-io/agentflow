@@ -7,7 +7,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 import asyncio
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, cast
 
 import litellm
@@ -71,7 +71,6 @@ from app.execution.attachments import (
 router = APIRouter(
     prefix="/agent",
     tags=["agent-execution"],
-    dependencies=[Depends(get_current_user)]
 )
 security = HTTPBearer()
 
@@ -85,6 +84,30 @@ IMAGE_FILE_TYPES = {
     FileType.PNG.value,
     FileType.WEBP.value,
 }
+
+
+def _update_vision_message_text(vision_parts: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Update or insert the text part in a vision message parts list.
+    
+    Args:
+        vision_parts: List of vision message parts (text, image_url, etc.)
+        text: The text content to set
+        
+    Returns:
+        Updated list with the text part replaced or inserted at the beginning
+    """
+    updated_parts: list[dict[str, Any]] = []
+    text_part_updated = False
+    for part in vision_parts:
+        if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
+            updated_parts.append({"type": "text", "text": text})
+            text_part_updated = True
+        else:
+            updated_parts.append(part)
+    if not text_part_updated:
+        updated_parts.insert(0, {"type": "text", "text": text})
+    return updated_parts
+
 
 # =============================================================================
 # RESPONSE MODELS
@@ -190,7 +213,7 @@ async def chat_with_agent(
                 title="New Conversation",
                 agent_id=agent_id,
                 agent_config=agent_config,
-                metadata={"auto_created": True, "first_message_at": datetime.utcnow().isoformat()}
+                metadata={"auto_created": True, "first_message_at": datetime.now(timezone.utc).isoformat()}
             )
         else:
             is_new_conversation = False
@@ -264,17 +287,7 @@ async def chat_with_agent(
 
         # Ensure token validation uses the same vision payload we will send to the LLM.
         if vision_message_parts:
-            updated_parts: list[dict[str, Any]] = []
-            text_part_updated = False
-            for part in vision_message_parts:
-                if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
-                    updated_parts.append({"type": "text", "text": llm_input})
-                    text_part_updated = True
-                else:
-                    updated_parts.append(part)
-            if not text_part_updated:
-                updated_parts.insert(0, {"type": "text", "text": llm_input})
-            vision_message_parts = updated_parts
+            vision_message_parts = _update_vision_message_text(vision_message_parts, llm_input)
 
         # Final token validation for the complete LLM input
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
@@ -343,18 +356,7 @@ async def chat_with_agent(
         # Prepare input
         if vision_message_parts:
             # For vision messages, merge llm_input with image parts
-            updated_vision_parts = []
-            text_part_updated = False
-            for part in vision_message_parts:
-                if isinstance(part, dict) and part.get("type") == "text" and not text_part_updated:
-                    updated_vision_parts.append({"type": "text", "text": llm_input})
-                    text_part_updated = True
-                else:
-                    updated_vision_parts.append(part)
-
-            if not text_part_updated:
-                updated_vision_parts.insert(0, {"type": "text", "text": llm_input})
-
+            updated_vision_parts = _update_vision_message_text(vision_message_parts, llm_input)
             conversation_history.append({"role": "user", "content": updated_vision_parts})
             agent_input = llm_input
         else:
@@ -452,7 +454,7 @@ async def chat_with_agent(
                     content=request.message,
                     message_id=message_id,
                     metadata={
-                        "timestamp": datetime.utcnow().isoformat(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
                     },
                     seq=initial_seq,  # User message gets current seq
                 )
@@ -487,8 +489,6 @@ async def chat_with_agent(
                 await _generate_title_background(conversation_id, request.message)
             return {"events": events}
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error chatting with agent")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -504,7 +504,7 @@ async def chat_with_agent(
 async def run_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    tool_id: str = Path(..., description="The tool ID"),
+    tool_id: str = Path(..., description="The tool ID or name"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
@@ -517,11 +517,28 @@ async def run_tool_directly(
         )
         
         agent = await get_agent_by_id(agent_id)
+        
+        # Try to look up tool by ID (UUID) first, then by name
+        tool = None
+        is_uuid = False
         try:
             uuid.UUID(tool_id)
+            is_uuid = True
+            tool = agent.tool_manager.get_tool_by_id(tool_id)
         except (ValueError, TypeError):
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found") from None
-        tool = agent.tool_manager.get_tool_by_id(tool_id)
+            # Not a valid UUID - try looking up by name
+            tool = agent.tool_manager.get_tool(tool_id)
+
+        # If tool not found on main agent and looking up by name, search sub-agents
+        if not tool and not is_uuid:
+            sub_agent_ids = agent.list_sub_agent_ids()
+            for sub_agent_id in sub_agent_ids:
+                sub_agent = await agent.get_sub_agent(sub_agent_id)
+                if sub_agent:
+                    tool = sub_agent.tool_manager.get_tool(tool_id)
+                    if tool:
+                        logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
+                        break
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
@@ -541,8 +558,6 @@ async def run_tool_directly(
         events = await collect_events_to_json(event_generator)
         return {"events": events}
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -636,8 +651,6 @@ async def run_sub_agent_directly(
         else:
             events = await collect_events_to_json(event_generator)
             return {"events": events}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error running sub-agent")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -649,7 +662,10 @@ async def run_sub_agent_directly(
 
 
 @router.get("/conversations/{conversation_id}/title")
-async def get_conversation_title(conversation_id: str = Path(..., description="The conversation ID")):
+async def get_conversation_title(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Get the title for a specific conversation."""
     try:
         title = await title_service.get_title(conversation_id)
@@ -659,8 +675,6 @@ async def get_conversation_title(conversation_id: str = Path(..., description="T
                 detail=f"Conversation title not found for {conversation_id}. Title may still be generating or generation failed.",
             )
         return {"conversation_id": conversation_id, "title": title}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error getting conversation title for %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -726,7 +740,10 @@ async def list_conversations(
 
 
 @router.get("/conversations/{conversation_id}", response_model=FullConversationResponse)
-async def get_full_conversation(conversation_id: str = Path(..., description="The conversation ID")):
+async def get_full_conversation(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Get a full conversation with all messages."""
     try:
         # Get conversation metadata
@@ -766,8 +783,6 @@ async def get_full_conversation(conversation_id: str = Path(..., description="Th
             conversation=conversation_summary,
             messages=message_summaries,
         )
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error getting conversation %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -777,6 +792,7 @@ async def get_full_conversation(conversation_id: str = Path(..., description="Th
 async def update_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     title_data: dict[str, str] | None = None,
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Update the title for a specific conversation."""
     try:
@@ -794,8 +810,6 @@ async def update_conversation_title(
         await title_service.set_title(conversation_id, new_title)
         
         return {"conversation_id": conversation_id, "title": new_title}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error updating conversation title")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -805,6 +819,7 @@ async def update_conversation_title(
 async def generate_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     body: dict[str, Any] | None = None,
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Generate (or regenerate) a title for a conversation using a provided seed message.
 
@@ -833,8 +848,6 @@ async def generate_conversation_title(
         
         logger.info(f"Generated title for {conversation_id}: '{title}'")
         return {"conversation_id": conversation_id, "title": title}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception("Error generating conversation title for %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -844,6 +857,7 @@ async def generate_conversation_title(
 async def compress_conversation_history(
     agent_id: str = Path(..., description="The agent ID"),
     conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Compress (summarize) conversation history on-demand.

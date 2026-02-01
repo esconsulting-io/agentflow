@@ -7,6 +7,7 @@ creates artifacts in the database, and emits clean [artifact:type:id] references
 import re
 from typing import Any
 
+from framework.attachments import search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import ARTIFACT_TYPES, parse_artifact_xml
@@ -128,6 +129,62 @@ class ArtifactMiddleware:
         # Still waiting for closing tag - keep buffering
         return ""
 
+    def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
+        """Enrich email_draft attachments with file metadata from conversation.
+        
+        Converts attachment strings to objects with name, size, and type.
+        """
+        attachments = content.get("attachments")
+        if not attachments:
+            return content
+        
+        # Handle comma-separated string format
+        if isinstance(attachments, str):
+            attachments = [a.strip() for a in attachments.split(",") if a.strip()]
+        
+        if not isinstance(attachments, list):
+            return content
+        
+        # Look up conversation attachments to get file metadata
+        conv_attachments = search_attachment_files(
+            conversation_id=self.conversation_id,
+            limit=100,
+        )
+        # Create lookup by filename for size and type
+        metadata_lookup = {
+            att["original_name"]: {
+                "size": att.get("file_size", 0),
+                "type": att.get("file_type", ""),
+            }
+            for att in conv_attachments
+        }
+        
+        # Enrich attachments with metadata
+        enriched = []
+        for att in attachments:
+            if isinstance(att, str):
+                # Convert string to object with metadata lookup
+                meta = metadata_lookup.get(att, {})
+                enriched.append({
+                    "name": att,
+                    "size": meta.get("size", 0),
+                    "type": meta.get("type", ""),
+                })
+            elif isinstance(att, dict):
+                # Already an object, ensure it has size and type
+                if "name" in att:
+                    meta = metadata_lookup.get(att["name"], {})
+                    if "size" not in att:
+                        att["size"] = meta.get("size", 0)
+                    if "type" not in att:
+                        att["type"] = meta.get("type", "")
+                enriched.append(att)
+            else:
+                enriched.append(att)
+        
+        content["attachments"] = enriched
+        return content
+
     async def _create_or_update_artifact(self, artifact_xml: str) -> str:
         """Parse artifact XML and create or update database record.
         
@@ -144,6 +201,10 @@ class ArtifactMiddleware:
         
         # Parse the artifact content
         content = parse_artifact_xml(self.artifact_type, artifact_xml)
+        
+        # Enrich email_draft attachments with file sizes
+        if self.artifact_type == "email_draft":
+            content = self._enrich_email_attachments(content)
         
         if existing_id:
             # Agent is updating an existing artifact

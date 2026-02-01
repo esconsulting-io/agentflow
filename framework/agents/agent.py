@@ -1023,6 +1023,11 @@ class Agent(Executable):
             artifact_middleware = ArtifactMiddleware(context.conversation_id, msg_id_for_artifacts)
 
         async for chunk in stream_generator:
+            # Check cancellation during streaming for responsive cancellation
+            if context.cancellation_token and context.cancellation_token.is_set():
+                from framework.cancellation import OperationCancelled
+                raise OperationCancelled(context.call_id)
+
             if not getattr(chunk, "choices", None):
                 continue
             choice = chunk.choices[0]
@@ -1172,7 +1177,7 @@ class Agent(Executable):
                     content=input,
                     message_id=context.message_id,
                     metadata={
-                        "timestamp": datetime.utcnow().isoformat(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
                     },
                     seq=context.next_seq(),
                 )
@@ -1416,7 +1421,7 @@ class Agent(Executable):
                                 call_depth=0,
                                 metadata={
                                     **merged_meta,
-                                    "timestamp": datetime.utcnow().isoformat(),
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
                                 },
                                 llm_params=llm_params_snapshot,
                                 seq=context.next_seq(),

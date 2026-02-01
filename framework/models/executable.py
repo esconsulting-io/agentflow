@@ -10,7 +10,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, TypedDict
 
@@ -221,7 +221,7 @@ class Event:
 
     def __post_init__(self):
         if self.timestamp is None:
-            self.timestamp = datetime.utcnow()
+            self.timestamp = datetime.now(timezone.utc)
         # Ensure root_call_id is always set for timeline reconstruction.
         if self.root_call_id is None:
             self.root_call_id = self.call_id
@@ -330,6 +330,7 @@ class Executable(ABC):
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
         initial_seq: int | None = None,
+        cancellation_token: asyncio.Event | None = None,
         **kwargs,
     ) -> AsyncGenerator[Event, None]:
         """
@@ -352,6 +353,9 @@ class Executable(ABC):
             message_id: Message context ID.
             conversation_history: Conversation history for context.
             initial_seq: Starting sequence number (for continuing existing conversations).
+            cancellation_token: External cancellation token from parent execution.
+                If provided, this execution shares the parent's cancellation signal
+                and will not register/deregister its own call in the cancellation registry.
 
         Yields:
             Event: Stream of execution events (START, DELTA*, END or ERROR).
@@ -362,7 +366,12 @@ class Executable(ABC):
         if verbose is None:
             verbose = self.verbose
 
-        cancellation_token = await register_call(call_id)
+        # If external cancellation token provided, use it; otherwise register our own
+        if cancellation_token is not None:
+            owns_registration = False
+        else:
+            cancellation_token = await register_call(call_id)
+            owns_registration = True
 
         context = ExecutionContext(
             call_id=call_id,
@@ -510,7 +519,9 @@ class Executable(ABC):
             return
 
         finally:
-            await deregister_call(call_id)
+            # Only deregister if we registered (not using parent's token)
+            if owns_registration:
+                await deregister_call(call_id)
 
             duration = time.perf_counter() - start_time
             self.request_count += 1

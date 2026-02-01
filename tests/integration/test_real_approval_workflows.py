@@ -21,7 +21,7 @@ import asyncio
 import os
 import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -90,7 +90,7 @@ class TestRealApprovalWorkflows:
         assert len(request.id) > 10  # Real UUID, not fake "test-123"
         assert request.tool_name == "execute_privileged_command"
         assert request.risk_level == RiskLevel.HIGH
-        assert request.timestamp > datetime.utcnow() - timedelta(minutes=1)
+        assert request.timestamp > datetime.now(timezone.utc) - timedelta(minutes=1)
 
         # Action: Submit approval request (async)
         approval_task = asyncio.create_task(approval_manager.request_approval(request))
@@ -179,7 +179,7 @@ class TestRealApprovalWorkflows:
             tool_name="slow_operation", risk_level=RiskLevel.MEDIUM
         )
         request.timeout_seconds = 2  # Very short timeout for test
-        request.expires_at = datetime.utcnow() + timedelta(seconds=2)
+        request.expires_at = datetime.now(timezone.utc) + timedelta(seconds=2)
 
         # Action: Submit request but DON'T respond (let it timeout)
         start_time = time.time()

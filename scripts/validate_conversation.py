@@ -12,7 +12,7 @@ Usage:
 
 import asyncio
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Add parent directory to path for imports
 sys.path.insert(0, '/Users/justinswansburg/Syncly/Agents/agentflow')
@@ -28,7 +28,7 @@ async def validate_conversation(conversation_id: str):
     print(f"CONVERSATION VALIDATION REPORT")
     print(f"{'='*80}")
     print(f"Conversation ID: {conversation_id}")
-    print(f"Timestamp: {datetime.utcnow().isoformat()}")
+    print(f"Timestamp: {datetime.now(timezone.utc).isoformat()}")
     print(f"{'='*80}\n")
     
     # Get conversation

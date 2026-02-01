@@ -7,7 +7,7 @@ Includes better validation, cleaner logic, and enhanced error handling.
 
 import os
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
@@ -112,14 +112,14 @@ class ApprovalRequest(BaseModel):
     def set_expiration(cls, values):
         """Set expiration time based on timeout."""
         if isinstance(values, dict) and ("expires_at" not in values or values["expires_at"] is None):
-            timestamp = values.get("timestamp", datetime.utcnow())
+            timestamp = values.get("timestamp", datetime.now(timezone.utc))
             timeout = values.get("timeout_seconds", 300)
             values["expires_at"] = timestamp + timedelta(seconds=timeout)
         return values
 
     def is_expired(self) -> bool:
         """Check if the request has expired."""
-        return datetime.utcnow() > self.expires_at
+        return datetime.now(timezone.utc) > self.expires_at
 
     def is_bypassed(self) -> bool:
         """Check if this request should be bypassed."""
@@ -129,7 +129,7 @@ class ApprovalRequest(BaseModel):
         """Get seconds remaining before timeout."""
         if self.is_expired():
             return 0
-        remaining = (self.expires_at - datetime.utcnow()).total_seconds()
+        remaining = (self.expires_at - datetime.now(timezone.utc)).total_seconds()
         return max(0, int(remaining))
 
 
@@ -186,7 +186,7 @@ class BypassContext(BaseModel):
             if "ipykernel" in os.environ.get("JUPYTER_RUNTIME_DIR", ""):
                 context.environment = EnvironmentType.NOTEBOOK
                 context.interactive_session = True
-        except:
+        except Exception:
             pass
 
         # Detect pytest

@@ -40,7 +40,6 @@ from .llm import (
 router = APIRouter(
     prefix="/api/completions",
     tags=["completions"],
-    dependencies=[Depends(get_current_user)],
 )
 logger = get_logger()
 

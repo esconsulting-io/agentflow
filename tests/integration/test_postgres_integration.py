@@ -11,7 +11,7 @@ These tests validate the complete PostgreSQL integration including:
 
 import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -54,8 +54,8 @@ class TestPostgreSQLIntegration:
             tool_count=0,
             sub_agent_count=0,
             llm_config={"model": "gpt-4o-mini", "temperature": 0.7},
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
             is_active=True,
         )
 

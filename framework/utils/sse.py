@@ -6,11 +6,12 @@ across all AgentFlow endpoints. Combines safe serialization, proper headers,
 and standard SSE features.
 """
 
+import asyncio
 import inspect
 import json
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from typing import TYPE_CHECKING
 
@@ -166,7 +167,7 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
         "call_id": call_id or build_call_id("error"),
         "content": {"error_message": str(error), "error_type": type(error).__name__},
         # Keep ISO8601 as primary to match Event.timestamp; also include unix for debugging.
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "timestamp_unix": time.time(),
     }
 
@@ -246,8 +247,10 @@ def create_sse_response(
                                     (event.metadata.content_type if event.metadata else None),
                                     event.content,
                                 ),
+                                "icon": (event.metadata.icon if event.metadata else None),
                                 "icon_color": (event.metadata.icon_color if event.metadata else None),
                                 "animation_type": (event.metadata.animation_type if event.metadata else None),
+                                "display_name": (event.metadata.display_name if event.metadata else None),
                                 # Context window usage information (extracted from content for END events)
                                 "context_window_size": (
                                     event.content.get("context_window_size")
@@ -303,6 +306,14 @@ def create_sse_response(
                         yield f": heartbeat at {current_time}\n\n"
                         last_heartbeat = current_time
 
+        except asyncio.CancelledError:
+            # Client disconnected - clean up gracefully without error logging
+            logger.debug("SSE stream cancelled (client disconnect)")
+            raise
+        except GeneratorExit:
+            # Generator closed - client disconnected
+            logger.debug("SSE generator exit (client disconnect)")
+            raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)
 

@@ -37,7 +37,7 @@ def get_default_vision_model() -> str:
     Returns:
         Default vision model name (gpt-4o)
     """
-    return "openai/gpt-4o"
+    return "openai/gpt-5.2"
 
 
 def is_text_only_model(model: str) -> bool:
@@ -78,15 +78,11 @@ def is_valid_model(model: str) -> bool:
 
 # Vision-capable model set for fast lookups
 _VISION_MODELS: set[str] = {
-    "gpt-4o",
-    "gpt-4o-mini",
-    "gpt-4-turbo",
-    "gpt-4-turbo-preview",
-    "gpt-4-vision-preview",
-    "o3",
-    "gpt-4.1",
-    "gpt-4.1-mini",
-    "gpt-4.5-preview",
+    "gpt-5",
+    "gpt-5.1",
+    "gpt-5.2",
+    "gpt-5-mini",
+    "gpt-5-nano",
 }
 
 

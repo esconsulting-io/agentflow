@@ -14,7 +14,7 @@ Pattern follows migration 002_seed_default_agents.
 """
 from alembic import op
 import sqlalchemy as sa
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 
 # revision identifiers, used by Alembic.
@@ -120,7 +120,7 @@ def upgrade() -> None:
     print(f"Using tenant ID: {default_tenant_id}")
     
     # Create timestamp for SQL
-    now_str = datetime.utcnow().isoformat()
+    now_str = datetime.now(timezone.utc).isoformat()
     
     # Insert default knowledge bases
     for kb in DEFAULT_KNOWLEDGE_BASES:

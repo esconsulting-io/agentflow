@@ -64,10 +64,12 @@ async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[s
         )
         logger.debug(f"Prompt length: {len(prompt)} characters")
 
-        response = await llm_service.create_completion(
+        response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=model,
             temperature=temperature,
+            stream=False,
+            response_format={"type": "json_object"},
         )
 
         content = response.choices[0].message.content
@@ -703,7 +705,10 @@ async def _quality_assessment_phase(
     llm_service: Any, state: ResearchState, query: str, quality_threshold: float
 ) -> dict[str, Any]:
     """AI-driven evaluation of research completeness and quality."""
-    findings_summary = "\n".join([f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}" for f in state.all_findings])
+    # Limit findings to avoid token limits while still providing representative sample
+    max_findings_for_assessment = 15
+    sampled_findings = state.all_findings[-max_findings_for_assessment:] if len(state.all_findings) > max_findings_for_assessment else state.all_findings
+    findings_summary = "\n".join([f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}" for f in sampled_findings])
 
     prompt = f"""Evaluate research quality and completeness for final assessment.
 
@@ -712,7 +717,7 @@ Quality Threshold: {quality_threshold}
 Total Findings: {len(state.all_findings)}
 Iterations Completed: {state.iterations_completed}
 
-All Findings:
+Recent Findings (sample of {len(sampled_findings)} most recent):
 {findings_summary}
 
 Knowledge Gaps: {', '.join(state.knowledge_gaps) if state.knowledge_gaps else 'None'}
@@ -794,10 +799,11 @@ Write in a professional, analytical tone suitable for business/research use."""
 
         logger.debug(f"Using model: {model}, temperature: {temperature}")
 
-        response = await llm_service.create_completion(
+        response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=model,
             temperature=temperature,
+            stream=False,
         )
 
         result = response.choices[0].message.content

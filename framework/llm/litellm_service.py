@@ -122,18 +122,16 @@ class LiteLLMService:
     LiteLLM service implementation supporting 100+ LLM providers.
 
     Drop-in replacement for OpenAICompletionService with multi-provider support:
-    - OpenAI: openai/gpt-4o, openai/gpt-3.5-turbo
-    - Anthropic: anthropic/claude-3-5-sonnet-20241022
-    - Google: vertex_ai/gemini-pro, gemini/gemini-pro
-    - Azure: azure/gpt-4
-    - AWS Bedrock: bedrock/anthropic.claude-v2
-    - Ollama: ollama/llama2, ollama/codellama
+    - OpenAI: openai/gpt-5.2, openai/gpt-5-mini, openai/gpt-5-nano
+    - Anthropic: anthropic/claude-sonnet-4.5-20250929, anthropic/claude-haiku-4.5-20251101
+    - Google: google/gemini-2.5-pro, google/gemini-2.5-flash
+    - xAI: xai/grok-4, xai/grok-3
     - And many more...
     """
 
     def __init__(
         self,
-        default_model: str = "openai/gpt-4o",
+        default_model: str = "openai/gpt-5.2",
         retry_attempts: int = 3,
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
@@ -145,7 +143,7 @@ class LiteLLMService:
         Initialize LiteLLM service.
 
         Args:
-            default_model: Default model to use (e.g., "openai/gpt-4o")
+            default_model: Default model to use (e.g., "openai/gpt-5.2")
             retry_attempts: Number of retry attempts (LiteLLM handles retry logic internally)
             enable_token_counting: Enable token counting
             enable_cost_tracking: Enable cost tracking
@@ -312,6 +310,16 @@ class LiteLLMService:
         # Wrap the generator to count tokens and add metrics incrementally
         try:
             async for chunk in stream_generator:
+                # Check cancellation on each chunk for responsive cancellation
+                if (
+                    context is not None
+                    and hasattr(context, "cancellation_token")
+                    and context.cancellation_token
+                    and context.cancellation_token.is_set()
+                ):
+                    from framework.cancellation import OperationCancelled
+                    raise OperationCancelled(getattr(context, "call_id", "unknown"))
+
                 # Track first token timing
                 if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
                     first_token_time = time.perf_counter()
@@ -574,6 +582,12 @@ class LiteLLMService:
             
             if mapped_effort is not None:
                 litellm_params["reasoning_effort"] = mapped_effort
+                
+                # Anthropic extended thinking requires temperature=1.0
+                # When reasoning_effort is set for Claude models, LiteLLM translates it to
+                # Anthropic's "thinking" parameter which enforces this constraint
+                if "anthropic" in target_model.lower() or "claude" in target_model.lower():
+                    litellm_params["temperature"] = 1.0
         
         # Inject tenant-aware API key if tenant_id is provided
         if tenant_id:

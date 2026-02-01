@@ -6,7 +6,7 @@ This module builds the message list for the LLM, dynamically injecting
 artifacts (e.g., sending an email, confirming a meeting).
 """
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -89,7 +89,7 @@ async def build_messages_for_llm(
             })
     
     # 5. Handle new user message (check for actions since last assistant)
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     if messages:
         # Find the last assistant message timestamp
         last_assistant_time = None

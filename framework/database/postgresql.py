@@ -11,8 +11,10 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional, TYPE_CHECKING
+
+from framework.utils.datetime_utils import utc_now_naive
 
 from sqlalchemy import and_, desc, func, or_, select, text, case, cast, Integer
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -160,7 +162,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     else:
                         logger.warning(f"Field '{key}' not found on conversation model")
 
-                db_conversation.updated_at = datetime.utcnow()
+                db_conversation.updated_at = utc_now_naive()
                 logger.debug(f"Updated timestamp to: {db_conversation.updated_at}")
 
                 logger.debug("Committing changes to database...")
@@ -349,7 +351,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 # Update completed_at if status is completed/failed/cancelled
                 if updates.get("status") in ["completed", "failed", "cancelled"] and not db_tool_call.completed_at:
-                    db_tool_call.completed_at = datetime.utcnow()
+                    db_tool_call.completed_at = utc_now_naive()
 
                 await session.commit()
 
@@ -897,7 +899,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     else:
                         logger.warning(f"Field '{key}' not found on agent model")
 
-                db_agent.updated_at = datetime.utcnow()
+                db_agent.updated_at = utc_now_naive()
                 logger.debug(f"Updated timestamp to: {db_agent.updated_at}")
 
                 logger.debug("Committing changes to database...")
@@ -977,7 +979,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(stmt)
                     db_agent = result.scalar_one_or_none()
                 
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 
                 if db_agent:
                     # Update existing agent
@@ -1138,7 +1140,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 
                 db_tool = ToolModel(
                     tool_id=tool_id,
@@ -1208,7 +1210,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     if hasattr(db_tool, key) and value is not None:
                         setattr(db_tool, key, value)
                 
-                db_tool.updated_at = datetime.utcnow()
+                db_tool.updated_at = utc_now_naive()
                 await session.commit()
                 await session.refresh(db_tool)
                 
@@ -1286,7 +1288,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(stmt)
                     db_tool = result.scalar_one_or_none()
                 
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 
                 if db_tool:
                     # Update existing tool
@@ -1682,7 +1684,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if db_settings:
                     # Update existing
                     db_settings.settings = settings
-                    db_settings.updated_at = datetime.utcnow()
+                    db_settings.updated_at = utc_now_naive()
                 else:
                     # Create new
                     db_settings = UserSettings(

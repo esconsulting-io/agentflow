@@ -190,8 +190,6 @@ async def create_kb_from_url(
             "source_type": "website",
         }
     
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from URL: {e}", exc_info=True)
         raise HTTPException(

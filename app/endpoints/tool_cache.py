@@ -9,18 +9,16 @@ to prevent API spam from rapid tool selection changes.
 import time
 from typing import Dict, List
 
-from fastapi import APIRouter, HTTPException, Path, Depends
+from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel
-from framework.middleware.auth0_middleware import get_current_user
 
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from .shared import get_agent_by_id
 
-# Router with authentication required for all routes
 router = APIRouter(
     prefix="/api/agents",
     tags=["cache"],
-    dependencies=[Depends(get_current_user)]
 )
 logger = get_logger()
 
@@ -109,7 +107,8 @@ class ToolCacheWarmResponse(BaseModel):
 @router.post("/{agent_id}/warm-tools")
 async def warm_tool_cache(
     request: ToolCacheWarmRequest,
-    agent_id: str = Path(..., description="The agent ID")
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ) -> ToolCacheWarmResponse:
     """
     Warm tool definition cache for specific tool selection.
@@ -166,8 +165,6 @@ async def warm_tool_cache(
             cache_hit=cache_hit
         )
         
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions (like rate limiting)
     except Exception as e:
         logger.error(f"Error warming tool cache for agent {agent_id}: {e}")
         raise HTTPException(status_code=500, detail=f"Cache warming failed: {str(e)}")
@@ -175,7 +172,8 @@ async def warm_tool_cache(
 
 @router.post("/{agent_id}/invalidate-cache")
 async def invalidate_tool_cache(
-    agent_id: str = Path(..., description="The agent ID")
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Invalidate tool definition cache for an agent.

@@ -35,7 +35,8 @@ MEETINGS_PROMPT = _prompt_result.prompt
         "For call recording bots: use schedule_bot_for_meeting and delete_bot_for_meeting. "
         "To summarize recorded calls: use get_transcripts to find bots, then get_transcript(include_text=true) and summarize the transcript text. "
         "Use tenant_meeting_recording_settings and my_recall_bot_settings to explain why bot scheduling might be unavailable. "
-        "Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified."
+        "Infer reasonable defaults (e.g., today, this week, org timezone) if unspecified. "
+        "When listing meetings in your response, emit a <meetings> tag with the meeting data (uuid, name, startDateTime, timezone) for citation support."
     ),
     system_prompt=MEETINGS_PROMPT,
     icon="google_calendar",

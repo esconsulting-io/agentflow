@@ -10,19 +10,13 @@ import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 
 VISION_PATTERNS: tuple[str, ...] = (
-    "gpt-4o",
-    "gpt-4-turbo",
-    "gpt-4-vision",
-    "o3",
-    "gpt-4.1",
-    "gpt-4.5",
-    "gpt-5",
+    "gpt-5",  # GPT-5 series supports vision
     "grok-",  # All Grok models support vision
-    "claude-3",  # Claude 3 series
     "claude-sonnet-4",
     "claude-opus-4",
-    "gemini-pro-vision",
-    "gemini-1.5",
+    "claude-haiku-4",
+    "gemini-2.5",
+    "gemini-3",
 )
 
 
@@ -60,95 +54,9 @@ class ModelSpec:
 
 # Model registry with context window sizes
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    # OpenAI Models
-    "gpt-4o": ModelSpec("GPT-4o", 128000, "openai", "OpenAI's most capable multimodal model"),
-    "openai/gpt-4o": ModelSpec(
-        "GPT-4o",
-        128000,
-        "openai",
-        "OpenAI's most capable multimodal model",
-        cost_per_1k_tokens={"input": 0.005, "output": 0.015},
-        max_tokens=4096,
-    ),
-    "gpt-4o-mini": ModelSpec("GPT-4o mini", 128000, "openai", "Faster and more affordable"),
-    "openai/gpt-4o-mini": ModelSpec(
-        "GPT-4o mini",
-        128000,
-        "openai",
-        "Faster and more affordable",
-        cost_per_1k_tokens={"input": 0.00015, "output": 0.0006},
-        max_tokens=16384,
-    ),
-    "gpt-4-turbo": ModelSpec("GPT-4 Turbo", 128000, "openai", "High-performance model with large context"),
-    "openai/gpt-4-turbo": ModelSpec(
-        "GPT-4 Turbo",
-        128000,
-        "openai",
-        "High-performance model with large context",
-        cost_per_1k_tokens={"input": 0.01, "output": 0.03},
-        max_tokens=4096,
-    ),
-    "gpt-4": ModelSpec("GPT-4", 8192, "openai", "Reliable and powerful reasoning"),
-    "openai/gpt-4": ModelSpec(
-        "GPT-4",
-        8192,
-        "openai",
-        "Reliable and powerful reasoning",
-        cost_per_1k_tokens={"input": 0.03, "output": 0.06},
-        max_tokens=4096,
-    ),
-    "gpt-3.5-turbo": ModelSpec("GPT-3.5 Turbo", 16385, "openai", "Fast and efficient"),
-    "openai/gpt-3.5-turbo": ModelSpec(
-        "GPT-3.5 Turbo",
-        16385,
-        "openai",
-        "Fast and efficient",
-        cost_per_1k_tokens={"input": 0.0005, "output": 0.0015},
-        max_tokens=4096,
-    ),
-    "gpt-4-turbo-preview": ModelSpec("GPT-4 Turbo Preview", 128000, "openai", "Preview version of GPT-4 Turbo"),
-    "openai/gpt-4-turbo-preview": ModelSpec("GPT-4 Turbo Preview", 128000, "openai", "Preview version of GPT-4 Turbo"),
-    "gpt-4-vision-preview": ModelSpec("GPT-4V", 128000, "openai", "Multimodal GPT-4 with vision"),
-    "openai/gpt-4-vision-preview": ModelSpec("GPT-4V", 128000, "openai", "Multimodal GPT-4 with vision"),
-    "gpt-3.5-turbo-instruct": ModelSpec("GPT-3.5 Turbo Instruct", 4096, "openai", "Completion model for instructions"),
-    "openai/gpt-3.5-turbo-instruct": ModelSpec(
-        "GPT-3.5 Turbo Instruct", 4096, "openai", "Completion model for instructions"
-    ),
-    # OpenAI o-series reasoning models (separate from GPT-5 series)
-    # o-series models: support low, medium, high (NOT minimal or none)
-    "o1": ModelSpec("o1", 200000, "openai", "OpenAI reasoning model", ["low", "medium", "high"]),
-    "openai/o1": ModelSpec("o1", 200000, "openai", "OpenAI reasoning model", ["low", "medium", "high"]),
-    "o1-preview": ModelSpec("o1-preview", 128000, "openai", "OpenAI o1 preview model", ["low", "medium", "high"]),
-    "openai/o1-preview": ModelSpec("o1-preview", 128000, "openai", "OpenAI o1 preview model", ["low", "medium", "high"]),
-    "o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
-    "openai/o1-mini": ModelSpec("o1-mini", 128000, "openai", "Smaller o1 reasoning model", None),  # Does NOT support reasoning_effort
-    "o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
-    "openai/o3": ModelSpec("o3", 200000, "openai", "Advanced o-series reasoning model", ["low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
-    "o4-mini": ModelSpec(
-        "o4-mini",
-        200000,
-        "openai",
-        "Smaller o4 reasoning model",
-        ["low", "medium", "high"],
-    ),
-    "openai/o4-mini": ModelSpec(
-        "o4-mini",
-        200000,
-        "openai",
-        "Smaller o4 reasoning model",
-        ["low", "medium", "high"],
-    ),
-    "o3-mini": ModelSpec("o3-mini", 200000, "openai", "Smaller o3 model", ["low", "medium", "high"]),
-    "openai/o3-mini": ModelSpec("o3-mini", 200000, "openai", "Smaller o3 model", ["low", "medium", "high"]),
-    "gpt-4.1": ModelSpec("GPT-4.1", 400000, "openai", "Enhanced GPT-4 model"),
-    "openai/gpt-4.1": ModelSpec("GPT-4.1", 400000, "openai", "Enhanced GPT-4 model"),
-    "gpt-4.1-mini": ModelSpec("GPT-4.1 Mini", 400000, "openai", "Smaller GPT-4.1 model"),
-    "openai/gpt-4.1-mini": ModelSpec("GPT-4.1 Mini", 400000, "openai", "Smaller GPT-4.1 model"),
-    "gpt-4.1-nano": ModelSpec("GPT-4.1 Nano", 400000, "openai", "Fastest GPT-4.1 model"),
-    "openai/gpt-4.1-nano": ModelSpec("GPT-4.1 Nano", 400000, "openai", "Fastest GPT-4.1 model"),
-    "gpt-4.5-preview": ModelSpec("GPT-4.5 Preview", 500000, "openai", "Preview of future GPT-4.5"),
-    "openai/gpt-4.5-preview": ModelSpec("GPT-4.5 Preview", 500000, "openai", "Preview of future GPT-4.5"),
-    # OpenAI GPT-5 series (separate from o-series)
+    # ===========================================
+    # OpenAI GPT-5 Series (Latest Generation Only)
+    # ===========================================
     # GPT-5: supports minimal, low, medium, high - fixed temperature=1.0
     "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model", ["minimal", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5": ModelSpec(
@@ -171,7 +79,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "Enhanced GPT-5 with improved capabilities",
         ["none", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.0015, "output": 0.012},
+        cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
         max_tokens=8192,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -228,35 +136,15 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
     ),
-    # Anthropic Claude Models - default temp 0.7, max 1.0
-    "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model", default_temperature=0.7, max_temperature=1.0),
-    "anthropic/claude-3-5-sonnet-20241022": ModelSpec(
-        "Claude 3.5 Sonnet",
-        200000,
-        "anthropic",
-        "Anthropic's most capable model",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-    ),
-    "claude-3-5-haiku-20241022": ModelSpec("Claude 3.5 Haiku", 200000, "anthropic", "Fast and efficient Claude model", default_temperature=0.7, max_temperature=1.0),
-    "anthropic/claude-3-5-haiku-20241022": ModelSpec(
-        "Claude 3.5 Haiku",
-        200000,
-        "anthropic",
-        "Fast and efficient Claude model",
-        cost_per_1k_tokens={"input": 0.25, "output": 1.25},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-    ),
-    "claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model", default_temperature=0.7, max_temperature=1.0),
+    # ===========================================
+    # Anthropic Claude 4+ Models (Latest Generation Only)
+    # ===========================================
+    "claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Claude 4 Sonnet model", default_temperature=0.7, max_temperature=1.0),
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
         "Claude Sonnet 4",
         200000,
         "anthropic",
-        "Latest Claude Sonnet model",
+        "Claude 4 Sonnet model",
         cost_per_1k_tokens={"input": 0.003, "output": 0.015},
         max_tokens=8192,
         default_temperature=0.7,
@@ -284,82 +172,133 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    # XAI Grok Models - default temp 0.7, max 1.0
-    "grok-beta": ModelSpec("Grok Beta", 100000, "xai", "XAI's conversational AI with real-time knowledge", default_temperature=0.7, max_temperature=1.0),
-    "xai/grok-beta": ModelSpec(
-        "Grok Beta",
-        100000,
-        "xai",
-        "XAI's conversational AI with real-time knowledge",
-        cost_per_1k_tokens={"input": 5.0, "output": 15.0},
-        max_tokens=4096,
-        default_temperature=0.7,
-        max_temperature=1.0,
-    ),
-    "grok-2": ModelSpec("Grok 2", 128000, "xai", "XAI's improved model with enhanced reasoning", default_temperature=0.7, max_temperature=1.0),
-    "xai/grok-2": ModelSpec(
-        "Grok 2",
-        128000,
-        "xai",
-        "XAI's improved model with enhanced reasoning",
-        cost_per_1k_tokens={"input": 6.0, "output": 18.0},
+    # Claude 4.5 Series (New)
+    "claude-opus-4.5-20251015": ModelSpec("Claude Opus 4.5", 200000, "anthropic", "Claude 4.5 flagship model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-opus-4.5-20251015": ModelSpec(
+        "Claude Opus 4.5",
+        200000,
+        "anthropic",
+        "Claude 4.5 flagship model",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.025},
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "grok-3": ModelSpec("Grok 3", 128000, "xai", "XAI's latest model with advanced capabilities", default_temperature=0.7, max_temperature=1.0),
+    "claude-sonnet-4.5-20250929": ModelSpec("Claude Sonnet 4.5", 200000, "anthropic", "Claude 4.5 balanced model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-sonnet-4.5-20250929": ModelSpec(
+        "Claude Sonnet 4.5",
+        200000,
+        "anthropic",
+        "Claude 4.5 balanced model",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+    ),
+    "claude-haiku-4.5-20251101": ModelSpec("Claude Haiku 4.5", 200000, "anthropic", "Claude 4.5 fast and efficient model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-haiku-4.5-20251101": ModelSpec(
+        "Claude Haiku 4.5",
+        200000,
+        "anthropic",
+        "Claude 4.5 fast and efficient model",
+        cost_per_1k_tokens={"input": 0.001, "output": 0.005},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+    ),
+    # ===========================================
+    # XAI Grok 3+ Models (Latest Generation Only)
+    # ===========================================
+    # Grok 3 series
+    "grok-3": ModelSpec("Grok 3", 131072, "xai", "XAI's advanced model with strong capabilities", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-3": ModelSpec(
         "Grok 3",
-        128000,
+        131072,
         "xai",
-        "XAI's latest model with advanced capabilities",
-        cost_per_1k_tokens={"input": 8.0, "output": 24.0},
+        "XAI's advanced model with strong capabilities",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015},
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "grok-3-beta": ModelSpec("Grok 3 Beta", 128000, "xai", "Beta version of Grok 3 with latest features", default_temperature=0.7, max_temperature=1.0),
-    "xai/grok-3-beta": ModelSpec(
-        "Grok 3 Beta",
-        128000,
+    "grok-3-mini": ModelSpec("Grok 3 Mini", 131072, "xai", "Smaller, more efficient Grok 3", default_temperature=0.7, max_temperature=1.0),
+    "xai/grok-3-mini": ModelSpec(
+        "Grok 3 Mini",
+        131072,
         "xai",
-        "Beta version of Grok 3 with latest features",
-        cost_per_1k_tokens={"input": 8.0, "output": 24.0},
+        "Smaller, more efficient Grok 3",
+        cost_per_1k_tokens={"input": 0.0003, "output": 0.0005},
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "grok-3-mini-beta": ModelSpec("Grok 3 Mini Beta", 128000, "xai", "Smaller, more efficient Grok 3 beta", default_temperature=0.7, max_temperature=1.0),
-    "xai/grok-3-mini-beta": ModelSpec(
-        "Grok 3 Mini Beta",
-        128000,
-        "xai",
-        "Smaller, more efficient Grok 3 beta",
-        cost_per_1k_tokens={"input": 4.0, "output": 12.0},
-        max_tokens=4096,
-        default_temperature=0.7,
-        max_temperature=1.0,
-    ),
-    "grok-4": ModelSpec("Grok 4", 200000, "xai", "XAI's most capable model for complex reasoning", default_temperature=0.7, max_temperature=1.0),
+    # Grok 4 series (reasoning-only model)
+    "grok-4": ModelSpec("Grok 4", 256000, "xai", "XAI's most capable reasoning model", default_temperature=0.7, max_temperature=1.0),
     "xai/grok-4": ModelSpec(
         "Grok 4",
-        200000,
+        256000,
         "xai",
-        "XAI's most capable model for complex reasoning",
-        cost_per_1k_tokens={"input": 10.0, "output": 30.0},
+        "XAI's most capable reasoning model",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015},
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    # Google Gemini Models - default temp 0.7
-    "gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model", default_temperature=0.7),
-    "gemini/gemini-pro": ModelSpec("Gemini Pro", 32768, "google", "Google's capable generative model", default_temperature=0.7),
-    "gemini-pro-vision": ModelSpec("Gemini Pro Vision", 32768, "google", "Gemini Pro with vision capabilities", default_temperature=0.7),
-    "gemini/gemini-pro-vision": ModelSpec("Gemini Pro Vision", 32768, "google", "Gemini Pro with vision capabilities", default_temperature=0.7),
-    "gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model", default_temperature=0.7),
-    "google/gemini-1.5-pro": ModelSpec("Gemini 1.5 Pro", 2097152, "google", "Google's most capable model", default_temperature=0.7),
-    "gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model", default_temperature=0.7),
-    "google/gemini-1.5-flash": ModelSpec("Gemini 1.5 Flash", 1048576, "google", "Fast and efficient Gemini model", default_temperature=0.7),
+    # ===========================================
+    # Google Gemini 2.5+ Models (Latest Generation Only)
+    # ===========================================
+    # Gemini 3 Series (Preview)
+    "gemini-3-pro-preview": ModelSpec("Gemini 3 Pro Preview", 1048576, "google", "Google's most powerful model for multimodal understanding", default_temperature=0.7),
+    "google/gemini-3-pro-preview": ModelSpec(
+        "Gemini 3 Pro Preview",
+        1048576,
+        "google",
+        "Google's most powerful model for multimodal understanding",
+        cost_per_1k_tokens={"input": 0.002, "output": 0.012},
+        max_tokens=8192,
+        default_temperature=0.7,
+    ),
+    "gemini-3-flash-preview": ModelSpec("Gemini 3 Flash Preview", 1048576, "google", "Fast Gemini 3 with superior search and grounding", default_temperature=0.7),
+    "google/gemini-3-flash-preview": ModelSpec(
+        "Gemini 3 Flash Preview",
+        1048576,
+        "google",
+        "Fast Gemini 3 with superior search and grounding",
+        cost_per_1k_tokens={"input": 0.0005, "output": 0.003},
+        max_tokens=8192,
+        default_temperature=0.7,
+    ),
+    # Gemini 2.5 Series
+    "gemini-2.5-pro": ModelSpec("Gemini 2.5 Pro", 1048576, "google", "Google's state-of-the-art multipurpose model", default_temperature=0.7),
+    "google/gemini-2.5-pro": ModelSpec(
+        "Gemini 2.5 Pro",
+        1048576,
+        "google",
+        "Google's state-of-the-art multipurpose model",
+        cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
+        max_tokens=8192,
+        default_temperature=0.7,
+    ),
+    "gemini-2.5-flash": ModelSpec("Gemini 2.5 Flash", 1048576, "google", "Hybrid reasoning model with 1M context and thinking budgets", default_temperature=0.7),
+    "google/gemini-2.5-flash": ModelSpec(
+        "Gemini 2.5 Flash",
+        1048576,
+        "google",
+        "Hybrid reasoning model with 1M context and thinking budgets",
+        cost_per_1k_tokens={"input": 0.0003, "output": 0.0025},
+        max_tokens=8192,
+        default_temperature=0.7,
+    ),
+    "gemini-2.5-flash-lite": ModelSpec("Gemini 2.5 Flash-Lite", 1048576, "google", "Most cost-effective Gemini model for scale", default_temperature=0.7),
+    "google/gemini-2.5-flash-lite": ModelSpec(
+        "Gemini 2.5 Flash-Lite",
+        1048576,
+        "google",
+        "Most cost-effective Gemini model for scale",
+        cost_per_1k_tokens={"input": 0.0001, "output": 0.0004},
+        max_tokens=8192,
+        default_temperature=0.7,
+    ),
 }
 
 

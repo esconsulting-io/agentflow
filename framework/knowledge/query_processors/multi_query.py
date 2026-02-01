@@ -61,7 +61,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
         Initialize the Multi-Query processor.
 
         Args:
-            llm_service: LLM service for generating query variants. If None, will get from ServiceRegistry.
+            llm_service: LLM service for generating query variants. If None, will get from ServiceRegistry on first use.
             config: Configuration for the processor
         """
         # Set default configuration
@@ -72,7 +72,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
             config={
                 "num_queries": 5,
                 "include_original": True,
-                "model": "gpt-4o-mini",
+                "model": "gpt-5-nano",
                 "temperature": 0.3,
                 "max_tokens": 200,
                 "prompt_template": None,  # Will use lazy-loaded prompt at runtime
@@ -86,20 +86,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
             default_config.priority = config.priority
             default_config.config.update(config.config)
 
-        super().__init__(default_config)
-
-        # Initialize LLM service
-        self.llm_service = llm_service
-        if not self.llm_service:
-            try:
-                from framework.llm.llm_protocol import (
-                    LLMService,  # Lazy import to avoid circular dependency
-                )
-
-                self.llm_service = ServiceRegistry.get("llm_service", LLMService)
-            except Exception as e:
-                logger.error(f"Failed to get LLM service from registry: {e}")
-                raise QueryProcessorError("LLM service not available", self.processor_type, "initialization") from e
+        super().__init__(default_config, llm_service)
 
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
         """
@@ -139,7 +126,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
             # Generate query variants using LLM
             # Use asyncio.wait_for to properly await the async coroutine with timeout
             completion = await asyncio.wait_for(
-                self.llm_service.create_chat_completion(
+                self._get_llm_service().create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
                     model=model,
                     temperature=temperature,

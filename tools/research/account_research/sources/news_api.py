@@ -9,7 +9,7 @@ Get API key at: https://newsapi.org/register
 """
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -51,7 +51,7 @@ async def fetch_company_news_newsapi(
     Returns:
         dict with news articles and metadata
     """
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
 
     try:
         api_key = os.getenv("NEWSAPI_API_KEY")
@@ -65,7 +65,7 @@ async def fetch_company_news_newsapi(
         logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
 
         # Calculate date range
-        to_date = datetime.utcnow()
+        to_date = datetime.now(timezone.utc)
         from_date = to_date - timedelta(days=lookback_days)
 
         # Build query
@@ -90,7 +90,7 @@ async def fetch_company_news_newsapi(
                 "success": False,
                 "error": data.get("message", "Unknown NewsAPI error"),
                 "source": "NewsAPI",
-                "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
             }
 
         # Parse articles
@@ -121,7 +121,7 @@ async def fetch_company_news_newsapi(
             "query": company_name,
             "date_range": {"from": from_date.isoformat(), "to": to_date.isoformat()},
             "items_count": len(articles),
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except httpx.HTTPStatusError as e:
@@ -136,7 +136,7 @@ async def fetch_company_news_newsapi(
             "success": False,
             "error": error_msg,
             "source": "NewsAPI",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except Exception as e:
@@ -145,5 +145,5 @@ async def fetch_company_news_newsapi(
             "success": False,
             "error": str(e),
             "source": "NewsAPI",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }

@@ -33,9 +33,12 @@ def _ensure_workspace_dir(workspace_dir: str | None) -> str:
 def _write_files(base_dir: str, files: dict[str, str] | None) -> None:
     if not files:
         return
-    base = Path(base_dir)
+    base = Path(base_dir).resolve()
     for rel_path, content in files.items():
-        dest = base / rel_path
+        dest = (base / rel_path).resolve()
+        # Prevent directory traversal - ensure dest is within base directory
+        if not str(dest).startswith(str(base) + "/") and dest != base:
+            raise ValueError(f"Path traversal attempt blocked: {rel_path}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         with open(dest, "w", encoding="utf-8") as f:
             f.write(content)
