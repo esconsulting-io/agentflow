@@ -195,6 +195,8 @@ async def filter_kb_documents(
             },
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error filtering documents for KB '{id}': {e}", exc_info=True)
         raise HTTPException(
@@ -349,6 +351,8 @@ async def get_kb_metadata_schema(
             }
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error analyzing KB metadata schema for '{id}': {e}", exc_info=True)
         raise HTTPException(

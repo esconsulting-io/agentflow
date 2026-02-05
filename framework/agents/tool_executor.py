@@ -5,6 +5,7 @@ Extracted from Agent to reduce complexity and improve maintainability.
 """
 import asyncio
 import contextlib
+import dataclasses
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -74,6 +75,9 @@ class ToolExecutor:
         context: ExecutionContext,
         *,
         content: str = "",
+        accumulated_content: str | None = None,
+        accumulated_tool_calls: list[dict[str, Any]] | None = None,
+        content_parts: list[dict[str, Any]] | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
         max_tokens_override: int | None = None,
@@ -91,7 +95,10 @@ class ToolExecutor:
         Args:
             tool_calls: List of tool calls to execute.
             context: Execution context with conversation state.
-            content: Assistant message content that preceded tool calls.
+            content: Assistant message content that preceded tool calls (current turn only).
+            accumulated_content: Full content across all turns for DB persistence.
+            accumulated_tool_calls: All tool calls across turns for DB persistence.
+            content_parts: Content segments with seq numbers for timeline reconstruction.
             model_override: Optional model override for tool execution.
             temperature_override: Optional temperature override.
             max_tokens_override: Optional max tokens override.
@@ -132,12 +139,14 @@ class ToolExecutor:
         # read from the same list while other tasks are running.
         base_conversation_history = list(context.conversation_history)
         
-        # Persist assistant message to database
+        # Persist assistant message to database (use accumulated values when
+        # available so intermediate text from earlier turns is preserved).
         if context.conversation_id and context.parent_call_id is None:
             await self._persist_assistant_message(
                 context=context,
-                content=content,
-                tool_calls=tool_calls,
+                content=accumulated_content or content,
+                tool_calls=accumulated_tool_calls or tool_calls,
+                content_parts=content_parts,
                 model_override=model_override,
                 temperature_override=temperature_override,
                 max_tokens_override=max_tokens_override,
@@ -155,34 +164,15 @@ class ToolExecutor:
         tool_results: dict[str, dict[str, Any]] = {}
         expected_tools = len(tool_calls)
         completed_count = 0
-        has_errors = False
-        error_details: list[dict[str, Any]] = []
         spawned_tasks: list[asyncio.Task[Any]] = []
         
         async def execute_single_tool(tool_call: dict[str, Any]) -> None:
-            nonlocal has_errors, completed_count
+            nonlocal completed_count
             tool_name = (tool_call.get("function") or {}).get("name")
             tool_call_id = tool_call.get("id")
             raw_args = (tool_call.get("function") or {}).get("arguments", "")
             tool_args: dict[str, Any] = {}
             final_result: Any = None
-            error_type_default = "ToolError"
-            
-            def _record_nested_error(err_tool_name: str, err_content: Any, fallback_type: str) -> None:
-                nonlocal has_errors
-                has_errors = True
-                if isinstance(err_content, dict):
-                    error_details.append({
-                        "tool_name": err_tool_name,
-                        "error_message": err_content.get("error_message", "Unknown error"),
-                        "error_type": err_content.get("error_type", fallback_type),
-                    })
-                else:
-                    error_details.append({
-                        "tool_name": err_tool_name,
-                        "error_message": str(err_content),
-                        "error_type": fallback_type,
-                    })
             
             try:
                 if not tool_name or not tool_call_id:
@@ -190,7 +180,6 @@ class ToolExecutor:
                 
                 tool_obj = self.tool_manager.get_tool(tool_name)
                 is_sub_agent = tool_name in self.sub_agents
-                error_type_default = "SubAgentError" if is_sub_agent and tool_obj is None else "ToolError"
                 
                 tool_args = parse_tool_input_to_args(
                     tool_name=tool_name,
@@ -215,8 +204,6 @@ class ToolExecutor:
                                 "source_type": getattr(display_obj, "source_type", None),
                             }
                         # Link to assistant message that requested this tool call
-                        # Only set when at root level (parent_call_id is None) since that's when
-                        # assistant messages are persisted and the FK can be satisfied
                         asst_message_id = f"msg_asst_{context.call_id}" if context.parent_call_id is None else None
                         await ExecutionService.start_execution(
                             call_id=tool_call_id,
@@ -272,8 +259,14 @@ class ToolExecutor:
                 
                 # Consume events from tool execution
                 async for event in runner:
+                    # Reassign seq from parent context to ensure global ordering.
+                    # Tools/sub-agents create their own ExecutionContext with seq starting at 0,
+                    # which would cause their events to appear before the parent's text deltas.
+                    # By reassigning seq here, all events have monotonically increasing values.
+                    event_with_seq = dataclasses.replace(event, seq=context.next_seq())
+                    
                     # Approval events always pass through
-                    is_approval_event = event.type in (
+                    is_approval_event = event_with_seq.type in (
                         EventType.APPROVAL_REQUIRED,
                         EventType.APPROVAL_PENDING,
                         EventType.APPROVAL_APPROVED,
@@ -284,13 +277,12 @@ class ToolExecutor:
                         EventType.APPROVAL_ESCALATED,
                     )
                     if event_queue is not None and (context.verbose or is_approval_event):
-                        await event_queue.put(event)
+                        await event_queue.put(event_with_seq)
                     
-                    if event.type == EventType.END and isinstance(event.content, dict):
-                        final_result = event.content.get("result")
-                    elif event.type == EventType.ERROR:
-                        _record_nested_error(tool_name, event.content, error_type_default)
-                        final_result = event.content
+                    if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
+                        final_result = event_with_seq.content.get("result")
+                    elif event_with_seq.type == EventType.ERROR:
+                        final_result = event_with_seq.content
                 
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
@@ -301,7 +293,6 @@ class ToolExecutor:
                 }
             
             except Exception as e:
-                has_errors = True
                 safe_call_id = tool_call_id or context.call_id
                 safe_tool_name = tool_name or "<unknown>"
                 
@@ -312,8 +303,6 @@ class ToolExecutor:
                 
                 if (retryable := getattr(e, "is_retryable", None)) is not None:
                     error_result["retryable"] = retryable
-                
-                error_details.append({"tool_name": safe_tool_name, **error_result})
                 
                 if tool_call_id:
                     tool_results[tool_call_id] = {
@@ -332,6 +321,7 @@ class ToolExecutor:
                                 parent_call_id=context.call_id,
                                 root_call_id=context.root_call_id,
                                 metadata=context.metadata,
+                                seq=context.next_seq(),
                             )
                         )
             
@@ -395,18 +385,6 @@ class ToolExecutor:
                     "content": content_for_history,
                 })
         
-        # Emit error summary if needed
-        if has_errors and context.verbose:
-            yield Event.error(
-                call_id=context.call_id,
-                error_message=f"{len(error_details)} tool(s) failed",
-                error_type="NestedToolError",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
-            )
-        
         # Prune conversation history if needed
         context.conversation_history = await self.memory_manager.manage_conversation_history(
             context.conversation_history or []
@@ -417,16 +395,17 @@ class ToolExecutor:
         context: ExecutionContext,
         content: str,
         tool_calls: list[dict[str, Any]],
-        model_override: str | None,
-        temperature_override: float | None,
-        max_tokens_override: int | None,
-        top_p_override: float | None,
-        frequency_penalty_override: float | None,
-        presence_penalty_override: float | None,
-        reasoning_effort: str | None,
-        effective_capabilities: dict[str, bool] | None,
-        sources: dict[str, Any] | None,
-        _record_context_error: Any,
+        content_parts: list[dict[str, Any]] | None = None,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
+        effective_capabilities: dict[str, bool] | None = None,
+        sources: dict[str, Any] | None = None,
+        _record_context_error: Any = None,
     ) -> None:
         """Persist assistant message with tool calls to database."""
         try:
@@ -451,6 +430,8 @@ class ToolExecutor:
                     "has_tool_calls": True,
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
+                if content_parts:
+                    base_meta["content_parts"] = content_parts
                 if sources:
                     try:
                         hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
@@ -468,7 +449,6 @@ class ToolExecutor:
                     content=content,
                     message_id=msg_id,
                     tool_calls=tool_calls,
-                    parent_call_id=None,
                     call_depth=0,
                     metadata=base_meta,
                     llm_params=llm_params_snapshot,
@@ -479,6 +459,8 @@ class ToolExecutor:
             else:
                 merged_meta = existing.metadata if isinstance(existing.metadata, dict) else {}
                 merged_meta = {**merged_meta, "has_tool_calls": True}
+                if content_parts:
+                    merged_meta["content_parts"] = content_parts
                 if sources:
                     try:
                         hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
@@ -498,4 +480,5 @@ class ToolExecutor:
                     llm_params=llm_params_snapshot,
                 )
         except Exception as e:
-            _record_context_error("ConversationService.add_assistant_message", e)
+            if _record_context_error:
+                _record_context_error("ConversationService.add_assistant_message", e)

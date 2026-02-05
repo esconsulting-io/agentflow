@@ -16,7 +16,7 @@ from typing import Any, TypedDict
 
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.exceptions import FrameworkError
-from framework.models.enums import ExecutionType
+from framework.models.enums import ExecutionType, MessageRole
 from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
 
@@ -495,6 +495,39 @@ class Executable(ABC):
                     error_info = e.to_error_info().model_dump()  # type: ignore[attr-defined]
                 except Exception:
                     error_info = None
+
+            # Persist error as assistant message for root-level agent executions only.
+            # This ensures errors are visible on page refresh. Tools and sub-agents don't
+            # persist messages - their errors are captured in tool_calls table.
+            if (
+                context.conversation_id
+                and self.role == ExecutionType.AGENT
+                and parent_call_id is None  # Only root agent, not nested
+            ):
+                try:
+                    # Import here to avoid circular dependency
+                    from framework.services.conversation_service import ConversationService
+
+                    error_content = f"**Error**: {str(e)}"
+                    await ConversationService.add_message(
+                        conversation_id=context.conversation_id,
+                        role=MessageRole.ASSISTANT,
+                        content=error_content,
+                        message_id=str(uuid.uuid4()),
+                        call_depth=0,
+                        metadata={
+                            "is_error": True,
+                            "error_type": type(e).__name__,
+                            "error_message": str(e),
+                            "error_info": error_info,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                        seq=context.next_seq(),
+                        call_id=call_id,
+                        root_call_id=call_id,
+                    )
+                except Exception:
+                    pass  # Don't let persistence errors block error event streaming
 
             # Preserve stable keys (error_message/error_type) while adding minimal context
             # for debugging and downstream handling.

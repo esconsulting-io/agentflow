@@ -14,14 +14,12 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
+    get_attachment_metadata,
     ingest_file,
     search_attachment_files,
-    update_attachment_metadata,
 )
-from framework.attachments.ingestion import get_attachment_metadata
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
-from framework.services import ServiceRegistry
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
@@ -161,8 +159,12 @@ async def upload_attachment(
 
     except Exception as e:
         # Clean up on unexpected error
-        logger.error(f"Error processing upload: {e}")
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}") from e
+        logger.error(f"Error processing upload: {e}", exc_info=True)
+        # Return clean user-facing error message
+        raise HTTPException(
+            status_code=500, 
+            detail="Failed to upload file. Please try again."
+        ) from e
 
 
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
@@ -186,7 +188,7 @@ async def list_attachments(
 
     try:
         # Search attachments
-        results = search_attachment_files(
+        results = await search_attachment_files(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
             conversation_id=conversation_id if conversation_id is not None else "",
@@ -271,9 +273,11 @@ async def get_attachment_details(
             },
         }
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error getting attachment details: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting attachment details: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get attachment details") from e
 
 
 @router.put("/{agent_id}/attachments/{file_id}")
@@ -283,53 +287,16 @@ async def update_attachment_metadata_endpoint(
     file_id: str = Path(..., description="The file ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    """Update metadata for a specific attachment."""
-
-    # Validate agent exists
-    try:
-        await get_agent_by_id(agent_id)
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
-
-    try:
-        # Get attachment metadata to verify ownership
-        file_content = await get_attachment_content(file_id)
-
-        if not file_content:
-            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-
-        metadata = file_content["metadata"]
-
-        # Verify attachment belongs to this agent
-        if metadata["agent_id"] != agent_id:
-            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
-
-        # Prepare updates dictionary
-        updates = {}
-        if request.conversation_id is not None:
-            updates["conversation_id"] = request.conversation_id
-
-        if not updates:
-            raise HTTPException(status_code=400, detail="No valid update fields provided")
-
-        # Update metadata
-        success = update_attachment_metadata(file_id, updates)
-
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to update attachment metadata")
-
-        logger.info(f"Updated attachment metadata {file_id} for agent {agent_id}")
-
-        # Return updated metadata
-        updated_file_content = await get_attachment_content(file_id)
-        return {
-            "message": f"Attachment {file_id} metadata updated successfully",
-            "updated_metadata": (updated_file_content["metadata"] if updated_file_content else None),
-        }
-
-    except Exception as e:
-        logger.error(f"Error updating attachment metadata: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    """
+    Update metadata for a specific attachment.
+    
+    DEPRECATED: This endpoint is not implemented. Attachment metadata
+    (conversation_id) is set at upload time and should not be changed.
+    """
+    raise HTTPException(
+        status_code=501,
+        detail="Attachment metadata updates are not supported. Metadata is set at upload time."
+    )
 
 
 @router.delete("/{agent_id}/attachments/{file_id}")
@@ -369,9 +336,11 @@ async def delete_attachment_endpoint(
 
         return {"message": f"Attachment {file_id} deleted successfully"}
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error deleting attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error deleting attachment: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to delete attachment") from e
 
 
 @router.get("/{agent_id}/attachments/{file_id}/content")
@@ -414,9 +383,11 @@ async def get_attachment_content_endpoint(
             "summary": content["summary"],
         }
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error getting attachment content: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting attachment content: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get attachment content") from e
 
 
 @router.get("/{agent_id}/attachments/{file_id}/download")
@@ -436,7 +407,7 @@ async def download_attachment(
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
-        file_content = get_attachment_metadata(file_id)
+        file_content = await get_attachment_metadata(file_id)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -447,98 +418,43 @@ async def download_attachment(
         if metadata["agent_id"] != agent_id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-        # Try to find local file first with recovery search
-        file_path = metadata.get("file_path")
-        local_file_found = file_path and os.path.exists(file_path)
-
-        if not local_file_found:
-            # Look for files that match the original name pattern as fallback
-            conversation_id = metadata.get("conversation_id", "unknown")
-            possible_dirs = [
-                f"uploads/attachments/{agent_id}_{conversation_id}",
-                f"uploads/attachments/universal/{conversation_id}",
-            ]
-            import glob
-
-            for upload_dir in possible_dirs:
-                pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
-                matching_files = glob.glob(pattern)
-                if matching_files and os.path.exists(matching_files[0]):
-                    file_path = matching_files[0]
-                    local_file_found = True
-                    break
-
-        # Validate file (non-empty; for PDFs, magic header check)
-        if local_file_found:
-            try:
-                is_pdf = str(metadata.get("original_name", "")).lower().endswith(".pdf")
-                file_size = os.path.getsize(file_path)
-                if file_size <= 0:
-                    local_file_found = False
-                elif is_pdf:
-                    with open(file_path, "rb") as fh:
-                        header = fh.read(4)
-                    if header != b"%PDF":
-                        logger.warning(f"Invalid PDF header for {file_id} at {file_path}; attempting recovery search")
-                        local_file_found = False
-            except Exception as _:
-                local_file_found = False
-
-        if local_file_found:
-            logger.info(f"Downloading attachment {file_id} from local file: {file_path}")
-            # Determine appropriate media type for inline rendering
-            import mimetypes
-
-            mime, _ = mimetypes.guess_type(metadata["original_name"])
-            media_type = mime or "application/octet-stream"
-            resp = FileResponse(
-                path=file_path,
-                filename=metadata["original_name"],
-                media_type=media_type,
-            )
-            # Force inline display for images and PDFs
-            if media_type.startswith("image/") or media_type == "application/pdf":
-                resp.headers["Content-Disposition"] = f"inline; filename=\"{metadata['original_name']}\""
-            return resp
-
-        # Try S3 if local file not found
+        # Get file from S3 (no local fallback)
         s3_key = metadata.get("s3_key")
-        if s3_key:
-            try:
-                from framework.services.s3_service import get_s3_service
-                s3_service = get_s3_service(current_user.tenant_name)
+        if not s3_key:
+            raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
 
-                # Get file content directly from S3
-                file_content = await s3_service.download_file(s3_key, return_content=True)
+        from framework.services.s3_service import get_s3_service
+        s3_service = get_s3_service(current_user.tenant_name)
 
-                # Determine appropriate media type for inline rendering
-                import mimetypes
+        # Get file content directly from S3
+        file_content = await s3_service.download_file(s3_key, return_content=True)
 
-                mime, _ = mimetypes.guess_type(metadata["original_name"])
-                media_type = mime or "application/octet-stream"
+        # Determine appropriate media type for inline rendering
+        import mimetypes
 
-                from fastapi.responses import Response
+        mime, _ = mimetypes.guess_type(metadata["original_name"])
+        media_type = mime or "application/octet-stream"
 
-                logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
+        from fastapi.responses import Response
 
-                # Create response with file content and proper headers
-                response = Response(
-                    content=file_content,
-                    media_type=media_type,
-                    headers={
-                        "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
-                        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
-                    },
-                )
-                return response
-            except Exception as e:
-                logger.error(f"Error serving file from S3: {e}")
+        logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
 
-        raise HTTPException(status_code=404, detail="Original file not found in local storage or S3")
+        # Create response with file content and proper headers
+        response = Response(
+            content=file_content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
+                "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+            },
+        )
+        return response
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error downloading attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error downloading attachment: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to download attachment") from e
 
 
 # Universal router with authentication required for all routes
@@ -610,11 +526,19 @@ async def upload_universal_attachment(
 
         # Process file through ingestion system with universal agent_id
         try:
+            # Handle placeholder conversation_ids - treat non-UUID values as null
+            actual_conversation_id = conversation_id
+            try:
+                import uuid as uuid_module
+                uuid_module.UUID(conversation_id)  # Validate it's a real UUID
+            except (ValueError, AttributeError):
+                actual_conversation_id = None  # Not a valid UUID, store as null
+            
             result = await ingest_file(
                 file_path=file_path,
                 original_filename=file.filename,
                 agent_id="universal",  # Use universal agent_id
-                conversation_id=conversation_id,
+                conversation_id=actual_conversation_id,
                 tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
             )
 
@@ -639,13 +563,18 @@ async def upload_universal_attachment(
 
     except Exception as e:
         # Clean up on unexpected error
-        logger.error(f"Error processing universal upload: {e}")
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}") from e
+        logger.error(f"Error processing universal upload: {e}", exc_info=True)
+        # Return clean user-facing error message
+        raise HTTPException(
+            status_code=500, 
+            detail="Failed to upload file. Please try again."
+        ) from e
 
 
 # Universal attachment listing (no agent requirement)
 @universal_router.get("", response_model=AttachmentListResponse)
 async def list_universal_attachments(
+    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
     conversation_id: str | None = None,
     file_type: str | None = None,
     query: str | None = None,
@@ -657,7 +586,7 @@ async def list_universal_attachments(
 
     try:
         # Search attachments without agent_id filter
-        results = search_attachment_files(
+        results = await search_attachment_files(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
             conversation_id=conversation_id if conversation_id is not None else "",
@@ -691,14 +620,17 @@ async def list_universal_attachments(
             },
         )
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error listing universal attachments: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error listing universal attachments: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list attachments") from e
 
 
 # Universal attachment details (no agent requirement)
 @universal_router.get("/{file_id}")
 async def get_universal_attachment_details(
+    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get detailed information about a specific attachment."""
@@ -731,14 +663,17 @@ async def get_universal_attachment_details(
             },
         }
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error getting universal attachment details: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting universal attachment details: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get attachment details") from e
 
 
 # Universal attachment content (no agent requirement)
 @universal_router.get("/{file_id}/content")
 async def get_universal_attachment_content(
+    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
@@ -765,14 +700,17 @@ async def get_universal_attachment_content(
             "summary": content["summary"],
         }
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error getting universal attachment content: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error getting universal attachment content: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get attachment content") from e
 
 
 # Universal attachment deletion (no agent requirement)
 @universal_router.delete("/{file_id}")
 async def delete_universal_attachment(
+    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Delete an attachment."""
@@ -794,9 +732,11 @@ async def delete_universal_attachment(
 
         return {"message": f"Attachment {file_id} deleted successfully"}
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error deleting universal attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error deleting universal attachment: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to delete attachment") from e
 
 
 # Universal attachment download (no agent requirement)
@@ -810,108 +750,47 @@ async def download_universal_attachment(
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
-        file_content = get_attachment_metadata(file_id)
+        file_content = await get_attachment_metadata(file_id)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
 
         metadata = file_content
 
-        # Try to find local file first
-        file_path = metadata.get("file_path")
-        local_file_found = file_path and os.path.exists(file_path)
-
-        if not local_file_found:
-            # Handle both universal and agent-specific file storage as fallback
-            conversation_id = metadata.get("conversation_id", "unknown")
-            agent_id = metadata.get("agent_id", "unknown")
-
-            # Try universal path first, then agent-specific paths
-            possible_dirs = [
-                f"uploads/attachments/universal/{conversation_id}",
-                f"uploads/attachments/{agent_id}_{conversation_id}",
-            ]
-
-            for upload_dir in possible_dirs:
-                # Look for files that match the original name pattern
-                import glob
-
-                pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
-                matching_files = glob.glob(pattern)
-
-                if matching_files and os.path.exists(matching_files[0]):
-                    file_path = matching_files[0]
-                    local_file_found = True
-                    break
-
-        # Validate file (non-empty; for PDFs, magic header check)
-        if local_file_found:
-            try:
-                is_pdf = str(metadata.get("original_name", "")).lower().endswith(".pdf")
-                file_size = os.path.getsize(file_path)
-                if file_size <= 0:
-                    local_file_found = False
-                elif is_pdf:
-                    with open(file_path, "rb") as fh:
-                        header = fh.read(4)
-                    if header != b"%PDF":
-                        logger.warning(f"Invalid PDF header for {file_id} at {file_path}; attempting recovery search")
-                        local_file_found = False
-            except Exception as _:
-                local_file_found = False
-
-        if local_file_found:
-            logger.info(f"Downloading universal attachment {file_id} from local file: {file_path}")
-            # Determine appropriate media type for inline rendering
-            import mimetypes
-
-            mime, _ = mimetypes.guess_type(metadata["original_name"])
-            media_type = mime or "application/octet-stream"
-            resp = FileResponse(
-                path=file_path,
-                filename=metadata["original_name"],
-                media_type=media_type,
-            )
-            # Force inline display for images and PDFs
-            if media_type.startswith("image/") or media_type == "application/pdf":
-                resp.headers["Content-Disposition"] = f"inline; filename=\"{metadata['original_name']}\""
-            return resp
-
-        # Try S3 if local file not found
+        # Get file from S3 (no local fallback)
         s3_key = metadata.get("s3_key")
-        if s3_key:
-            try:
-                from framework.services.s3_service import get_s3_service
-                s3_service = get_s3_service(current_user.tenant_name)
+        if not s3_key:
+            raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
 
-                # Get file content directly from S3
-                file_content = await s3_service.download_file(s3_key, return_content=True)
+        from framework.services.s3_service import get_s3_service
+        s3_service = get_s3_service(current_user.tenant_name)
 
-                # Determine appropriate media type for inline rendering
-                import mimetypes
+        # Get file content directly from S3
+        file_content = await s3_service.download_file(s3_key, return_content=True)
 
-                mime, _ = mimetypes.guess_type(metadata["original_name"])
-                media_type = mime or "application/octet-stream"
+        # Determine appropriate media type for inline rendering
+        import mimetypes
 
-                from fastapi.responses import Response
+        mime, _ = mimetypes.guess_type(metadata["original_name"])
+        media_type = mime or "application/octet-stream"
 
-                logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
+        from fastapi.responses import Response
 
-                # Create response with file content and proper headers
-                response = Response(
-                    content=file_content,
-                    media_type=media_type,
-                    headers={
-                        "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
-                        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
-                    },
-                )
-                return response
-            except Exception as e:
-                logger.error(f"Error serving file from S3: {e}")
+        logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
 
-        raise HTTPException(status_code=404, detail="Original file not found in local storage or S3")
+        # Create response with file content and proper headers
+        response = Response(
+            content=file_content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
+                "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+            },
+        )
+        return response
 
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
-        logger.error(f"Error downloading universal attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error downloading universal attachment: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to download attachment") from e

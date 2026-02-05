@@ -45,8 +45,6 @@ class HistoryMessage(BaseModel):
     message_id: str = Field(default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}")
     tool_results: list["ToolResponse"] | None = None
     tool_calls: list[dict[str, Any]] | None = None
-    tool_call_id: str | None = None
-    parent_call_id: str | None = None
     call_depth: int | None = 0
     timestamp: datetime | None = Field(default_factory=datetime.now)
     conversation_id: str | None = None

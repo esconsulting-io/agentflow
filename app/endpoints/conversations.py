@@ -23,7 +23,13 @@ logger = get_logger()
 # UI View Builder
 # ---------------------------------------------------------------------------
 
-def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list[Any]) -> list[dict[str, Any]]:
+def _build_timeline(
+    *, 
+    messages: list[Any], 
+    tool_calls: list[Any], 
+    metrics: list[Any],
+    attachments: list[Any] | None = None,
+) -> list[dict[str, Any]]:
     """
     Build UI-ready messages (chat bubbles + unifiedEvents timeline) from DB rows.
 
@@ -32,7 +38,23 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
     - tool messages are hidden (rendered via tool_calls timeline)
     - assistant messages are visible ONLY for the root execution
     - nested tool/sub-agent executions render inside the assistant's unifiedEvents
+    - attachments are included on user messages (linked via message_id)
     """
+    # Group attachments by message_id for O(1) lookup
+    attachments_by_message: dict[str, list[dict[str, Any]]] = {}
+    for att in (attachments or []):
+        msg_id = att.message_id
+        if msg_id:
+            if msg_id not in attachments_by_message:
+                attachments_by_message[msg_id] = []
+            attachments_by_message[msg_id].append({
+                "file_id": att.attachment_id,
+                "original_name": att.filename,
+                "file_type": att.file_type,
+                "file_size": att.file_size,
+                "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
+                "summary": att.metadata.get("summary") if att.metadata else None,
+            })
     # Ensure messages are sorted by seq (defensive - DB should already sort)
     messages = sorted(messages, key=lambda m: getattr(m, 'seq', 0) or 0)
     tool_calls = sorted(tool_calls, key=lambda tc: getattr(tc, 'seq', 0) or 0)
@@ -72,7 +94,7 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
             continue
 
         # Skip nested assistant messages (sub-agent responses)
-        if (msg.call_depth and msg.call_depth > 0) or msg.parent_call_id or msg.tool_call_id:
+        if msg.call_depth and msg.call_depth > 0:
             continue
 
         # Skip if this message's root_call_id matches a tool_call (it's a nested execution)
@@ -209,6 +231,27 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
                             }
                         )
 
+                # Reconstruct intermediate text segments from stored content_parts
+                # so the frontend can interleave them with tool call containers.
+                msg_meta = msg.metadata if isinstance(msg.metadata, dict) else {}
+                stored_content_parts = msg_meta.get("content_parts")
+                if stored_content_parts and isinstance(stored_content_parts, list):
+                    for part in stored_content_parts:
+                        if isinstance(part, dict) and part.get("content"):
+                            unified_events.append(
+                                {
+                                    "type": "delta",
+                                    "call_id": root_call_id,
+                                    "parent_call_id": None,
+                                    "root_call_id": root_call_id,
+                                    "content": part["content"],
+                                    "timestamp": msg.timestamp.isoformat(),
+                                    "call_type": "agent",
+                                    "call_name": "Assistant",
+                                    "seq": part.get("seq", 0),
+                                }
+                            )
+
                 unified_events.append(
                     {
                         "type": "end",
@@ -237,43 +280,48 @@ def _build_timeline(*, messages: list[Any], tool_calls: list[Any], metrics: list
         sources = _merge_sources(base_sources, derived_sources) if (base_sources or derived_sources) else None
         citations = md.get("citations") if isinstance(md, dict) else None
 
-        ui_messages.append(
-            {
-                "id": msg.message_id,
-                "role": role,
-                "content": msg.content,
-                "timestamp": ts_ms,
-                "seq": msg.seq,
-                "tool_calls": msg.tool_calls,
-                "sources": sources,
-                "citations": citations,
-                "metadata": {
-                    **md,
-                    "tokens": getattr(metric, "total_tokens", None) if metric else None,
-                    "cost": getattr(metric, "total_cost", None) if metric else None,
-                    "duration": getattr(metric, "duration_ms", None) if metric else None,
-                    "model": llm_params.get("model"),
-                    "context_window_size": llm_params.get("context_window_size")
-                    or (
-                        metric.custom_metrics.get("context_window_size")
-                        if metric and metric.custom_metrics
-                        else None
-                    ),
-                    "context_usage_percentage": (
-                        metric.custom_metrics.get("context_usage_percentage")
-                        if metric and metric.custom_metrics
-                        else None
-                    ),
-                    "temperature": llm_params.get("temperature"),
-                    "reasoning_effort": llm_params.get("reasoning_effort"),
-                    "max_tokens": llm_params.get("max_tokens"),
-                    "top_p": llm_params.get("top_p"),
-                    "frequency_penalty": llm_params.get("frequency_penalty"),
-                    "presence_penalty": llm_params.get("presence_penalty"),
-                },
-                "unifiedEvents": unified_events,
-            }
-        )
+        # Build message dict
+        message_dict: dict[str, Any] = {
+            "id": msg.message_id,
+            "role": role,
+            "content": msg.content,
+            "timestamp": ts_ms,
+            "seq": msg.seq,
+            "tool_calls": msg.tool_calls,
+            "sources": sources,
+            "citations": citations,
+            "metadata": {
+                **md,
+                "tokens": getattr(metric, "total_tokens", None) if metric else None,
+                "cost": getattr(metric, "total_cost", None) if metric else None,
+                "duration": getattr(metric, "duration_ms", None) if metric else None,
+                "model": llm_params.get("model"),
+                "context_window_size": llm_params.get("context_window_size")
+                or (
+                    metric.custom_metrics.get("context_window_size")
+                    if metric and metric.custom_metrics
+                    else None
+                ),
+                "context_usage_percentage": (
+                    metric.custom_metrics.get("context_usage_percentage")
+                    if metric and metric.custom_metrics
+                    else None
+                ),
+                "temperature": llm_params.get("temperature"),
+                "reasoning_effort": llm_params.get("reasoning_effort"),
+                "max_tokens": llm_params.get("max_tokens"),
+                "top_p": llm_params.get("top_p"),
+                "frequency_penalty": llm_params.get("frequency_penalty"),
+                "presence_penalty": llm_params.get("presence_penalty"),
+            },
+            "unifiedEvents": unified_events,
+        }
+        
+        # Include attachments for user messages (linked via message_id)
+        if role == "user" and msg.message_id in attachments_by_message:
+            message_dict["attachments"] = attachments_by_message[msg.message_id]
+        
+        ui_messages.append(message_dict)
 
     # Sort final messages by seq for deterministic ordering
     # Ensure integer comparison and handle None/missing values
@@ -362,8 +410,16 @@ async def get_conversation_timeline(
 
         db = await get_database()
         metrics = await db.get_conversation_metrics(conversation_id)
+        
+        # Fetch attachments for this conversation (linked via message_id)
+        attachments = await db.get_conversation_attachments(conversation_id)
 
-        ui_messages = _build_timeline(messages=messages, tool_calls=tool_calls, metrics=metrics)
+        ui_messages = _build_timeline(
+            messages=messages, 
+            tool_calls=tool_calls, 
+            metrics=metrics,
+            attachments=attachments,
+        )
 
         return {
             "conversation": {
@@ -435,8 +491,6 @@ async def get_conversation_llm_format(
             # Add optional fields if present
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
-            if msg.tool_call_id:
-                msg_dict["tool_call_id"] = msg.tool_call_id
             name = getattr(msg, "name", None)
             if name:
                 msg_dict["name"] = name

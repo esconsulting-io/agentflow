@@ -963,7 +963,7 @@ class Tool(Executable):
         Args:
             input: Input string (will be parsed as JSON if needed)
             context: Execution context
-            **kwargs: Additional parameters (e.g., model_override, temperature_override) - ignored for tools
+            **kwargs: Additional parameters
 
         Yields:
             Event.delta with progress updates and final result

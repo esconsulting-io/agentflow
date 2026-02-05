@@ -91,10 +91,9 @@ class ConversationService:
 
     @staticmethod
     async def add_message(conversation_id: str, role: MessageRole, content: str, message_id: str | None = None,
-                          tool_calls: list[dict[str, Any]] | None = None, tool_call_id: str | None = None,
-                          parent_call_id: str | None = None, call_depth: int = 0, metadata: dict[str, Any] | None = None,
-                          llm_params: dict[str, Any] | None = None, seq: int = 0,
-                          call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
+                          tool_calls: list[dict[str, Any]] | None = None, call_depth: int = 0,
+                          metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None,
+                          seq: int = 0, call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
         """Add a message to a conversation."""
         message = MessageData(
             message_id=message_id or f"msg_{uuid.uuid4().hex[:12]}",
@@ -102,8 +101,6 @@ class ConversationService:
             role=role,
             content=content,
             tool_calls=tool_calls,
-            tool_call_id=tool_call_id,
-            parent_call_id=parent_call_id,
             call_depth=call_depth,
             timestamp=utc_now_naive(),
             metadata=metadata,
@@ -206,8 +203,6 @@ class ConversationService:
                 message_id=msg.message_id,
                 tool_results=None,
                 tool_calls=msg.tool_calls if include_tool_calls else None,
-                tool_call_id=msg.tool_call_id,
-                parent_call_id=msg.parent_call_id,
                 call_depth=msg.call_depth,
                 timestamp=msg.timestamp,
                 conversation_id=msg.conversation_id,
@@ -242,8 +237,6 @@ class ConversationService:
                 role=MessageRole(msg["role"]),
                 content=msg["content"],
                 tool_calls=msg.get("tool_calls"),
-                tool_call_id=msg.get("tool_call_id"),
-                parent_call_id=msg.get("parent_call_id"),
                 call_depth=msg.get("call_depth", 0),
                 timestamp=utc_now_naive(),
                 metadata=msg.get("metadata"),

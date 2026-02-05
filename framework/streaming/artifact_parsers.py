@@ -14,8 +14,8 @@ logger = get_logger()
 # Registry of known artifact types (DB-backed, stateful components)
 # The middleware uses these to detect which XML tags are artifacts
 ARTIFACT_TYPES: set[str] = {
-    "email_draft",
-    "meeting_scheduler",
+    "draft_email",
+    "draft_meeting_invite",
 }
 
 # UI component tags that need buffering but NOT database storage

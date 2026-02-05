@@ -6,8 +6,8 @@ Tests for the XML tag buffering middleware that ensures complete tags
 are emitted atomically to prevent partial rendering on the frontend.
 
 Tests cover:
-1. Artifact tags (email_draft, meeting_scheduler) - DB-backed
-2. UI Component tags (calendar, meetings, charts, etc.) - transient buffering
+1. Artifact tags (draft_email, draft_meeting_invite) - DB-backed
+2. UI Component tags (meetings, charts, etc.) - transient buffering
 3. Self-closing tags (table, sparkline, badge, charts)
 4. Edge cases (partial tags, buffer limits, malformed XML)
 """
@@ -49,14 +49,14 @@ class TestTagRegistries:
 
     def test_artifact_types_defined(self):
         """Test that artifact types are properly defined."""
-        assert "email_draft" in ARTIFACT_TYPES
-        assert "meeting_scheduler" in ARTIFACT_TYPES
+        assert "draft_email" in ARTIFACT_TYPES
+        assert "draft_meeting_invite" in ARTIFACT_TYPES
         assert len(ARTIFACT_TYPES) == 2
 
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
         expected_tags = {
-            "calendar", "meetings", "table", "highlight", "code", "json",
+            "meetings", "table", "highlight", "code", "json",
             "line_chart", "bar_chart", "donut_chart", "sparkline",
             "badge", "timeline", "map", "quiz", "kpi",
             "task_list", "task", "cta", "word_cloud", "cite",
@@ -85,9 +85,8 @@ class TestPatternMatching:
     def test_tag_open_pattern_matches_simple_tags(self):
         """Test TAG_OPEN_PATTERN matches simple opening tags."""
         test_cases = [
-            ("<calendar>", "calendar"),
             ("<meetings>", "meetings"),
-            ("<email_draft>", "email_draft"),
+            ("<draft_email>", "draft_email"),
             ("<highlight>", "highlight"),
             ("<code>", "code"),
         ]
@@ -99,10 +98,10 @@ class TestPatternMatching:
     def test_tag_open_pattern_matches_tags_with_attributes(self):
         """Test TAG_OPEN_PATTERN matches tags with attributes."""
         test_cases = [
-            '<email_draft id="art_123">',
+            '<draft_email id="art_123">',
             '<table data="[...]">',
             '<code language="python">',
-            "<calendar type='month'>",
+            "<meetings view='list'>",
         ]
         for text in test_cases:
             match = TAG_OPEN_PATTERN.search(text)
@@ -123,8 +122,8 @@ class TestPatternMatching:
     def test_partial_tag_pattern(self):
         """Test PARTIAL_TAG_PATTERN matches incomplete tags at end."""
         test_cases = [
-            ("some text <cale", "<cale"),
-            ("content <email_", "<email_"),
+            ("some text <meet", "<meet"),
+            ("content <draft_", "<draft_"),
             ("text <", "<"),
         ]
         for text, expected in test_cases:
@@ -176,21 +175,21 @@ class TestUIComponentBuffering:
         )
 
     @pytest.mark.asyncio
-    async def test_calendar_tag_buffered_until_complete(self, middleware):
-        """Test that calendar tag is buffered until closing tag."""
+    async def test_timeline_tag_buffered_until_complete(self, middleware):
+        """Test that timeline tag is buffered until closing tag."""
         # First chunk - opening tag starts buffering
-        result1 = await middleware.process_chunk("Here are your meetings: <calendar>")
-        assert result1 == "Here are your meetings: "
+        result1 = await middleware.process_chunk("Here is a timeline: <timeline>")
+        assert result1 == "Here is a timeline: "
         assert middleware.in_tag is True
-        assert middleware.tag_type == "calendar"
+        assert middleware.tag_type == "timeline"
 
         # Second chunk - still buffering
-        result2 = await middleware.process_chunk('{"events": []}')
+        result2 = await middleware.process_chunk("step 1")
         assert result2 == ""  # Buffered, not emitted
 
         # Third chunk - closing tag triggers emission
-        result3 = await middleware.process_chunk("</calendar> Done!")
-        assert '<calendar>{"events": []}</calendar>' in result3
+        result3 = await middleware.process_chunk("</timeline> Done!")
+        assert "<timeline>step 1</timeline>" in result3
         assert "Done!" in result3
         assert middleware.in_tag is False
 
@@ -224,7 +223,7 @@ class TestUIComponentBuffering:
     @pytest.mark.asyncio
     async def test_multiple_ui_tags_in_sequence(self, middleware):
         """Test multiple UI component tags processed correctly."""
-        content = "Text <highlight>Important</highlight> more <calendar>{}</calendar> end"
+        content = "Text <highlight>Important</highlight> more <timeline>{}</timeline> end"
         
         # Process in chunks
         result = ""
@@ -234,7 +233,7 @@ class TestUIComponentBuffering:
         result += await middleware.flush()
         
         assert "<highlight>Important</highlight>" in result
-        assert "<calendar>{}</calendar>" in result
+        assert "<timeline>{}</timeline>" in result
 
 
 class TestSelfClosingTags:
@@ -303,13 +302,13 @@ class TestPartialTagHandling:
     async def test_partial_tag_buffered(self, middleware):
         """Test that partial tags at chunk end are buffered."""
         # Chunk ends with partial tag
-        result1 = await middleware.process_chunk("Text ending with <cale")
+        result1 = await middleware.process_chunk("Text ending with <time")
         assert result1 == "Text ending with "
-        assert middleware.buffer == "<cale"
+        assert middleware.buffer == "<time"
 
         # Complete the tag
-        result2 = await middleware.process_chunk("ndar>{}</calendar>")
-        assert "<calendar>{}</calendar>" in result2
+        result2 = await middleware.process_chunk("line>{}</timeline>")
+        assert "<timeline>{}</timeline>" in result2
 
     @pytest.mark.asyncio
     async def test_partial_tag_that_isnt_buffered_type(self, middleware):
@@ -320,9 +319,9 @@ class TestPartialTagHandling:
         assert "Text " in result1 or middleware.buffer == "<unknown"
 
     @pytest.mark.asyncio
-    async def test_streaming_calendar_character_by_character(self, middleware):
-        """Test calendar tag streamed character by character."""
-        full_content = "<calendar>{}</calendar>"
+    async def test_streaming_timeline_character_by_character(self, middleware):
+        """Test timeline tag streamed character by character."""
+        full_content = "<timeline>{}</timeline>"
         
         accumulated = ""
         for char in full_content:
@@ -330,7 +329,7 @@ class TestPartialTagHandling:
             accumulated += result
         accumulated += await middleware.flush()
         
-        assert "<calendar>{}</calendar>" in accumulated
+        assert "<timeline>{}</timeline>" in accumulated
 
 
 class TestBufferSafeguards:
@@ -353,7 +352,7 @@ class TestBufferSafeguards:
     async def test_buffer_overflow_flushes(self, middleware):
         """Test that exceeding buffer size causes flush."""
         # Start a tag that will never close
-        await middleware.process_chunk("<calendar>")
+        await middleware.process_chunk("<timeline>")
         assert middleware.in_tag is True
         
         # Add content exceeding max buffer
@@ -362,17 +361,17 @@ class TestBufferSafeguards:
         
         # Buffer should have been flushed
         assert middleware.in_tag is False
-        assert "<calendar>" in result
+        assert "<timeline>" in result
 
     @pytest.mark.asyncio
     async def test_flush_incomplete_tag_at_stream_end(self, middleware):
         """Test that incomplete tags are flushed at stream end."""
-        await middleware.process_chunk("<calendar>partial content")
+        await middleware.process_chunk("<timeline>partial content")
         assert middleware.in_tag is True
         
         # Flush at stream end
         result = await middleware.flush()
-        assert "<calendar>partial content" in result
+        assert "<timeline>partial content" in result
         assert middleware.in_tag is False
 
 
@@ -390,8 +389,8 @@ class TestEdgeCases:
     @pytest.mark.asyncio
     async def test_empty_tag(self, middleware):
         """Test empty tag content."""
-        result = await middleware.process_chunk("<calendar></calendar>")
-        assert result == "<calendar></calendar>"
+        result = await middleware.process_chunk("<timeline></timeline>")
+        assert result == "<timeline></timeline>"
 
     @pytest.mark.asyncio
     async def test_nested_angle_brackets_in_content(self, middleware):
@@ -455,7 +454,7 @@ class TestAllUIComponentTags:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("tag", [
-        "calendar", "meetings", "timeline", "kpi",
+        "meetings", "timeline", "kpi",
         "highlight", "code", "json", "quiz", "map",
         "task_list", "task", "cta", "word_cloud", "cite",
     ])

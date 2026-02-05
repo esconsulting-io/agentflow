@@ -117,7 +117,7 @@ class PostgreSQLConversationStore(ConversationStore):
                     result = await session.execute(
                         text(
                             """
-                            SELECT role, content, tool_calls, tool_call_id, timestamp
+                            SELECT role, content, tool_calls, timestamp
                             FROM messages
                             WHERE extra_metadata->>'thread_key' = :thread_key
                             ORDER BY timestamp ASC
@@ -140,8 +140,6 @@ class PostgreSQLConversationStore(ConversationStore):
                             if isinstance(tool_calls, str):
                                 tool_calls = json.loads(tool_calls)
                             msg["tool_calls"] = tool_calls
-                        if row[3]:  # tool_call_id
-                            msg["tool_call_id"] = row[3]
                         messages.append(msg)
 
                     logger.debug(f"Loaded {len(messages)} messages for thread {thread_key}")
@@ -199,10 +197,10 @@ class PostgreSQLConversationStore(ConversationStore):
                                 """
                                 INSERT INTO messages
                                 (message_id, conversation_id, role, content, tool_calls,
-                                 tool_call_id, timestamp, extra_metadata)
+                                 call_depth, timestamp, extra_metadata, seq)
                                 VALUES
                                 (:message_id, :conversation_id, :role, :content, :tool_calls,
-                                 :tool_call_id, :timestamp, :extra_metadata)
+                                 :call_depth, :timestamp, :extra_metadata, :seq)
                             """
                             ),
                             {
@@ -211,9 +209,10 @@ class PostgreSQLConversationStore(ConversationStore):
                                 "role": msg.get("role", "user"),
                                 "content": msg.get("content", ""),
                                 "tool_calls": tool_calls,
-                                "tool_call_id": msg.get("tool_call_id"),
+                                "call_depth": msg.get("call_depth", 0),
                                 "timestamp": datetime.now(timezone.utc),
                                 "extra_metadata": json.dumps({"thread_key": thread_key}),
+                                "seq": msg.get("seq", 0),
                             },
                         )
 

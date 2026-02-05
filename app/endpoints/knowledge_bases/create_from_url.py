@@ -158,6 +158,8 @@ async def create_kb_from_url(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
+            # Tenant for S3 bucket scoping
+            tenant=current_user.tenant_name,
             # Website-specific parameters
             max_crawl_depth=max_crawl_depth,
             max_crawl_pages=max_crawl_pages,

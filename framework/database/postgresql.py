@@ -11,12 +11,12 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Optional, TYPE_CHECKING
 
 from framework.utils.datetime_utils import utc_now_naive
 
-from sqlalchemy import and_, desc, func, or_, select, text, case, cast, Integer
+from sqlalchemy import and_, desc, func, or_, select, text, cast, Integer
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -38,7 +38,6 @@ from framework.database.migration_models import (
     Attachment,
     Conversation,
     ExecutionMetric,
-    KnowledgeBaseModel,
     Message,
     ToolCall,
     ToolModel,
@@ -101,6 +100,33 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Database health check failed: {e}")
             return False
 
+    # ---------------------------------------------------------------------------
+    # Field-name mapping helpers
+    # ---------------------------------------------------------------------------
+    # SQLAlchemy's declarative Base reserves the ``metadata`` attribute for the
+    # MetaData registry, so all ORM models use ``extra_metadata`` as the column
+    # name.  The Pydantic / service layer uses the friendlier ``metadata`` name.
+    # This mapping ensures generic update helpers translate correctly.
+    _FIELD_TO_COLUMN: dict[str, str] = {"metadata": "extra_metadata"}
+
+    def _apply_updates(
+        self,
+        db_obj: Any,
+        updates: dict[str, Any],
+        *,
+        skip_keys: set[str] | None = None,
+        skip_none: bool = False,
+    ) -> None:
+        """Apply a dict of updates to a SQLAlchemy model, mapping field names to column names."""
+        for key, value in updates.items():
+            if skip_keys and key in skip_keys:
+                continue
+            if skip_none and value is None:
+                continue
+            column = self._FIELD_TO_COLUMN.get(key, key)
+            if hasattr(db_obj, column):
+                setattr(db_obj, column, value)
+
     # Conversation operations
     async def create_conversation(self, conversation: ConversationData) -> ConversationData:
         """Create a new conversation."""
@@ -153,14 +179,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 logger.info(f"Found conversation {conversation_id} in database")
 
-                # Apply updates
-                for key, value in updates.items():
-                    if hasattr(db_conversation, key):
-                        old_value = getattr(db_conversation, key)
-                        setattr(db_conversation, key, value)
-                        logger.info(f"Updated {key}: '{old_value}' → '{value}'")
-                    else:
-                        logger.warning(f"Field '{key}' not found on conversation model")
+                self._apply_updates(db_conversation, updates)
 
                 db_conversation.updated_at = utc_now_naive()
                 logger.debug(f"Updated timestamp to: {db_conversation.updated_at}")
@@ -235,8 +254,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     role=message.role.value,
                     content=message.content,
                     tool_calls=message.tool_calls,
-                    tool_call_id=message.tool_call_id,
-                    parent_call_id=message.parent_call_id,
                     call_depth=message.call_depth,
                     timestamp=message.timestamp,
                     extra_metadata=message.metadata,
@@ -447,9 +464,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_message:
                     return None
 
-                for key, value in updates.items():
-                    if hasattr(db_message, key):
-                        setattr(db_message, key, value)
+                self._apply_updates(db_message, updates)
 
                 await session.commit()
                 await session.refresh(db_message)
@@ -628,7 +643,12 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     # Attachment operations
     async def create_attachment(self, attachment: AttachmentData) -> AttachmentData:
-        """Create a new attachment record."""
+        """Create a new attachment record.
+        
+        Handles idempotency: if attachment_id already exists, returns existing record.
+        """
+        from sqlalchemy.exc import IntegrityError
+        
         try:
             async with self.async_session_factory() as session:
                 db_attachment = Attachment(
@@ -644,7 +664,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                     uploaded_at=attachment.uploaded_at,
                 )
                 session.add(db_attachment)
-                await session.commit()
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    # Idempotency: retries/double-submits may re-insert same attachment_id
+                    # Treat as success and return the existing row
+                    await session.rollback()
+                    existing = await session.get(Attachment, attachment.attachment_id)
+                    if existing is not None:
+                        logger.debug(f"Attachment {attachment.attachment_id} already exists, returning existing")
+                        return self._attachment_to_data(existing)
+                    raise  # Re-raise if it wasn't a duplicate key error
                 await session.refresh(db_attachment)
 
                 return self._attachment_to_data(db_attachment)
@@ -693,6 +723,79 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete attachment {attachment_id}: {e}")
+            raise
+
+    async def get_conversation_attachments(
+        self,
+        conversation_id: str,
+        file_type: str | None = None,
+        limit: int = 100,
+    ) -> list[AttachmentData]:
+        """Get attachments for a conversation with optional filtering."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
+                
+                if file_type:
+                    stmt = stmt.where(Attachment.file_type == file_type)
+                
+                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+                
+                result = await session.execute(stmt)
+                attachments = result.scalars().all()
+                
+                return [self._attachment_to_data(att) for att in attachments]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get attachments for conversation {conversation_id}: {e}")
+            raise
+
+    async def search_attachments(
+        self,
+        query: str = "",
+        file_type: str | None = None,
+        conversation_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AttachmentData]:
+        """Search attachments by various criteria."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Attachment)
+                
+                if query:
+                    stmt = stmt.where(Attachment.filename.ilike(f"%{query}%"))
+                
+                if file_type:
+                    stmt = stmt.where(Attachment.file_type == file_type)
+                
+                if conversation_id:
+                    stmt = stmt.where(Attachment.conversation_id == conversation_id)
+                
+                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+                
+                result = await session.execute(stmt)
+                attachments = result.scalars().all()
+                
+                return [self._attachment_to_data(att) for att in attachments]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to search attachments: {e}")
+            raise
+
+    async def update_attachment_message(self, attachment_id: str, message_id: str) -> bool:
+        """Link an attachment to a message after the message is created."""
+        try:
+            async with self.async_session_factory() as session:
+                db_attachment = await session.get(Attachment, attachment_id)
+                if not db_attachment:
+                    return False
+
+                db_attachment.message_id = message_id
+                await session.commit()
+                return True
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update attachment {attachment_id} message: {e}")
             raise
 
     # Artifact operations
@@ -890,14 +993,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 logger.info(f"Found agent {agent_id} in database")
 
-                # Apply updates
-                for key, value in updates.items():
-                    if hasattr(db_agent, key):
-                        old_value = getattr(db_agent, key)
-                        setattr(db_agent, key, value)
-                        logger.info(f"Updated {key}: '{old_value}' → '{value}'")
-                    else:
-                        logger.warning(f"Field '{key}' not found on agent model")
+                self._apply_updates(db_agent, updates)
 
                 db_agent.updated_at = utc_now_naive()
                 logger.debug(f"Updated timestamp to: {db_agent.updated_at}")
@@ -983,11 +1079,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 
                 if db_agent:
                     # Update existing agent
-                    for key, value in agent_data.items():
-                        if key in ("agent_id", "created_at", "tenant_id"):
-                            continue
-                        if hasattr(db_agent, key) and value is not None:
-                            setattr(db_agent, key, value)
+                    self._apply_updates(
+                        db_agent, agent_data,
+                        skip_keys={"agent_id", "created_at"},
+                        skip_none=True,
+                    )
                     db_agent.updated_at = now
                     logger.info(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
                 else:
@@ -1204,11 +1300,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_tool:
                     return None
                 
-                for key, value in updates.items():
-                    if key in ("tool_id", "created_at"):
-                        continue
-                    if hasattr(db_tool, key) and value is not None:
-                        setattr(db_tool, key, value)
+                self._apply_updates(
+                    db_tool, updates,
+                    skip_keys={"tool_id", "created_at"},
+                    skip_none=True,
+                )
                 
                 db_tool.updated_at = utc_now_naive()
                 await session.commit()
@@ -1292,11 +1388,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 
                 if db_tool:
                     # Update existing tool
-                    for key, value in tool_data.items():
-                        if key in ("tool_id", "created_at", "tenant_id", "agent_id"):
-                            continue
-                        if hasattr(db_tool, key) and value is not None:
-                            setattr(db_tool, key, value)
+                    self._apply_updates(
+                        db_tool, tool_data,
+                        skip_keys={"tool_id", "created_at"},
+                        skip_none=True,
+                    )
                     db_tool.updated_at = now
                     logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.tool_id})")
                 else:
@@ -1469,11 +1565,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                         role=msg.role.value,
                         content=msg.content,
                         tool_calls=msg.tool_calls,
-                        tool_call_id=msg.tool_call_id,
-                        parent_call_id=msg.parent_call_id,
                         call_depth=msg.call_depth,
                         timestamp=msg.timestamp,
                         extra_metadata=msg.metadata,
+                        llm_params=msg.llm_params,
+                        seq=msg.seq,
+                        call_id=msg.call_id,
+                        root_call_id=msg.root_call_id,
                     )
                     db_messages.append(db_message)
                     session.add(db_message)
@@ -1746,8 +1844,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             role=MessageRole(db_message.role),
             content=db_message.content,
             tool_calls=db_message.tool_calls,
-            tool_call_id=db_message.tool_call_id,
-            parent_call_id=db_message.parent_call_id,
             call_depth=db_message.call_depth if db_message.call_depth is not None else 0,
             timestamp=db_message.timestamp,
             metadata=db_message.extra_metadata,

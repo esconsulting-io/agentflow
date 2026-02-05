@@ -453,12 +453,19 @@ async def chat_with_agent(
                     conversation_id=conversation_id,
                     content=request.message,
                     message_id=message_id,
-                    metadata={
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    },
-                    seq=initial_seq,  # User message gets current seq
+                    metadata={"timestamp": datetime.now(timezone.utc).isoformat()},
+                    seq=initial_seq,
                 )
-                initial_seq += 1  # Increment for agent events
+                initial_seq += 1
+                
+                # Link attachments to this message (relational - single source of truth)
+                if request.attachment_ids:
+                    from framework.attachments import link_attachment_to_message
+                    for file_id in request.attachment_ids:
+                        try:
+                            await link_attachment_to_message(file_id, message_id)
+                        except Exception as e:
+                            logger.warning(f"Failed to link attachment {file_id} to message: {e}")
             except Exception:
                 pass
 
@@ -907,7 +914,6 @@ async def compress_conversation_history(
                     "role": msg.role.value,
                     "content": msg.content,
                     "tool_calls": msg.tool_calls,
-                    "tool_call_id": msg.tool_call_id,
                 }
                 for msg in messages
             ]

@@ -71,7 +71,7 @@ def get_duckdb_connection():
     group="data_analysis",
     icon="duckdb",
 )
-def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
+async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
     """
     Load uploaded files into DuckDB tables.
 
@@ -98,7 +98,7 @@ def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]
 
         for i, file_id in enumerate(file_ids):
             # Get file content and metadata
-            attachment = get_attachment_content(file_id)
+            attachment = await get_attachment_content(file_id)
             if not attachment:
                 logger.warning(f"File not found: {file_id}")
                 continue

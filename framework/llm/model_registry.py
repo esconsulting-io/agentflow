@@ -161,8 +161,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "claude-opus-4.1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model", default_temperature=0.7, max_temperature=1.0),
-    "anthropic/claude-opus-4.1-20250805": ModelSpec(
+    "claude-opus-4-1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-opus-4-1-20250805": ModelSpec(
         "Claude Opus 4.1",
         200000,
         "anthropic",
@@ -172,9 +172,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    # Claude 4.5 Series (New)
-    "claude-opus-4.5-20251015": ModelSpec("Claude Opus 4.5", 200000, "anthropic", "Claude 4.5 flagship model", default_temperature=0.7, max_temperature=1.0),
-    "anthropic/claude-opus-4.5-20251015": ModelSpec(
+    # Claude 4.5 Series
+    "claude-opus-4-5-20251015": ModelSpec("Claude Opus 4.5", 200000, "anthropic", "Claude 4.5 flagship model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-opus-4-5-20251015": ModelSpec(
         "Claude Opus 4.5",
         200000,
         "anthropic",
@@ -184,8 +184,20 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "claude-sonnet-4.5-20250929": ModelSpec("Claude Sonnet 4.5", 200000, "anthropic", "Claude 4.5 balanced model", default_temperature=0.7, max_temperature=1.0),
-    "anthropic/claude-sonnet-4.5-20250929": ModelSpec(
+    # Claude 4.6 Series (Latest)
+    "claude-opus-4-6": ModelSpec("Claude Opus 4.6", 200000, "anthropic", "Anthropic's most intelligent model for agents and coding", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-opus-4-6": ModelSpec(
+        "Claude Opus 4.6",
+        200000,
+        "anthropic",
+        "Anthropic's most intelligent model for agents and coding",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.025},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+    ),
+    "claude-sonnet-4-5-20250929": ModelSpec("Claude Sonnet 4.5", 200000, "anthropic", "Claude 4.5 balanced model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
         "Claude Sonnet 4.5",
         200000,
         "anthropic",
@@ -195,8 +207,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "claude-haiku-4.5-20251101": ModelSpec("Claude Haiku 4.5", 200000, "anthropic", "Claude 4.5 fast and efficient model", default_temperature=0.7, max_temperature=1.0),
-    "anthropic/claude-haiku-4.5-20251101": ModelSpec(
+    "claude-haiku-4-5-20251101": ModelSpec("Claude Haiku 4.5", 200000, "anthropic", "Claude 4.5 fast and efficient model", default_temperature=0.7, max_temperature=1.0),
+    "anthropic/claude-haiku-4-5-20251101": ModelSpec(
         "Claude Haiku 4.5",
         200000,
         "anthropic",

@@ -193,41 +193,48 @@ async def browse_kb_content(
                     "filter": {"source_file": source_file},
                 }
             else:
+                # Build chunks with all required frontend fields
+                chunks_list = []
+                for i, chunk in enumerate(documents):
+                    content = chunk.content or ""
+                    chunks_list.append({
+                        "id": getattr(chunk, "id", f"chunk_{i}"),
+                        "content": content,
+                        "source_file": chunk.metadata.get("source_file", "unknown"),
+                        "chunk_index": chunk.metadata.get("chunk_number", i),
+                        "metadata": chunk.metadata,
+                        "char_count": len(content),
+                        "word_count": len(content.split()) if content else 0,
+                    })
+                
+                # Flatten pagination to root level to match frontend ContentBrowseResponse
+                total_pages = (total_count + page_size - 1) // page_size if total_count > 0 else 0
                 content_result = {
-                    "chunks": [
-                        {
-                            "chunk_id": getattr(chunk, "id", f"chunk_{i}"),
-                            "content": chunk.content,
-                            "source_file": chunk.metadata.get("source_file", "unknown"),
-                            "chunk_index": chunk.metadata.get("chunk_number", i),
-                            "metadata": chunk.metadata,
-                        }
-                        for i, chunk in enumerate(documents)
-                    ],
-                    "pagination": {
-                        "page": page,
-                        "page_size": page_size,
-                        "total_pages": (total_count + page_size - 1) // page_size,
-                        "total_chunks": total_count,
-                        "has_next": page < (total_count + page_size - 1) // page_size,
-                        "has_previous": page > 1,
-                    },
+                    "chunks": chunks_list,
+                    "total_chunks": total_count,
+                    "page": page,
+                    "page_size": page_size,
+                    "total_pages": total_pages,
+                    "has_next": page < total_pages,
+                    "has_previous": page > 1,
                     "filter": {"source_file": source_file},
                 }
         except Exception as e:
             logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
             content_result = {
                 "chunks": [],
-                "pagination": {
-                    "page": page,
-                    "page_size": page_size,
-                    "total_pages": 0,
-                    "total_chunks": 0,
-                },
+                "total_chunks": 0,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": 0,
+                "has_next": False,
+                "has_previous": False,
                 "error": str(e),
             }
         logger.info(f"Returning page {page} of content for knowledge base '{id}'")
         return content_result
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}") from e

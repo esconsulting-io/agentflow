@@ -29,6 +29,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         Dictionary of configuration values
     """
     return {
+        "tenant": kb._tenant,
         "source_type": kb.source_type,
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,

@@ -17,19 +17,16 @@ from framework.prompts.blocks.core import (
 )
 
 # Capability blocks
-from framework.prompts.blocks.capabilities.artifact_state import ARTIFACT_STATE_UPDATES
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
-from framework.prompts.blocks.capabilities.source_attribution import SOURCE_ATTRIBUTION
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
     STRUCTURED_OUTPUT_ENFORCEMENT,
     get_structured_output_enforcement,
 )
+from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import UI
-from framework.prompts.blocks.capabilities.ui_formatting import UI_FORMATTING
-from framework.prompts.blocks.capabilities.ui_strategy import UI_STRATEGY
 
 # Context blocks (dynamic)
 from framework.prompts.blocks.context.datetime import get_datetime_context
@@ -97,14 +94,11 @@ BLOCKS: dict[str, str] = {
     "answer_format": ANSWER_FORMAT,
     "capabilities": CAPABILITIES,
     "error_handling": ERROR_HANDLING,
+    "sub_agent_context": SUB_AGENT_CONTEXT,
     "tool_guidance": TOOL_GUIDANCE,
-    "ui_formatting": UI_FORMATTING,
-    "ui_strategy": UI_STRATEGY,
     "ui": UI,
     "salesforce_operations": SALESFORCE_OPERATIONS,
-    "source_attribution": SOURCE_ATTRIBUTION,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
-    "artifact_state_updates": ARTIFACT_STATE_UPDATES,
 }
 
 DYNAMIC_BLOCKS: dict[str, Any] = {
@@ -121,13 +115,12 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
 
 # Block category definitions (single source of truth)
 BLOCK_CATEGORIES: dict[str, str] = {
-    # Core blocks - fundamental agent identity
     "role": "core",
     "background": "core",
     "communication": "core",
     "instructions": "core",
     "answer_format": "core",
-    # Context blocks - runtime-injected data
+    "sub_agent_context": "core",
     "datetime": "context",
     "examples": "context",
     "custom": "context",
@@ -137,7 +130,6 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "salesforce_fiscal_quarters": "context",
     "salesforce_rep_hierarchy": "context",
     "salesforce_context": "context",
-    # Capabilities - everything else defaults to this
 }
 
 
@@ -155,15 +147,12 @@ __all__ = [
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
-    "ARTIFACT_STATE_UPDATES",
     "CAPABILITIES",
     "ERROR_HANDLING",
+    "SUB_AGENT_CONTEXT",
     "TOOL_GUIDANCE",
-    "UI_FORMATTING",
-    "UI_STRATEGY",
     "UI",
     "SALESFORCE_OPERATIONS",
-    "SOURCE_ATTRIBUTION",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
     "get_datetime_context",

@@ -1,27 +1,72 @@
 """
 Artifact Endpoints for managing interactive UI component artifacts.
-
-Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Body, Depends
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from framework.logging.enhanced_logger import get_logger
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.context.tool_context import set_full_context
+from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.artifact_service import ArtifactService
 from framework.database.base import ArtifactData
+from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 
 
+# GraphQL mutation for creating meetings
+CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
+mutation CreateMeetingInGoogleCalendar($input: CreateMeetingInGoogleCalendarInput!) {
+  createMeetingInGoogleCalendar(input: $input) {
+    success
+    eventId
+    meeting {
+      uuid
+      name
+      meetingLink
+      timezone
+      startDateTime
+      endDateTime
+      isRecurring
+      hasBotScheduled
+      source
+      sourceRecordId
+      __typename
+    }
+    errors
+  }
+}
+"""
+
+
 class ArtifactStateUpdate(BaseModel):
     """Request body for updating artifact state."""
     state: dict[str, Any]
+
+
+class ScheduleMeetingRequest(BaseModel):
+    """Request body for scheduling a meeting from a draft_meeting_invite artifact."""
+    name: str
+    startDateTime: str
+    endDateTime: str
+    timezone: str | None = None
+    description: str | None = None
+    attendeeEmails: list[str] | None = None
+
+
+class ScheduleMeetingResponse(BaseModel):
+    """Response for scheduling a meeting."""
+    success: bool
+    message: str | None = None
+    error: str | None = None
+    meeting_uuid: str | None = None
+    meeting_link: str | None = None
 
 
 class ArtifactResponse(BaseModel):
@@ -105,3 +150,108 @@ async def get_conversation_artifacts(
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     
     return [_artifact_to_response(a) for a in artifacts]
+
+
+@router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingResponse)
+async def schedule_meeting_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: ScheduleMeetingRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> ScheduleMeetingResponse:
+    """Schedule a meeting from a draft_meeting_invite artifact.
+    
+    Creates the meeting in Google Calendar via GraphQL and updates the artifact state.
+    """
+    # Get the artifact
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    
+    if not artifact:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    
+    if artifact.artifact_type != "draft_meeting_invite":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Artifact {artifact_id} is not a draft_meeting_invite artifact"
+        )
+    
+    # Check if already scheduled
+    if artifact.state.get("scheduled"):
+        return ScheduleMeetingResponse(
+            success=False,
+            error="Meeting has already been scheduled",
+            meeting_uuid=artifact.state.get("meeting_uuid"),
+            meeting_link=artifact.state.get("meeting_link"),
+        )
+    
+    try:
+        # Propagate caller context for GraphQL authentication (matches execution endpoint pattern).
+        set_full_context(
+            bearer_token=credentials.credentials if credentials else None,
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        )
+
+        # Build the GraphQL input
+        meeting_payload: dict[str, Any] = {
+            "name": body.name,
+            "startDateTime": body.startDateTime,
+            "endDateTime": body.endDateTime,
+        }
+        if body.timezone:
+            meeting_payload["timezone"] = body.timezone
+        if body.description:
+            meeting_payload["description"] = body.description
+        
+        input_payload: dict[str, Any] = {
+            "createMeetLink": True,
+            "overwriteExisting": False,
+            "meeting": meeting_payload,
+        }
+        if body.attendeeEmails:
+            input_payload["attendeeEmails"] = body.attendeeEmails
+        
+        # Execute the GraphQL mutation
+        result = await execute_graphql(
+            "CreateMeetingInGoogleCalendar",
+            CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
+            {"input": input_payload},
+            tool_name="schedule_meeting_from_artifact",
+        )
+        
+        mutation_result = result.get("createMeetingInGoogleCalendar", {})
+        
+        if mutation_result.get("success"):
+            meeting = mutation_result.get("meeting", {})
+            meeting_uuid = meeting.get("uuid")
+            meeting_link = meeting.get("meetingLink")
+            
+            # Update artifact state
+            from datetime import datetime, timezone
+            await ArtifactService.update_artifact_state(artifact_id, {
+                "scheduled": True,
+                "scheduled_at": datetime.now(timezone.utc).isoformat(),
+                "meeting_uuid": meeting_uuid,
+                "meeting_link": meeting_link,
+            })
+            
+            return ScheduleMeetingResponse(
+                success=True,
+                message="Meeting scheduled successfully",
+                meeting_uuid=meeting_uuid,
+                meeting_link=meeting_link,
+            )
+        else:
+            errors = mutation_result.get("errors", [])
+            error_msg = "; ".join(errors) if errors else "Failed to create meeting"
+            return ScheduleMeetingResponse(
+                success=False,
+                error=error_msg,
+            )
+    
+    except Exception as e:
+        logger.error(f"Failed to schedule meeting from artifact {artifact_id}: {e}")
+        return ScheduleMeetingResponse(
+            success=False,
+            error=str(e),
+        )

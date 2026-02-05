@@ -5,8 +5,8 @@ This middleware buffers streaming output, detects XML tags (both artifacts and U
 and ensures complete tags are emitted atomically to prevent partial rendering on the frontend.
 
 Two categories of tags are handled:
-1. Artifacts (email_draft, meeting_scheduler): Creates DB records, emits [artifact:type:id] markers
-2. UI Components (calendar, meetings, charts, etc.): Buffers until complete, emits raw XML
+1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits [artifact:type:id] markers
+2. UI Components (meetings, charts, etc.): Buffers until complete, emits raw XML
 """
 import re
 from typing import Any
@@ -24,7 +24,7 @@ from framework.streaming.artifact_parsers import (
 logger = get_logger()
 
 # Pattern to detect opening tags for all buffered tag types
-# Matches: <calendar>, <email_draft id="...">, <table data='...'>, etc.
+# Matches: <meetings>, <draft_email id="...">, <table data='...'>, etc.
 TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(ALL_BUFFERED_TAGS) + r")(?:\s+[^>]*)?>")
 
 # Pattern to detect self-closing tags: <table ... />, <sparkline ... />
@@ -219,7 +219,7 @@ class ArtifactMiddleware:
         return ""
 
     def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
-        """Enrich email_draft attachments with file metadata from conversation.
+        """Enrich draft_email attachments with file metadata from conversation.
         
         Converts attachment strings to objects with name, size, and type.
         """
@@ -277,7 +277,7 @@ class ArtifactMiddleware:
     async def _create_or_update_artifact(self, artifact_xml: str) -> str:
         """Parse artifact XML and create or update database record.
         
-        If the XML includes an `id` attribute (e.g., `<email_draft id="art_abc123">`),
+        If the XML includes an `id` attribute (e.g., `<draft_email id="art_abc123">`),
         the agent is signaling it wants to update an existing artifact. Otherwise,
         a new artifact is created with a backend-assigned ID.
         
@@ -291,8 +291,8 @@ class ArtifactMiddleware:
         # Parse the artifact content
         content = parse_artifact_xml(self.tag_type, artifact_xml)
         
-        # Enrich email_draft attachments with file sizes
-        if self.tag_type == "email_draft":
+        # Enrich draft_email attachments with file sizes
+        if self.tag_type == "draft_email":
             content = self._enrich_email_attachments(content)
         
         if existing_id:

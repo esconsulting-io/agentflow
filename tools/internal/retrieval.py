@@ -22,11 +22,19 @@ from framework.exceptions import ToolError
 logger = get_logger()
 
 
-async def _get_available_kbs(kb_filter: list[str] | None = None) -> list[KnowledgeBase]:
+async def _get_available_kbs(
+    kb_filter: list[str] | None = None,
+    agent_id: str | None = None,
+) -> list[KnowledgeBase]:
     """
-    Get available knowledge bases, optionally filtered by ID or name.
+    Get available knowledge bases, filtered by agent access and optional ID/name filter.
+    
+    Args:
+        kb_filter: Optional list of KB IDs or names to search (from tool parameter)
+        agent_id: Optional agent ID to filter by agent's assigned KBs
     
     Tries in-memory registry first, falls back to database if empty.
+    If agent_id is provided, only returns KBs assigned to that agent.
     """
     # Try in-memory registry first (fast path)
     all_kbs = KnowledgeBase.list()
@@ -40,9 +48,30 @@ async def _get_available_kbs(kb_filter: list[str] | None = None) -> list[Knowled
     if not all_kbs:
         return []
     
-    # Filter if specific KBs requested
+    # Filter by agent's assigned KBs if agent_id is provided
+    if agent_id:
+        from framework.database.connection import get_database
+        db = await get_database()
+        assigned_kb_ids = await db.get_agent_kb_ids(agent_id)
+        
+        if assigned_kb_ids:
+            # Filter to only KBs assigned to this agent
+            all_kbs = [kb for kb in all_kbs if kb.id in assigned_kb_ids]
+            logger.debug(f"Filtered to {len(all_kbs)} KBs assigned to agent {agent_id}")
+        else:
+            # No KBs assigned to agent - check if there are any public KBs
+            # If agent has no specific assignments, allow access to public KBs only
+            public_kbs = [kb for kb in all_kbs if getattr(kb, 'is_public', False)]
+            if public_kbs:
+                all_kbs = public_kbs
+                logger.debug(f"Agent {agent_id} has no KB assignments, using {len(public_kbs)} public KBs")
+            else:
+                logger.warning(f"Agent {agent_id} has no KB assignments and no public KBs available")
+                return []
+    
+    # Further filter if specific KBs requested
     if kb_filter:
-        return [
+        all_kbs = [
             kb for kb in all_kbs 
             if kb.id in kb_filter or kb.name in kb_filter
         ]
@@ -94,7 +123,7 @@ async def retrieval(
         enable_mmr: Enable MMR for result diversification (default: True).
         mmr_lambda: Diversity control (0.0=diversity, 1.0=relevance, default: 0.5).
         metadata_filters: Filters for document metadata.
-        **kwargs: Framework-injected context parameters.
+        **kwargs: Additional search parameters (rerank, rrf_k, alpha).
 
     Returns:
         AsyncGenerator yielding RetrievalResult with search results.
@@ -102,15 +131,19 @@ async def retrieval(
     Raises:
         ToolError: If retrieval fails after exhausting retries.
     """
+    # Get agent_id from context for KB access filtering
+    from framework.context.tool_context import get_agent_id
+    agent_id = get_agent_id()
+    
     logger.info(
         f"[Retrieval] Starting: query='{query}', limit={limit}, "
-        f"search_type='{search_type}', kb_filter={knowledge_bases}"
+        f"search_type='{search_type}', kb_filter={knowledge_bases}, agent_id={agent_id}"
     )
     start_time = time.time()
 
     try:
-        # Get available knowledge bases
-        available_kbs = await _get_available_kbs(knowledge_bases)
+        # Get available knowledge bases (filtered by agent's assigned KBs)
+        available_kbs = await _get_available_kbs(knowledge_bases, agent_id=agent_id)
         
         if not available_kbs:
             logger.warning("[Retrieval] No knowledge bases available")
@@ -224,23 +257,22 @@ async def retrieval(
     icon="circle_stack",
     description="List available knowledge bases with metadata for targeted searching",
 )
-async def list_knowledge_bases(
-    **kwargs,
-) -> AsyncGenerator[dict[str, Any], None]:
+async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
     """
     List all available knowledge bases with metadata for discovery.
 
     Use this to identify relevant knowledge bases before calling the
     retrieval tool with specific knowledge_bases parameter.
 
-    Args:
-        **kwargs: Framework-injected context parameters.
-
     Returns:
         AsyncGenerator yielding dict with knowledge_bases list and metadata.
     """
+    # Get agent_id from context for KB access filtering
+    from framework.context.tool_context import get_agent_id
+    agent_id = get_agent_id()
+    
     try:
-        all_kbs = await _get_available_kbs()
+        all_kbs = await _get_available_kbs(agent_id=agent_id)
 
         kb_list = []
         for kb in all_kbs:

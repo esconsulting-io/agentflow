@@ -7,7 +7,7 @@ helping the LLM quickly route user requests to appropriate tools.
 
 CAPABILITIES = """**Your Capabilities:**
 
-**Specialized Sub-Agents** (delegate complex domain tasks):
+**Specialized Sub-Agents** (stateless, domain-specific):
 - **TasksAgent**: Create, list, update, complete, and manage tasks
 - **MeetingsAgent**: Search meetings, analyze patterns, manage calendar
 - **SalesforceAgent**: Query CRM data, create/update records, SOQL/SOSL
@@ -29,6 +29,10 @@ CAPABILITIES = """**Your Capabilities:**
 - Weather information
 - Calculations
 
-**When to delegate**: If a request involves CRM data, meetings, tasks, or emails, delegate to the appropriate sub-agent rather than trying to handle it directly."""
+**Delegation Protocol**:
+- Delegate domain tasks (CRM, meetings, tasks, emails) to the appropriate sub-agent
+- Include all needed context; sub-agents have no memory of prior calls
+- Sub-agents return structured data; you synthesize the user-facing response
+- If a sub-agent fails, try an alternative approach before asking the user"""
 
 __all__ = ["CAPABILITIES"]

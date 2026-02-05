@@ -734,7 +734,7 @@ async def test_api_key(
     # Map provider to a test model
     test_models = {
         "openai": "openai/gpt-5-nano",
-        "anthropic": "anthropic/claude-haiku-4.5-20251101",
+        "anthropic": "anthropic/claude-haiku-4-5-20251101",
         "google": "google/gemini-2.5-flash",
         "xai": "xai/grok-3",
     }

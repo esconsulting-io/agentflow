@@ -81,12 +81,16 @@ async def build_messages_for_llm(
                 "content": msg.content,
             })
         elif msg.role.value == "tool":
-            # Include tool messages for function calling
-            result.append({
+            # Note: Tool messages are typically not persisted to DB (results go to tool_calls table)
+            # This handles any legacy data or future changes
+            tool_msg = {
                 "role": "tool",
                 "content": msg.content,
-                "tool_call_id": msg.tool_call_id,
-            })
+            }
+            # tool_call_id may exist on in-memory dict messages but not on MessageData from DB
+            if hasattr(msg, "tool_call_id") and msg.tool_call_id:
+                tool_msg["tool_call_id"] = msg.tool_call_id
+            result.append(tool_msg)
     
     # 5. Handle new user message (check for actions since last assistant)
     now = datetime.now(timezone.utc)

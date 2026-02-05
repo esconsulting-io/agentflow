@@ -177,9 +177,10 @@ def create_kb_instance(
     reranker_model: str | None,
     default_title_alpha: float | None,
     default_field_alphas_map: dict[str, float] | None,
-    # Ownership
+    # Ownership / Tenant
     is_public: bool = False,
     created_by_user_id: str | None = None,
+    tenant: str | None = None,
     **kwargs,
 ) -> KnowledgeBase:
     """
@@ -197,6 +198,7 @@ def create_kb_instance(
         source_paths=source_paths,
         is_public=is_public,
         created_by_user_id=created_by_user_id,
+        tenant=tenant,
         # Basic config
         tags=tags_list,
         group=group,

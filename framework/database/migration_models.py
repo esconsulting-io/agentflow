@@ -132,8 +132,6 @@ class Message(Base):
     role = Column(String(50), nullable=False)  # user, assistant, tool, system
     content = Column(Text, nullable=False)
     tool_calls = Column(JSON)  # Structured tool call information
-    tool_call_id = Column(String(255))
-    parent_call_id = Column(String(255))
     call_depth = Column(Integer, default=0)
     timestamp = Column(DateTime, default=func.now(), nullable=False)
     extra_metadata = Column(JSON)
@@ -153,8 +151,6 @@ class Message(Base):
         Index("idx_messages_conversation_id", "conversation_id"),
         Index("idx_messages_timestamp", "timestamp"),
         Index("idx_messages_role", "role"),
-        Index("idx_messages_tool_call_id", "tool_call_id"),
-        Index("idx_messages_parent_call_id", "parent_call_id"),
         Index("idx_messages_conversation_seq", "conversation_id", "seq"),
         Index("idx_messages_root_call_id", "root_call_id"),
     )
@@ -279,13 +275,13 @@ class Attachment(Base):
     attachment_id = Column(String(255), primary_key=True)
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("conversations.conversation_id", ondelete="SET NULL"),
+        nullable=True,  # Nullable for universal uploads not tied to a conversation
     )
     message_id = Column(
         String(255),
-        ForeignKey("messages.message_id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("messages.message_id", ondelete="SET NULL"),
+        nullable=True,  # Attachments uploaded before message is created
     )
     filename = Column(String(500), nullable=False)
     file_type = Column(String(50), nullable=False)

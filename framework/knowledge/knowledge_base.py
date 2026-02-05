@@ -93,9 +93,10 @@ class KnowledgeBase:
         description: str | None = None,
         source_paths: list[str] | None = None,
         source_type: str = "file",
-        # Ownership
+        # Ownership / Tenant
         is_public: bool = False,
         created_by_user_id: str | None = None,
+        tenant: str | None = None,
         # Basic configuration
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -164,6 +165,7 @@ class KnowledgeBase:
                 source_type=source_type,
                 is_public=is_public,
                 created_by_user_id=created_by_user_id,
+                tenant=tenant,
                 tags=tags or [],
                 group=group,
                 icon=icon,
@@ -210,9 +212,10 @@ class KnowledgeBase:
         self.name = cfg.name
         self.description = cfg.description
         
-        # Ownership properties
+        # Ownership / Tenant properties
         self._is_public = cfg.is_public
         self._created_by_user_id = cfg.created_by_user_id
+        self._tenant = cfg.tenant
         self.tags = list(cfg.tags) if cfg.tags else []
         self.group = cfg.group
         self.icon = cfg.icon
@@ -570,9 +573,6 @@ class KnowledgeBase:
     @property
     def contextual_processor(self):
         """Get the contextual processor, creating if needed.
-        
-        Uses the configured contextual_model. If none is set, contextual
-        processing is disabled.
         """
         if self._contextual_processor is None and self.contextual_model:
             try:
@@ -1462,7 +1462,11 @@ class KnowledgeBase:
         
         config = build_kb_config_dict(self)
         
-        s3_bucket = os.getenv("BUCKET", "syncly-dev-syncly-pipeline")
+        # Dynamic bucket name using tenant
+        if not self._tenant:
+            raise ValueError("KnowledgeBase requires tenant for S3 bucket")
+        environment = os.getenv("ENVIRONMENT", "dev")
+        s3_bucket = f"syncly-{environment}-{self._tenant}-pipeline"
         s3_prefix = f"knowledge_bases/{self._id}/"
         
         async with db.async_session_factory() as session:
@@ -1530,6 +1534,7 @@ class KnowledgeBase:
                 source_type=config["source_type"],
                 is_public=record.is_public,
                 created_by_user_id=record.created_by_user_id,
+                tenant=config.get("tenant"),
                 # Configuration fields
                 tags=config["tags"],
                 group=config["group"],
@@ -1566,6 +1571,26 @@ class KnowledgeBase:
             kb._s3_prefix = record.s3_prefix
             
             return kb
+
+    @classmethod
+    async def load_from_database_by_name(cls, name: str) -> Optional["KnowledgeBase"]:
+        """Load KB from PostgreSQL by name."""
+        from framework.database.connection import get_database
+        from framework.database.migration_models import KnowledgeBaseModel
+        
+        db = await get_database()
+        
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name)
+            )
+            record = result.scalar_one_or_none()
+            
+            if not record:
+                return None
+            
+            # Delegate to load_from_database with the found ID
+            return await cls.load_from_database(str(record.id))
 
     @classmethod
     async def register(cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True) -> None:

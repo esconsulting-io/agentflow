@@ -1150,6 +1150,10 @@ class Agent(Executable):
                   **kwargs) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
+        
+        # Set agent context for KB access filtering in tools
+        from framework.context.tool_context import set_agent_id
+        set_agent_id(self.config.agent_id)
 
         try:
             _ = self.llm_service
@@ -1251,10 +1255,17 @@ class Agent(Executable):
                 )
                 return
 
+        # Accumulate content parts and tool calls across multi-turn loops so
+        # that intermediate text (before/between tool calls) is not lost when
+        # the single assistant DB row is updated on each iteration.
+        content_parts: list[dict[str, Any]] = []   # [{"content": str, "seq": int}, ...]
+        all_tool_calls: list[dict[str, Any]] = []
+
         while turn < max_turns:
             turn += 1
 
             content_buffer = ""
+            content_segment_start_seq: int = 0
             tool_calls = []
             async for event in self.chat(
                 messages=context.conversation_history.copy(),
@@ -1281,6 +1292,8 @@ class Agent(Executable):
                         tool_calls = event.content.get("tool_calls", []) or []
                         break
                     elif isinstance(event.content, str):
+                        if not content_buffer:
+                            content_segment_start_seq = event.seq
                         content_buffer += event.content
                         yield event
                 elif event.type == EventType.ERROR:
@@ -1289,6 +1302,11 @@ class Agent(Executable):
                     raise RuntimeError(f"{error_type}: {error_message}")
 
             if tool_calls:
+                # Track this turn's content and tool calls in accumulators
+                if content_buffer:
+                    content_parts.append({"content": content_buffer, "seq": content_segment_start_seq})
+                all_tool_calls.extend(tool_calls)
+
                 # Use ToolExecutor for concurrent tool execution
                 executor = ToolExecutor(
                     tool_manager=self.tool_manager,
@@ -1302,6 +1320,9 @@ class Agent(Executable):
                     tool_calls=tool_calls,
                     context=context,
                     content=content_buffer,
+                    accumulated_content="\n\n".join(p["content"] for p in content_parts) if content_parts else content_buffer,
+                    accumulated_tool_calls=list(all_tool_calls),
+                    content_parts=list(content_parts),
                     model_override=model_override,
                     temperature_override=temperature_override,
                     max_tokens_override=max_tokens_override,
@@ -1364,6 +1385,14 @@ class Agent(Executable):
                 # replacing with [artifact:type:id] markers) is now done during streaming
                 # in _call_model_streaming. The content_buffer already contains processed content.
 
+                # Accumulate this final content segment
+                if content_buffer:
+                    content_parts.append({"content": content_buffer, "seq": content_segment_start_seq})
+
+                # Build full content from all accumulated parts
+                full_content = "\n\n".join(p["content"] for p in content_parts) if content_parts else content_buffer
+                final_tool_calls = all_tool_calls or None
+
                 if context.conversation_id and context.parent_call_id is None:
                     try:
                         # Capture the messages that produced this assistant response (exclude the
@@ -1392,13 +1421,15 @@ class Agent(Executable):
                         )
                         msg_id = f"msg_asst_{context.call_id}"
                         existing = await ConversationService.get_message(msg_id)
-                        existing_tool_calls = existing.tool_calls if existing is not None else None
                         existing_meta = existing.metadata if (existing and isinstance(existing.metadata, dict)) else {}
                         merged_meta = {
                             **existing_meta,
                             "turn": turn,
                             "is_final_response": True,
                         }
+                        # Store content_parts for timeline reconstruction
+                        if content_parts:
+                            merged_meta["content_parts"] = content_parts
                         if sources:
                             try:
                                 hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
@@ -1407,17 +1438,16 @@ class Agent(Executable):
                                 merged_meta["sources"] = merge_sources(sources, derived)
                             except Exception:
                                 merged_meta["sources"] = sources
-                        citations = self._extract_citations(content_buffer)
+                        citations = self._extract_citations(full_content)
                         if citations:
                             merged_meta["citations"] = citations
                         if existing is None:
                             await ConversationService.add_message(
                                 conversation_id=context.conversation_id,
                                 role=MessageRole.ASSISTANT,
-                                content=content_buffer,
+                                content=full_content,
                                 message_id=msg_id,
-                                tool_calls=existing_tool_calls,
-                                parent_call_id=None,
+                                tool_calls=final_tool_calls,
                                 call_depth=0,
                                 metadata={
                                     **merged_meta,
@@ -1431,8 +1461,8 @@ class Agent(Executable):
                         else:
                             await ConversationService.update_message(
                                 message_id=msg_id,
-                                content=content_buffer,
-                                tool_calls=existing_tool_calls,
+                                content=full_content,
+                                tool_calls=final_tool_calls,
                                 metadata=merged_meta,
                                 llm_params=llm_params_snapshot,
                             )

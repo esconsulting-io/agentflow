@@ -58,7 +58,6 @@ async def validate_conversation(conversation_id: str):
     # Validate message structure
     issues = []
     tool_call_refs = set()
-    tool_call_results = set()
     
     for idx, msg in enumerate(messages):
         print(f"\n[{idx+1}] {msg.role.value.upper()} | {msg.message_id}")
@@ -74,10 +73,7 @@ async def validate_conversation(conversation_id: str):
                 print(f"      - {tc_name} (id: {tc_id})")
                 tool_call_refs.add(tc_id)
         
-        # Check for tool call results
-        if msg.tool_call_id:
-            print(f"    ✓ Tool result for call: {msg.tool_call_id}")
-            tool_call_results.add(msg.tool_call_id)
+        # Note: Tool results are stored in tool_calls table, not as messages
         
         # Check for LLM params
         if msg.llm_params:
@@ -88,34 +84,11 @@ async def validate_conversation(conversation_id: str):
         # Validate message integrity
         if msg.role.value == "assistant" and not msg.tool_calls and not msg.content:
             issues.append(f"Message {msg.message_id}: Assistant message with no content and no tool_calls")
-        
-        if msg.role.value == "tool" and not msg.tool_call_id:
-            issues.append(f"Message {msg.message_id}: Tool message missing tool_call_id")
     
-    # Check tool call linking
+    # Check tool call linking (tool results are stored in tool_calls table)
     print(f"\n🔗 TOOL CALL RELATIONSHIPS")
     print(f"{'-'*80}")
-    print(f"Tool calls referenced: {len(tool_call_refs)}")
-    print(f"Tool results found: {len(tool_call_results)}")
-    
-    # Find orphaned tool calls
-    orphaned_calls = tool_call_refs - tool_call_results
-    if orphaned_calls:
-        print(f"⚠️  WARNING: {len(orphaned_calls)} tool call(s) without results:")
-        for call_id in orphaned_calls:
-            print(f"    - {call_id}")
-            issues.append(f"Tool call {call_id} has no corresponding tool result message")
-    
-    # Find orphaned results
-    orphaned_results = tool_call_results - tool_call_refs
-    if orphaned_results:
-        print(f"⚠️  WARNING: {len(orphaned_results)} tool result(s) without calls:")
-        for call_id in orphaned_results:
-            print(f"    - {call_id}")
-            issues.append(f"Tool result {call_id} has no corresponding tool call message")
-    
-    if not orphaned_calls and not orphaned_results:
-        print(f"✅ All tool calls properly linked to results")
+    print(f"Tool calls referenced in messages: {len(tool_call_refs)}")
     
     # Get tool call records
     tool_call_records = await ConversationService.list_tool_calls(

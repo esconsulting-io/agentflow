@@ -123,7 +123,7 @@ class LiteLLMService:
 
     Drop-in replacement for OpenAICompletionService with multi-provider support:
     - OpenAI: openai/gpt-5.2, openai/gpt-5-mini, openai/gpt-5-nano
-    - Anthropic: anthropic/claude-sonnet-4.5-20250929, anthropic/claude-haiku-4.5-20251101
+    - Anthropic: anthropic/claude-sonnet-4-5-20250929, anthropic/claude-haiku-4-5-20251101
     - Google: google/gemini-2.5-pro, google/gemini-2.5-flash
     - xAI: xai/grok-4, xai/grok-3
     - And many more...

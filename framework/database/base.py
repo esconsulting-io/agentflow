@@ -51,8 +51,6 @@ class MessageData(BaseModel):
     role: MessageRole
     content: str
     tool_calls: list[dict[str, Any]] | None = None
-    tool_call_id: str | None = None
-    parent_call_id: str | None = None
     call_depth: int = 0
     timestamp: datetime
     metadata: dict[str, Any] | None = None
@@ -109,12 +107,12 @@ class AttachmentData(BaseModel):
     """Data structure for attachment records."""
 
     attachment_id: str
-    conversation_id: str
-    message_id: str
+    conversation_id: str | None = None  # Nullable for universal uploads
+    message_id: str | None = None  # Nullable - attachments uploaded before message exists
     filename: str
     file_type: str
     file_size: int
-    content_type: str
+    content_type: str | None = None
     file_path: str
     metadata: dict[str, Any] | None = None
     uploaded_at: datetime
