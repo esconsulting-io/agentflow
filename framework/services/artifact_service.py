@@ -32,7 +32,7 @@ class ArtifactService:
         
         Args:
             conversation_id: The conversation this artifact belongs to
-            artifact_type: Type of artifact (e.g., "email_draft", "meeting_scheduler")
+            artifact_type: Type of artifact (e.g., "draft_email", "draft_meeting_invite")
             content: Structured artifact data (to, subject, body, etc.)
             created_by_message_id: The assistant message that created this artifact
             artifact_id: Optional custom ID (generates "art_" prefixed UUID if not provided)

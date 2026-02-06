@@ -549,7 +549,7 @@ class Artifact(Base):
         ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
         nullable=False,
     )
-    artifact_type = Column(String(50), nullable=False)  # e.g., "email_draft", "meeting_scheduler"
+    artifact_type = Column(String(50), nullable=False)  # e.g., "draft_email", "draft_meeting_invite"
     content = Column(JSONB, nullable=False)  # Structured artifact data
     state = Column(JSONB, nullable=False, server_default='{}')  # User interaction state
     created_by_message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))

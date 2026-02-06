@@ -147,7 +147,7 @@ class ArtifactData(BaseModel):
 
     artifact_id: str
     conversation_id: str
-    artifact_type: str  # e.g., "email_draft", "meeting_scheduler"
+    artifact_type: str  # e.g., "draft_email", "draft_meeting_invite"
     content: dict[str, Any]  # Structured artifact data
     state: dict[str, Any] = {}  # User interaction state (sent, cancelled, etc.)
     created_by_message_id: str | None = None

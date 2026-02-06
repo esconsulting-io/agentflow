@@ -298,12 +298,19 @@ def _build_timeline(
                 "model": llm_params.get("model"),
                 "context_window_size": llm_params.get("context_window_size")
                 or (
-                    metric.custom_metrics.get("context_window_size")
+                    (metric.custom_metrics.get("primary_context_window_size")
+                     or metric.custom_metrics.get("context_window_size"))
                     if metric and metric.custom_metrics
                     else None
                 ),
                 "context_usage_percentage": (
-                    metric.custom_metrics.get("context_usage_percentage")
+                    (metric.custom_metrics.get("primary_context_usage_percentage")
+                     or metric.custom_metrics.get("context_usage_percentage"))
+                    if metric and metric.custom_metrics
+                    else None
+                ),
+                "custom_metrics": (
+                    metric.custom_metrics
                     if metric and metric.custom_metrics
                     else None
                 ),

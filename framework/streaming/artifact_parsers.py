@@ -65,7 +65,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
     
     Args:
-        artifact_type: The type of artifact (e.g., "email_draft")
+        artifact_type: The type of artifact (e.g., "draft_email")
         xml_content: The full XML content including tags
     
     Returns:

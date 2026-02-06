@@ -46,7 +46,7 @@ class ArtifactMiddleware:
     Processes LLM stream, buffers XML tags until complete, and emits them atomically.
     
     Handles two categories:
-    1. Artifacts (email_draft, meeting_scheduler): Creates DB records, emits [artifact:type:id]
+    1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits [artifact:type:id]
     2. UI Components (calendar, meetings, charts, etc.): Emits complete XML for frontend parsing
     
     This prevents the frontend from seeing partial XML tags during streaming.

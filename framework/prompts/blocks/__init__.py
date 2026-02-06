@@ -26,7 +26,11 @@ from framework.prompts.blocks.capabilities.structured_output_enforcement import 
 )
 from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
-from framework.prompts.blocks.capabilities.ui import UI
+from framework.prompts.blocks.capabilities.ui import (
+    ARTIFACT_DRAFT_EMAIL,
+    ARTIFACT_DRAFT_MEETING_INVITE,
+    UI,
+)
 
 # Context blocks (dynamic)
 from framework.prompts.blocks.context.datetime import get_datetime_context
@@ -97,6 +101,8 @@ BLOCKS: dict[str, str] = {
     "sub_agent_context": SUB_AGENT_CONTEXT,
     "tool_guidance": TOOL_GUIDANCE,
     "ui": UI,
+    "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
+    "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
@@ -152,6 +158,8 @@ __all__ = [
     "SUB_AGENT_CONTEXT",
     "TOOL_GUIDANCE",
     "UI",
+    "ARTIFACT_DRAFT_EMAIL",
+    "ARTIFACT_DRAFT_MEETING_INVITE",
     "SALESFORCE_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
