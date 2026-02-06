@@ -101,32 +101,29 @@ async def upload_attachment(
             detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
         )
 
-    # Create temp file for processing
+    # Write to temp file for parsing, then upload to S3
     try:
-        # Create uploads directory structure
-        upload_dir = f"uploads/attachments/{agent_id}_{conversation_id}"
-        os.makedirs(upload_dir, exist_ok=True)
-
-        # Save uploaded file with unique name
+        import tempfile
         import uuid
 
+        content = await file.read()
+
+        # Double-check file size
+        if len(content) > MAX_SIZE:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
+            )
+
+        # Write to temp file for parsing
         unique_filename = f"{uuid.uuid4()}_{file.filename}"
-        file_path = os.path.join(upload_dir, unique_filename)
+        temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
+        file_path = os.path.join(temp_dir, unique_filename)
 
-        # Write file content
         with open(file_path, "wb") as buffer:
-            content = await file.read()
-
-            # Double-check file size
-            if len(content) > MAX_SIZE:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
-                )
-
             buffer.write(content)
 
-        logger.info(f"Saved uploaded file: {file_path}")
+        logger.info(f"Saved uploaded file to temp: {file_path}")
 
         # Process file through ingestion system
         try:
@@ -152,15 +149,15 @@ async def upload_attachment(
             )
 
         except ValueError as e:
-            # Clean up file on processing error
-            if os.path.exists(file_path):
-                os.remove(file_path)
             raise HTTPException(status_code=400, detail=str(e)) from e
 
+        finally:
+            # Always clean up temp file/dir
+            import shutil
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
     except Exception as e:
-        # Clean up on unexpected error
         logger.error(f"Error processing upload: {e}", exc_info=True)
-        # Return clean user-facing error message
         raise HTTPException(
             status_code=500, 
             detail="Failed to upload file. Please try again."
@@ -499,30 +496,27 @@ async def upload_universal_attachment(
         )
 
     try:
-        # Create uploads directory structure for universal attachments
-        upload_dir = f"uploads/attachments/universal/{conversation_id}"
-        os.makedirs(upload_dir, exist_ok=True)
-
-        # Save uploaded file with unique name
+        import tempfile
         import uuid
 
+        content = await file.read()
+
+        # Double-check file size
+        if len(content) > MAX_SIZE:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
+            )
+
+        # Write to temp file for parsing
         unique_filename = f"{uuid.uuid4()}_{file.filename}"
-        file_path = os.path.join(upload_dir, unique_filename)
+        temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
+        file_path = os.path.join(temp_dir, unique_filename)
 
-        # Write file content
         with open(file_path, "wb") as buffer:
-            content = await file.read()
-
-            # Double-check file size
-            if len(content) > MAX_SIZE:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
-                )
-
             buffer.write(content)
 
-        logger.info(f"Saved universal uploaded file: {file_path}")
+        logger.info(f"Saved universal uploaded file to temp: {file_path}")
 
         # Process file through ingestion system with universal agent_id
         try:
@@ -556,15 +550,15 @@ async def upload_universal_attachment(
             )
 
         except ValueError as e:
-            # Clean up file on processing error
-            if os.path.exists(file_path):
-                os.remove(file_path)
             raise HTTPException(status_code=400, detail=str(e)) from e
 
+        finally:
+            # Always clean up temp file/dir
+            import shutil
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
     except Exception as e:
-        # Clean up on unexpected error
         logger.error(f"Error processing universal upload: {e}", exc_info=True)
-        # Return clean user-facing error message
         raise HTTPException(
             status_code=500, 
             detail="Failed to upload file. Please try again."

@@ -45,7 +45,7 @@ alembic>=1.13.0  # Database migration tool for SQLAlchemy
 # NOTE: The pgvector PostgreSQL extension must be installed separately:
 # - Local: brew install pgvector (macOS) or apt install postgresql-15-pgvector (Linux)
 # - Docker: Use pgvector/pgvector:pg16 image
-# - Fly.io: Included in fly postgres create (see docs/POSTGRES_DEPLOYMENT.md)
+# - AWS RDS: Enable pgvector extension in your RDS PostgreSQL instance
 
 # FAISS backend - high-performance in-memory fallback (CPU-only)
 faiss-cpu>=1.7.0  # CPU-only FAISS for in-memory testing/fallback (avoids CUDA dependencies)

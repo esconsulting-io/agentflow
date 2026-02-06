@@ -65,6 +65,7 @@ COPY --chown=agentflow:agentflow . .
 
 # Create necessary directories
 RUN mkdir -p /app/uploads/knowledge_bases \
+    && mkdir -p /app/uploads/attachments \
     && mkdir -p /app/uploads/.cache/duckdb \
     && mkdir -p /app/logs \
     && chown -R agentflow:agentflow /app

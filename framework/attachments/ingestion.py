@@ -23,7 +23,6 @@ logger = get_logger()
 # Configuration constants
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
 MAX_CONTEXT_TOKENS = 50_000  # Reasonable context limit
-UPLOADS_DIR = "uploads/attachments"
 
 
 def estimate_tokens(text: str, model: str = "gpt-5.2") -> int:

@@ -3,7 +3,7 @@
 Database migration script for AgentFlow deployments.
 
 This script runs Alembic migrations during deployment to ensure the database
-schema is up to date. It's designed to be run as part of the Fly.io release command.
+schema is up to date. It's designed to be run as part of the deployment process.
 """
 
 import asyncio

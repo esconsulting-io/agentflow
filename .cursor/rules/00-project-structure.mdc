@@ -58,7 +58,7 @@ alwaysApply: true
 ### PostgreSQL (Optional - Production Recommended)
 - **Agent persistence**: Stable IDs in database (migration 002)
 - **Tables**: agents, conversations, messages, tool_calls, execution_metrics, attachments
-- **Setup**: `make db-setup` (local) or automatic (Fly.io)
+- **Setup**: `make db-setup` (local) or automatic (AWS ECS)
 - **Multi-dev**: Each developer gets `agentflow_${USER}` database
 - **Graceful degradation**: Works without DATABASE_URL
 

@@ -64,7 +64,7 @@ class Client:
             af.Client(endpoint="http://localhost:8000")
             
             # Production
-            af.Client(endpoint="https://your-agentflow.fly.dev")
+            af.Client(endpoint="https://your-agentflow-domain.com")
         """
         # Set class-level defaults
         if endpoint:
