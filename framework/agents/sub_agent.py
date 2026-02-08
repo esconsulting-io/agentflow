@@ -91,13 +91,6 @@ class SubAgent(Agent):
                     description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
                 ),
             ),
-            "reasoning_effort": (
-                Optional[Literal["minimal", "low", "medium", "high"]],
-                Field(
-                    default=None,
-                    description="Override reasoning effort for this sub-agent call. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
-                ),
-            ),
         }
         # Hard-break on unknown keys (e.g., legacy 'additional_context')
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)

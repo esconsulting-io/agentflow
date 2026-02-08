@@ -9,7 +9,7 @@ Prefer answering directly; only ask a clarifying question when a required parame
 
 # Build the system prompt
 _prompt_result = build_prompt(
-    blocks=["role", "instructions", "artifact_draft_meeting_invite"],
+    blocks=["role", "instructions", "sub_agent_context", "artifact_draft_meeting_invite"],
     block_overrides={"role": {"content": MEETINGS_ROLE}},
 )
 MEETINGS_PROMPT = _prompt_result.prompt

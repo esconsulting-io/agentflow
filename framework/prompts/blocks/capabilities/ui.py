@@ -25,6 +25,16 @@ Use this when proposing a *new* meeting the user can edit + save + schedule. Use
 # Main Agent only: passthrough instructions for sub-agent artifacts
 # ---------------------------------------------------------------------------
 
+ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
+After calling the `account_summary` tool, emit the full result as an `<account_summary>` artifact.
+Wrap the tool's JSON output in the tag: `<account_summary>{"account_id":"...","summary":"...","recommendations":[...],...}</account_summary>`
+To refresh an existing summary: `<account_summary id="art_xxx">...updated data...</account_summary>`"""
+
+ARTIFACT_COMPANY_NEWS = """**Company News:**
+After calling the `company_news` tool, emit the full result as a `<company_news>` artifact.
+Wrap the tool's JSON output in the tag: `<company_news>{"company_name":"...","summary":"...","sources":[...],...}</company_news>`
+To refresh: `<company_news id="art_xxx">...updated data...</company_news>`"""
+
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
 When a sub-agent tool result contains an artifact marker like `[artifact:type:id]`, include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it."""
 
@@ -47,7 +57,7 @@ Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="...
 Display: `<highlight>...</highlight>` `<code language="...">...</code>` `<json>{...}</json>`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_PASSTHROUGH + """
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="kb|web|email|meeting|file" id="ID">LABEL</cite>`

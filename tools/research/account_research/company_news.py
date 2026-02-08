@@ -1,0 +1,304 @@
+"""
+Company news tool for generating news digest artifacts.
+
+Uses LiteLLM web search grounding (Gemini) to find and summarize recent
+news about a company. Falls back to the existing NewsAPI + Google Search
+source tools if web search grounding is unavailable.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, cast
+
+import litellm
+
+from framework import tool
+from framework.base_client import depends_on_client
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+from tools.internal.graphql_helper import execute_graphql
+
+logger = get_logger()
+
+# ---------------------------------------------------------------------------
+# GQL query (reuse the lightweight account lookup)
+# ---------------------------------------------------------------------------
+
+ACCOUNT_LOOKUP_QUERY = """\
+query AccountLookup($id: ID!) {
+  integrationAccount(id: $id) {
+    name
+    domain
+  }
+}"""
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+
+NEWS_SYSTEM_PROMPT = """\
+You are a business news analyst providing concise, factual summaries about companies.
+
+Your task is to search for and summarize recent news about the requested company. Follow these guidelines:
+
+1. Focus on factual, verifiable information from reputable sources
+2. Prioritize recent news (within the last 30 days when possible)
+3. Include specific dates when available
+4. Mention the source of key information
+5. Organize information by importance and recency
+6. If no recent news is found, state that clearly
+7. Avoid speculation or unverified claims
+
+Keep your response professional, concise, and focused on business-relevant information.
+
+You MUST respond with valid JSON containing:
+- "summary": A 2-3 paragraph news digest
+- "sources": An array of source objects, each with "title", "url", "snippet", and optionally "published_date"
+
+Example:
+{
+  "summary": "...",
+  "sources": [
+    {"title": "Article Title", "url": "https://...", "snippet": "Brief excerpt", "published_date": "2026-01-15"}
+  ]
+}"""
+
+
+def _build_search_query(company_name: str, domain: str | None = None) -> str:
+    query = f"Find the latest news and developments about {company_name}"
+    if domain:
+        query += f" (website: {domain})"
+    query += """. Focus on:
+- Recent company announcements and press releases
+- Financial news and earnings reports
+- Product launches and updates
+- Leadership changes
+- Industry developments affecting the company
+- Partnerships and acquisitions
+
+Summarize the most important and recent news in 2-3 paragraphs."""
+    return query
+
+
+# ---------------------------------------------------------------------------
+# Tool
+# ---------------------------------------------------------------------------
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="SalesforceAgent",
+    tags=["research", "news", "company", "intelligence", "artifact"],
+    group="Account Intelligence",
+    icon="news",
+    icon_type="custom",
+)
+async def company_news(
+    account_id: str,
+    company_name: str | None = None,
+) -> dict[str, Any]:
+    """
+    Search for and summarize recent news about a company.
+
+    Uses web search grounding to find real-time news, then returns a
+    structured digest. The result should be emitted as a ``<company_news>``
+    artifact tag.
+
+    Args:
+        account_id: The Salesforce/CRM account ID.
+        company_name: Optional company name override. If not provided,
+            the name is looked up from the account record.
+
+    Returns:
+        Structured dict containing the news summary and sources, ready
+        to be persisted as an artifact.
+    """
+    domain: str | None = None
+
+    # Resolve company name if not provided
+    if not company_name:
+        data = await execute_graphql(
+            "AccountLookup",
+            ACCOUNT_LOOKUP_QUERY,
+            {"id": account_id},
+            tool_name="company_news",
+        )
+        account = (data or {}).get("integrationAccount") or {}
+        company_name = account.get("name")
+        domain = account.get("domain")
+        if not company_name:
+            raise ToolError(
+                f"Could not resolve company name for account {account_id}.",
+                tool_name="company_news",
+                error_type="NOT_FOUND",
+            )
+
+    search_query = _build_search_query(company_name, domain)
+
+    # Attempt web-search-grounded LLM call via LiteLLM
+    summary_text = ""
+    sources: list[dict[str, Any]] = []
+    provider = "unknown"
+
+    try:
+        provider = "gemini"
+        response = await litellm.acompletion(
+            model="gemini/gemini-2.0-flash",
+            messages=[
+                {"role": "system", "content": NEWS_SYSTEM_PROMPT},
+                {"role": "user", "content": search_query},
+            ],
+            temperature=0.3,
+            max_tokens=2048,
+            response_format={"type": "json_object"},
+            web_search_options={"search_context_size": "high"},
+            drop_params=True,
+        )
+
+        content = ""
+        if hasattr(response, "choices") and response.choices:
+            content = response.choices[0].message.content or ""
+
+        parsed = _safe_json_loads(content)
+        summary_text = parsed.get("summary", content)
+        sources = parsed.get("sources", [])
+
+    except Exception as e:
+        logger.warning(f"Web search grounding failed, falling back to research tools: {e}")
+        summary_text, sources, provider = await _fallback_research(company_name, domain)
+
+    return {
+        "account_id": account_id,
+        "company_name": company_name,
+        "domain": domain,
+        "summary": summary_text,
+        "sources": sources,
+        "search_query": search_query,
+        "provider": provider,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Fallback: use existing research source tools
+# ---------------------------------------------------------------------------
+
+
+async def _fallback_research(
+    company_name: str, domain: str | None
+) -> tuple[str, list[dict[str, Any]], str]:
+    """
+    Gather news via NewsAPI + Google Search, then summarise with a plain
+    LLM call (no grounding needed since we supply the articles).
+    """
+    from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
+    from tools.research.account_research.sources.google_search import fetch_company_web_results_google
+
+    articles: list[dict[str, Any]] = []
+
+    # Gather from multiple sources in parallel
+    import asyncio
+
+    results = await asyncio.gather(
+        _safe_call(fetch_company_news_newsapi, company_name=company_name, days_back=30),
+        _safe_call(fetch_company_web_results_google, company_name=company_name, num_results=5),
+        return_exceptions=True,
+    )
+
+    for result in results:
+        if isinstance(result, dict) and result.get("success"):
+            for article in result.get("articles", result.get("results", [])):
+                articles.append(article)
+
+    if not articles:
+        return (
+            f"No recent news found for {company_name}.",
+            [],
+            "fallback",
+        )
+
+    # Summarise the gathered articles with a plain LLM call
+    articles_text = "\n\n".join(
+        f"Title: {a.get('title', 'N/A')}\nSource: {a.get('source', a.get('url', 'N/A'))}\n"
+        f"Date: {a.get('publishedAt', a.get('published_date', 'N/A'))}\n"
+        f"Snippet: {a.get('description', a.get('snippet', 'N/A'))}"
+        for a in articles[:10]
+    )
+
+    try:
+        response = await litellm.acompletion(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": NEWS_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Based on the following articles about {company_name}, "
+                        f"provide a news summary.\n\n{articles_text}"
+                    ),
+                },
+            ],
+            temperature=0.3,
+            max_tokens=2048,
+            response_format={"type": "json_object"},
+            drop_params=True,
+        )
+
+        content = ""
+        if hasattr(response, "choices") and response.choices:
+            content = response.choices[0].message.content or ""
+
+        parsed = _safe_json_loads(content)
+        summary = parsed.get("summary", content)
+        sources = parsed.get("sources", [])
+
+        # Enrich sources from original articles if LLM didn't extract them
+        if not sources:
+            sources = [
+                {
+                    "title": a.get("title", ""),
+                    "url": a.get("url", ""),
+                    "snippet": a.get("description", a.get("snippet", "")),
+                    "published_date": a.get("publishedAt", a.get("published_date")),
+                }
+                for a in articles[:5]
+                if a.get("url")
+            ]
+
+        return summary, sources, "fallback"
+
+    except Exception as e:
+        logger.error(f"Fallback LLM summarisation failed: {e}")
+        return (
+            f"Found {len(articles)} articles about {company_name} but could not generate summary.",
+            [
+                {
+                    "title": a.get("title", ""),
+                    "url": a.get("url", ""),
+                    "snippet": a.get("description", a.get("snippet", "")),
+                }
+                for a in articles[:5]
+                if a.get("url")
+            ],
+            "fallback_raw",
+        )
+
+
+async def _safe_call(func, **kwargs) -> dict[str, Any]:
+    """Call a research tool, returning empty dict on failure."""
+    try:
+        return await func(**kwargs)
+    except Exception as e:
+        logger.warning(f"Research source {func.__name__} failed: {e}")
+        return {"success": False}
+
+
+def _safe_json_loads(text: str) -> dict[str, Any]:
+    """Parse JSON, returning empty dict on failure."""
+    try:
+        result = json.loads(text)
+        return result if isinstance(result, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}

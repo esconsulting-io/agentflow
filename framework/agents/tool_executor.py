@@ -173,6 +173,12 @@ class ToolExecutor:
             raw_args = (tool_call.get("function") or {}).get("arguments", "")
             tool_args: dict[str, Any] = {}
             final_result: Any = None
+            # Sub-agent content_parts tracking for timeline interleaving on page refresh.
+            # Mirrors the content_parts approach used by the main agent in agent.py.
+            sub_agent_content_parts: list[dict[str, Any]] = []
+            sub_agent_content_buffer = ""
+            sub_agent_segment_start_seq: int | None = None
+            is_sub_agent_exec = False
             
             try:
                 if not tool_name or not tool_call_id:
@@ -180,6 +186,7 @@ class ToolExecutor:
                 
                 tool_obj = self.tool_manager.get_tool(tool_name)
                 is_sub_agent = tool_name in self.sub_agents
+                is_sub_agent_exec = is_sub_agent
                 
                 tool_args = parse_tool_input_to_args(
                     tool_name=tool_name,
@@ -265,6 +272,32 @@ class ToolExecutor:
                     # By reassigning seq here, all events have monotonically increasing values.
                     event_with_seq = dataclasses.replace(event, seq=context.next_seq())
                     
+                    # Track sub-agent content_parts for timeline interleaving.
+                    # Use the ORIGINAL event.seq (sub-agent-internal seq space) so that
+                    # content_parts seq values are consistent with child tool_call seq
+                    # values stored in the DB (both use the sub-agent's seq counter).
+                    if is_sub_agent:
+                        if (
+                            event.type == EventType.DELTA
+                            and event.call_id == tool_call_id
+                            and isinstance(event.content, str)
+                        ):
+                            if not sub_agent_content_buffer:
+                                sub_agent_segment_start_seq = event.seq
+                            sub_agent_content_buffer += event.content
+                        elif (
+                            event.type == EventType.START
+                            and event.parent_call_id == tool_call_id
+                        ):
+                            # Child tool/sub-agent starting — flush current text segment
+                            if sub_agent_content_buffer:
+                                sub_agent_content_parts.append({
+                                    "content": sub_agent_content_buffer,
+                                    "seq": sub_agent_segment_start_seq,
+                                })
+                                sub_agent_content_buffer = ""
+                                sub_agent_segment_start_seq = None
+                    
                     # Approval events always pass through
                     is_approval_event = event_with_seq.type in (
                         EventType.APPROVAL_REQUIRED,
@@ -283,6 +316,13 @@ class ToolExecutor:
                         final_result = event_with_seq.content.get("result")
                     elif event_with_seq.type == EventType.ERROR:
                         final_result = event_with_seq.content
+                
+                # Flush final text segment for sub-agents
+                if is_sub_agent and sub_agent_content_buffer:
+                    sub_agent_content_parts.append({
+                        "content": sub_agent_content_buffer,
+                        "seq": sub_agent_segment_start_seq,
+                    })
                 
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
@@ -339,6 +379,11 @@ class ToolExecutor:
                             output_data = {"result": str(result), "type": "other"}
                         else:
                             output_data = None
+                        # Include content_parts for sub-agent timeline reconstruction.
+                        # These allow the frontend to interleave text segments with tool
+                        # call containers on page refresh (mirrors main agent content_parts).
+                        if is_sub_agent_exec and sub_agent_content_parts and output_data is not None:
+                            output_data["content_parts"] = sub_agent_content_parts
                         await ExecutionService.complete_execution(
                             call_id=tool_call_id,
                             output_data=output_data,

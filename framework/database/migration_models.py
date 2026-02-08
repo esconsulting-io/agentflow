@@ -552,15 +552,13 @@ class Artifact(Base):
     artifact_type = Column(String(50), nullable=False)  # e.g., "draft_email", "draft_meeting_invite"
     content = Column(JSONB, nullable=False)  # Structured artifact data
     state = Column(JSONB, nullable=False, server_default='{}')  # User interaction state
-    created_by_message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
-    updated_by_message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
+    created_by_message_id = Column(String(255))  # Soft reference (no FK — artifact is created mid-stream before message row exists)
+    updated_by_message_id = Column(String(255))  # Soft reference
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     
     # Relationships
     conversation = relationship("Conversation")
-    created_by_message = relationship("Message", foreign_keys=[created_by_message_id])
-    updated_by_message = relationship("Message", foreign_keys=[updated_by_message_id])
     
     # Indexes
     __table_args__ = (

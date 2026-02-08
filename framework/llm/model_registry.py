@@ -233,12 +233,13 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
     ),
-    "grok-3-mini": ModelSpec("Grok 3 Mini", 131072, "xai", "Smaller, more efficient Grok 3", default_temperature=0.7, max_temperature=1.0),
+    "grok-3-mini": ModelSpec("Grok 3 Mini", 131072, "xai", "Smaller, more efficient Grok 3", ["low", "high"], default_temperature=0.7, max_temperature=1.0),
     "xai/grok-3-mini": ModelSpec(
         "Grok 3 Mini",
         131072,
         "xai",
         "Smaller, more efficient Grok 3",
+        ["low", "high"],
         cost_per_1k_tokens={"input": 0.0003, "output": 0.0005},
         max_tokens=8192,
         default_temperature=0.7,
@@ -545,7 +546,7 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
         spec = MODEL_REGISTRY.get(model)
     
     # If model spec explicitly sets supported_reasoning_efforts to None, don't use the parameter
-    # This applies to OpenAI models that don't support it and xAI models (which never support it)
+    # This applies to OpenAI/xAI models that don't support it (e.g. grok-3, grok-4)
     if spec is not None and spec.supported_reasoning_efforts is None:
         if spec.provider in ("openai", "xai"):
             return None
@@ -558,15 +559,18 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
         # Map to closest supported value
         effort_lower = effort.lower()
         if effort_lower == "minimal":
-            # For models that don't support minimal
-            if "none" in spec.supported_reasoning_efforts:
-                return "none"  # gpt-5.1 style
-            elif "low" in spec.supported_reasoning_efforts:
-                return "low"  # Other providers
+            # For models that don't support minimal, prefer low over none.
+            # "low" still does some reasoning; "none" skips it entirely.
+            if "low" in spec.supported_reasoning_efforts:
+                return "low"
+            elif "none" in spec.supported_reasoning_efforts:
+                return "none"
         elif effort_lower == "none":
             # For models that don't support none
             if "minimal" in spec.supported_reasoning_efforts:
-                return "minimal"  # gpt-5 style
+                return "minimal"
+            elif "low" in spec.supported_reasoning_efforts:
+                return "low"
         
         # Default to medium if supported, otherwise return first available
         if "medium" in spec.supported_reasoning_efforts:

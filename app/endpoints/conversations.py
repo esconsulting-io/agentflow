@@ -184,6 +184,31 @@ def _build_timeline(
                         }
                     )
 
+                    # Reconstruct sub-agent intermediate text segments from
+                    # content_parts stored in output_data. This mirrors the main
+                    # agent's content_parts reconstruction (below) so the frontend
+                    # can interleave sub-agent text with its child tool containers.
+                    if tc.get("execution_type") == "sub_agent":
+                        tc_output = tc.get("output")
+                        if isinstance(tc_output, dict):
+                            sub_content_parts = tc_output.get("content_parts")
+                            if sub_content_parts and isinstance(sub_content_parts, list):
+                                for part in sub_content_parts:
+                                    if isinstance(part, dict) and part.get("content"):
+                                        unified_events.append(
+                                            {
+                                                "type": "delta",
+                                                "call_id": tc["call_id"],
+                                                "parent_call_id": tc.get("parent_call_id"),
+                                                "root_call_id": tc.get("root_call_id") or tc["call_id"],
+                                                "content": part["content"],
+                                                "timestamp": tc.get("started_at"),
+                                                "call_type": tc.get("execution_type"),
+                                                "call_name": tc.get("tool_name"),
+                                                "seq": part.get("seq", 0),
+                                            }
+                                        )
+
                     if tc.get("status") == "completed" and tc.get("completed_at"):
                         unified_events.append(
                             {

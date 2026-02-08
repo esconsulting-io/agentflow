@@ -16,6 +16,8 @@ logger = get_logger()
 ARTIFACT_TYPES: set[str] = {
     "draft_email",
     "draft_meeting_invite",
+    "account_summary",
+    "company_news",
 }
 
 # UI component tags that need buffering but NOT database storage
