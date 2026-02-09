@@ -140,10 +140,6 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
         "enable_planning": config.get("enable_planning", False),
         "enable_reflection": config.get("enable_reflection", False),
         "enable_retrieval": config.get("enable_retrieval", False),
-        # Capability configs
-        "planning_config": _build_planning_config(config),
-        "reflection_config": _build_reflection_config(config),
-        "retrieval_config": config.get("retrieval_config"),
         "knowledge_bases": config.get("knowledge_bases"),
         # LLM config
         "llm_config": _build_llm_config(config),
@@ -243,31 +239,6 @@ async def _sync_mainagent_relationships(
             await session.commit()
 
         return {"relationships_created": created, "relationships_deleted": deleted}
-
-
-def _build_planning_config(config: dict[str, Any]) -> dict[str, Any] | None:
-    """Build planning config from decorator config."""
-    if not config.get("enable_planning"):
-        return None
-    if config.get("planning_config"):
-        return config.get("planning_config")
-    return {
-        "llm_config": config.get("planning_llm_config"),
-        "prompt_template": config.get("planning_prompt_template"),
-        "max_thought_steps": config.get("planning_max_thought_steps"),
-    }
-
-def _build_reflection_config(config: dict[str, Any]) -> dict[str, Any] | None:
-    """Build reflection config from decorator config."""
-    if not config.get("enable_reflection"):
-        return None
-    if config.get("reflection_config"):
-        return config.get("reflection_config")
-    return {
-        "llm_config": config.get("reflection_llm_config"),
-        "prompt_template": config.get("reflection_prompt_template"),
-        "max_attempts": config.get("max_reflection_attempts"),
-    }
 
 
 def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:

@@ -46,9 +46,6 @@ async def get_batch_status(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    if current_user.tenant_name and job["tenant_id"] != current_user.tenant_name:
-        raise HTTPException(status_code=403, detail="Access denied")
-
     metadata = job.get("metadata")
     metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
 
@@ -84,9 +81,6 @@ async def get_batch_output(
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-
-    if current_user.tenant_name and job["tenant_id"] != current_user.tenant_name:
-        raise HTTPException(status_code=403, detail="Access denied")
 
     results = await get_results(batch_id, offset=offset, limit=limit)
 

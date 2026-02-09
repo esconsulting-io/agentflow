@@ -47,12 +47,10 @@ from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 from framework.prompts import build_prompt
-from framework.prompts.builder import build_prompt_preview
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
-from framework.services.prompt_config_store import get_prompt_config
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
@@ -322,28 +320,6 @@ class Agent(Executable):
         if self.config.system_prompt:
             return self.config.system_prompt
 
-        try:
-            agent_config_key = self.identifier
-            config = get_prompt_config(agent_config_key)
-            if config:
-                include_dt = config.get("include_datetime", True)
-                self._include_datetime = bool(include_dt) if isinstance(include_dt, bool) else True
-
-                result = build_prompt_preview(
-                    agent_name=self.name,
-                    selected_blocks=config.get("selected_blocks", []),
-                    # Datetime is injected per-request in `_build_system_messages` so it stays fresh.
-                    include_datetime=False,
-                    custom_instructions=config.get("custom_instructions"),
-                    block_overrides=config.get("block_overrides"),
-                    custom_blocks=config.get("custom_blocks"),
-                    block_order=config.get("block_order"),
-                    agent_instance=self,
-                )
-                return result.get("full_prompt", result.get("preview", ""))
-
-        except Exception as e:
-            logger.warning(f"Failed to load saved prompt configuration for '{self.name}': {e}")
         result = build_prompt(
             agent_name=self.name,
             context=self.config.additional_context,
@@ -403,15 +379,6 @@ class Agent(Executable):
 
         if isinstance(self._include_datetime, bool):
             return self._include_datetime
-
-        try:
-            config = get_prompt_config(self.identifier)
-            if isinstance(config, dict) and "include_datetime" in config:
-                include_dt = config.get("include_datetime", True)
-                self._include_datetime = bool(include_dt) if isinstance(include_dt, bool) else True
-                return self._include_datetime
-        except Exception:
-            pass
 
         self._include_datetime = True
         return True

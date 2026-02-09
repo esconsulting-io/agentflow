@@ -33,7 +33,6 @@ class JobMetadata:
 
 async def create_job(
     job_id: str,
-    tenant_id: str | None,
     user_id: str | None,
     items: Iterable[dict[str, Any]],
     metadata: JobMetadata,
@@ -50,7 +49,6 @@ async def create_job(
                     """
                     INSERT INTO batch_jobs (
                         job_id,
-                        tenant_id,
                         created_by_user_id,
                         status,
                         total_items,
@@ -59,7 +57,6 @@ async def create_job(
                         created_at
                     ) VALUES (
                         :job_id,
-                        :tenant_id,
                         :user_id,
                         'queued',
                         :total,
@@ -71,7 +68,6 @@ async def create_job(
                 ),
                 {
                     "job_id": job_id,
-                    "tenant_id": tenant_id,
                     "user_id": user_id,
                     "total": len(item_list),
                     "metadata": metadata.to_json(),
@@ -247,7 +243,7 @@ async def get_status(job_id: str) -> dict[str, Any] | None:
         result = await session.execute(
             sa.text(
                 """
-                SELECT job_id, tenant_id, created_by_user_id, status,
+                SELECT job_id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
@@ -321,7 +317,7 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
         result = await session.execute(
             sa.text(
                 """
-                SELECT job_id, tenant_id, created_by_user_id, status,
+                SELECT job_id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
@@ -347,14 +343,12 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
 
 
 async def get_pending_jobs(
-    tenant_id: str | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     """
     Get pending (queued) jobs, optionally filtered by tenant.
     
     Args:
-        tenant_id: Optional tenant ID to filter by
         limit: Maximum number of jobs to return
         
     Returns:
@@ -362,36 +356,20 @@ async def get_pending_jobs(
     """
     db = await get_database()
     async with db.async_session_factory() as session:
-        if tenant_id:
-            result = await session.execute(
-                sa.text(
-                    """
-                    SELECT job_id, tenant_id, created_by_user_id, status,
-                           total_items, processed_items, created_at,
-                           started_at, completed_at, error, metadata
-                    FROM batch_jobs
-                    WHERE status = 'queued' AND tenant_id = :tenant_id
-                    ORDER BY created_at ASC
-                    LIMIT :limit
-                    """
-                ),
-                {"tenant_id": tenant_id, "limit": limit},
-            )
-        else:
-            result = await session.execute(
-                sa.text(
-                    """
-                    SELECT job_id, tenant_id, created_by_user_id, status,
-                           total_items, processed_items, created_at,
-                           started_at, completed_at, error, metadata
-                    FROM batch_jobs
-                    WHERE status = 'queued'
-                    ORDER BY created_at ASC
-                    LIMIT :limit
-                    """
-                ),
-                {"limit": limit},
-            )
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT job_id, created_by_user_id, status,
+                       total_items, processed_items, created_at,
+                       started_at, completed_at, error, metadata
+                FROM batch_jobs
+                WHERE status = 'queued'
+                ORDER BY created_at ASC
+                LIMIT :limit
+                """
+            ),
+            {"limit": limit},
+        )
         
         rows = result.fetchall()
         jobs = []

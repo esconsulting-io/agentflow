@@ -50,7 +50,7 @@ class BatchJobWorker(PollingWorker):
         """Check for and process pending batch jobs."""
         try:
             # Get pending jobs for this tenant
-            pending_jobs = await get_pending_jobs(tenant_id=self.tenant)
+            pending_jobs = await get_pending_jobs()
             
             if not pending_jobs:
                 logger.debug(f"No pending batch jobs for tenant '{self.tenant}'")

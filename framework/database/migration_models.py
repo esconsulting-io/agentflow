@@ -33,6 +33,24 @@ from sqlalchemy.sql import func
 Base = declarative_base()
 
 
+class VECTOR(sa.types.UserDefinedType):
+    """pgvector type (dimensionless in baseline)."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw):  # type: ignore[override]
+        return "VECTOR"
+
+
+class TSVECTOR(sa.types.UserDefinedType):
+    """PostgreSQL tsvector type."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw):  # type: ignore[override]
+        return "TSVECTOR"
+
+
 class Agent(Base):
     """Agent table storing agent configurations. FOR MIGRATIONS ONLY."""
 
@@ -57,10 +75,6 @@ class Agent(Base):
     enable_reflection = Column(Boolean, default=False, nullable=False)
     enable_retrieval = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)
-    planning_config = Column(JSON)
-    reflection_config = Column(JSON)
-    retrieval_config = Column(JSON)
-    knowledge_bases = Column(JSON)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     target_conversation_messages = Column(Integer, default=30, nullable=False)
     preserve_recent_turns = Column(Integer, default=10, nullable=False)
@@ -317,16 +331,21 @@ class KBDocumentModel(Base):
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
     chunk_metadata = Column(postgresql.JSONB)
+    embedding = Column(VECTOR)
+    content_tsvector = Column(
+        TSVECTOR,
+        sa.Computed("to_tsvector('english', content)", persisted=True),
+    )
     
     # File tracking for incremental updates
     source_file = Column(String(500), nullable=False)
     s3_key = Column(String(1000))
     file_hash = Column(String(64))
-    file_modified_at = Column(DateTime)
+    file_modified_at = Column(DateTime(timezone=True))
     s3_etag = Column(String(255))
     
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
 
     # Relationship
     knowledge_base = relationship("KnowledgeBaseModel", back_populates="documents")
@@ -339,33 +358,13 @@ class KBDocumentModel(Base):
         Index("idx_kb_documents_kb_chunk", "kb_id", "chunk_index"),
         Index("idx_kb_documents_file_hash", "file_hash"),
         Index("idx_kb_documents_s3_key", "s3_key"),
+        Index("idx_kb_documents_fts", "content_tsvector", postgresql_using="gin"),
+        Index("idx_kb_documents_meta", "chunk_metadata", postgresql_using="gin"),
     )
     
     # Note: Vector column embedding VECTOR(1536) will be added dynamically by PGVectorDB
     # when it knows the embedding dimension from the embedder model
 
-
-class EnrichmentCacheModel(Base):
-    """Enrichment cache for LLM enrichment results. FOR MIGRATIONS ONLY."""
-    
-    __tablename__ = "enrichment_cache"
-    
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    cache_key = Column(Text, nullable=False, unique=True, index=True)
-    content_hash = Column(Text, nullable=False, index=True)
-    schema_hash = Column(Text, nullable=False)
-    enriched_metadata = Column(postgresql.JSONB, nullable=False)
-    model_used = Column(Text, nullable=False)
-    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
-    accessed_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    access_count = Column(Integer, default=0, nullable=False)
-    
-    # Indexes
-    __table_args__ = (
-        Index("idx_enrichment_cache_content_schema", "content_hash", "schema_hash"),
-        Index("idx_enrichment_cache_expires", "expires_at"),
-    )
 
 
 
@@ -550,7 +549,6 @@ class LLMConfigurationModel(Base):
     encrypted_api_key = Column(Text, nullable=True)
     key_source = Column(String(50), nullable=False, server_default='syncly')  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
-    rate_limits = Column(JSONB, nullable=True)
     is_active = Column(Boolean, nullable=False, server_default=sa.text('true'), index=True)
     created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
@@ -563,3 +561,7 @@ class LLMConfigurationModel(Base):
         Index('ix_llm_configs_provider', 'provider'),
         Index('ix_llm_configs_deleted', 'deleted_at'),
     )
+
+
+
+

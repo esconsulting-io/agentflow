@@ -1148,34 +1148,6 @@ class KnowledgeBase:
         results["vector_index_optimized"] = True
         return results
 
-    async def _apply_enrichment(self, documents: list[BaseDocument]) -> list[BaseDocument]:
-        """Apply LLM enrichment to documents (runs before embedding)."""
-        if not self.enrichment_schema:
-            return documents
-        
-        enrichment_service = ServiceRegistry.get("enrichment_service")
-        
-        items = [
-            (doc.content, {"chunk_id": doc.id, "source_file": doc.metadata.get("source_file")})
-            for doc in documents
-        ]
-        
-        results = await enrichment_service.enrich_batch(
-            items=items,
-            schema=self.enrichment_schema,
-        )
-        
-        for doc, result in zip(documents, results):
-            if result.get("success"):
-                enriched_metadata = result.get("metadata", {})
-                
-                if hasattr(doc.metadata, "update"):
-                    doc.metadata.update(enriched_metadata)
-                elif isinstance(doc.metadata, dict):
-                    doc.metadata.update(enriched_metadata)
-        
-        return documents
-
     async def _apply_contextual_retrieval(self, documents: list[BaseDocument]) -> list[BaseDocument]:
         """Apply contextual retrieval if enabled (Anthropic technique)."""
         if not self.contextual_processor:
