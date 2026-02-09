@@ -190,7 +190,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
     attachment_data = AttachmentData(
         attachment_id=metadata["file_id"],
         conversation_id=metadata["conversation_id"],
-        message_id=None,  # Will be linked when message is sent
+        part_id=None,  # Will be linked when the user part is created
         filename=metadata["original_name"],
         file_type=metadata["file_type"],
         file_size=metadata["file_size"],
@@ -454,13 +454,13 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     return deleted_count
 
 
-async def link_attachment_to_message(file_id: str, message_id: str, tenant: str | None = None) -> bool:
+async def link_attachment_to_part(file_id: str, part_id: str, tenant: str | None = None) -> bool:
     """
-    Link an attachment to a message after the message is created.
+    Link an attachment to a conversation part after the part is created.
 
     Args:
         file_id: File ID to update
-        message_id: Message ID to link to
+        part_id: Conversation part ID to link to
         tenant: Tenant name for database scoping (optional)
 
     Returns:
@@ -473,4 +473,4 @@ async def link_attachment_to_message(file_id: str, message_id: str, tenant: str 
         set_current_tenant(tenant)
     
     db = await get_database()
-    return await db.update_attachment_message(file_id, message_id)
+    return await db.update_attachment_part(file_id, part_id)

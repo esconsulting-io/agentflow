@@ -13,7 +13,7 @@ from framework.attachments.ingestion import (
     get_attachment_content,
     get_attachment_metadata,
     ingest_file,
-    link_attachment_to_message,
+    link_attachment_to_part,
     save_attachment_metadata,
     search_attachment_files,
 )
@@ -28,5 +28,5 @@ __all__ = [
     "save_attachment_metadata",
     "search_attachment_files",
     "delete_attachment",
-    "link_attachment_to_message",
+    "link_attachment_to_part",
 ]

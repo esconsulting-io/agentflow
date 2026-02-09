@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from framework.database.base import ExecutionMetricData, ToolCallData
+from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import get_database
 from framework.utils.datetime_utils import utc_now_naive
 from framework.logging.enhanced_logger import get_logger
@@ -16,69 +16,10 @@ logger = get_logger()
 
 
 class ExecutionService:
-    """Service for managing tool calls, agent executions, and metrics."""
+    """Service for managing tool/sub-agent executions and metrics.
 
-    @staticmethod
-    async def start_execution(call_id: str, conversation_id: str, tool_name: str, execution_type: ExecutionType,
-                              input_data: dict[str, Any], message_id: str | None = None, parent_call_id: str | None = None,
-                              root_call_id: str | None = None, call_depth: int = 0, display_metadata: dict[str, Any] | None = None,
-                              seq: int = 0) -> ToolCallData | None:
-        """Start tracking a new execution."""
-        db = await get_database()
-        return await db.create_tool_call(ToolCallData(
-            call_id=call_id,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            tool_name=tool_name,
-            execution_type=execution_type,
-            input_data=input_data,
-            output_data=None,
-            error_info=None,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id or call_id,
-            call_depth=call_depth,
-            started_at=utc_now_naive(),
-            completed_at=None,
-            duration_ms=None,
-            status="running",
-            display_metadata=display_metadata,
-            seq=seq,
-        ))
-
-    @staticmethod
-    async def complete_execution(call_id: str, output_data: dict[str, Any] | None = None,
-                                 error_info: dict[str, Any] | None = None, status: str = "completed") -> ToolCallData | None:
-        """Mark an execution as completed."""
-        db = await get_database()
-        original_call = await db.get_tool_call(call_id)
-        if not original_call:
-            return None
-        completed_at = utc_now_naive()
-        return await db.update_tool_call(call_id, {
-            "output_data": output_data,
-            "error_info": error_info,
-            "completed_at": completed_at,
-            "duration_ms": int((completed_at - original_call.started_at).total_seconds() * 1000),
-            "status": status,
-        })
-
-    @staticmethod
-    async def get_execution(call_id: str) -> ToolCallData | None:
-        """Get an execution by call ID."""
-        db = await get_database()
-        return await db.get_tool_call(call_id)
-
-    @staticmethod
-    async def get_conversation_executions(conversation_id: str, limit: int = 100, offset: int = 0) -> list[ToolCallData]:
-        """Get all executions for a conversation."""
-        db = await get_database()
-        return await db.get_conversation_tool_calls(conversation_id, limit, offset)
-
-    @staticmethod
-    async def get_execution_hierarchy(root_call_id: str) -> list[ToolCallData]:
-        """Get the full hierarchy of executions for a root call."""
-        db = await get_database()
-        return await db.get_tool_call_hierarchy(root_call_id)
+    All execution records are persisted to the conversation_parts table.
+    """
 
     @staticmethod
     async def log_execution_metrics(
@@ -157,13 +98,15 @@ class ExecutionService:
             return await db.get_usage_stats(start_date, end_date)
 
         if conversation_id:
-            executions = await db.get_conversation_tool_calls(conversation_id, limit=1000)
+            parts = await db.get_conversation_parts(conversation_id, limit=10000)
+            executions = [p for p in parts if p.part_type in ("tool", "sub_agent")]
             completed = [e for e in executions if e.status == "completed"]
             completed_with_duration = [e for e in completed if e.duration_ms]
-            
-            tool_counts = {}
+
+            tool_counts: dict[str, int] = {}
             for execution in executions:
-                tool_counts[execution.tool_name] = tool_counts.get(execution.tool_name, 0) + 1
+                name = execution.tool_name or "unknown"
+                tool_counts[name] = tool_counts.get(name, 0) + 1
 
             return {
                 "conversation_id": conversation_id,
@@ -182,14 +125,12 @@ class ExecutionService:
     @staticmethod
     async def cancel_execution(call_id: str) -> bool:
         """Mark an execution as cancelled."""
-        return (
-            await ExecutionService.complete_execution(
-                call_id=call_id,
-                status="cancelled",
-                error_info={"error": "Execution was cancelled by user request"},
-            )
-            is not None
+        result = await ExecutionService.complete_execution_part(
+            part_id=call_id,
+            status="cancelled",
+            error_info={"error": "Execution was cancelled by user request"},
         )
+        return result is not None
 
     @staticmethod
     async def fail_execution(
@@ -204,52 +145,112 @@ class ExecutionService:
             "error_type": error_type,
             "details": error_details or {},
         }
-
-        return (
-            await ExecutionService.complete_execution(call_id=call_id, status="failed", error_info=error_info)
-            is not None
+        result = await ExecutionService.complete_execution_part(
+            part_id=call_id, status="failed", error_info=error_info
         )
+        return result is not None
+
+    # ── conversation_parts write methods ──
 
     @staticmethod
-    async def bulk_log_executions(executions: list[dict[str, Any]]) -> list[ToolCallData]:
-        """Log multiple executions in a single transaction."""
+    async def start_execution_part(
+        call_id: str,
+        conversation_id: str,
+        tool_name: str,
+        part_type: str,
+        input_data: dict[str, Any],
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        display_metadata: dict[str, Any] | None = None,
+        seq: int = 0,
+    ) -> ConversationPartData:
+        """Write a tool or sub_agent part to conversation_parts with status=running."""
         db = await get_database()
-
-        tool_call_data_list = []
-
-        for exec_data in executions:
-            tool_call = ToolCallData(
-                call_id=exec_data["call_id"],
-                conversation_id=exec_data["conversation_id"],
-                message_id=exec_data.get("message_id"),
-                tool_name=exec_data["tool_name"],
-                execution_type=ExecutionType(exec_data["execution_type"]),
-                input_data=exec_data["input_data"],
-                output_data=exec_data.get("output_data"),
-                error_info=exec_data.get("error_info"),
-                parent_call_id=exec_data.get("parent_call_id"),
-                root_call_id=exec_data.get("root_call_id"),
-                call_depth=exec_data.get("call_depth", 0),
-                started_at=exec_data.get("started_at", utc_now_naive()),
-                completed_at=exec_data.get("completed_at"),
-                duration_ms=exec_data.get("duration_ms"),
-                status=exec_data.get("status", "completed"),
-            )
-            tool_call_data_list.append(tool_call)
-
-        return await db.bulk_create_tool_calls(tool_call_data_list)
+        return await db.create_conversation_part(ConversationPartData(
+            part_id=call_id,
+            conversation_id=conversation_id,
+            part_type=part_type,
+            seq=seq,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id or call_id,
+            tool_name=tool_name,
+            input_data=input_data,
+            status="running",
+            display_metadata=display_metadata,
+            started_at=utc_now_naive(),
+        ))
 
     @staticmethod
-    async def get_active_executions(conversation_id: str) -> list[ToolCallData]:
-        """
-        Get currently running executions for a specific conversation.
-        
-        Args:
-            conversation_id: The conversation to get active executions for
-            
-        Returns:
-            List of currently running tool calls
-        """
+    async def complete_execution_part(
+        part_id: str,
+        output_data: dict[str, Any] | None = None,
+        error_info: dict[str, Any] | None = None,
+        status: str = "completed",
+    ) -> ConversationPartData | None:
+        """Update a conversation_part with completion data."""
         db = await get_database()
-        all_calls = await db.get_conversation_tool_calls(conversation_id, limit=1000)
-        return [call for call in all_calls if call.status == "running"]
+        completed_at = utc_now_naive()
+
+        # Read the original to compute duration
+        parts = await db.get_parts_by_call_id(part_id)
+        original = next((p for p in parts if p.part_id == part_id), None)
+        duration_ms = None
+        if original and original.started_at:
+            duration_ms = int((completed_at - original.started_at).total_seconds() * 1000)
+
+        return await db.update_conversation_part(part_id, {
+            "output_data": output_data,
+            "error_info": error_info,
+            "completed_at": completed_at,
+            "duration_ms": duration_ms,
+            "status": status,
+        })
+
+    @staticmethod
+    async def record_text_segment(
+        conversation_id: str,
+        call_id: str,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        content: str,
+        seq: int,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConversationPartData:
+        """Write an agent text segment as a conversation_part."""
+        db = await get_database()
+        part_id = f"seg_{uuid.uuid4().hex[:12]}"
+        return await db.create_conversation_part(ConversationPartData(
+            part_id=part_id,
+            conversation_id=conversation_id,
+            part_type="agent",
+            seq=seq,
+            content=content,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            started_at=utc_now_naive(),
+            extra_metadata=extra_metadata,
+        ))
+
+    @staticmethod
+    async def record_delegated_query(
+        conversation_id: str,
+        parent_call_id: str,
+        root_call_id: str | None,
+        content: str,
+        seq: int,
+    ) -> ConversationPartData:
+        """Write the delegated query as a user part inside a sub-agent scope."""
+        db = await get_database()
+        part_id = f"dq_{uuid.uuid4().hex[:12]}"
+        return await db.create_conversation_part(ConversationPartData(
+            part_id=part_id,
+            conversation_id=conversation_id,
+            part_type="user",
+            seq=seq,
+            content=content,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            started_at=utc_now_naive(),
+        ))

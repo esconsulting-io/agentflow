@@ -188,12 +188,8 @@ class SubAgent(Agent):
         return self._registration_metadata
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """Override Agent._do to handle JSON input and conversation store."""
+        """Override Agent._do to handle JSON input."""
         await self._load_prompt_context()
-        # NOTE: Sub-agent threaded memory persistence has been intentionally disabled.
-        # We rely on `tool_calls` for deterministic UI reconstruction and do not persist
-        # per-sub-agent conversation history across refresh/restart.
-        kwargs.pop("reset_conversation_history", None)
 
         message = input
         if isinstance(input, str):

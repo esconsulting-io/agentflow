@@ -5,12 +5,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from framework.database.base import AttachmentData, ConversationData, MessageData
+from framework.database.base import ConversationData, ConversationPartData
 from framework.database.connection import get_database
-from framework.database.base import ToolCallData
 from framework.logging.enhanced_logger import get_logger
-from framework.models.core_models import HistoryMessage
-from framework.models.enums import MessageRole
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -90,192 +87,61 @@ class ConversationService:
         return await db.search_conversations(query, limit)
 
     @staticmethod
-    async def add_message(conversation_id: str, role: MessageRole, content: str, message_id: str | None = None,
-                          tool_calls: list[dict[str, Any]] | None = None, call_depth: int = 0,
-                          metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None,
-                          seq: int = 0, call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
-        """Add a message to a conversation."""
-        message = MessageData(
-            message_id=message_id or f"msg_{uuid.uuid4().hex[:12]}",
-            conversation_id=conversation_id,
-            role=role,
-            content=content,
-            tool_calls=tool_calls,
-            call_depth=call_depth,
-            timestamp=utc_now_naive(),
-            metadata=metadata,
-            llm_params=llm_params,
-            seq=seq,
-            call_id=call_id,
-            root_call_id=root_call_id,
-        )
-        db = await get_database()
-        created_message = await db.create_message(message)
-        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.now(timezone.utc).isoformat()})
-        return created_message
-
-    @staticmethod
-    async def get_message(message_id: str) -> MessageData | None:
-        """Get a message by ID."""
-        db = await get_database()
-        return await db.get_message(message_id)
-
-    @staticmethod
-    async def create_tool_call(tool_call_data: ToolCallData) -> Any | None:
-        """Create a new tool call record."""
-        db = await get_database()
-        return await db.create_tool_call(tool_call_data)
-
-    @staticmethod
-    async def update_tool_call(call_id: str, updates: dict[str, Any]) -> Any | None:
-        """Update an existing tool call record."""
-        db = await get_database()
-        return await db.update_tool_call(call_id, updates)
-
-    @staticmethod
-    async def list_tool_calls(conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
-        """List tool calls for a conversation."""
-        db = await get_database()
-        return await db.list_tool_calls(conversation_id, limit, offset)
-
-    @staticmethod
-    async def get_tool_call(call_id: str) -> Any | None:
-        """Get a specific tool call record."""
-        db = await get_database()
-        return await db.get_tool_call(call_id)
-
-    @staticmethod
-    async def get_conversation_messages(conversation_id: str, limit: int = 100, offset: int = 0) -> list[MessageData]:
-        """Get messages for a conversation."""
-        db = await get_database()
-        return await db.get_conversation_messages(conversation_id, limit, offset)
-
-    @staticmethod
     async def get_max_seq(conversation_id: str) -> int:
         """Get the maximum sequence number for a conversation (for continuing existing conversations)."""
         db = await get_database()
-        if hasattr(db, 'get_max_seq'):
-            return await db.get_max_seq(conversation_id)
-        # Fallback: query messages and tool_calls to find max seq
-        messages = await db.get_conversation_messages(conversation_id, limit=1000)
-        tool_calls = await db.list_tool_calls(conversation_id, limit=1000)
-        max_msg_seq = max((m.seq for m in messages), default=-1)
-        max_tc_seq = max((tc.seq for tc in tool_calls), default=-1)
-        return max(max_msg_seq, max_tc_seq, -1) + 1  # Return next seq to use
+        # get_conversation_parts orders by seq ASC; we need the max.
+        # Query all parts and take the max seq value.
+        all_parts = await db.get_conversation_parts(conversation_id, limit=10000)
+        if all_parts:
+            return max(p.seq for p in all_parts) + 1
+        return 0
+
+    # ── conversation_parts read/write methods ──
 
     @staticmethod
-    async def update_message(message_id: str, content: str | None = None, tool_calls: list[dict[str, Any]] | None = None,
-                             metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None) -> MessageData | None:
-        """Update a message."""
-        updates = {
-            k: v
-            for k, v in {
-                "content": content,
-                "tool_calls": tool_calls,
-                "metadata": metadata,
-                "llm_params": llm_params,
-            }.items()
-            if v is not None
-        }
-        if not updates:
-            return await ConversationService.get_message(message_id)
+    async def add_user_message_part(
+        conversation_id: str,
+        content: str,
+        seq: int,
+        enrichment_data: dict[str, Any] | None = None,
+        root_call_id: str | None = None,
+        parent_call_id: str | None = None,
+        part_id: str | None = None,
+    ) -> ConversationPartData:
+        """Add a user message as a conversation_part with optional enrichment."""
         db = await get_database()
-        return await db.update_message(message_id, updates)
-
-    @staticmethod
-    async def delete_message(message_id: str) -> bool:
-        """Delete a message."""
-        db = await get_database()
-        return await db.delete_message(message_id)
-
-    @staticmethod
-    async def get_conversation_history(
-        conversation_id: str, limit: int = 50, include_tool_calls: bool = True
-    ) -> list[HistoryMessage]:
-        """Get conversation history as HistoryMessage objects for compatibility."""
-        messages = await ConversationService.get_conversation_messages(conversation_id, limit=limit)
-
-        history = []
-        for msg in messages:
-            history_msg = HistoryMessage(
-                role=msg.role,
-                content=msg.content,
-                message_id=msg.message_id,
-                tool_results=None,
-                tool_calls=msg.tool_calls if include_tool_calls else None,
-                call_depth=msg.call_depth,
-                timestamp=msg.timestamp,
-                conversation_id=msg.conversation_id,
-                error=None,
-            )
-            history.append(history_msg)
-
-        return history
-
-    @staticmethod
-    async def add_user_message(conversation_id: str, content: str, message_id: str | None = None,
-                               metadata: dict[str, Any] | None = None, llm_params: dict[str, Any] | None = None,
-                               seq: int = 0) -> MessageData | None:
-        """Add a user message."""
-        return await ConversationService.add_message(conversation_id, MessageRole.USER, content, message_id, metadata=metadata, llm_params=llm_params, seq=seq)
-
-    @staticmethod
-    async def add_assistant_message(conversation_id: str, content: str, message_id: str | None = None,
-                                    tool_calls: list[dict[str, Any]] | None = None, metadata: dict[str, Any] | None = None,
-                                    llm_params: dict[str, Any] | None = None, seq: int = 0,
-                                    call_id: str | None = None, root_call_id: str | None = None) -> MessageData | None:
-        """Add an assistant message."""
-        return await ConversationService.add_message(conversation_id, MessageRole.ASSISTANT, content, message_id, tool_calls, metadata=metadata, llm_params=llm_params, seq=seq, call_id=call_id, root_call_id=root_call_id)
-
-    @staticmethod
-    async def bulk_add_messages(conversation_id: str, messages: list[dict[str, Any]]) -> list[MessageData]:
-        """Add multiple messages in a single transaction."""
-        message_data_list = [
-            MessageData(
-                message_id=msg.get("message_id") or f"msg_{uuid.uuid4().hex[:12]}",
-                conversation_id=conversation_id,
-                role=MessageRole(msg["role"]),
-                content=msg["content"],
-                tool_calls=msg.get("tool_calls"),
-                call_depth=msg.get("call_depth", 0),
-                timestamp=utc_now_naive(),
-                metadata=msg.get("metadata"),
-                llm_params=msg.get("llm_params"),
-                seq=msg.get("seq", 0),
-                call_id=msg.get("call_id"),
-                root_call_id=msg.get("root_call_id"),
-            )
-            for msg in messages
-        ]
-        db = await get_database()
-        created_messages = await db.bulk_create_messages(message_data_list)
-        await ConversationService.update_conversation(conversation_id, metadata={"last_message_at": datetime.now(timezone.utc).isoformat()})
-        return created_messages
-
-    @staticmethod
-    async def add_attachment(conversation_id: str, message_id: str, attachment_id: str, filename: str,
-                             file_type: str, file_size: int, content_type: str, file_path: str,
-                             metadata: dict[str, Any] | None = None) -> AttachmentData | None:
-        """Add an attachment to a message."""
-        db = await get_database()
-        return await db.create_attachment(AttachmentData(
-            attachment_id=attachment_id,
+        return await db.create_conversation_part(ConversationPartData(
+            part_id=part_id or f"up_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
-            message_id=message_id,
-            filename=filename,
-            file_type=file_type,
-            file_size=file_size,
-            content_type=content_type,
-            file_path=file_path,
-            metadata=metadata or {},
-            uploaded_at=utc_now_naive(),
+            part_type="user",
+            seq=seq,
+            content=content,
+            enrichment_data=enrichment_data,
+            root_call_id=root_call_id,
+            parent_call_id=parent_call_id,
+            started_at=utc_now_naive(),
         ))
 
     @staticmethod
-    async def get_message_attachments(message_id: str) -> list[AttachmentData]:
-        """Get attachments for a message."""
+    async def get_conversation_parts(
+        conversation_id: str,
+        parent_call_id: str | None = "__unset__",
+        limit: int = 1000,
+    ) -> list[ConversationPartData]:
+        """Get conversation parts, optionally filtered by parent_call_id."""
         db = await get_database()
-        return await db.get_message_attachments(message_id)
+        return await db.get_conversation_parts(conversation_id, parent_call_id=parent_call_id, limit=limit)
+
+    @staticmethod
+    async def get_sub_agent_history(
+        conversation_id: str,
+        tool_name: str,
+        before_seq: int,
+    ) -> list[ConversationPartData]:
+        """Get scoped sub-agent conversation history from previous invocations."""
+        db = await get_database()
+        return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq)
 
     @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:
@@ -285,19 +151,19 @@ class ConversationService:
         if not conversation:
             return {}
 
-        messages = await db.get_conversation_messages(conversation_id, limit=1000)
-        role_counts = {}
-        for msg in messages:
-            role_counts[msg.role.value] = role_counts.get(msg.role.value, 0) + 1
+        parts = await db.get_conversation_parts(conversation_id, limit=10000)
+        type_counts: dict[str, int] = {}
+        for p in parts:
+            type_counts[p.part_type] = type_counts.get(p.part_type, 0) + 1
 
         return {
             "conversation_id": conversation_id,
             "title": conversation.title,
             "created_at": conversation.created_at.isoformat(),
             "updated_at": conversation.updated_at.isoformat(),
-            "message_count": len(messages),
-            "role_counts": role_counts,
-            "latest_message_time": max([msg.timestamp for msg in messages]).isoformat() if messages else None,
+            "message_count": len(parts),
+            "role_counts": type_counts,
+            "latest_message_time": max(p.started_at for p in parts).isoformat() if parts else None,
             "metrics": await db.get_metrics_summary(conversation_id),
             "is_active": conversation.is_active,
         }

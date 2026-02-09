@@ -488,8 +488,15 @@ class Tool(Executable):
 
     @property
     def role(self) -> ExecutionType:
-        """Tools have TOOL role."""
-        return ExecutionType.TOOL
+        """
+        Execution role for this callable.
+
+        Most Tool instances represent true tools (`ExecutionType.TOOL`), but sub-agents
+        are also registered into the ToolManager via a wrapper Tool. In that case we
+        must surface `ExecutionType.SUB_AGENT` so the stream/timeline can classify the
+        container correctly from the very first START event.
+        """
+        return self.callable_type or ExecutionType.TOOL
 
     async def _execute_with_retry(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute the function with retry logic and security."""

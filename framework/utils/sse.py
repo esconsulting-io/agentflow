@@ -223,10 +223,9 @@ def create_sse_response(
                 # Handle Event objects
                 if isinstance(event, Event):
                     # Filter internal orchestration marker events from outbound stream:
-                    # root delta with {final_response, tool_calls}
+                    # delta with {final_response, tool_calls}
                     if (
                         event.type.value == "delta"
-                        and event.parent_call_id is None
                         and isinstance(event.content, dict)
                         and "final_response" in event.content
                         and "tool_calls" in event.content

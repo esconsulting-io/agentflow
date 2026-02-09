@@ -26,6 +26,7 @@ class PromptContext:
     kb_results_included: int
     file_count: int
     entity_count: int
+    enrichment_data: dict[str, Any] | None = None  # Structured enrichment for DB persistence
 
 
 def _safe_str(value: Any) -> str:
@@ -268,6 +269,39 @@ def build_llm_input_with_context_tags(
     parts.append(message)
 
     llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()
+
+    # Build structured enrichment_data for persistence alongside original user content.
+    # This allows the LLM to receive the enriched input while the UI shows only
+    # the original user message; on history reconstruction the two are recomposed.
+    enrichment: dict[str, Any] = {}
+    if kb_results and kb_total > 0:
+        enrichment["kb_results"] = {
+            "kb_ids": [kid for kid in kb_ids if kid],
+            "total": kb_total,
+            "included": kb_included,
+        }
+    if file_contents:
+        enrichment["attachments"] = [
+            {
+                "file_id": (fi.get("metadata", {}) or {}).get("file_id"),
+                "filename": (fi.get("metadata", {}) or {}).get("original_name"),
+                "file_type": (fi.get("metadata", {}) or {}).get("file_type"),
+            }
+            for fi in file_contents
+            if isinstance(fi, dict)
+        ]
+    if entities:
+        enrichment["entities"] = [
+            {
+                "system": _safe_str(e.get("system") or "salesforce"),
+                "type": _safe_str(e.get("type") or ""),
+                "id": _safe_str(e.get("id") or ""),
+                "name": _safe_str(e.get("name") or ""),
+            }
+            for e in entities
+            if isinstance(e, dict)
+        ]
+
     return PromptContext(
         llm_input=llm_input,
         kb_ids=[kid for kid in kb_ids if kid],
@@ -275,6 +309,7 @@ def build_llm_input_with_context_tags(
         kb_results_included=kb_included,
         file_count=len(file_contents),
         entity_count=len(entity_tags),
+        enrichment_data=enrichment if enrichment else None,
     )
 
 

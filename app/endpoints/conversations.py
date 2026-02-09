@@ -7,47 +7,44 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 from typing import Any
 from fastapi import APIRouter, HTTPException, Path, Query, Depends
 
+from framework.database.base import ConversationPartData
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.services.access_control_service import require_conversation_access
-from framework.services.source_derivation import (
-    derive_sources_from_tool_calls as _derive_sources_from_tool_calls,
-    merge_sources as _merge_sources,
-)
 
 logger = get_logger()
 
 # ---------------------------------------------------------------------------
-# UI View Builder
+# UI View Builder (conversation_parts based)
 # ---------------------------------------------------------------------------
 
-def _build_timeline(
-    *, 
-    messages: list[Any], 
-    tool_calls: list[Any], 
+
+def _build_timeline_from_parts(
+    *,
+    parts: list[ConversationPartData],
     metrics: list[Any],
     attachments: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """
-    Build UI-ready messages (chat bubbles + unifiedEvents timeline) from DB rows.
+    """Build UI-ready messages from conversation_parts rows.
 
-    Canonical contract:
-    - user/system messages are visible
-    - tool messages are hidden (rendered via tool_calls timeline)
-    - assistant messages are visible ONLY for the root execution
-    - nested tool/sub-agent executions render inside the assistant's unifiedEvents
-    - attachments are included on user messages (linked via message_id)
+    The parts list contains ALL parts for a conversation, ordered by seq.
+    Root-level parts (parent_call_id IS NULL) are user messages and agent
+    text segments. Tool/sub-agent execution parts have parent_call_id set
+    to the agent's call_id, so they appear in children_by_parent.
     """
-    # Group attachments by message_id for O(1) lookup
-    attachments_by_message: dict[str, list[dict[str, Any]]] = {}
+    if not parts:
+        return []
+
+    # Group attachments by part_id (or message_id for backward compat)
+    attachments_by_id: dict[str, list[dict[str, Any]]] = {}
     for att in (attachments or []):
-        msg_id = att.message_id
-        if msg_id:
-            if msg_id not in attachments_by_message:
-                attachments_by_message[msg_id] = []
-            attachments_by_message[msg_id].append({
+        att_key = getattr(att, "part_id", None) or att.message_id
+        if att_key:
+            if att_key not in attachments_by_id:
+                attachments_by_id[att_key] = []
+            attachments_by_id[att_key].append({
                 "file_id": att.attachment_id,
                 "original_name": att.filename,
                 "file_type": att.file_type,
@@ -55,308 +52,250 @@ def _build_timeline(
                 "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
                 "summary": att.metadata.get("summary") if att.metadata else None,
             })
-    # Ensure messages are sorted by seq (defensive - DB should already sort)
-    messages = sorted(messages, key=lambda m: getattr(m, 'seq', 0) or 0)
-    tool_calls = sorted(tool_calls, key=lambda tc: getattr(tc, 'seq', 0) or 0)
-    
-    tool_calls_payload = [
-        {
-            "call_id": tc.call_id,
-            "tool_name": tc.tool_name,
-            "execution_type": tc.execution_type.value,
-            "input": tc.input_data,
-            "output": tc.output_data,
-            "error": tc.error_info,
-            "parent_call_id": tc.parent_call_id,
-            "root_call_id": tc.root_call_id,
-            "call_depth": tc.call_depth,
-            "started_at": tc.started_at.isoformat(),
-            "completed_at": tc.completed_at.isoformat() if tc.completed_at else None,
-            "duration_ms": tc.duration_ms,
-            "status": tc.status,
-            "display_metadata": tc.display_metadata,
-            "seq": tc.seq,
-        }
-        for tc in tool_calls
-    ]
-
-    tool_call_by_id: dict[str, dict[str, Any]] = {tc["call_id"]: tc for tc in tool_calls_payload}
-
-    grouped: list[Any] = []
-    for msg in messages:
-        role = msg.role.value
-        if role in ("user", "system"):
-            grouped.append(msg)
-            continue
-        if role == "tool":
-            continue
-        if role != "assistant":
-            continue
-
-        # Skip nested assistant messages (sub-agent responses)
-        if msg.call_depth and msg.call_depth > 0:
-            continue
-
-        # Skip if this message's root_call_id matches a tool_call (it's a nested execution)
-        if msg.root_call_id and msg.root_call_id in tool_call_by_id:
-            continue
-
-        grouped.append(msg)
 
     metrics_by_call_id: dict[str, Any] = {m.call_id: m for m in metrics}
 
+    # Separate root-level parts (parent_call_id IS NULL) from nested parts.
+    # Root-level = user parts + agent text segments.
+    # Nested = tool/sub-agent execution parts (parent_call_id = agent call_id)
+    #          and sub-agent internal parts (parent_call_id = sub-agent call_id).
+    root_parts: list[ConversationPartData] = []
+    children_by_parent: dict[str, list[ConversationPartData]] = {}
+    for p in parts:
+        if p.parent_call_id is None:
+            root_parts.append(p)
+        else:
+            children_by_parent.setdefault(p.parent_call_id, []).append(p)
+
+    # Group root-level parts into "turns". A turn starts with a user part and
+    # collects subsequent agent text parts until the next user part.
+    turns: list[list[ConversationPartData]] = []
+    current_turn: list[ConversationPartData] = []
+    for p in root_parts:
+        if p.part_type == "user":
+            if current_turn:
+                turns.append(current_turn)
+            current_turn = [p]
+        else:
+            current_turn.append(p)
+    if current_turn:
+        turns.append(current_turn)
+
+    def _tool_events(ep: ConversationPartData) -> list[dict[str, Any]]:
+        """Build start/end/error events for a tool or sub-agent execution part."""
+        events: list[dict[str, Any]] = []
+        dm = ep.display_metadata or {}
+        call_type = ep.part_type
+
+        events.append({
+            "type": "start",
+            "call_id": ep.call_id,
+            "parent_call_id": ep.parent_call_id,
+            "root_call_id": ep.root_call_id or ep.call_id,
+            "content": {"input": ep.input_data},
+            "display_config": {
+                "icon": dm.get("icon"),
+                "icon_color": dm.get("icon_color"),
+                "animation_type": dm.get("animation_type"),
+                "title": dm.get("display_name") or ep.tool_name,
+            },
+            "metadata": {
+                "display_name": dm.get("display_name") or ep.tool_name,
+                "content_type": dm.get("content_type"),
+            },
+            "timestamp": ep.started_at.isoformat() if ep.started_at else None,
+            "call_type": call_type,
+            "call_name": ep.tool_name,
+            "seq": ep.seq,
+        })
+
+        # Emit nested children (sub-agent text segments + sub-tools)
+        if ep.call_id and ep.call_id in children_by_parent:
+            for child in children_by_parent[ep.call_id]:
+                if child.part_type == "agent" and child.content:
+                    events.append({
+                        "type": "delta",
+                        "call_id": ep.call_id,
+                        "parent_call_id": ep.parent_call_id,
+                        "root_call_id": ep.root_call_id or ep.call_id,
+                        "content": child.content,
+                        "timestamp": child.started_at.isoformat() if child.started_at else None,
+                        "call_type": call_type,
+                        "call_name": ep.tool_name,
+                        "seq": child.seq,
+                    })
+                elif child.part_type in ("tool", "sub_agent"):
+                    events.extend(_tool_events(child))
+
+        # Compute an END/ERROR seq that comes after any nested content.
+        # The execution part's persisted `seq` is written at start time and does not change on completion.
+        # For correct interleaving on page reload, END/ERROR must be ordered after all nested deltas/children.
+        max_seq = ep.seq if ep.seq is not None else 0
+        for ev in events:
+            ev_seq = ev.get("seq")
+            if isinstance(ev_seq, int) and ev_seq > max_seq:
+                max_seq = ev_seq
+        end_seq = max_seq + 1
+
+        # End / error event
+        if ep.status == "completed" and ep.completed_at:
+            events.append({
+                "type": "end",
+                "call_id": ep.call_id,
+                "parent_call_id": ep.parent_call_id,
+                "root_call_id": ep.root_call_id or ep.call_id,
+                "content": ep.output_data,
+                "display_config": {
+                    "icon": dm.get("icon"),
+                    "icon_color": dm.get("icon_color"),
+                    "title": dm.get("display_name") or ep.tool_name,
+                    "duration_ms": ep.duration_ms,
+                },
+                "metadata": {
+                    "display_name": dm.get("display_name") or ep.tool_name,
+                    "content_type": dm.get("content_type"),
+                },
+                "timestamp": ep.completed_at.isoformat(),
+                "call_type": call_type,
+                "call_name": ep.tool_name,
+                "seq": end_seq,
+            })
+        elif ep.status == "failed" and ep.error_info:
+            events.append({
+                "type": "error",
+                "call_id": ep.call_id,
+                "parent_call_id": ep.parent_call_id,
+                "root_call_id": ep.root_call_id or ep.call_id,
+                "content": ep.error_info,
+                "display_config": {"icon": "exclamation-circle", "title": ep.tool_name, "duration_ms": ep.duration_ms},
+                "metadata": {"display_name": ep.tool_name},
+                "timestamp": (ep.completed_at or ep.started_at).isoformat() if (ep.completed_at or ep.started_at) else None,
+                "call_type": call_type,
+                "call_name": ep.tool_name,
+                "seq": end_seq,
+            })
+        return events
+
     ui_messages: list[dict[str, Any]] = []
-    for msg in grouped:
-        role = msg.role.value
-        root_call_id = msg.root_call_id
+
+    for turn_parts in turns:
+        user_part = turn_parts[0] if turn_parts and turn_parts[0].part_type == "user" else None
+        agent_parts = [p for p in turn_parts if p.part_type == "agent"]
+
+        # Emit user message
+        if user_part:
+            ts_ms = int(user_part.started_at.timestamp() * 1000) if user_part.started_at else 0
+            user_msg: dict[str, Any] = {
+                "id": user_part.part_id,
+                "role": "user",
+                "content": user_part.content or "",
+                "timestamp": ts_ms,
+                "seq": user_part.seq,
+                "metadata": {},
+            }
+            if user_part.part_id in attachments_by_id:
+                user_msg["attachments"] = attachments_by_id[user_part.part_id]
+            ui_messages.append(user_msg)
+
+        # Build assistant message with unifiedEvents
+        if not agent_parts:
+            continue
+
+        root_call_id = agent_parts[0].call_id
         metric = metrics_by_call_id.get(root_call_id) if root_call_id else None
+        full_content = "\n\n".join(p.content for p in agent_parts if p.content)
+        last_agent = agent_parts[-1]
+        ts_ms = int(last_agent.started_at.timestamp() * 1000) if last_agent.started_at else 0
+        llm_params = (last_agent.extra_metadata or {}).get("llm_params", {})
+
+        # Collect tool/sub-agent execution parts that are direct children of this agent.
+        # These have parent_call_id = root_call_id (the agent's call_id).
+        exec_parts = children_by_parent.get(root_call_id, []) if root_call_id else []
+        exec_parts = [p for p in exec_parts if p.part_type in ("tool", "sub_agent")]
 
         unified_events: list[dict[str, Any]] = []
-        tool_calls_for_message: list[dict[str, Any]] = []
-        if role == "assistant":
-            ref_call_ids = set()
-            if msg.tool_calls and isinstance(msg.tool_calls, list):
-                for tc in msg.tool_calls:
-                    tc_id = tc.get("id") if isinstance(tc, dict) else None
-                    if isinstance(tc_id, str) and tc_id:
-                        ref_call_ids.add(tc_id)
 
-            if root_call_id:
-                tool_calls_for_message.extend(
-                    [tc for tc in tool_calls_payload if tc.get("root_call_id") == root_call_id]
-                )
-            for tc_id in ref_call_ids:
-                tc = tool_call_by_id.get(tc_id)
-                if tc and tc not in tool_calls_for_message:
-                    tool_calls_for_message.append(tc)
+        # Agent start event (only when there are tool calls or multiple text segments)
+        has_execution = bool(exec_parts)
+        if root_call_id and (has_execution or len(agent_parts) > 1):
+            first_part = agent_parts[0]
+            # Compute the earliest seq across ALL events (text segments + execution parts).
+            # When the LLM calls tools without generating text first, the first text segment
+            # has a high seq (from a later iteration) while execution parts have a low seq.
+            # The agent START must precede everything.
+            all_seqs = [ap.seq for ap in agent_parts if ap.seq is not None]
+            all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
+            min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
+            agent_start_seq = min_seq - 1 if min_seq > 0 else 0
+            unified_events.append({
+                "type": "start",
+                "call_id": root_call_id,
+                "parent_call_id": None,
+                "root_call_id": root_call_id,
+                "content": {},
+                "metadata": {"display_name": "Assistant"},
+                "timestamp": first_part.started_at.isoformat() if first_part.started_at else None,
+                "call_type": "agent",
+                "call_name": "Assistant",
+                "seq": agent_start_seq,
+            })
 
-            if tool_calls_for_message and root_call_id:
-                # Find the minimum seq among tool calls for ordering the agent start event
-                min_tc_seq = min((tc.get("seq", 0) for tc in tool_calls_for_message), default=0)
-                earliest_started_at = None
-                for tc in tool_calls_for_message:
-                    ts = tc.get("started_at")
-                    if not ts:
-                        continue
-                    if earliest_started_at is None or ts < earliest_started_at:
-                        earliest_started_at = ts
+        # Agent text segments as delta events
+        for ap in agent_parts:
+            if ap.content:
+                unified_events.append({
+                    "type": "delta",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                    "content": ap.content,
+                    "timestamp": ap.started_at.isoformat() if ap.started_at else None,
+                    "call_type": "agent",
+                    "call_name": "Assistant",
+                    "seq": ap.seq,
+                })
 
-                agent_start_ts = earliest_started_at or msg.timestamp.isoformat()
-                unified_events.append(
-                    {
-                        "type": "start",
-                        "call_id": root_call_id,
-                        "parent_call_id": None,
-                        "root_call_id": root_call_id,
-                        "content": {},
-                        "metadata": {"display_name": "Assistant"},
-                        "timestamp": agent_start_ts,
-                        "call_type": "agent",
-                        "call_name": "Assistant",
-                        "seq": msg.seq - 1 if msg.seq > 0 else min_tc_seq - 1,
-                    }
-                )
+        # Tool/sub-agent execution events (recursive via _tool_events)
+        for ep in exec_parts:
+            unified_events.extend(_tool_events(ep))
 
-                for tc in tool_calls_for_message:
-                    dm = tc.get("display_metadata") or {}
-                    tc_seq = tc.get("seq", 0)
-                    unified_events.append(
-                        {
-                            "type": "start",
-                            "call_id": tc["call_id"],
-                            "parent_call_id": tc.get("parent_call_id"),
-                            "root_call_id": tc.get("root_call_id") or tc["call_id"],
-                            "content": {"input": tc.get("input")},
-                            "display_config": {
-                                "icon": dm.get("icon"),
-                                "icon_color": dm.get("icon_color"),
-                                "animation_type": dm.get("animation_type"),
-                                "title": dm.get("display_name") or tc.get("tool_name"),
-                            },
-                            "metadata": {
-                                "display_name": dm.get("display_name") or tc.get("tool_name"),
-                                "content_type": dm.get("content_type"),
-                            },
-                            "timestamp": tc.get("started_at"),
-                            "call_type": tc.get("execution_type"),
-                            "call_name": tc.get("tool_name"),
-                            "seq": tc_seq,
-                        }
-                    )
+        # Agent end event - seq must come after ALL events (text + execution)
+        if root_call_id and (has_execution or len(agent_parts) > 1):
+            all_end_seqs = [ap.seq for ap in agent_parts if ap.seq is not None]
+            all_end_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
+            agent_end_seq = max(all_end_seqs) + 1 if all_end_seqs else last_agent.seq
+            unified_events.append({
+                "type": "end",
+                "call_id": root_call_id,
+                "parent_call_id": None,
+                "root_call_id": root_call_id,
+                "content": {"result": full_content},
+                "metadata": {"display_name": "Assistant", "icon": "check_circle"},
+                "timestamp": last_agent.started_at.isoformat() if last_agent.started_at else None,
+                "call_type": "agent",
+                "call_name": "Assistant",
+                "seq": agent_end_seq,
+            })
 
-                    # Reconstruct sub-agent intermediate text segments from
-                    # content_parts stored in output_data. This mirrors the main
-                    # agent's content_parts reconstruction (below) so the frontend
-                    # can interleave sub-agent text with its child tool containers.
-                    if tc.get("execution_type") == "sub_agent":
-                        tc_output = tc.get("output")
-                        if isinstance(tc_output, dict):
-                            sub_content_parts = tc_output.get("content_parts")
-                            if sub_content_parts and isinstance(sub_content_parts, list):
-                                for part in sub_content_parts:
-                                    if isinstance(part, dict) and part.get("content"):
-                                        unified_events.append(
-                                            {
-                                                "type": "delta",
-                                                "call_id": tc["call_id"],
-                                                "parent_call_id": tc.get("parent_call_id"),
-                                                "root_call_id": tc.get("root_call_id") or tc["call_id"],
-                                                "content": part["content"],
-                                                "timestamp": tc.get("started_at"),
-                                                "call_type": tc.get("execution_type"),
-                                                "call_name": tc.get("tool_name"),
-                                                "seq": part.get("seq", 0),
-                                            }
-                                        )
+        # Sort unified events by seq for deterministic ordering
+        unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
 
-                    if tc.get("status") == "completed" and tc.get("completed_at"):
-                        unified_events.append(
-                            {
-                                "type": "end",
-                                "call_id": tc["call_id"],
-                                "parent_call_id": tc.get("parent_call_id"),
-                                "root_call_id": tc.get("root_call_id") or tc["call_id"],
-                                "content": tc.get("output"),
-                                "display_config": {
-                                    "icon": dm.get("icon"),
-                                    "icon_color": dm.get("icon_color"),
-                                    "animation_type": dm.get("animation_type"),
-                                    "title": dm.get("display_name") or tc.get("tool_name"),
-                                    "duration_ms": tc.get("duration_ms"),
-                                },
-                                "metadata": {
-                                    "display_name": dm.get("display_name") or tc.get("tool_name"),
-                                    "content_type": dm.get("content_type"),
-                                },
-                                "timestamp": tc.get("completed_at"),
-                                "call_type": tc.get("execution_type"),
-                                "call_name": tc.get("tool_name"),
-                                "seq": tc_seq,
-                            }
-                        )
-
-                    if tc.get("status") == "failed" and tc.get("error"):
-                        unified_events.append(
-                            {
-                                "type": "error",
-                                "call_id": tc["call_id"],
-                                "parent_call_id": tc.get("parent_call_id"),
-                                "root_call_id": tc.get("root_call_id") or tc["call_id"],
-                                "content": tc.get("error"),
-                                "display_config": {
-                                    "icon": "exclamation-circle",
-                                    "title": tc.get("tool_name"),
-                                    "duration_ms": tc.get("duration_ms"),
-                                },
-                                "metadata": {"display_name": tc.get("tool_name")},
-                                "timestamp": tc.get("completed_at") or tc.get("started_at"),
-                                "call_type": tc.get("execution_type"),
-                                "call_name": tc.get("tool_name"),
-                                "seq": tc_seq,
-                            }
-                        )
-
-                # Reconstruct intermediate text segments from stored content_parts
-                # so the frontend can interleave them with tool call containers.
-                msg_meta = msg.metadata if isinstance(msg.metadata, dict) else {}
-                stored_content_parts = msg_meta.get("content_parts")
-                if stored_content_parts and isinstance(stored_content_parts, list):
-                    for part in stored_content_parts:
-                        if isinstance(part, dict) and part.get("content"):
-                            unified_events.append(
-                                {
-                                    "type": "delta",
-                                    "call_id": root_call_id,
-                                    "parent_call_id": None,
-                                    "root_call_id": root_call_id,
-                                    "content": part["content"],
-                                    "timestamp": msg.timestamp.isoformat(),
-                                    "call_type": "agent",
-                                    "call_name": "Assistant",
-                                    "seq": part.get("seq", 0),
-                                }
-                            )
-
-                unified_events.append(
-                    {
-                        "type": "end",
-                        "call_id": root_call_id,
-                        "parent_call_id": None,
-                        "root_call_id": root_call_id,
-                        "content": {"result": msg.content},
-                        "metadata": {"display_name": "Assistant", "icon": "check_circle"},
-                        "timestamp": msg.timestamp.isoformat(),
-                        "call_type": "agent",
-                        "call_name": "Assistant",
-                        "seq": msg.seq,
-                    }
-                )
-
-                # Sort unified events by seq for deterministic ordering
-                unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
-
-        ts_ms = int(msg.timestamp.timestamp() * 1000)
-        md = msg.metadata if isinstance(msg.metadata, dict) else {}
-        llm_params = msg.llm_params or {}
-
-        # Lift citations/sources to top-level API fields (stable contract).
-        base_sources = md.get("sources") if isinstance(md, dict) else None
-        derived_sources = _derive_sources_from_tool_calls(tool_calls_for_message) if tool_calls_for_message else {}
-        sources = _merge_sources(base_sources, derived_sources) if (base_sources or derived_sources) else None
-        citations = md.get("citations") if isinstance(md, dict) else None
-
-        # Build message dict
-        message_dict: dict[str, Any] = {
-            "id": msg.message_id,
-            "role": role,
-            "content": msg.content,
+        asst_msg: dict[str, Any] = {
+            "id": f"msg_asst_{root_call_id}" if root_call_id else last_agent.part_id,
+            "role": "assistant",
+            "content": full_content,
             "timestamp": ts_ms,
-            "seq": msg.seq,
-            "tool_calls": msg.tool_calls,
-            "sources": sources,
-            "citations": citations,
+            "seq": last_agent.seq,
             "metadata": {
-                **md,
                 "tokens": getattr(metric, "total_tokens", None) if metric else None,
                 "cost": getattr(metric, "total_cost", None) if metric else None,
                 "duration": getattr(metric, "duration_ms", None) if metric else None,
                 "model": llm_params.get("model"),
-                "context_window_size": llm_params.get("context_window_size")
-                or (
-                    (metric.custom_metrics.get("primary_context_window_size")
-                     or metric.custom_metrics.get("context_window_size"))
-                    if metric and metric.custom_metrics
-                    else None
-                ),
-                "context_usage_percentage": (
-                    (metric.custom_metrics.get("primary_context_usage_percentage")
-                     or metric.custom_metrics.get("context_usage_percentage"))
-                    if metric and metric.custom_metrics
-                    else None
-                ),
-                "custom_metrics": (
-                    metric.custom_metrics
-                    if metric and metric.custom_metrics
-                    else None
-                ),
-                "temperature": llm_params.get("temperature"),
-                "reasoning_effort": llm_params.get("reasoning_effort"),
-                "max_tokens": llm_params.get("max_tokens"),
-                "top_p": llm_params.get("top_p"),
-                "frequency_penalty": llm_params.get("frequency_penalty"),
-                "presence_penalty": llm_params.get("presence_penalty"),
             },
             "unifiedEvents": unified_events,
         }
-        
-        # Include attachments for user messages (linked via message_id)
-        if role == "user" and msg.message_id in attachments_by_message:
-            message_dict["attachments"] = attachments_by_message[msg.message_id]
-        
-        ui_messages.append(message_dict)
+        ui_messages.append(asst_msg)
 
-    # Sort final messages by seq for deterministic ordering
-    # Ensure integer comparison and handle None/missing values
     ui_messages.sort(key=lambda m: int(m.get("seq") or 0))
     return ui_messages
 
@@ -433,22 +372,13 @@ async def get_conversation_timeline(
         if not conversation:
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        messages = await ConversationService.get_conversation_messages(
-            conversation_id, limit=1000
-        )
-        tool_calls = await ConversationService.list_tool_calls(
-            conversation_id, limit=1000
-        )
-
         db = await get_database()
         metrics = await db.get_conversation_metrics(conversation_id)
-        
-        # Fetch attachments for this conversation (linked via message_id)
         attachments = await db.get_conversation_attachments(conversation_id)
 
-        ui_messages = _build_timeline(
-            messages=messages, 
-            tool_calls=tool_calls, 
+        conv_parts = await ConversationService.get_conversation_parts(conversation_id)
+        ui_messages = _build_timeline_from_parts(
+            parts=conv_parts,
             metrics=metrics,
             attachments=attachments,
         )
@@ -499,95 +429,47 @@ async def get_conversation_llm_format(
         - Per-turn context (what was passed to agent for each message)
     """
     try:
-        # Get all messages for the conversation
-        messages = await ConversationService.get_conversation_messages(
-            conversation_id, limit=1000, offset=0
-        )
-        
-        if not messages:
-            raise HTTPException(
-                status_code=404, 
-                detail=f"No messages found for conversation {conversation_id}"
-            )
-        
-        # Convert message objects to dict format (LLM-compatible format)
-        message_dicts = []
-        for msg in messages:
-            msg_dict = {
-                "role": msg.role.value if hasattr(msg.role, 'value') else msg.role,
-                "content": msg.content or "",  # Ensure content is never None
-                "timestamp": msg.timestamp.isoformat() if msg.timestamp else None,
-                "message_id": msg.message_id,
+        from framework.agents.agent import Agent
+        from framework.models.enums import MessageRole
+
+        conv_parts = await ConversationService.get_conversation_parts(conversation_id)
+        llm_history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
+        llm_messages = []
+        for h in llm_history:
+            role = h.get("role")
+            if hasattr(role, "value"):
+                role = role.value
+            llm_messages.append({
+                "role": role,
+                "content": h.get("content", ""),
+                **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
+                **({"name": h["name"]} if "name" in h else {}),
+            })
+
+        raw_parts = [
+            {
+                "part_id": p.part_id,
+                "part_type": p.part_type,
+                "seq": p.seq,
+                "content": p.content,
+                "call_id": p.call_id,
+                "parent_call_id": p.parent_call_id,
+                "tool_name": p.tool_name,
+                "status": p.status,
+                "enrichment_data": p.enrichment_data,
             }
-            
-            # Add optional fields if present
-            if msg.tool_calls:
-                msg_dict["tool_calls"] = msg.tool_calls
-            name = getattr(msg, "name", None)
-            if name:
-                msg_dict["name"] = name
-            if msg.llm_params:
-                msg_dict["llm_params"] = msg.llm_params
-            if msg.metadata:
-                msg_dict["metadata"] = msg.metadata
-                
-            message_dicts.append(msg_dict)
-        
-        # LLM-compatible messages (filter to valid roles)
-        llm_messages = [m for m in message_dicts if m["role"] in ("user", "assistant", "tool", "system")]
-        
-        # Build per-turn context reconstruction
-        # This shows what conversation history was available at each agent call
-        turn_contexts = []
-        current_history = []
-        
-        for i, msg_dict in enumerate(message_dicts):
-            # Skip tool messages for turn reconstruction (they're part of the same turn)
-            if msg_dict["role"] == "tool":
-                current_history.append(msg_dict)
-                continue
-                
-            # For assistant messages, capture what context was available before this response
-            if msg_dict["role"] == "assistant":
-                # Find the user message that triggered this response
-                user_msg = None
-                for j in range(len(current_history) - 1, -1, -1):
-                    if current_history[j]["role"] == "user":
-                        user_msg = current_history[j]
-                        break
-                
-                # Extract the actual messages sent to LLM from llm_params if available
-                llm_params = msg_dict.get("llm_params", {})
-                messages_sent_to_llm = llm_params.get("messages_sent_to_llm")
-                
-                # If we don't have captured messages, fall back to reconstruction
-                if not messages_sent_to_llm:
-                    messages_sent_to_llm = [m for m in current_history if m["role"] in ("user", "assistant", "tool", "system")]
-                
-                turn_context = {
-                    "turn_index": len(turn_contexts),
-                    "assistant_message_id": msg_dict["message_id"],
-                    "user_message": user_msg["content"] if user_msg else None,
-                    "conversation_history_before": messages_sent_to_llm,
-                    "llm_params": llm_params,
-                    "metadata": msg_dict.get("metadata"),
-                    "timestamp": msg_dict.get("timestamp"),
-                }
-                turn_contexts.append(turn_context)
-            
-            # Add this message to history for next turn
-            current_history.append(msg_dict)
-        
+            for p in conv_parts
+        ]
+
         return {
             "conversation_id": conversation_id,
+            "source": "conversation_parts",
             "message_count": len(llm_messages),
-            "turn_count": len(turn_contexts),
             "final_state": {
                 "messages": llm_messages,
-                "note": "Complete conversation history in LLM format"
+                "note": "Reconstructed from conversation_parts",
             },
-            "turn_contexts": turn_contexts,
-            "raw_messages": message_dicts,
+            "raw_parts": raw_parts,
         }
     except Exception as e:
         logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)

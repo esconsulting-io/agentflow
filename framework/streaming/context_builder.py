@@ -31,92 +31,91 @@ async def build_messages_for_llm(
 ) -> list[dict[str, Any]]:
     """Build message list for LLM, injecting <system_context> tags
     where artifact actions occurred between messages.
-    
+
+    Reads from conversation_parts and reconstructs the LLM history,
+    injecting artifact action context between turns.
+
     Args:
         conversation_id: The conversation ID
         new_user_message: The new user message to append
-    
+
     Returns:
         List of messages formatted for LLM API (role, content dicts)
     """
-    # 1. Load all messages ordered by timestamp
-    messages = await ConversationService.get_conversation_messages(conversation_id)
-    
+    from framework.agents.agent import Agent
+
+    # 1. Rebuild LLM history from conversation_parts
+    history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
+    # Normalize role enums to strings
+    for h in history:
+        if hasattr(h.get("role"), "value"):
+            h["role"] = h["role"].value
+
     # 2. Load all artifacts with their states
     artifacts_data = await ArtifactService.get_artifacts_for_context(conversation_id)
-    
+
     # 3. Build action timeline from artifact states
     actions = extract_artifact_actions(artifacts_data)
-    
-    # 4. Build result messages with <system_context> injections
+
+    # 4. Load parts to get timestamps for artifact action injection
+    root_parts = await ConversationService.get_conversation_parts(conversation_id, parent_call_id=None, limit=10000)
+
+    # Root user message timestamps (one per user turn)
+    user_times: list[datetime] = [p.started_at for p in root_parts if p.part_type == "user" and p.started_at]
+
+    # Root assistant "turn" timestamps (one per assistant call_id).
+    # Root agent output is persisted as multiple segments; we take the latest segment timestamp per call_id.
+    call_order: list[str] = []
+    max_time_by_call_id: dict[str, datetime] = {}
+    for p in root_parts:
+        if p.part_type != "agent" or not p.call_id or not p.started_at:
+            continue
+        if p.call_id not in max_time_by_call_id:
+            call_order.append(p.call_id)
+            max_time_by_call_id[p.call_id] = p.started_at
+        else:
+            if p.started_at > max_time_by_call_id[p.call_id]:
+                max_time_by_call_id[p.call_id] = p.started_at
+    agent_times: list[datetime] = [max_time_by_call_id[cid] for cid in call_order if cid in max_time_by_call_id]
+
+    # 5. Inject <system_context> tags between turns based on artifact actions
     result: list[dict[str, Any]] = []
     prev_assistant_time: datetime | None = None
-    
-    for msg in messages:
-        if msg.role.value == "assistant":
-            prev_assistant_time = msg.timestamp
-            result.append({
-                "role": "assistant",
-                "content": msg.content,
-            })
-        elif msg.role.value == "user":
-            # Find actions between prev_assistant_time and this message
-            content = msg.content
-            if prev_assistant_time:
-                relevant_actions = [
-                    a for a in actions
-                    if prev_assistant_time < a.timestamp < msg.timestamp
-                ]
-                if relevant_actions:
-                    context_block = format_system_context(relevant_actions)
-                    content = f"{context_block}\n\n{content}"
-            
-            result.append({
-                "role": "user",
-                "content": content,
-            })
-        elif msg.role.value == "system":
-            result.append({
-                "role": "system",
-                "content": msg.content,
-            })
-        elif msg.role.value == "tool":
-            # Note: Tool messages are typically not persisted to DB (results go to tool_calls table)
-            # This handles any legacy data or future changes
-            tool_msg = {
-                "role": "tool",
-                "content": msg.content,
-            }
-            # tool_call_id may exist on in-memory dict messages but not on MessageData from DB
-            if hasattr(msg, "tool_call_id") and msg.tool_call_id:
-                tool_msg["tool_call_id"] = msg.tool_call_id
-            result.append(tool_msg)
-    
-    # 5. Handle new user message (check for actions since last assistant)
-    now = datetime.now(timezone.utc)
-    if messages:
-        # Find the last assistant message timestamp
-        last_assistant_time = None
-        for msg in reversed(messages):
-            if msg.role.value == "assistant":
-                last_assistant_time = msg.timestamp
-                break
-        
-        if last_assistant_time:
-            recent_actions = [
-                a for a in actions
-                if a.timestamp > last_assistant_time
-            ]
-            
-            if recent_actions:
-                context_block = format_system_context(recent_actions)
-                new_user_message = f"{context_block}\n\n{new_user_message}"
-    
-    result.append({
-        "role": "user",
-        "content": new_user_message,
-    })
-    
+    user_idx = 0
+    agent_idx = 0
+
+    for msg in history:
+        role = msg.get("role", "")
+        if role == "assistant":
+            if agent_idx < len(agent_times):
+                prev_assistant_time = agent_times[agent_idx]
+                agent_idx += 1
+            result.append(msg)
+        elif role == "user":
+            content = msg.get("content", "")
+            user_time = user_times[user_idx] if user_idx < len(user_times) else None
+            user_idx += 1
+            if prev_assistant_time and actions:
+                if user_time:
+                    relevant_actions = [
+                        a for a in actions
+                        if prev_assistant_time < a.timestamp < user_time
+                    ]
+                    if relevant_actions:
+                        context_block = format_system_context(relevant_actions)
+                        content = f"{context_block}\n\n{content}"
+            result.append({"role": "user", "content": content})
+        else:
+            result.append(msg)
+
+    # 6. Handle new user message (check for actions since last assistant)
+    if prev_assistant_time and actions:
+        recent_actions = [a for a in actions if a.timestamp > prev_assistant_time]
+        if recent_actions:
+            context_block = format_system_context(recent_actions)
+            new_user_message = f"{context_block}\n\n{new_user_message}"
+
+    result.append({"role": "user", "content": new_user_message})
     return result
 
 

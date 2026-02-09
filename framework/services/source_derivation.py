@@ -13,7 +13,7 @@ from typing import Any
 
 def normalize_tool_calls(tool_calls: list[Any]) -> list[dict[str, Any]]:
     """
-    Normalize tool call records (dicts or ToolCallData-like objects) to a minimal shape:
+    Normalize tool call records (dicts or tool-call-like objects) to a minimal shape:
 
       { tool_name: str, output: dict|None, display_metadata: dict|None }
 

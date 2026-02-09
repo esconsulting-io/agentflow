@@ -496,35 +496,30 @@ class Executable(ABC):
                 except Exception:
                     error_info = None
 
-            # Persist error as assistant message for root-level agent executions only.
-            # This ensures errors are visible on page refresh. Tools and sub-agents don't
-            # persist messages - their errors are captured in tool_calls table.
+            # Persist error as agent text part for root-level agent executions only.
+            # This ensures errors are visible on page refresh.
             if (
                 context.conversation_id
                 and self.role == ExecutionType.AGENT
                 and parent_call_id is None  # Only root agent, not nested
             ):
                 try:
-                    # Import here to avoid circular dependency
-                    from framework.services.conversation_service import ConversationService
+                    from framework.services.execution_service import ExecutionService
 
                     error_content = f"**Error**: {str(e)}"
-                    await ConversationService.add_message(
+                    await ExecutionService.record_text_segment(
                         conversation_id=context.conversation_id,
-                        role=MessageRole.ASSISTANT,
+                        call_id=call_id,
+                        parent_call_id=parent_call_id,
+                        root_call_id=call_id,
                         content=error_content,
-                        message_id=str(uuid.uuid4()),
-                        call_depth=0,
-                        metadata={
+                        seq=context.next_seq(),
+                        extra_metadata={
                             "is_error": True,
                             "error_type": type(e).__name__,
                             "error_message": str(e),
                             "error_info": error_info,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
                         },
-                        seq=context.next_seq(),
-                        call_id=call_id,
-                        root_call_id=call_id,
                     )
                 except Exception:
                     pass  # Don't let persistence errors block error event streaming

@@ -103,8 +103,7 @@ class Conversation(Base):
 
     # Relationships
     agent = relationship("Agent", back_populates="conversations")
-    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
-    tool_calls = relationship("ToolCall", back_populates="conversation", cascade="all, delete-orphan")
+    conversation_parts = relationship("ConversationPart", back_populates="conversation", cascade="all, delete-orphan")
     execution_metrics = relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
     attachments = relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
 
@@ -118,98 +117,6 @@ class Conversation(Base):
     )
 
 
-class Message(Base):
-    """Message table storing individual chat messages. FOR MIGRATIONS ONLY."""
-
-    __tablename__ = "messages"
-
-    message_id = Column(String(255), primary_key=True)
-    conversation_id = Column(
-        String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    role = Column(String(50), nullable=False)  # user, assistant, tool, system
-    content = Column(Text, nullable=False)
-    tool_calls = Column(JSON)  # Structured tool call information
-    call_depth = Column(Integer, default=0)
-    timestamp = Column(DateTime, default=func.now(), nullable=False)
-    extra_metadata = Column(JSON)
-    llm_params = Column(JSON)  # LLM configuration snapshot for this message
-    seq = Column(Integer, nullable=False)  # Monotonically increasing within conversation
-    call_id = Column(String(255))  # This execution's ID (NULL for user messages)
-    root_call_id = Column(String(255))  # Links to root execution (same as call_id for root messages)
-
-    # Relationships
-    conversation = relationship("Conversation", back_populates="messages")
-    attachments = relationship("Attachment", back_populates="message", cascade="all, delete-orphan")
-
-    # Constraints and indexes
-    __table_args__ = (
-        CheckConstraint("role IN ('user', 'assistant', 'tool', 'system')", name="check_message_role"),
-        CheckConstraint("call_depth >= 0", name="check_call_depth_positive"),
-        Index("idx_messages_conversation_id", "conversation_id"),
-        Index("idx_messages_timestamp", "timestamp"),
-        Index("idx_messages_role", "role"),
-        Index("idx_messages_conversation_seq", "conversation_id", "seq"),
-        Index("idx_messages_root_call_id", "root_call_id"),
-    )
-
-
-class ToolCall(Base):
-    """Tool call table storing tool execution records. FOR MIGRATIONS ONLY."""
-
-    __tablename__ = "tool_calls"
-
-    call_id = Column(String(255), primary_key=True)
-    conversation_id = Column(
-        String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
-    tool_name = Column(String(255), nullable=False)
-    execution_type = Column(String(50), nullable=False)  # tool, agent, sub_agent
-    input_data = Column(JSON, nullable=False)
-    output_data = Column(JSON)
-    error_info = Column(JSON)
-    parent_call_id = Column(String(255))
-    root_call_id = Column(String(255))
-    call_depth = Column(Integer, default=0)
-    started_at = Column(DateTime, default=func.now(), nullable=False)
-    completed_at = Column(DateTime)
-    duration_ms = Column(Integer)
-    status = Column(String(50), default="running", nullable=False)  # running, completed, failed, cancelled
-    display_metadata = Column(JSON)  # Stores icon, icon_color, animation_type, etc. for UI rendering
-    seq = Column(Integer, nullable=False)  # Monotonically increasing within conversation
-
-    # Relationships
-    conversation = relationship("Conversation", back_populates="tool_calls")
-    message = relationship("Message")
-    execution_metrics = relationship("ExecutionMetric", back_populates="tool_call", cascade="all, delete-orphan")
-
-    # Constraints and indexes
-    __table_args__ = (
-        CheckConstraint(
-            "execution_type IN ('tool', 'agent', 'sub_agent')",
-            name="check_execution_type",
-        ),
-        CheckConstraint(
-            "status IN ('running', 'completed', 'failed', 'cancelled')",
-            name="check_tool_call_status",
-        ),
-        CheckConstraint("call_depth >= 0", name="check_tool_call_depth_positive"),
-        CheckConstraint("duration_ms >= 0", name="check_duration_positive"),
-        Index("idx_tool_calls_conversation_id", "conversation_id"),
-        Index("idx_tool_calls_tool_name", "tool_name"),
-        Index("idx_tool_calls_status", "status"),
-        Index("idx_tool_calls_started_at", "started_at"),
-        Index("idx_tool_calls_parent_call_id", "parent_call_id"),
-        Index("idx_tool_calls_root_call_id", "root_call_id"),
-        Index("idx_tool_calls_execution_type", "execution_type"),
-        Index("idx_tool_calls_conversation_seq", "conversation_id", "seq"),
-    )
-
 
 class ExecutionMetric(Base):
     """Execution metrics table storing performance and LLM usage data. FOR MIGRATIONS ONLY."""
@@ -219,8 +126,7 @@ class ExecutionMetric(Base):
     metric_id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
     call_id = Column(
         String(255),
-        ForeignKey("tool_calls.call_id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=False,  # Logical join to conversation_parts.call_id (FK dropped in migration 005)
     )
     conversation_id = Column(
         String(255),
@@ -249,7 +155,6 @@ class ExecutionMetric(Base):
 
     # Relationships
     conversation = relationship("Conversation", back_populates="execution_metrics")
-    tool_call = relationship("ToolCall", back_populates="execution_metrics")
 
     # Constraints and indexes
     __table_args__ = (
@@ -267,8 +172,74 @@ class ExecutionMetric(Base):
     )
 
 
+class ConversationPart(Base):
+    """Unified conversation parts table. FOR MIGRATIONS ONLY.
+
+    Replaces both `messages` and `tool_calls` tables. Every conversation element
+    (user messages, agent text segments, tool/sub-agent executions) is a row
+    ordered by seq, with parent_call_id creating the nesting tree.
+    """
+
+    __tablename__ = "conversation_parts"
+
+    part_id = Column(String(255), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    part_type = Column(String(50), nullable=False)  # user, system, agent, tool, sub_agent
+    seq = Column(Integer, nullable=False)
+
+    content = Column(Text)  # Original display content
+    enrichment_data = Column(JSON)  # KB, attachments, entities (user parts; composed with content for LLM)
+
+    call_id = Column(String(255))  # Execution ID (NULL for user/system)
+    parent_call_id = Column(String(255))  # Nesting scope (NULL for root-level)
+    root_call_id = Column(String(255))  # Root execution of the turn
+
+    tool_name = Column(String(255))  # Tool/sub-agent name
+    input_data = Column(JSON)
+    output_data = Column(JSON)
+    error_info = Column(JSON)
+    status = Column(String(50))  # running, completed, failed, cancelled (NULL for user/system/agent text)
+
+    started_at = Column(DateTime, default=func.now(), nullable=False)
+    completed_at = Column(DateTime)
+    duration_ms = Column(Integer)
+
+    display_metadata = Column(JSON)  # UI hints (icon, colors, animation)
+    extra_metadata = Column(JSON)  # Catch-all (llm_params, sources, citations, etc.)
+
+    # Relationships
+    conversation = relationship("Conversation", back_populates="conversation_parts")
+
+    # Constraints and indexes
+    __table_args__ = (
+        CheckConstraint(
+            "part_type IN ('user', 'system', 'agent', 'tool', 'sub_agent')",
+            name="check_part_type",
+        ),
+        CheckConstraint(
+            "status IS NULL OR status IN ('running', 'completed', 'failed', 'cancelled')",
+            name="check_part_status",
+        ),
+        CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="check_part_duration_positive"),
+        Index("idx_cp_conversation_id", "conversation_id"),
+        Index("idx_cp_conversation_seq", "conversation_id", "seq"),
+        Index("idx_cp_parent_call_id", "parent_call_id"),
+        Index("idx_cp_root_call_id", "root_call_id"),
+        Index("idx_cp_call_id", "call_id"),
+        Index("idx_cp_part_type", "part_type"),
+        Index("idx_cp_tool_name", "tool_name"),
+        Index("idx_cp_status", "status"),
+        Index("idx_cp_started_at", "started_at"),
+        Index("idx_cp_conversation_tool_type", "conversation_id", "tool_name", "part_type"),
+    )
+
+
 class Attachment(Base):
-    """Attachment table storing file attachments linked to messages. FOR MIGRATIONS ONLY."""
+    """Attachment table storing file attachments linked to conversation parts. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "attachments"
 
@@ -278,10 +249,10 @@ class Attachment(Base):
         ForeignKey("conversations.conversation_id", ondelete="SET NULL"),
         nullable=True,  # Nullable for universal uploads not tied to a conversation
     )
-    message_id = Column(
+    part_id = Column(
         String(255),
-        ForeignKey("messages.message_id", ondelete="SET NULL"),
-        nullable=True,  # Attachments uploaded before message is created
+        ForeignKey("conversation_parts.part_id", ondelete="SET NULL"),
+        nullable=True,  # Links attachment to a conversation_part (user part)
     )
     filename = Column(String(500), nullable=False)
     file_type = Column(String(50), nullable=False)
@@ -293,13 +264,12 @@ class Attachment(Base):
 
     # Relationships
     conversation = relationship("Conversation", back_populates="attachments")
-    message = relationship("Message", back_populates="attachments")
 
     # Constraints and indexes
     __table_args__ = (
         CheckConstraint("file_size >= 0", name="check_file_size_positive"),
         Index("idx_attachments_conversation_id", "conversation_id"),
-        Index("idx_attachments_message_id", "message_id"),
+        Index("idx_attachments_part_id", "part_id"),
         Index("idx_attachments_file_type", "file_type"),
         Index("idx_attachments_uploaded_at", "uploaded_at"),
     )
@@ -552,8 +522,8 @@ class Artifact(Base):
     artifact_type = Column(String(50), nullable=False)  # e.g., "draft_email", "draft_meeting_invite"
     content = Column(JSONB, nullable=False)  # Structured artifact data
     state = Column(JSONB, nullable=False, server_default='{}')  # User interaction state
-    created_by_message_id = Column(String(255))  # Soft reference (no FK — artifact is created mid-stream before message row exists)
-    updated_by_message_id = Column(String(255))  # Soft reference
+    created_by_part_id = Column(String(255))  # Soft reference (no FK — artifact is created mid-stream before part row exists)
+    updated_by_part_id = Column(String(255))  # Soft reference
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     

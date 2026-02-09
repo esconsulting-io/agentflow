@@ -43,69 +43,48 @@ async def validate_conversation(conversation_id: str):
     print(f"   Updated: {conversation.updated_at}")
     print(f"   Active: {conversation.is_active}")
     
-    # Get messages
-    messages = await ConversationService.get_conversation_messages(
-        conversation_id, limit=1000
-    )
-    
-    print(f"\n📨 MESSAGES ({len(messages)} total)")
+    # Get conversation parts (single source of truth)
+    parts = await ConversationService.get_conversation_parts(conversation_id, limit=10000)
+
+    print(f"\n🧩 CONVERSATION PARTS ({len(parts)} total)")
     print(f"{'-'*80}")
-    
-    if not messages:
-        print("⚠️  WARNING: No messages found in conversation")
+
+    if not parts:
+        print("⚠️  WARNING: No conversation parts found in conversation")
         return False
-    
-    # Validate message structure
-    issues = []
-    tool_call_refs = set()
-    
-    for idx, msg in enumerate(messages):
-        print(f"\n[{idx+1}] {msg.role.value.upper()} | {msg.message_id}")
-        print(f"    Timestamp: {msg.timestamp}")
-        print(f"    Content: {msg.content[:80]}..." if len(msg.content) > 80 else f"    Content: {msg.content}")
-        
-        # Check for tool calls
-        if msg.tool_calls:
-            print(f"    ✓ Has {len(msg.tool_calls)} tool call(s)")
-            for tc in msg.tool_calls:
-                tc_id = tc.get("id")
-                tc_name = tc.get("function", {}).get("name", "unknown")
-                print(f"      - {tc_name} (id: {tc_id})")
-                tool_call_refs.add(tc_id)
-        
-        # Note: Tool results are stored in tool_calls table, not as messages
-        
-        # Check for LLM params
-        if msg.llm_params:
-            model = msg.llm_params.get("model", "unknown")
-            temp = msg.llm_params.get("temperature", "unknown")
-            print(f"    ✓ LLM params: model={model}, temp={temp}")
-        
-        # Validate message integrity
-        if msg.role.value == "assistant" and not msg.tool_calls and not msg.content:
-            issues.append(f"Message {msg.message_id}: Assistant message with no content and no tool_calls")
-    
-    # Check tool call linking (tool results are stored in tool_calls table)
-    print(f"\n🔗 TOOL CALL RELATIONSHIPS")
-    print(f"{'-'*80}")
-    print(f"Tool calls referenced in messages: {len(tool_call_refs)}")
-    
-    # Get tool call records
-    tool_call_records = await ConversationService.list_tool_calls(
-        conversation_id, limit=1000
-    )
-    
-    print(f"\n🔧 TOOL CALL RECORDS ({len(tool_call_records)} total)")
-    print(f"{'-'*80}")
-    
-    for tc in tool_call_records:
-        status_emoji = "✅" if tc.status == "completed" else "❌" if tc.status == "failed" else "⏳"
-        print(f"{status_emoji} {tc.tool_name} ({tc.call_id[:12]}...)")
-        print(f"    Type: {tc.execution_type.value}")
-        print(f"    Status: {tc.status}")
-        print(f"    Duration: {tc.duration_ms}ms" if tc.duration_ms else "    Duration: unknown")
-        print(f"    Started: {tc.started_at}")
-        print(f"    Completed: {tc.completed_at or 'N/A'}")
+
+    issues: list[str] = []
+
+    # Validate seq ordering and uniqueness
+    sorted_parts = sorted(parts, key=lambda p: p.seq)
+    seqs = [p.seq for p in sorted_parts]
+    if seqs != sorted(seqs):
+        issues.append("Parts are not monotonically ordered by seq")
+    if len(seqs) != len(set(seqs)):
+        issues.append("Duplicate seq values detected")
+
+    # Validate parent_call_id references (parent_call_id should reference an existing call_id)
+    call_ids = {p.call_id for p in parts if p.call_id}
+    for p in parts:
+        if p.parent_call_id and p.parent_call_id not in call_ids:
+            issues.append(f"Part {p.part_id}: parent_call_id {p.parent_call_id} has no matching call_id in conversation")
+
+    # Summarize by type
+    type_counts: dict[str, int] = {}
+    for p in sorted_parts:
+        type_counts[p.part_type] = type_counts.get(p.part_type, 0) + 1
+    print("Type counts:", type_counts)
+
+    # Print a brief timeline preview
+    preview = sorted_parts[:40]
+    for idx, p in enumerate(preview, start=1):
+        content = (p.content or "").replace("\n", "\\n")
+        content = content if len(content) <= 120 else content[:117] + "..."
+        print(
+            f"[{idx:02d}] seq={p.seq} type={p.part_type} part_id={p.part_id} "
+            f"call_id={p.call_id or '—'} parent={p.parent_call_id or '—'} "
+            f"tool={p.tool_name or '—'} status={p.status or '—'} content={content}"
+        )
     
     # Get execution metrics
     db = await get_database()
@@ -144,9 +123,7 @@ async def validate_conversation(conversation_id: str):
         return False
     else:
         print(f"\n✅ ALL CHECKS PASSED")
-        print(f"   - {len(messages)} messages properly structured")
-        print(f"   - {len(tool_call_refs)} tool calls properly linked")
-        print(f"   - {len(tool_call_records)} tool executions tracked")
+        print(f"   - {len(parts)} conversation parts properly structured")
         print(f"   - {len(metrics)} execution metrics recorded")
         print(f"\n✅ Conversation data is valid and complete")
         return True

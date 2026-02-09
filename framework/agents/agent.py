@@ -53,7 +53,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_store import get_prompt_config
-from framework.services.source_derivation import normalize_tool_calls, derive_sources_from_tool_calls, merge_sources
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
@@ -873,6 +872,173 @@ class Agent(Executable):
         ):
             yield event
 
+    @staticmethod
+    async def _rebuild_llm_history_from_parts(
+        conversation_id: str,
+        parent_call_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rebuild LLM-compatible conversation history from conversation_parts.
+
+        Fetches ALL parts for the conversation, then filters to the relevant
+        scope. For root-level (parent_call_id=None), includes user/agent parts
+        at root AND their direct children (tool/sub-agent results).
+        """
+        # Fetch all parts and build a parent lookup so we can include
+        # tool results that are children of root-level agent call_ids.
+        all_parts = await ConversationService.get_conversation_parts(conversation_id)
+        if not all_parts:
+            return []
+
+        # Separate root parts and build children index
+        root_parts: list = []
+        children_by_parent: dict[str, list] = {}
+        for p in all_parts:
+            if p.parent_call_id is None:
+                root_parts.append(p)
+            else:
+                children_by_parent.setdefault(p.parent_call_id, []).append(p)
+
+        # Determine which parts to process based on requested scope
+        if parent_call_id is None:
+            # Root scope: root parts + direct tool/sub-agent children of root agents
+            root_agent_call_ids = {p.call_id for p in root_parts if p.part_type == "agent" and p.call_id}
+            scoped_parts = list(root_parts)
+            for call_id in root_agent_call_ids:
+                for child in children_by_parent.get(call_id, []):
+                    if child.part_type in ("tool", "sub_agent"):
+                        scoped_parts.append(child)
+            scoped_parts.sort(key=lambda p: p.seq)
+        else:
+            # Sub-agent scope: only parts under the given parent
+            scoped_parts = children_by_parent.get(parent_call_id, [])
+
+        if not scoped_parts:
+            return []
+
+        from framework.utils.serialization import serialize_tool_result
+
+        history: list[dict[str, Any]] = []
+        i = 0
+        n = len(scoped_parts)
+
+        while i < n:
+            part = scoped_parts[i]
+
+            if part.part_type == "user":
+                # Use the original content as-is for LLM history reconstruction.
+                # The enrichment_data stores metadata only (kb_ids, entity summaries),
+                # not the full enrichment payloads, so we cannot faithfully recompose
+                # the enriched input. The primary code path (execution.py) passes the
+                # pre-enriched conversation_history to the agent directly.
+                history.append({"role": MessageRole.USER, "content": part.content or ""})
+                i += 1
+
+            elif part.part_type == "system":
+                history.append({"role": MessageRole.SYSTEM, "content": part.content or ""})
+                i += 1
+
+            elif part.part_type == "agent":
+                # Collect consecutive agent text segments
+                agent_texts: list[str] = []
+                while i < n and scoped_parts[i].part_type == "agent":
+                    if scoped_parts[i].content:
+                        agent_texts.append(scoped_parts[i].content)
+                    i += 1
+
+                # Look ahead for consecutive tool/sub_agent parts
+                tool_parts: list = []
+                while i < n and scoped_parts[i].part_type in ("tool", "sub_agent"):
+                    tool_parts.append(scoped_parts[i])
+                    i += 1
+
+                content = "\n\n".join(agent_texts) if agent_texts else None
+
+                if tool_parts:
+                    # Build assistant message WITH tool_calls so subsequent
+                    # tool-role messages are valid per the OpenAI API contract.
+                    tool_calls_list = [
+                        {
+                            "id": tp.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tp.tool_name or "",
+                                "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                            },
+                        }
+                        for tp in tool_parts
+                    ]
+                    msg: dict[str, Any] = {
+                        "role": MessageRole.ASSISTANT,
+                        "tool_calls": tool_calls_list,
+                    }
+                    if content:
+                        msg["content"] = content
+                    history.append(msg)
+
+                    # Add corresponding tool result messages
+                    for tp in tool_parts:
+                        result_content = ""
+                        if tp.output_data:
+                            result_content = serialize_tool_result(tp.output_data, tp.tool_name)
+                        elif tp.error_info:
+                            result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
+                        elif tp.status == "failed":
+                            result_content = "Tool call failed"
+                        history.append({
+                            "role": MessageRole.TOOL,
+                            "tool_call_id": tp.call_id,
+                            "name": tp.tool_name,
+                            "content": result_content or "No output",
+                        })
+                else:
+                    # Pure text response (no tool calls follow)
+                    if content:
+                        history.append({"role": MessageRole.ASSISTANT, "content": content})
+
+            elif part.part_type in ("tool", "sub_agent"):
+                # Orphaned tool result without preceding agent text.
+                # Still need a valid assistant message with tool_calls.
+                tool_parts = [part]
+                i += 1
+                while i < n and scoped_parts[i].part_type in ("tool", "sub_agent"):
+                    tool_parts.append(scoped_parts[i])
+                    i += 1
+
+                tool_calls_list = [
+                    {
+                        "id": tp.call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tp.tool_name or "",
+                            "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                        },
+                    }
+                    for tp in tool_parts
+                ]
+                history.append({
+                    "role": MessageRole.ASSISTANT,
+                    "content": "",
+                    "tool_calls": tool_calls_list,
+                })
+                for tp in tool_parts:
+                    result_content = ""
+                    if tp.output_data:
+                        result_content = serialize_tool_result(tp.output_data, tp.tool_name)
+                    elif tp.error_info:
+                        result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
+                    elif tp.status == "failed":
+                        result_content = "Tool call failed"
+                    history.append({
+                        "role": MessageRole.TOOL,
+                        "tool_call_id": tp.call_id,
+                        "name": tp.tool_name,
+                        "content": result_content or "No output",
+                    })
+            else:
+                i += 1
+
+        return history
+
     async def call_sub_agent(
         self,
         agent_name: str,
@@ -885,6 +1051,25 @@ class Agent(Executable):
         if agent_name not in self._sub_agents:
             raise ValueError(f"Sub-agent '{agent_name}' not found")
         sub_agent = self._sub_agents[agent_name]
+
+        # Build scoped sub-agent memory if no explicit history provided
+        if conversation_history is None and context.conversation_id:
+            try:
+                prior_parts = await ConversationService.get_sub_agent_history(
+                    conversation_id=context.conversation_id,
+                    tool_name=agent_name,
+                    before_seq=context.seq_counter,
+                )
+                if prior_parts:
+                    conversation_history = []
+                    for part in prior_parts:
+                        if part.part_type == "user" and part.content:
+                            conversation_history.append({"role": "user", "content": part.content})
+                        elif part.part_type == "agent" and part.content:
+                            conversation_history.append({"role": "assistant", "content": part.content})
+            except Exception:
+                conversation_history = []
+
         async for event in sub_agent.run(
             input=message,
             call_id=build_call_id("subagent"),
@@ -894,7 +1079,7 @@ class Agent(Executable):
             verbose=context.verbose,
             conversation_id=context.conversation_id,
             message_id=context.message_id,
-            conversation_history=conversation_history,
+            conversation_history=conversation_history or [],
             request_context=request_context,
         ):
             yield event
@@ -1170,21 +1355,20 @@ class Agent(Executable):
 
         if context.conversation_history is None:
             context.conversation_history = []
-        if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
-            context.conversation_history.append({"role": MessageRole.USER, "content": input})
-        if context.conversation_id and context.message_id:
+        # Reconstruct history from conversation_parts if we have a conversation_id
+        # but no pre-populated history (e.g., continuing conversation without frontend-provided history).
+        # Only do this for root-level agents (no parent_call_id). Sub-agents receive
+        # their scoped history from call_sub_agent(); allowing them to fall through
+        # here would incorrectly load the main agent's root history.
+        if not context.conversation_history and context.conversation_id and not context.parent_call_id:
             try:
-                await ConversationService.add_user_message(
-                    conversation_id=context.conversation_id,
-                    content=input,
-                    message_id=context.message_id,
-                    metadata={
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    },
-                    seq=context.next_seq(),
+                context.conversation_history = await self._rebuild_llm_history_from_parts(
+                    context.conversation_id, parent_call_id=None
                 )
             except Exception:
                 pass
+        if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
+            context.conversation_history.append({"role": MessageRole.USER, "content": input})
 
         context.conversation_history = await self.memory_manager.manage_conversation_history(
             context.conversation_history or []
@@ -1253,11 +1437,11 @@ class Agent(Executable):
                 )
                 return
 
-        # Accumulate content parts and tool calls across multi-turn loops so
-        # that intermediate text (before/between tool calls) is not lost when
-        # the single assistant DB row is updated on each iteration.
-        content_parts: list[dict[str, Any]] = []   # [{"content": str, "seq": int}, ...]
+        # Accumulate tool calls across multi-turn loops for the messages table
+        # backward-compat write. Text segments are now persisted individually
+        # to conversation_parts via record_text_segment().
         all_tool_calls: list[dict[str, Any]] = []
+        all_content_segments: list[str] = []  # plain text for building full_content
 
         while turn < max_turns:
             turn += 1
@@ -1300,9 +1484,25 @@ class Agent(Executable):
                     raise RuntimeError(f"{error_type}: {error_message}")
 
             if tool_calls:
-                # Track this turn's content and tool calls in accumulators
+                # Persist this turn's text segment to conversation_parts.
+                # For sub-agents (parent_call_id is set), use call_id as parent so
+                # the text appears inside the sub-agent container alongside tool calls.
+                # For the root agent, parent_call_id is None (root-level).
+                text_parent = context.call_id if context.parent_call_id else None
                 if content_buffer:
-                    content_parts.append({"content": content_buffer, "seq": content_segment_start_seq})
+                    all_content_segments.append(content_buffer)
+                    if context.conversation_id:
+                        try:
+                            await ExecutionService.record_text_segment(
+                                conversation_id=context.conversation_id,
+                                call_id=context.call_id,
+                                parent_call_id=text_parent,
+                                root_call_id=context.root_call_id,
+                                content=content_buffer,
+                                seq=content_segment_start_seq,
+                            )
+                        except Exception:
+                            pass
                 all_tool_calls.extend(tool_calls)
 
                 # Use ToolExecutor for concurrent tool execution
@@ -1311,16 +1511,13 @@ class Agent(Executable):
                     sub_agents=self._sub_agents,
                     memory_manager=self.memory_manager,
                     agent_name=self.name,
-                    build_llm_params_snapshot=self._build_llm_params_snapshot,
-                    extract_citations=self._extract_citations,
                 )
                 async for tool_event in executor.execute(
                     tool_calls=tool_calls,
                     context=context,
                     content=content_buffer,
-                    accumulated_content="\n\n".join(p["content"] for p in content_parts) if content_parts else content_buffer,
+                    accumulated_content="\n\n".join(all_content_segments) if all_content_segments else content_buffer,
                     accumulated_tool_calls=list(all_tool_calls),
-                    content_parts=list(content_parts),
                     model_override=model_override,
                     temperature_override=temperature_override,
                     max_tokens_override=max_tokens_override,
@@ -1383,89 +1580,22 @@ class Agent(Executable):
                 # replacing with [artifact:type:id] markers) is now done during streaming
                 # in _call_model_streaming. The content_buffer already contains processed content.
 
-                # Accumulate this final content segment
+                # Persist this final text segment to conversation_parts
+                text_parent = context.call_id if context.parent_call_id else None
                 if content_buffer:
-                    content_parts.append({"content": content_buffer, "seq": content_segment_start_seq})
-
-                # Build full content from all accumulated parts
-                full_content = "\n\n".join(p["content"] for p in content_parts) if content_parts else content_buffer
-                final_tool_calls = all_tool_calls or None
-
-                if context.conversation_id and context.parent_call_id is None:
-                    try:
-                        # Capture the messages that produced this assistant response (exclude the
-                        # assistant response itself). This is used for debugging / reconstruction.
-                        messages_sent_to_llm = context.conversation_history.copy()
-                        if not messages_sent_to_llm or (
-                            messages_sent_to_llm[0].get("role") not in (MessageRole.SYSTEM, "system")
-                            and getattr(messages_sent_to_llm[0].get("role"), "value", None) != "system"
-                        ):
-                            messages_sent_to_llm[0:0] = self._build_system_messages(
-                                request_context=request_context
-                            )
-
-                        llm_params_snapshot = self._build_llm_params_snapshot(
-                            context=context,
-                            tool_choice="none",
-                            model_override=model_override,
-                            temperature_override=temperature_override,
-                            max_tokens_override=max_tokens_override,
-                            top_p_override=top_p_override,
-                            frequency_penalty_override=frequency_penalty_override,
-                            presence_penalty_override=presence_penalty_override,
-                            reasoning_effort=reasoning_effort,
-                            effective_capabilities=effective_capabilities,
-                            messages_sent_to_llm=messages_sent_to_llm,
-                        )
-                        msg_id = f"msg_asst_{context.call_id}"
-                        existing = await ConversationService.get_message(msg_id)
-                        existing_meta = existing.metadata if (existing and isinstance(existing.metadata, dict)) else {}
-                        merged_meta = {
-                            **existing_meta,
-                            "turn": turn,
-                            "is_final_response": True,
-                        }
-                        # Store content_parts for timeline reconstruction
-                        if content_parts:
-                            merged_meta["content_parts"] = content_parts
-                        if sources:
-                            try:
-                                hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
-                                normalized = normalize_tool_calls(hierarchy)
-                                derived = derive_sources_from_tool_calls(normalized)
-                                merged_meta["sources"] = merge_sources(sources, derived)
-                            except Exception:
-                                merged_meta["sources"] = sources
-                        citations = self._extract_citations(full_content)
-                        if citations:
-                            merged_meta["citations"] = citations
-                        if existing is None:
-                            await ConversationService.add_message(
+                    all_content_segments.append(content_buffer)
+                    if context.conversation_id:
+                        try:
+                            await ExecutionService.record_text_segment(
                                 conversation_id=context.conversation_id,
-                                role=MessageRole.ASSISTANT,
-                                content=full_content,
-                                message_id=msg_id,
-                                tool_calls=final_tool_calls,
-                                call_depth=0,
-                                metadata={
-                                    **merged_meta,
-                                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                                },
-                                llm_params=llm_params_snapshot,
-                                seq=context.next_seq(),
                                 call_id=context.call_id,
-                                root_call_id=context.call_id,
+                                parent_call_id=text_parent,
+                                root_call_id=context.root_call_id,
+                                content=content_buffer,
+                                seq=content_segment_start_seq,
                             )
-                        else:
-                            await ConversationService.update_message(
-                                message_id=msg_id,
-                                content=full_content,
-                                tool_calls=final_tool_calls,
-                                metadata=merged_meta,
-                                llm_params=llm_params_snapshot,
-                            )
-                    except Exception:
-                        pass
+                        except Exception:
+                            pass
 
                 # Commit the assistant response to in-memory conversation history only after
                 # it passes reflection (or reflection is disabled).

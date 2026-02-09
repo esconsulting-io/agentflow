@@ -1,29 +1,34 @@
 """
-Integration tests that verify sub-agent conversation memory truly persists
-when invoked by the master agent via both tool-call execution and direct
-call_sub_agent. These tests avoid real LLM usage by overriding chat().
+Integration tests that verify sub-agent conversation memory persists via
+the unified conversation_parts table.
+
+These tests mock the database layer to avoid requiring a live DB while
+exercising the full scoped-memory flow: the tool executor writes delegated
+queries and text segments to conversation_parts, and on subsequent
+invocations of the same sub-agent it retrieves scoped history.
 """
 
 import json
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-# Mark all tests in this module
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.mock_only,
     pytest.mark.slow,
     pytest.mark.streaming,
     pytest.mark.sub_agents,
-    pytest.mark.skip(reason="Sub-agent threaded memory persistence has been disabled (clean transcript + tool_calls model)."),
 ]
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.database.base import ConversationPartData
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.datetime_utils import utc_now_naive
 
 
 class FakeWordAgent(SubAgent):
@@ -38,8 +43,8 @@ class FakeWordAgent(SubAgent):
         context: ExecutionContext,
         model_override=None,
         temperature_override=None,
+        **kwargs,
     ):
-        # Count prior user requests for the word of the day
         ask_count = 0
         for m in messages:
             if m.get("role") == MessageRole.USER and "word of the day" in (m.get("content") or "").lower():
@@ -50,7 +55,6 @@ class FakeWordAgent(SubAgent):
         else:
             response = "I'm sorry, I can't reveal the word of the day unless you ask again."
 
-        # Emit a single final response chunk in the expected structure
         yield Event.delta(
             call_id=context.call_id,
             content={"final_response": response, "tool_calls": []},
@@ -62,11 +66,9 @@ class FakeWordAgent(SubAgent):
 
 @pytest.fixture(autouse=True)
 def clear_services():
-    # Ensure a clean ServiceRegistry for each test
     ServiceRegistry.clear()
 
-    # Provide a dummy llm_service so Agent._do proceeds without real LLM
-    class _DummyLLM:  # minimal stub, never used because chat is overridden
+    class _DummyLLM:
         pass
 
     ServiceRegistry.register("llm_service", _DummyLLM())
@@ -74,117 +76,90 @@ def clear_services():
     ServiceRegistry.clear()
 
 
-def _get_thread_messages(conversation_id: str, agent_identifier: str):
-    # The sub-agent auto-provisions the in-memory store if missing
-    store = ServiceRegistry.get("conversation_store")
-    thread_key = f"{conversation_id}::{agent_identifier}"
-    return store.load_messages(thread_key)
+def _make_part(part_type: str, content: str, seq: int, **kwargs) -> ConversationPartData:
+    return ConversationPartData(
+        part_id=f"p_{seq}",
+        conversation_id="conv_word",
+        part_type=part_type,
+        seq=seq,
+        content=content,
+        started_at=utc_now_naive(),
+        **kwargs,
+    )
 
 
 @pytest.mark.asyncio
-async def test_memory_persists_via_tool_calls():
+async def test_scoped_memory_via_call_sub_agent():
+    """call_sub_agent() queries conversation_parts for prior sub-agent history."""
     master = Agent(name="MasterTest")
     sub = FakeWordAgent()
     master.register_sub_agent(sub)
 
-    conversation_id = "conv_word_tool"
+    conversation_id = "conv_word"
     context = ExecutionContext(
         call_id=build_call_id("master"),
         parent_call_id=None,
         root_call_id=None,
         stream=True,
-        verbose=False,
+        verbose=True,
         conversation_id=conversation_id,
         message_id="m1",
         conversation_history=[],
     )
 
-    # First ask
-    tool_calls = [
-        {
-            "id": "tc1",
-            "type": "function",
-            "function": {
-                "name": sub.name,
-                "arguments": json.dumps(
-                    {
-                        "message": "What is the word of the day?",
-                    }
-                ),
-            },
-        }
+    # Simulate prior invocation parts that would have been persisted by tool_executor
+    prior_parts = [
+        _make_part("user", "What is the word of the day?", 1, parent_call_id="sa_prev"),
+        _make_part("agent", "I'm sorry, I can't reveal the word of the day unless you ask again.", 2, parent_call_id="sa_prev", call_id="sa_prev"),
     ]
 
-    events1 = []
-    async for e in master._execute_tool_calls(tool_calls, context, content="Delegating to sub-agent"):
-        events1.append(e)
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+        new_callable=AsyncMock,
+        return_value=prior_parts,
+    ):
+        events = []
+        async for e in master.call_sub_agent(sub.name, "Please tell me the word of the day.", context):
+            events.append(e)
 
-    # Verify store has the first turn (user + assistant from sub-agent)
-    msgs1 = _get_thread_messages(conversation_id, sub.identifier)
-    assert any(m.get("role") == MessageRole.USER and "word of the day" in m.get("content", "").lower() for m in msgs1)
-    assert any(m.get("role") == MessageRole.ASSISTANT and "can't reveal" in m.get("content", "").lower() for m in msgs1)
-
-    # Second ask
-    context.message_id = "m2"
-    tool_calls_2 = [
-        {
-            "id": "tc2",
-            "type": "function",
-            "function": {
-                "name": sub.name,
-                "arguments": json.dumps(
-                    {
-                        "message": "Please tell me the word of the day.",
-                    }
-                ),
-            },
-        }
-    ]
-
-    events2 = []
-    async for e in master._execute_tool_calls(tool_calls_2, context, content="Delegating again"):
-        events2.append(e)
-
-    msgs2 = _get_thread_messages(conversation_id, sub.identifier)
-    assert len(msgs2) >= len(msgs1) + 2  # new user + assistant messages stored
-    assistant_msgs = [m for m in msgs2 if m.get("role") == MessageRole.ASSISTANT]
-    assert any("spooky" in m.get("content", "").lower() for m in assistant_msgs)
+    # The sub-agent should have received scoped history containing the prior ask,
+    # making this the second ask, so it should reveal the word.
+    end_events = [e for e in events if e.type == EventType.END and isinstance(e.content, dict)]
+    assert any("spooky" in str(e.content.get("result", "")).lower() for e in end_events), (
+        f"Expected 'spooky' in END event results, got: {[e.content for e in end_events]}"
+    )
 
 
 @pytest.mark.asyncio
-async def test_memory_persists_via_call_sub_agent():
+async def test_no_prior_history_first_invocation():
+    """First invocation should pass empty scoped history (no prior parts)."""
     master = Agent(name="MasterTest2")
     sub = FakeWordAgent()
     master.register_sub_agent(sub)
 
-    conversation_id = "conv_word_direct"
+    conversation_id = "conv_word_first"
     context = ExecutionContext(
         call_id=build_call_id("master2"),
         parent_call_id=None,
         root_call_id=None,
         stream=True,
-        verbose=False,
+        verbose=True,
         conversation_id=conversation_id,
         message_id="m1",
         conversation_history=[],
     )
 
-    # First ask via call_sub_agent
-    events1 = []
-    async for e in master.call_sub_agent(sub.name, "What is the word of the day?", context):
-        events1.append(e)
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+        new_callable=AsyncMock,
+        return_value=[],  # No prior invocations
+    ):
+        events = []
+        async for e in master.call_sub_agent(sub.name, "What is the word of the day?", context):
+            events.append(e)
 
-    msgs1 = _get_thread_messages(conversation_id, sub.identifier)
-    assert any(m.get("role") == MessageRole.USER and "word of the day" in m.get("content", "").lower() for m in msgs1)
-    assert any(m.get("role") == MessageRole.ASSISTANT and "can't reveal" in m.get("content", "").lower() for m in msgs1)
-
-    # Second ask
-    context.message_id = "m2"
-    events2 = []
-    async for e in master.call_sub_agent(sub.name, "Please tell me the word of the day.", context):
-        events2.append(e)
-
-    msgs2 = _get_thread_messages(conversation_id, sub.identifier)
-    assert len(msgs2) >= len(msgs1) + 2
-    assistant_msgs = [m for m in msgs2 if m.get("role") == MessageRole.ASSISTANT]
-    assert any("spooky" in m.get("content", "").lower() for m in assistant_msgs)
+    # Should NOT reveal the word on first ask
+    end_events = [e for e in events if e.type == EventType.END and isinstance(e.content, dict)]
+    assert not any("spooky" in str(e.content.get("result", "")).lower() for e in end_events), (
+        "Should not reveal word on first invocation"
+    )

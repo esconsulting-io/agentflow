@@ -24,7 +24,7 @@ class ArtifactService:
         conversation_id: str,
         artifact_type: str,
         content: dict[str, Any],
-        created_by_message_id: str,
+        created_by_part_id: str,
         artifact_id: str | None = None,
         state: dict[str, Any] | None = None,
     ) -> ArtifactData:
@@ -34,7 +34,7 @@ class ArtifactService:
             conversation_id: The conversation this artifact belongs to
             artifact_type: Type of artifact (e.g., "draft_email", "draft_meeting_invite")
             content: Structured artifact data (to, subject, body, etc.)
-            created_by_message_id: The assistant message that created this artifact
+            created_by_part_id: The agent call_id / part that created this artifact
             artifact_id: Optional custom ID (generates "art_" prefixed UUID if not provided)
             state: Optional initial state (defaults to empty dict)
         
@@ -47,8 +47,8 @@ class ArtifactService:
             artifact_type=artifact_type,
             content=content,
             state=state or {},
-            created_by_message_id=created_by_message_id,
-            updated_by_message_id=None,
+            created_by_part_id=created_by_part_id,
+            updated_by_part_id=None,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
@@ -91,7 +91,7 @@ class ArtifactService:
     async def update_artifact_content(
         artifact_id: str,
         content: dict[str, Any],
-        updated_by_message_id: str,
+        updated_by_part_id: str,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact).
         
@@ -101,14 +101,14 @@ class ArtifactService:
         Args:
             artifact_id: The artifact to update
             content: New content to replace existing content
-            updated_by_message_id: The assistant message that made this update
+            updated_by_part_id: The agent call_id / part that made this update
         
         Returns:
             Updated ArtifactData or None if artifact not found
         """
         db = await get_database()
         return await db.update_artifact_content(
-            artifact_id, content, updated_by_message_id
+            artifact_id, content, updated_by_part_id
         )
 
     @staticmethod

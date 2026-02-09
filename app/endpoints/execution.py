@@ -276,6 +276,7 @@ async def chat_with_agent(
             sfdc_entities, kb_results = await asyncio.gather(_fetch_sfdc(), _search_kb())
 
         # Context aggregation (entities + KB + attachments) into final LLM input
+        enrichment_data: dict[str, Any] | None = None
         if kb_results or file_contents or sfdc_entities:
             packed = add_prompt_context(
                 message=llm_input,
@@ -284,6 +285,7 @@ async def chat_with_agent(
                 entities=sfdc_entities,
             )
             llm_input = packed.llm_input
+            enrichment_data = packed.enrichment_data
 
         # Ensure token validation uses the same vision payload we will send to the LLM.
         if vision_message_parts:
@@ -449,23 +451,24 @@ async def chat_with_agent(
         # to receive `agent_input` (which may include <DOCUMENT>/<KB>/<ENTITY> tags).
         if conversation_id and message_id:
             try:
-                await ConversationService.add_user_message(
+                user_seq = initial_seq
+                await ConversationService.add_user_message_part(
                     conversation_id=conversation_id,
                     content=request.message,
-                    message_id=message_id,
-                    metadata={"timestamp": datetime.now(timezone.utc).isoformat()},
-                    seq=initial_seq,
+                    seq=user_seq,
+                    enrichment_data=enrichment_data,
+                    part_id=message_id,
                 )
                 initial_seq += 1
                 
                 # Link attachments to this message (relational - single source of truth)
                 if request.attachment_ids:
-                    from framework.attachments import link_attachment_to_message
+                    from framework.attachments import link_attachment_to_part
                     for file_id in request.attachment_ids:
                         try:
-                            await link_attachment_to_message(file_id, message_id)
+                            await link_attachment_to_part(file_id, message_id)
                         except Exception as e:
-                            logger.warning(f"Failed to link attachment {file_id} to message: {e}")
+                            logger.warning(f"Failed to link attachment {file_id} to part: {e}")
             except Exception:
                 pass
 
@@ -761,10 +764,8 @@ async def get_full_conversation(
                 detail=f"Conversation not found: {conversation_id}",
             )
         
-        # Get all messages for the conversation
-        messages = await ConversationService.get_conversation_messages(conversation_id, limit=1000)
-        
-        # Convert to response format
+        parts = await ConversationService.get_conversation_parts(conversation_id)
+
         conversation_summary = ConversationSummary(
             conversation_id=conversation.conversation_id,
             title=conversation.title or "New Conversation",
@@ -773,19 +774,20 @@ async def get_full_conversation(
             updated_at=conversation.updated_at.isoformat(),
             is_active=conversation.is_active,
         )
-        
+
         message_summaries = [
             MessageSummary(
-                message_id=msg.message_id,
-                conversation_id=msg.conversation_id,
-                role=msg.role,
-                content=msg.content,
-                tool_calls=msg.tool_calls,
-                timestamp=msg.timestamp.isoformat(),
+                message_id=p.part_id,
+                conversation_id=p.conversation_id,
+                role=p.part_type,
+                content=p.content or "",
+                tool_calls=None,
+                timestamp=p.started_at.isoformat() if p.started_at else "",
             )
-            for msg in messages
+            for p in parts
+            if p.part_type in ("user", "agent")
         ]
-        
+
         return FullConversationResponse(
             conversation=conversation_summary,
             messages=message_summaries,
@@ -899,24 +901,19 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
             
-            # Load full conversation from database
-            messages = await ConversationService.get_conversation_messages(conversation_id, limit=1000)
-            
+            # Load conversation history from conversation_parts
+            from framework.agents.agent import Agent
+            message_dicts = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
+            # Normalize role enums to strings for memory manager
+            for md in message_dicts:
+                if hasattr(md.get("role"), "value"):
+                    md["role"] = md["role"].value
+
             yield Event.delta(
                 call_id=call_id,
-                content=f"Loaded {len(messages)} messages from database...",
+                content=f"Loaded {len(message_dicts)} messages from database...",
                 seq=ctx.next_seq(),
             )
-            
-            # Convert to dict format
-            message_dicts = [
-                {
-                    "role": msg.role.value,
-                    "content": msg.content,
-                    "tool_calls": msg.tool_calls,
-                }
-                for msg in messages
-            ]
             
             # Apply memory management
             memory_manager = ConversationMemoryManager(

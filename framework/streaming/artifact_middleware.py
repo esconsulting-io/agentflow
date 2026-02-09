@@ -300,7 +300,7 @@ class ArtifactMiddleware:
             artifact = await ArtifactService.update_artifact_content(
                 artifact_id=existing_id,
                 content=content,
-                updated_by_message_id=self.message_id,
+                updated_by_part_id=self.message_id,
             )
             if artifact:
                 return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
@@ -312,7 +312,7 @@ class ArtifactMiddleware:
             conversation_id=self.conversation_id,
             artifact_type=self.tag_type,
             content=content,
-            created_by_message_id=self.message_id,
+            created_by_part_id=self.message_id,
         )
         
         return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"

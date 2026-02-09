@@ -76,8 +76,8 @@ class ArtifactResponse(BaseModel):
     artifact_type: str
     content: dict[str, Any]
     state: dict[str, Any]
-    created_by_message_id: str | None = None
-    updated_by_message_id: str | None = None
+    created_by_part_id: str | None = None
+    updated_by_part_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -90,8 +90,8 @@ def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
         artifact_type=artifact.artifact_type,
         content=artifact.content,
         state=artifact.state,
-        created_by_message_id=artifact.created_by_message_id,
-        updated_by_message_id=artifact.updated_by_message_id,
+        created_by_part_id=artifact.created_by_part_id,
+        updated_by_part_id=artifact.updated_by_part_id,
         created_at=artifact.created_at.isoformat() if artifact.created_at else None,
         updated_at=artifact.updated_at.isoformat() if artifact.updated_at else None,
     )
@@ -185,7 +185,7 @@ async def schedule_meeting_from_artifact(
         )
     
     try:
-        # Propagate caller context for GraphQL authentication (matches execution endpoint pattern).
+        # Propagate caller context for GraphQL authentication
         set_full_context(
             bearer_token=credentials.credentials if credentials else None,
             tenant_id=current_user.tenant_name,

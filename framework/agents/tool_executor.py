@@ -10,15 +10,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext, EventMetadata
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
-from framework.services.source_derivation import (
-    derive_sources_from_tool_calls,
-    merge_sources,
-    normalize_tool_calls,
-)
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.utils.serialization import serialize_tool_result
 
@@ -48,8 +43,6 @@ class ToolExecutor:
         sub_agents: dict[str, "Agent"],
         memory_manager: "ConversationMemoryManager",
         agent_name: str,
-        build_llm_params_snapshot: Any,  # Callable from Agent
-        extract_citations: Any,  # Callable from Agent
     ):
         """
         Initialize the ToolExecutor.
@@ -59,15 +52,11 @@ class ToolExecutor:
             sub_agents: Dictionary of registered sub-agents.
             memory_manager: Conversation memory manager for history management.
             agent_name: Name of the parent agent (for logging).
-            build_llm_params_snapshot: Callable to build LLM params snapshot.
-            extract_citations: Callable to extract citations from content.
         """
         self.tool_manager = tool_manager
         self.sub_agents = sub_agents
         self.memory_manager = memory_manager
         self.agent_name = agent_name
-        self._build_llm_params_snapshot = build_llm_params_snapshot
-        self._extract_citations = extract_citations
     
     async def execute(
         self,
@@ -77,7 +66,6 @@ class ToolExecutor:
         content: str = "",
         accumulated_content: str | None = None,
         accumulated_tool_calls: list[dict[str, Any]] | None = None,
-        content_parts: list[dict[str, Any]] | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
         max_tokens_override: int | None = None,
@@ -98,7 +86,6 @@ class ToolExecutor:
             content: Assistant message content that preceded tool calls (current turn only).
             accumulated_content: Full content across all turns for DB persistence.
             accumulated_tool_calls: All tool calls across turns for DB persistence.
-            content_parts: Content segments with seq numbers for timeline reconstruction.
             model_override: Optional model override for tool execution.
             temperature_override: Optional temperature override.
             max_tokens_override: Optional max tokens override.
@@ -139,26 +126,6 @@ class ToolExecutor:
         # read from the same list while other tasks are running.
         base_conversation_history = list(context.conversation_history)
         
-        # Persist assistant message to database (use accumulated values when
-        # available so intermediate text from earlier turns is preserved).
-        if context.conversation_id and context.parent_call_id is None:
-            await self._persist_assistant_message(
-                context=context,
-                content=accumulated_content or content,
-                tool_calls=accumulated_tool_calls or tool_calls,
-                content_parts=content_parts,
-                model_override=model_override,
-                temperature_override=temperature_override,
-                max_tokens_override=max_tokens_override,
-                top_p_override=top_p_override,
-                frequency_penalty_override=frequency_penalty_override,
-                presence_penalty_override=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
-                effective_capabilities=effective_capabilities,
-                sources=sources,
-                _record_context_error=_record_context_error,
-            )
-        
         # Set up concurrent execution infrastructure
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
         tool_results: dict[str, dict[str, Any]] = {}
@@ -173,11 +140,6 @@ class ToolExecutor:
             raw_args = (tool_call.get("function") or {}).get("arguments", "")
             tool_args: dict[str, Any] = {}
             final_result: Any = None
-            # Sub-agent content_parts tracking for timeline interleaving on page refresh.
-            # Mirrors the content_parts approach used by the main agent in agent.py.
-            sub_agent_content_parts: list[dict[str, Any]] = []
-            sub_agent_content_buffer = ""
-            sub_agent_segment_start_seq: int | None = None
             is_sub_agent_exec = False
             
             try:
@@ -197,7 +159,6 @@ class ToolExecutor:
                 # Record execution start in database
                 if context.conversation_id:
                     try:
-                        exec_type = ExecutionType.SUB_AGENT if is_sub_agent else ExecutionType.TOOL
                         display_obj = tool_obj if tool_obj is not None else self.sub_agents.get(tool_name)
                         display_metadata = None
                         if display_obj:
@@ -210,23 +171,21 @@ class ToolExecutor:
                                 "description": getattr(display_obj, "description", None),
                                 "source_type": getattr(display_obj, "source_type", None),
                             }
-                        # Link to assistant message that requested this tool call
-                        asst_message_id = f"msg_asst_{context.call_id}" if context.parent_call_id is None else None
-                        await ExecutionService.start_execution(
+                        tool_seq = context.next_seq()
+                        part_type = "sub_agent" if is_sub_agent else "tool"
+                        await ExecutionService.start_execution_part(
                             call_id=tool_call_id,
                             conversation_id=context.conversation_id,
                             tool_name=tool_name,
-                            execution_type=exec_type,
+                            part_type=part_type,
                             input_data=tool_args,
-                            message_id=asst_message_id,
                             parent_call_id=context.call_id,
                             root_call_id=context.root_call_id,
-                            call_depth=1,
                             display_metadata=display_metadata,
-                            seq=context.next_seq(),
+                            seq=tool_seq,
                         )
                     except Exception as e:
-                        _record_context_error("ExecutionService.start_execution", e)
+                        _record_context_error("ExecutionService.start_execution_part", e)
                 
                 # Execute tool or sub-agent
                 if tool_obj is not None:
@@ -246,6 +205,43 @@ class ToolExecutor:
                     )
                 elif is_sub_agent:
                     sub_agent = self.sub_agents[tool_name]
+                    # Write the delegated query as a user part inside the sub-agent scope
+                    delegated_query = tool_args.get("query") or tool_args.get("input") or str(tool_args)
+                    current_seq = context.seq_counter  # capture before next_seq() advances it
+                    if context.conversation_id:
+                        try:
+                            await ExecutionService.record_delegated_query(
+                                conversation_id=context.conversation_id,
+                                parent_call_id=tool_call_id,
+                                root_call_id=context.root_call_id,
+                                content=delegated_query,
+                                seq=context.next_seq(),
+                            )
+                        except Exception as e:
+                            _record_context_error("ExecutionService.record_delegated_query", e)
+
+                    # Build scoped sub-agent memory: only previous interactions
+                    # between the main agent and this specific sub-agent in this
+                    # conversation. Does NOT include the main agent's broader history.
+                    scoped_history: list[dict[str, Any]] = []
+                    if context.conversation_id:
+                        try:
+                            prior_parts = await ConversationService.get_sub_agent_history(
+                                conversation_id=context.conversation_id,
+                                tool_name=tool_name,
+                                before_seq=current_seq,
+                            )
+                            if prior_parts:
+                                from framework.agents.agent import Agent
+                                # Convert parts to LLM history using the same reconstruction logic
+                                for part in prior_parts:
+                                    if part.part_type == "user" and part.content:
+                                        scoped_history.append({"role": "user", "content": part.content})
+                                    elif part.part_type == "agent" and part.content:
+                                        scoped_history.append({"role": "assistant", "content": part.content})
+                        except Exception as e:
+                            _record_context_error("ConversationService.get_sub_agent_history", e)
+
                     runner = sub_agent.run(
                         input=raw_args,
                         call_id=tool_call_id,
@@ -255,7 +251,7 @@ class ToolExecutor:
                         verbose=context.verbose,
                         conversation_id=context.conversation_id,
                         message_id=context.message_id,
-                        conversation_history=list(base_conversation_history),
+                        conversation_history=scoped_history,
                         model_override=model_override,
                         temperature_override=temperature_override,
                         request_context=request_context,
@@ -271,33 +267,7 @@ class ToolExecutor:
                     # which would cause their events to appear before the parent's text deltas.
                     # By reassigning seq here, all events have monotonically increasing values.
                     event_with_seq = dataclasses.replace(event, seq=context.next_seq())
-                    
-                    # Track sub-agent content_parts for timeline interleaving.
-                    # Use the ORIGINAL event.seq (sub-agent-internal seq space) so that
-                    # content_parts seq values are consistent with child tool_call seq
-                    # values stored in the DB (both use the sub-agent's seq counter).
-                    if is_sub_agent:
-                        if (
-                            event.type == EventType.DELTA
-                            and event.call_id == tool_call_id
-                            and isinstance(event.content, str)
-                        ):
-                            if not sub_agent_content_buffer:
-                                sub_agent_segment_start_seq = event.seq
-                            sub_agent_content_buffer += event.content
-                        elif (
-                            event.type == EventType.START
-                            and event.parent_call_id == tool_call_id
-                        ):
-                            # Child tool/sub-agent starting — flush current text segment
-                            if sub_agent_content_buffer:
-                                sub_agent_content_parts.append({
-                                    "content": sub_agent_content_buffer,
-                                    "seq": sub_agent_segment_start_seq,
-                                })
-                                sub_agent_content_buffer = ""
-                                sub_agent_segment_start_seq = None
-                    
+
                     # Approval events always pass through
                     is_approval_event = event_with_seq.type in (
                         EventType.APPROVAL_REQUIRED,
@@ -309,6 +279,16 @@ class ToolExecutor:
                         EventType.APPROVAL_BYPASSED,
                         EventType.APPROVAL_ESCALATED,
                     )
+                    # If verbose=False, nested START/END events are suppressed, but approval events
+                    # must still be visible to the user. Re-attach approvals to the parent call_id
+                    # so they render in the visible container.
+                    if is_approval_event and not context.verbose:
+                        event_with_seq = dataclasses.replace(
+                            event_with_seq,
+                            call_id=context.call_id,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                        )
                     if event_queue is not None and (context.verbose or is_approval_event):
                         await event_queue.put(event_with_seq)
                     
@@ -316,13 +296,6 @@ class ToolExecutor:
                         final_result = event_with_seq.content.get("result")
                     elif event_with_seq.type == EventType.ERROR:
                         final_result = event_with_seq.content
-                
-                # Flush final text segment for sub-agents
-                if is_sub_agent and sub_agent_content_buffer:
-                    sub_agent_content_parts.append({
-                        "content": sub_agent_content_buffer,
-                        "seq": sub_agent_segment_start_seq,
-                    })
                 
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
@@ -379,19 +352,16 @@ class ToolExecutor:
                             output_data = {"result": str(result), "type": "other"}
                         else:
                             output_data = None
-                        # Include content_parts for sub-agent timeline reconstruction.
-                        # These allow the frontend to interleave text segments with tool
-                        # call containers on page refresh (mirrors main agent content_parts).
-                        if is_sub_agent_exec and sub_agent_content_parts and output_data is not None:
-                            output_data["content_parts"] = sub_agent_content_parts
-                        await ExecutionService.complete_execution(
-                            call_id=tool_call_id,
+                        exec_status = "completed" if tool_result_data.get("success") else "failed"
+                        exec_error = {"error_message": str(result)} if not tool_result_data.get("success") else None
+                        await ExecutionService.complete_execution_part(
+                            part_id=tool_call_id,
                             output_data=output_data,
-                            error_info={"error_message": str(result)} if not tool_result_data.get("success") else None,
-                            status="completed" if tool_result_data.get("success") else "failed",
+                            error_info=exec_error,
+                            status=exec_status,
                         )
                     except Exception as e:
-                        _record_context_error("ExecutionService.complete_execution", e)
+                        _record_context_error("ExecutionService.complete_execution_part", e)
                 
                 completed_count += 1
                 if completed_count == expected_tools:
@@ -435,95 +405,3 @@ class ToolExecutor:
             context.conversation_history or []
         )
     
-    async def _persist_assistant_message(
-        self,
-        context: ExecutionContext,
-        content: str,
-        tool_calls: list[dict[str, Any]],
-        content_parts: list[dict[str, Any]] | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        max_tokens_override: int | None = None,
-        top_p_override: float | None = None,
-        frequency_penalty_override: float | None = None,
-        presence_penalty_override: float | None = None,
-        reasoning_effort: str | None = None,
-        effective_capabilities: dict[str, bool] | None = None,
-        sources: dict[str, Any] | None = None,
-        _record_context_error: Any = None,
-    ) -> None:
-        """Persist assistant message with tool calls to database."""
-        try:
-            llm_params_snapshot = self._build_llm_params_snapshot(
-                context=context,
-                tool_choice="auto",
-                model_override=model_override,
-                temperature_override=temperature_override,
-                max_tokens_override=max_tokens_override,
-                top_p_override=top_p_override,
-                frequency_penalty_override=frequency_penalty_override,
-                presence_penalty_override=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
-                effective_capabilities=effective_capabilities,
-            )
-            
-            msg_id = f"msg_asst_{context.call_id}"
-            existing = await ConversationService.get_message(msg_id)
-            
-            if existing is None:
-                base_meta: dict[str, Any] = {
-                    "has_tool_calls": True,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
-                if content_parts:
-                    base_meta["content_parts"] = content_parts
-                if sources:
-                    try:
-                        hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
-                        normalized = normalize_tool_calls(hierarchy)
-                        derived = derive_sources_from_tool_calls(normalized)
-                        base_meta["sources"] = merge_sources(sources, derived)
-                    except Exception:
-                        base_meta["sources"] = sources
-                citations = self._extract_citations(content)
-                if citations:
-                    base_meta["citations"] = citations
-                await ConversationService.add_message(
-                    conversation_id=context.conversation_id,
-                    role=MessageRole.ASSISTANT,
-                    content=content,
-                    message_id=msg_id,
-                    tool_calls=tool_calls,
-                    call_depth=0,
-                    metadata=base_meta,
-                    llm_params=llm_params_snapshot,
-                    seq=context.next_seq(),
-                    call_id=context.call_id,
-                    root_call_id=context.call_id,
-                )
-            else:
-                merged_meta = existing.metadata if isinstance(existing.metadata, dict) else {}
-                merged_meta = {**merged_meta, "has_tool_calls": True}
-                if content_parts:
-                    merged_meta["content_parts"] = content_parts
-                if sources:
-                    try:
-                        hierarchy = await ExecutionService.get_execution_hierarchy(context.call_id)
-                        normalized = normalize_tool_calls(hierarchy)
-                        derived = derive_sources_from_tool_calls(normalized)
-                        merged_meta["sources"] = merge_sources(sources, derived)
-                    except Exception:
-                        merged_meta["sources"] = sources
-                citations = self._extract_citations(content)
-                if citations:
-                    merged_meta["citations"] = citations
-                await ConversationService.update_message(
-                    message_id=msg_id,
-                    content=content,
-                    tool_calls=tool_calls,
-                    metadata=merged_meta,
-                    llm_params=llm_params_snapshot,
-                )
-        except Exception as e:
-            if _record_context_error:
-                _record_context_error("ConversationService.add_assistant_message", e)
