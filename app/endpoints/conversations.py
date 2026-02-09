@@ -13,12 +13,39 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.services.access_control_service import require_conversation_access
+from framework.agents.agent import Agent
 
 logger = get_logger()
 
 # ---------------------------------------------------------------------------
-# UI View Builder (conversation_parts based)
+# UI View Builder
 # ---------------------------------------------------------------------------
+
+
+def _build_assistant_metadata(
+    metric: Any | None,
+    llm_params: dict[str, Any],
+) -> dict[str, Any]:
+    """Build flat metadata dict for an assistant message.
+
+    Extracts primary per-request values from custom_metrics (persisted during
+    execution) and falls back to aggregate metric fields. The shape matches
+    what the streaming path writes so the frontend reads the same flat keys
+    regardless of source.
+    """
+    if not metric:
+        return {}
+
+    cm = getattr(metric, "custom_metrics", None) or {}
+
+    return {
+        "model": cm.get("primary_model") or llm_params.get("model"),
+        "tokens": cm.get("primary_total_tokens") or getattr(metric, "total_tokens", None),
+        "cost": getattr(metric, "total_cost", None),
+        "duration": getattr(metric, "duration_ms", None),
+        "context_window_size": cm.get("primary_context_window_size"),
+        "context_usage_percentage": cm.get("primary_context_usage_percentage"),
+    }
 
 
 def _build_timeline_from_parts(
@@ -286,12 +313,7 @@ def _build_timeline_from_parts(
             "content": full_content,
             "timestamp": ts_ms,
             "seq": last_agent.seq,
-            "metadata": {
-                "tokens": getattr(metric, "total_tokens", None) if metric else None,
-                "cost": getattr(metric, "total_cost", None) if metric else None,
-                "duration": getattr(metric, "duration_ms", None) if metric else None,
-                "model": llm_params.get("model"),
-            },
+            "metadata": _build_assistant_metadata(metric, llm_params),
             "unifiedEvents": unified_events,
         }
         ui_messages.append(asst_msg)
@@ -429,8 +451,6 @@ async def get_conversation_llm_format(
         - Per-turn context (what was passed to agent for each message)
     """
     try:
-        from framework.agents.agent import Agent
-        from framework.models.enums import MessageRole
 
         conv_parts = await ConversationService.get_conversation_parts(conversation_id)
         llm_history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
