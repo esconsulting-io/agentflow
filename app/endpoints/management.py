@@ -73,7 +73,7 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
         knowledge_bases=kb_ids,
         tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-        sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
+        sub_agent_count=(len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0),
     )
 
 

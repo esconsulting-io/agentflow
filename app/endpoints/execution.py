@@ -35,6 +35,7 @@ from config.settings import (
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
     build_capability_overrides,
+    build_call_id,
     build_execution_kwargs,
     extract_client_ids,
 )
@@ -472,11 +473,12 @@ async def chat_with_agent(
             except Exception:
                 pass
 
+        runtime_call_id = build_call_id("agent")
         event_generator = agent.run(
             input=agent_input,
             stream=request.stream,
             verbose=request.verbose,
-            call_id=request.call_id,
+            call_id=runtime_call_id,
             conversation_id=conversation_id,
             # Persist the raw user message (without context tags) in the endpoint.
             # We intentionally pass message_id=None so the Agent does not persist the LLM-facing input.

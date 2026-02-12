@@ -347,7 +347,7 @@ def upgrade() -> None:
                 file_hash TEXT,
                 file_modified_at TIMESTAMPTZ,
                 s3_etag TEXT,
-                embedding VECTOR,
+                embedding VECTOR(384),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,

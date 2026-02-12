@@ -62,6 +62,7 @@ Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateT
 **Citations:**
 `<cite type="kb|web|email|meeting|file" id="ID">LABEL</cite>`
 ID must come from tool output. Cite every tool-derived fact.
+For emails use `messageId` (provider ID) as the id, not the numeric `id`.
 
 Never wrap XML in code fences.
 </ui>"""

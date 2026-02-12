@@ -1468,8 +1468,13 @@ class Agent(Executable):
                                 content=content_buffer,
                                 seq=content_segment_start_seq,
                             )
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.error(
+                                "record_text_segment (pre-tool) failed: %s | conv=%s call=%s seq=%s len=%d",
+                                e, context.conversation_id, context.call_id,
+                                content_segment_start_seq, len(content_buffer),
+                                exc_info=True,
+                            )
                 all_tool_calls.extend(tool_calls)
 
                 # Use ToolExecutor for concurrent tool execution
@@ -1561,8 +1566,13 @@ class Agent(Executable):
                                 content=content_buffer,
                                 seq=content_segment_start_seq,
                             )
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.error(
+                                "record_text_segment (final) failed: %s | conv=%s call=%s seq=%s len=%d",
+                                e, context.conversation_id, context.call_id,
+                                content_segment_start_seq, len(content_buffer),
+                                exc_info=True,
+                            )
 
                 # Commit the assistant response to in-memory conversation history only after
                 # it passes reflection (or reflection is disabled).

@@ -24,23 +24,42 @@ logger = get_logger()
 
 def _build_assistant_metadata(
     metric: Any | None,
-    llm_params: dict[str, Any],
+    call_id: str | None,
 ) -> dict[str, Any]:
     """Build flat metadata dict for an assistant message.
 
-    Extracts primary per-request values from custom_metrics (persisted during
-    execution) and falls back to aggregate metric fields. The shape matches
-    what the streaming path writes so the frontend reads the same flat keys
-    regardless of source.
+    Uses only primary per-request values from custom_metrics (persisted during
+    execution). Missing metric data is logged loudly so persistence/data-shape
+    issues are visible and can be fixed at write-time.
     """
     if not metric:
+        logger.error(
+            "Missing execution metric for assistant message metadata (call_id=%s)",
+            call_id,
+        )
         return {}
 
     cm = getattr(metric, "custom_metrics", None) or {}
+    required_keys = (
+        "primary_model",
+        "primary_total_tokens",
+        "primary_context_window_size",
+        "primary_context_usage_percentage",
+    )
+    missing_keys = [k for k in required_keys if cm.get(k) is None]
+    if missing_keys:
+        logger.error(
+            "Execution metric missing primary custom_metrics %s "
+            "(call_id=%s metric_id=%s conversation_id=%s)",
+            missing_keys,
+            call_id,
+            getattr(metric, "metric_id", None),
+            getattr(metric, "conversation_id", None),
+        )
 
     return {
-        "model": cm.get("primary_model") or llm_params.get("model"),
-        "tokens": cm.get("primary_total_tokens") or getattr(metric, "total_tokens", None),
+        "model": cm.get("primary_model"),
+        "tokens": cm.get("primary_total_tokens"),
         "cost": getattr(metric, "total_cost", None),
         "duration": getattr(metric, "duration_ms", None),
         "context_window_size": cm.get("primary_context_window_size"),
@@ -63,6 +82,24 @@ def _build_timeline_from_parts(
     """
     if not parts:
         return []
+
+    def _to_timestamp_ms(*candidates: Any) -> int:
+        for value in candidates:
+            if value is None:
+                continue
+            if isinstance(value, (int, float)):
+                if value <= 0:
+                    continue
+                return int(value if value > 10_000_000_000 else value * 1000)
+            ts_getter = getattr(value, "timestamp", None)
+            if callable(ts_getter):
+                try:
+                    ts = float(ts_getter())
+                except Exception:
+                    continue
+                if ts > 0:
+                    return int(ts * 1000)
+        return 0
 
     # Group attachments by part_id (or message_id for backward compat)
     attachments_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -108,11 +145,26 @@ def _build_timeline_from_parts(
     if current_turn:
         turns.append(current_turn)
 
-    def _tool_events(ep: ConversationPartData) -> list[dict[str, Any]]:
-        """Build start/end/error events for a tool or sub-agent execution part."""
+    def _tool_events(ep: ConversationPartData, *, start_seq_override: int | None = None) -> tuple[list[dict[str, Any]], int]:
+        """Build start/delta/end/error events for a tool or sub-agent execution part.
+
+        IMPORTANT: Nested tools/sub-agents (inside a sub-agent) persist their own local `seq`
+        values starting at 0. On page reload, those raw seq values can cause nested output to
+        appear *before* the parent tool/sub-agent START in the timeline. To preserve the true
+        order (parent START -> nested output -> parent END), we rebase nested children onto a
+        monotonically increasing seq stream anchored at the parent's START seq.
+
+        Returns (events, next_seq_cursor).
+        """
         events: list[dict[str, Any]] = []
         dm = ep.display_metadata or {}
         call_type = ep.part_type
+
+        # For top-level executions (children of the root agent), ep.seq is already in the root
+        # agent's global seq space (assigned from the parent ExecutionContext). For nested executions
+        # (inside a sub-agent), we override start seq to keep correct ordering on reload.
+        start_seq = start_seq_override if start_seq_override is not None else (ep.seq if ep.seq is not None else 0)
+        seq_cursor = start_seq
 
         events.append({
             "type": "start",
@@ -133,13 +185,25 @@ def _build_timeline_from_parts(
             "timestamp": ep.started_at.isoformat() if ep.started_at else None,
             "call_type": call_type,
             "call_name": ep.tool_name,
-            "seq": ep.seq,
+            "seq": start_seq,
         })
+        seq_cursor += 1
 
-        # Emit nested children (sub-agent text segments + sub-tools)
+        def _child_sort_key(cp: ConversationPartData) -> tuple[int, str]:
+            # Prefer local seq ordering (within a sub-agent), fall back to started_at for determinism.
+            # Use isoformat string to keep comparable even when started_at is None.
+            return (
+                int(cp.seq) if isinstance(cp.seq, int) else 0,
+                (cp.started_at.isoformat() if cp.started_at else ""),
+            )
+
+        # Emit nested children (sub-agent text segments + nested tools) rebased after START.
         if ep.call_id and ep.call_id in children_by_parent:
-            for child in children_by_parent[ep.call_id]:
+            for child in sorted(children_by_parent[ep.call_id], key=_child_sort_key):
                 if child.part_type == "agent" and child.content:
+                    # Lift sub-agent text segments into the visible container.
+                    # For DB storage, sub-agent text segments use parent_call_id=self.call_id,
+                    # but streaming emits them with parent_call_id=ep.parent_call_id.
                     events.append({
                         "type": "delta",
                         "call_id": ep.call_id,
@@ -149,22 +213,17 @@ def _build_timeline_from_parts(
                         "timestamp": child.started_at.isoformat() if child.started_at else None,
                         "call_type": call_type,
                         "call_name": ep.tool_name,
-                        "seq": child.seq,
+                        "seq": seq_cursor,
                     })
+                    seq_cursor += 1
                 elif child.part_type in ("tool", "sub_agent"):
-                    events.extend(_tool_events(child))
+                    nested_events, seq_cursor = _tool_events(child, start_seq_override=seq_cursor)
+                    events.extend(nested_events)
 
-        # Compute an END/ERROR seq that comes after any nested content.
-        # The execution part's persisted `seq` is written at start time and does not change on completion.
-        # For correct interleaving on page reload, END/ERROR must be ordered after all nested deltas/children.
-        max_seq = ep.seq if ep.seq is not None else 0
-        for ev in events:
-            ev_seq = ev.get("seq")
-            if isinstance(ev_seq, int) and ev_seq > max_seq:
-                max_seq = ev_seq
-        end_seq = max_seq + 1
+        # End / error event must come after ALL nested content.
+        end_seq = seq_cursor
+        seq_cursor += 1
 
-        # End / error event
         if ep.status == "completed" and ep.completed_at:
             events.append({
                 "type": "end",
@@ -201,7 +260,8 @@ def _build_timeline_from_parts(
                 "call_name": ep.tool_name,
                 "seq": end_seq,
             })
-        return events
+
+        return events, seq_cursor
 
     ui_messages: list[dict[str, Any]] = []
 
@@ -211,7 +271,7 @@ def _build_timeline_from_parts(
 
         # Emit user message
         if user_part:
-            ts_ms = int(user_part.started_at.timestamp() * 1000) if user_part.started_at else 0
+            ts_ms = _to_timestamp_ms(user_part.started_at, user_part.completed_at)
             user_msg: dict[str, Any] = {
                 "id": user_part.part_id,
                 "role": "user",
@@ -232,8 +292,11 @@ def _build_timeline_from_parts(
         metric = metrics_by_call_id.get(root_call_id) if root_call_id else None
         full_content = "\n\n".join(p.content for p in agent_parts if p.content)
         last_agent = agent_parts[-1]
-        ts_ms = int(last_agent.started_at.timestamp() * 1000) if last_agent.started_at else 0
-        llm_params = (last_agent.extra_metadata or {}).get("llm_params", {})
+        ts_ms = _to_timestamp_ms(
+            last_agent.started_at,
+            last_agent.completed_at,
+            getattr(metric, "timestamp", None),
+        )
 
         # Collect tool/sub-agent execution parts that are direct children of this agent.
         # These have parent_call_id = root_call_id (the agent's call_id).
@@ -284,13 +347,17 @@ def _build_timeline_from_parts(
 
         # Tool/sub-agent execution events (recursive via _tool_events)
         for ep in exec_parts:
-            unified_events.extend(_tool_events(ep))
+            tool_events, _ = _tool_events(ep)
+            unified_events.extend(tool_events)
 
         # Agent end event - seq must come after ALL events (text + execution)
         if root_call_id and (has_execution or len(agent_parts) > 1):
-            all_end_seqs = [ap.seq for ap in agent_parts if ap.seq is not None]
-            all_end_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
-            agent_end_seq = max(all_end_seqs) + 1 if all_end_seqs else last_agent.seq
+            max_seq = 0
+            for ev in unified_events:
+                ev_seq = ev.get("seq")
+                if isinstance(ev_seq, int) and ev_seq > max_seq:
+                    max_seq = ev_seq
+            agent_end_seq = max_seq + 1
             unified_events.append({
                 "type": "end",
                 "call_id": root_call_id,
@@ -313,7 +380,7 @@ def _build_timeline_from_parts(
             "content": full_content,
             "timestamp": ts_ms,
             "seq": last_agent.seq,
-            "metadata": _build_assistant_metadata(metric, llm_params),
+            "metadata": _build_assistant_metadata(metric, root_call_id),
             "unifiedEvents": unified_events,
         }
         ui_messages.append(asst_msg)

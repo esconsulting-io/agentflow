@@ -192,12 +192,12 @@ db-seed: ## Seed database with development data
 # System agent and tool seeding
 seed-agents: ## Seed system agents from decorated classes to database
 	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
+	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py --sync-relationships
 
 seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
 	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py --sync-relationships
 
 seed-tools: ## Validate and report on system tools
 	@echo -e "$(BLUE)Validating system tools...$(NC)"

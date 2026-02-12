@@ -179,7 +179,7 @@ async def get_reminder(uuid: str) -> dict[str, Any]:
     description="Create a reminder for the user. Specify title, scheduled time, and optionally link to a meeting or task.",
     tags=["reminders", "create", "graphql"],
     group="Reminders",
-    icon="bell",
+    icon="bell_alert",
     icon_type="heroicon",
     source_type="reminders",
 )

@@ -187,23 +187,10 @@ class ToolExecutor:
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution_part", e)
                 
-                # Execute tool or sub-agent
-                if tool_obj is not None:
-                    runner = tool_obj.run(
-                        input=raw_args,
-                        call_id=tool_call_id,
-                        parent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
-                        stream=context.stream,
-                        verbose=context.verbose,
-                        conversation_id=context.conversation_id,
-                        message_id=context.message_id,
-                        model_override=model_override,
-                        temperature_override=temperature_override,
-                        request_context=request_context,
-                        cancellation_token=context.cancellation_token,
-                    )
-                elif is_sub_agent:
+                # Execute tool or sub-agent.
+                # Sub-agents must run through the native sub-agent path to avoid
+                # duplicate lifecycle emission from wrapper-tool + sub-agent run.
+                if is_sub_agent:
                     sub_agent = self.sub_agents[tool_name]
                     # Write the delegated query as a user part inside the sub-agent scope
                     delegated_query = tool_args.get("query") or tool_args.get("input") or str(tool_args)
@@ -252,6 +239,21 @@ class ToolExecutor:
                         conversation_id=context.conversation_id,
                         message_id=context.message_id,
                         conversation_history=scoped_history,
+                        model_override=model_override,
+                        temperature_override=temperature_override,
+                        request_context=request_context,
+                        cancellation_token=context.cancellation_token,
+                    )
+                elif tool_obj is not None:
+                    runner = tool_obj.run(
+                        input=raw_args,
+                        call_id=tool_call_id,
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        stream=context.stream,
+                        verbose=context.verbose,
+                        conversation_id=context.conversation_id,
+                        message_id=context.message_id,
                         model_override=model_override,
                         temperature_override=temperature_override,
                         request_context=request_context,
