@@ -8,9 +8,8 @@ source tools if web search grounding is unavailable.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
-from typing import Any, cast
+from typing import Any
 
 import litellm
 
@@ -18,6 +17,7 @@ from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.serialization import safe_json_loads
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -161,7 +161,7 @@ async def company_news(
         if hasattr(response, "choices") and response.choices:
             content = response.choices[0].message.content or ""
 
-        parsed = _safe_json_loads(content)
+        parsed = safe_json_loads(content)
         summary_text = parsed.get("summary", content)
         sources = parsed.get("sources", [])
 
@@ -250,7 +250,7 @@ async def _fallback_research(
         if hasattr(response, "choices") and response.choices:
             content = response.choices[0].message.content or ""
 
-        parsed = _safe_json_loads(content)
+        parsed = safe_json_loads(content)
         summary = parsed.get("summary", content)
         sources = parsed.get("sources", [])
 
@@ -294,11 +294,3 @@ async def _safe_call(func, **kwargs) -> dict[str, Any]:
         logger.warning(f"Research source {func.__name__} failed: {e}")
         return {"success": False}
 
-
-def _safe_json_loads(text: str) -> dict[str, Any]:
-    """Parse JSON, returning empty dict on failure."""
-    try:
-        result = json.loads(text)
-        return result if isinstance(result, dict) else {}
-    except (json.JSONDecodeError, TypeError):
-        return {}

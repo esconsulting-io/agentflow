@@ -140,7 +140,6 @@ class ToolExecutor:
             raw_args = (tool_call.get("function") or {}).get("arguments", "")
             tool_args: dict[str, Any] = {}
             final_result: Any = None
-            is_sub_agent_exec = False
             
             try:
                 if not tool_name or not tool_call_id:
@@ -148,7 +147,6 @@ class ToolExecutor:
                 
                 tool_obj = self.tool_manager.get_tool(tool_name)
                 is_sub_agent = tool_name in self.sub_agents
-                is_sub_agent_exec = is_sub_agent
                 
                 tool_args = parse_tool_input_to_args(
                     tool_name=tool_name,
@@ -193,7 +191,12 @@ class ToolExecutor:
                 if is_sub_agent:
                     sub_agent = self.sub_agents[tool_name]
                     # Write the delegated query as a user part inside the sub-agent scope
-                    delegated_query = tool_args.get("query") or tool_args.get("input") or str(tool_args)
+                    delegated_query = (
+                        tool_args.get("query")
+                        or tool_args.get("message")
+                        or tool_args.get("input")
+                        or str(tool_args)
+                    )
                     current_seq = context.seq_counter  # capture before next_seq() advances it
                     if context.conversation_id:
                         try:
@@ -220,12 +223,7 @@ class ToolExecutor:
                             )
                             if prior_parts:
                                 from framework.agents.agent import Agent
-                                # Convert parts to LLM history using the same reconstruction logic
-                                for part in prior_parts:
-                                    if part.part_type == "user" and part.content:
-                                        scoped_history.append({"role": "user", "content": part.content})
-                                    elif part.part_type == "agent" and part.content:
-                                        scoped_history.append({"role": "assistant", "content": part.content})
+                                scoped_history = Agent._build_sub_agent_scoped_history(prior_parts)
                         except Exception as e:
                             _record_context_error("ConversationService.get_sub_agent_history", e)
 

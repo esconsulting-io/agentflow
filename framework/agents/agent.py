@@ -1028,12 +1028,7 @@ class Agent(Executable):
                     before_seq=context.seq_counter,
                 )
                 if prior_parts:
-                    conversation_history = []
-                    for part in prior_parts:
-                        if part.part_type == "user" and part.content:
-                            conversation_history.append({"role": "user", "content": part.content})
-                        elif part.part_type == "agent" and part.content:
-                            conversation_history.append({"role": "assistant", "content": part.content})
+                    conversation_history = self._build_sub_agent_scoped_history(prior_parts)
             except Exception:
                 conversation_history = []
 
@@ -1050,6 +1045,17 @@ class Agent(Executable):
             request_context=request_context,
         ):
             yield event
+
+    @staticmethod
+    def _build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, Any]]:
+        """Convert persisted sub-agent user/agent parts into LLM history messages."""
+        history: list[dict[str, Any]] = []
+        for part in parts or []:
+            if part.part_type == "user" and part.content:
+                history.append({"role": "user", "content": part.content})
+            elif part.part_type == "agent" and part.content:
+                history.append({"role": "assistant", "content": part.content})
+        return history
 
     def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
         """

@@ -1,6 +1,5 @@
 """End-to-end diagnostic: simulates timeline builder + frontend processing."""
 import asyncio
-import json
 import sys
 import os
 
@@ -93,7 +92,6 @@ async def main():
         # Build unified events
         def _tool_events(ep):
             events = []
-            dm = ep.display_metadata or {}
             call_type = ep.part_type
             events.append({
                 "type": "start", "call_id": ep.call_id, "parent_call_id": ep.parent_call_id,

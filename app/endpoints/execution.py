@@ -781,7 +781,7 @@ async def get_full_conversation(
             MessageSummary(
                 message_id=p.part_id,
                 conversation_id=p.conversation_id,
-                role=p.part_type,
+                role="assistant" if p.part_type == "agent" else p.part_type,
                 content=p.content or "",
                 tool_calls=None,
                 timestamp=p.started_at.isoformat() if p.started_at else "",
