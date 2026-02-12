@@ -10,7 +10,7 @@ This is a meta-test that ensures we're not creating more useless tests.
 
 import asyncio
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -34,7 +34,7 @@ class TestRealDataFactoryValidation:
         assert request is not None
         assert len(request.id) > 10  # Real UUID, not "test-123"
         assert request.tool_name == "test_validation_tool"
-        assert request.timestamp > datetime.utcnow() - timedelta(minutes=1)  # Recent
+        assert request.timestamp > datetime.now(timezone.utc) - timedelta(minutes=1)  # Recent
         assert len(request.arguments) > 0  # Has real arguments
 
         # ✅ Validate using our own validator
@@ -145,7 +145,7 @@ class TestRealDataFactoryValidation:
             tool_name="fake_tool",
             arguments={},  # ❌ Empty arguments
             risk_level=RiskLevel.LOW,
-            timestamp=datetime.utcnow() - timedelta(hours=2),  # ❌ Too old
+            timestamp=datetime.now(timezone.utc) - timedelta(hours=2),  # ❌ Too old
         )
 
         # ✅ Validator should reject fake data

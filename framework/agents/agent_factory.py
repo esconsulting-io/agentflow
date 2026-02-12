@@ -147,6 +147,9 @@ class AgentFactory:
         # This is for future use when we have an agent_tools table
         await cls._load_agent_tools(agent, agent_id)
 
+        # Load knowledge bases from database (agent_kbs junction table)
+        await cls._load_agent_kbs(agent, agent_id)
+
         # Load sub-agents if this is the main agent
         if agent_name == "MainAgent":
             await cls._load_sub_agents(agent, agent_id)
@@ -197,6 +200,46 @@ class AgentFactory:
         except Exception as e:
             # Table might not exist yet (before migration)
             logger.debug(f"Could not load tools for agent {agent_id}: {e}")
+
+    @classmethod
+    async def _load_agent_kbs(cls, agent: Agent, agent_id: str) -> None:
+        """
+        Load knowledge base associations from database and set them on the agent.
+
+        Note: This requires the agent_kbs table from migration 034.
+        If the table doesn't exist yet, this silently continues.
+
+        Args:
+            agent: Agent instance to set KBs on
+            agent_id: Database ID of the agent
+        """
+        try:
+            db = await get_database()
+            if not db:
+                return
+
+            # Fetch KB IDs from junction table
+            kb_ids: list[str] = []
+            
+            if hasattr(db, "async_session_factory"):
+                from sqlalchemy import text
+
+                async with db.async_session_factory() as session:
+                    result = await session.execute(
+                        text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
+                        {"agent_id": agent_id},
+                    )
+                    kb_assignments = result.fetchall()
+                    kb_ids = [row[0] for row in kb_assignments]
+
+            # Set KB IDs on the agent's internal list
+            if kb_ids:
+                agent._registered_knowledge_bases = kb_ids
+                logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
+
+        except Exception as e:
+            # Table might not exist yet (before migration)
+            logger.debug(f"Could not load KBs for agent {agent_id}: {e}")
 
     @classmethod
     async def _load_sub_agents(cls, master_agent: Agent, master_id: str) -> None:

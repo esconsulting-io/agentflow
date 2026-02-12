@@ -383,7 +383,7 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
     try:
         # Extract agent_id from context if available (will be passed by framework)
         # For now, we'll search across all agents
-        results = search_attachment_files(
+        results = await search_attachment_files(
             query=query,
             file_type=file_type,
             conversation_id=conversation_id,

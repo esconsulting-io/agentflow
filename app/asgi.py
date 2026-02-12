@@ -26,14 +26,15 @@ from app.endpoints import (
     sfdc_router,
     subagents_router,
     tasks_router,
+    tenant_router,
     tool_cache_router,
     universal_attachments_router,
 )
 from app.endpoints.approval import router as approval_router
+from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router, router as kb_router
 from app.endpoints.shared import get_agent_registry
-from app.ui_formatting import format_model_display_name
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
 from framework.logging.enhanced_logger import LogEventType, get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -112,10 +113,12 @@ app.include_router(batches_router)
 app.include_router(files_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
+app.include_router(artifacts_router)
 app.include_router(settings_router)
 app.include_router(sfdc_router)
 app.include_router(subagents_router)
 app.include_router(tasks_router)
+app.include_router(tenant_router)
 
 
 @app.get("/", tags=["system"], summary="Health Check")
@@ -223,14 +226,11 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
             if not spec:
                 continue
 
-            model_name = model_str.split("/")[-1] if "/" in model_str else model_str
-            display_name = format_model_display_name(model_name, provider)
-
             model_info = {
                 "id": model_str,
-                "name": display_name,
+                "name": spec.name,
                 "provider": provider,
-                "description": spec.description or f"{display_name} model",
+                "description": spec.description or f"{spec.name} model",
                 "capabilities": {
                     "contextWindow": spec.context_window,
                     "supportsVision": supports_vision(model_str),

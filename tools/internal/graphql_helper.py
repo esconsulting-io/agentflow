@@ -1,0 +1,55 @@
+"""
+GraphQL execution helper to reduce boilerplate in tool implementations.
+
+Consolidates the common pattern of:
+1. Getting the GraphQL client
+2. Checking if client is available
+3. Getting the bearer token
+4. Executing with the default profile
+"""
+
+from typing import Any
+
+from framework.context.tool_context import get_bearer_token
+from framework.exceptions import ToolError
+from tools.graphql.client_singleton import get_graphql_client
+
+DEFAULT_GRAPHQL_PROFILE = "default"
+
+
+async def execute_graphql(
+    operation_name: str,
+    query: str,
+    variables: dict[str, Any] | None = None,
+    *,
+    tool_name: str = "",
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """
+    Execute a GraphQL query/mutation with standard client setup.
+
+    Args:
+        operation_name: The GraphQL operation name (e.g., "FetchEmails")
+        query: The GraphQL query/mutation string
+        variables: Optional variables dict for the query
+        tool_name: Tool name for error reporting
+        profile: Optional GraphQL profile to use (defaults to "default")
+
+    Returns:
+        The GraphQL response data
+
+    Raises:
+        ToolError: If the GraphQL client is not available
+    """
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name=tool_name)
+
+    bearer_token = get_bearer_token()
+    return await client.execute(
+        operation_name,
+        query,
+        variables,
+        profile=profile or DEFAULT_GRAPHQL_PROFILE,
+        bearer_token_override=bearer_token,
+    )

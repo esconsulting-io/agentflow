@@ -7,11 +7,11 @@ from textwrap import dedent
 PLANNING_PROMPT = dedent(
     """\
 <context>
-You are creating a clean, sequential plan with numbered steps for the user's request.
+You are creating a clean, sequential plan with actionable steps for the user's request.
 </context>
 
 <instructions>
-Create a plan with clean, numbered steps only:
+Create a plan with clean, actionable steps:
 - Each step should be ONE specific action or task
 - Keep steps concise and actionable (1-2 sentences max)
 - Use simple, direct language: "Do X", "Prepare Y", "Set up Z"
@@ -22,21 +22,19 @@ Create a plan with clean, numbered steps only:
 </instructions>
 
 <format>
-You MUST respond with valid JSON in exactly this format. Do not add any extra fields or content:
+You MUST respond with valid JSON in exactly this format:
 
 {
   "plan_steps": [
-    "Step 1: [single specific action]",
-    "Step 2: [next specific action]",
-    "Step 3: [continue with specific actions]"
-  ],
-  "agent_instructions": "Plan created with tracking UUID. To update this plan (mark steps complete, add/remove steps), use the update_plan tool with the provided plan_uuid. Do not mention the UUID to users - use it only for internal plan management."
+    "First specific action to take",
+    "Next specific action to take",
+    "Continue with specific actions"
+  ]
 }
 
 CRITICAL:
 - plan_steps must be an array of strings
-- Each step must start with "Step N: "
-- agent_instructions must be exactly the text shown above
+- Each step should be a clear, actionable statement
 - Do not include any other fields
 - Do not include summaries, ingredients, timing, or explanatory content
 """

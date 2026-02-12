@@ -10,7 +10,7 @@ TenantProvisioner for test database setup.
 
 import uuid
 import pytest
-from datetime import datetime
+from datetime import datetime, timezone
 
 from framework.database.connection import get_database
 from framework.services.subagent_service import SubAgentService
@@ -28,8 +28,8 @@ async def test_create_dynamic_subagent():
         id=str(uuid.uuid4()),
         name=f"test_tenant_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -40,8 +40,8 @@ async def test_create_dynamic_subagent():
         tenant_id=tenant.id,
         auth0_user_id=f"auth0|test_{uuid.uuid4().hex[:8]}",
         email="test@example.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -91,8 +91,8 @@ async def test_dynamic_subagent_reconstruction():
         id=str(uuid.uuid4()),
         name=f"test_tenant_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -103,8 +103,8 @@ async def test_dynamic_subagent_reconstruction():
         tenant_id=tenant.id,
         auth0_user_id=f"auth0|test_{uuid.uuid4().hex[:8]}",
         email="test@example.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -153,8 +153,8 @@ async def test_subagent_tenant_isolation():
         id=str(uuid.uuid4()),
         name=f"test_tenant1_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -162,8 +162,8 @@ async def test_subagent_tenant_isolation():
         id=str(uuid.uuid4()),
         name=f"test_tenant2_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -175,8 +175,8 @@ async def test_subagent_tenant_isolation():
         tenant_id=tenant1.id,
         auth0_user_id=f"auth0|user1_{uuid.uuid4().hex[:8]}",
         email="user1@test.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -185,8 +185,8 @@ async def test_subagent_tenant_isolation():
         tenant_id=tenant2.id,
         auth0_user_id=f"auth0|user2_{uuid.uuid4().hex[:8]}",
         email="user2@test.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -258,8 +258,8 @@ async def test_cannot_edit_system_subagents():
         id=str(uuid.uuid4()),
         name=f"test_tenant_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -292,8 +292,8 @@ async def test_subagent_tool_assignments():
         id=str(uuid.uuid4()),
         name=f"test_tenant_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -304,8 +304,8 @@ async def test_subagent_tool_assignments():
         tenant_id=tenant.id,
         auth0_user_id=f"auth0|test_{uuid.uuid4().hex[:8]}",
         email="test@example.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )

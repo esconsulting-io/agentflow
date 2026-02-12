@@ -40,9 +40,10 @@ class KBConfig:
     source_paths: list[str] = field(default_factory=list)
     source_type: str = "file"
     
-    # Ownership
+    # Ownership / Tenant
     is_public: bool = False
     created_by_user_id: str | None = None  # Auth0 user ID
+    tenant: str | None = None  # Tenant name for S3 bucket scoping
     
     # UI metadata
     tags: list[str] = field(default_factory=list)

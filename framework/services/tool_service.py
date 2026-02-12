@@ -3,11 +3,12 @@ Tool service for managing persistent user-created tools.
 """
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.utils.datetime_utils import utc_now_naive
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -15,9 +16,12 @@ logger = get_logger()
 
 @dataclass
 class ToolData:
-    """Data model for tool storage."""
+    """Data model for tool storage.
+    
+    Note: agent_id was removed from the tools table in migration 033.
+    Tool-agent assignments are now managed via the agent_tools junction table.
+    """
     tool_id: str
-    agent_id: str
     name: str
     description: str | None
     function_code: str
@@ -32,9 +36,9 @@ class ToolData:
 
     def __post_init__(self):
         if self.created_at is None:
-            self.created_at = datetime.utcnow()
+            self.created_at = utc_now_naive()
         if self.updated_at is None:
-            self.updated_at = datetime.utcnow()
+            self.updated_at = utc_now_naive()
 
 
 class ToolService:
@@ -72,10 +76,9 @@ class ToolService:
             'require_approval': require_approval,
         }
         
-        # Create tool data
+        # Create tool data (agent_id stored in metadata for reference, junction table handles assignment)
         tool_data = ToolData(
             tool_id=tool_id,
-            agent_id=agent_id,
             created_by_user_id=user_id,
             name=name,
             description=description,
@@ -83,10 +86,10 @@ class ToolService:
             configuration=configuration,
             is_system_tool=False,
             tool_type=tool_type,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=utc_now_naive(),
+            updated_at=utc_now_naive(),
             is_active=True,
-            metadata={'ui_created': True, 'created_via': 'api'},
+            metadata={'ui_created': True, 'created_via': 'api', 'created_for_agent': agent_id},
         )
         
         # Save to database
@@ -97,17 +100,21 @@ class ToolService:
 
     @staticmethod
     async def _save_tool(tool: ToolData) -> bool:
-        """Save tool to database. API verified: postgresql v14+"""
+        """Save tool to database.
+        
+        Note: agent_id column was removed in migration 033.
+        Tool-agent assignments are managed via the agent_tools junction table.
+        """
         import json
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(sa.text("""
-                INSERT INTO tools (tool_id, agent_id, created_by_user_id, name, description, function_code,
-                                   configuration, is_system_tool, tool_type, created_at, updated_at, is_active, metadata)
-                VALUES (:tool_id, :agent_id, :created_by_user_id, :name, :description, :function_code,
+                INSERT INTO tools (tool_id, created_by_user_id, name, description, function_code,
+                                   configuration, is_system_tool, tool_type, created_at, updated_at, is_active, extra_metadata)
+                VALUES (:tool_id, :created_by_user_id, :name, :description, :function_code,
                         :configuration::jsonb, :is_system_tool, :tool_type, :created_at, :updated_at, :is_active, :metadata::jsonb)
             """), {
-                'tool_id': tool.tool_id, 'agent_id': tool.agent_id,
+                'tool_id': tool.tool_id,
                 'created_by_user_id': tool.created_by_user_id, 'name': tool.name, 'description': tool.description,
                 'function_code': tool.function_code, 'configuration': json.dumps(tool.configuration),
                 'is_system_tool': tool.is_system_tool, 'tool_type': tool.tool_type, 'created_at': tool.created_at,
@@ -125,12 +132,12 @@ class ToolService:
             return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
-    async def list_tools(agent_id: str | None = None, include_system: bool = True) -> list[ToolData]:
-        """List tools with optional filtering (all tools in tenant's database are accessible)."""
+    async def list_tools(include_system: bool = True) -> list[ToolData]:
+        """List all tools in tenant's database.
+        
+        Note: To get tools for a specific agent, use the agent_tools junction table.
+        """
         conditions, params = [], {}
-        if agent_id:
-            conditions.append("agent_id = :agent_id")
-            params['agent_id'] = agent_id
         if not include_system:
             conditions.append("is_system_tool = false")
         conditions.append("is_active = true")
@@ -154,7 +161,7 @@ class ToolService:
             return tool
         
         params = {**{k: v for k, v in updates.items() if k not in ['tool_id', 'created_at', 'is_system_tool']}, 
-                  'tool_id': tool_id, 'updated_at': datetime.utcnow()}
+                  'tool_id': tool_id, 'updated_at': utc_now_naive()}
         set_parts.append("updated_at = :updated_at")
         
         async with (await get_database()).async_session_factory() as session:
@@ -182,9 +189,10 @@ class ToolService:
     def _row_to_tool_data(row) -> ToolData:
         """Convert database row to ToolData."""
         import json
+        # Handle extra_metadata column (renamed from metadata in migration 030)
+        metadata_value = getattr(row, 'extra_metadata', None) or getattr(row, 'metadata', None)
         return ToolData(
             tool_id=str(row.tool_id),
-            agent_id=row.agent_id,
             created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
             name=row.name,
             description=row.description,
@@ -195,6 +203,6 @@ class ToolService:
             created_at=row.created_at,
             updated_at=row.updated_at,
             is_active=row.is_active,
-            metadata=row.metadata if isinstance(row.metadata, dict) else json.loads(row.metadata or '{}'),
+            metadata=metadata_value if isinstance(metadata_value, dict) else json.loads(metadata_value or '{}'),
         )
 

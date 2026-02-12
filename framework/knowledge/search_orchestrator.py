@@ -14,6 +14,7 @@ from framework.knowledge.base import Document
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
     from framework.knowledge.search_models import SearchType
+from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.search_models import (
     ProcessedQuery,
@@ -452,7 +453,7 @@ class ResultProcessor:
         results.sort(key=lambda r: (-float(r.score or 0.0), _doc_id(r)))
 
         # Keep extra results for potential reranking (3x if reranker configured)
-        expansion_factor = 3 if self.kb.reranker else 1
+        expansion_factor = RERANKER_EXPANSION_FACTOR if self.kb.reranker else 1
         limit = request.top_k * expansion_factor
         return results[:limit]
 

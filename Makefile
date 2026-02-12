@@ -2,7 +2,7 @@
 # AgentFlow Makefile - Convenient shortcuts for Docker operations
 # =============================================================================
 
-.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker
+.PHONY: help start dev stop logs status build clean test format lint security db-setup db-migrate db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-seed seed-agents seed-tools seed-all db-migrate-docker seed-agents-docker seed-tools-docker seed-all-docker db-new-migration
 
 # Default target
 .DEFAULT_GOAL := help
@@ -180,6 +180,11 @@ db-downgrade: ## Downgrade database by one migration
 	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
 	@source venv/bin/activate 2>/dev/null || true && alembic downgrade -1
 
+db-new-migration: ## Create new migration with numbered revision ID (usage: make db-new-migration MSG="...")
+	@echo -e "$(BLUE)Creating a new migration...$(NC)"
+	@test -n "$(MSG)" || (echo -e "$(RED)MSG is required. Example: make db-new-migration MSG=\"add artifacts table\"$(NC)" && exit 1)
+	@source venv/bin/activate 2>/dev/null || true && python3 scripts/new_migration.py "$(MSG)"
+
 db-seed: ## Seed database with development data
 	@echo -e "$(BLUE)Seeding database with development data...$(NC)"
 	@source venv/bin/activate 2>/dev/null || true && python scripts/seed-dev-data.py
@@ -187,12 +192,12 @@ db-seed: ## Seed database with development data
 # System agent and tool seeding
 seed-agents: ## Seed system agents from decorated classes to database
 	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
-	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py
+	@source venv/bin/activate 2>/dev/null || true && python scripts/seed_system_agents.py --sync-relationships
 
 seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
 	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev python scripts/seed_system_agents.py --sync-relationships
 
 seed-tools: ## Validate and report on system tools
 	@echo -e "$(BLUE)Validating system tools...$(NC)"

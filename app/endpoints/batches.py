@@ -6,7 +6,6 @@ from __future__ import annotations
 import csv
 import io
 import json
-from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from framework.batch.job_store import get_status, get_results
@@ -23,7 +22,6 @@ from .completions import (
 router = APIRouter(
     prefix="/api/batches",
     tags=["batches"],
-    dependencies=[Depends(get_current_user)],
 )
 logger = get_logger()
 
@@ -47,9 +45,6 @@ async def get_batch_status(
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-
-    if current_user.tenant_name and job["tenant_id"] != current_user.tenant_name:
-        raise HTTPException(status_code=403, detail="Access denied")
 
     metadata = job.get("metadata")
     metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
@@ -86,9 +81,6 @@ async def get_batch_output(
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-
-    if current_user.tenant_name and job["tenant_id"] != current_user.tenant_name:
-        raise HTTPException(status_code=403, detail="Access denied")
 
     results = await get_results(batch_id, offset=offset, limit=limit)
 

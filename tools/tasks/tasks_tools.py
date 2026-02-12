@@ -10,9 +10,8 @@ DueAtOperator = Literal["before", "after", "on", "between"]
 from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
-from framework.context.tool_context import get_bearer_token
 from framework.logging.enhanced_logger import get_logger
-from tools.graphql.client_singleton import get_graphql_client
+from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
 
@@ -272,8 +271,6 @@ async def create_task(
         is_agenda: Whether this is an agenda item
         is_follow_up: Whether this is a follow-up task
     """
-    client = await get_graphql_client()
-
     input_payload: dict[str, Any] = {"order": order, "name": name, "source": source}
     if description is not None:
         input_payload["description"] = description
@@ -292,11 +289,12 @@ async def create_task(
     if is_follow_up is not None:
         input_payload["isFollowUp"] = is_follow_up
 
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="create_task")
-    bearer_token = get_bearer_token()
-    data = await client.execute("NewTask", NEW_TASK_MUTATION, {"input": input_payload}, profile="default", bearer_token_override=bearer_token)
-    return data
+    return await execute_graphql(
+        "NewTask",
+        NEW_TASK_MUTATION,
+        {"input": input_payload},
+        tool_name="create_task",
+    )
 
 
 @depends_on_client("graphql")
@@ -309,12 +307,12 @@ async def create_task(
     icon="document_text",
 )
 async def get_task(uuid: str) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="get_task")
-    bearer_token = get_bearer_token()
-    data = await client.execute("Task", GET_TASK_QUERY, {"uuid": uuid}, profile="default", bearer_token_override=bearer_token)
-    return data
+    return await execute_graphql(
+        "Task",
+        GET_TASK_QUERY,
+        {"uuid": uuid},
+        tool_name="get_task",
+    )
 
 
 @depends_on_client("graphql")
@@ -343,51 +341,42 @@ async def update_task(
         dueAt: New due date (ISO datetime)
         assignee_user_ids: New array of assignee user IDs (replaces existing assignees)
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="update_task")
-    
-    bearer_token = get_bearer_token()
     results = []
     
     # Call specific mutations based on which fields are provided
     if name is not None:
-        data = await client.execute(
+        data = await execute_graphql(
             "ChangeTaskName",
             CHANGE_TASK_NAME_MUTATION,
             {"input": {"uuid": uuid, "name": name}},
-            profile="default",
-            bearer_token_override=bearer_token,
+            tool_name="update_task",
         )
         results.append(data)
     
     if description is not None:
-        data = await client.execute(
+        data = await execute_graphql(
             "ChangeTaskDescription",
             CHANGE_TASK_DESCRIPTION_MUTATION,
             {"input": {"uuid": uuid, "description": description}},
-            profile="default",
-            bearer_token_override=bearer_token,
+            tool_name="update_task",
         )
         results.append(data)
     
     if dueAt is not None:
-        data = await client.execute(
+        data = await execute_graphql(
             "SetDueDateTask",
             SET_DUE_DATE_TASK_MUTATION,
             {"input": {"uuid": uuid, "dueAt": dueAt}},
-            profile="default",
-            bearer_token_override=bearer_token,
+            tool_name="update_task",
         )
         results.append(data)
     
     if assignee_user_ids is not None:
-        data = await client.execute(
+        data = await execute_graphql(
             "ChangeAssignees",
             CHANGE_ASSIGNEES_MUTATION,
             {"input": {"uuid": uuid, "assignees": assignee_user_ids}},
-            profile="default",
-            bearer_token_override=bearer_token,
+            tool_name="update_task",
         )
         results.append(data)
     
@@ -414,12 +403,12 @@ async def update_task(
     icon="trash",
 )
 async def delete_task(uuid: str) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="delete_task")
-    bearer_token = get_bearer_token()
-    data = await client.execute("DeleteTask", DELETE_TASK_MUTATION, {"input": {"uuid": uuid}}, profile="default", bearer_token_override=bearer_token)
-    return data
+    return await execute_graphql(
+        "DeleteTask",
+        DELETE_TASK_MUTATION,
+        {"input": {"uuid": uuid}},
+        tool_name="delete_task",
+    )
 
 
 @depends_on_client("graphql")
@@ -432,13 +421,12 @@ async def delete_task(uuid: str) -> dict[str, Any]:
     icon="check_circle",
 )
 async def toggle_task(uuid: str) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="toggle_task")
-    variables: dict[str, Any] = {"input": {"uuid": uuid}}
-    bearer_token = get_bearer_token()
-    data = await client.execute("ToggleTask", TOGGLE_TASK_MUTATION, variables, profile="default", bearer_token_override=bearer_token)
-    return data
+    return await execute_graphql(
+        "ToggleTask",
+        TOGGLE_TASK_MUTATION,
+        {"input": {"uuid": uuid}},
+        tool_name="toggle_task",
+    )
 
 
 @depends_on_client("graphql")
@@ -485,8 +473,6 @@ async def list_tasks(
     Returns:
         dict containing tasks data with pagination info
     """
-    client = await get_graphql_client()
-    
     # Build query payload with explicit filters matching GraphQL schema
     query_payload: dict[str, Any] = {"offset": offset}
     
@@ -511,10 +497,9 @@ async def list_tasks(
     if due_at_operator is not None:
         query_payload["dueAtOperator"] = due_at_operator
 
-    variables: dict[str, Any] = {"query": query_payload}
-
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="list_tasks")
-    bearer_token = get_bearer_token()
-    data = await client.execute("TasksQuery", LIST_TASKS_QUERY, variables, profile="default", bearer_token_override=bearer_token)
-    return data
+    return await execute_graphql(
+        "TasksQuery",
+        LIST_TASKS_QUERY,
+        {"query": query_payload},
+        tool_name="list_tasks",
+    )

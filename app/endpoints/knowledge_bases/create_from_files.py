@@ -251,6 +251,8 @@ async def create_kb_from_files(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
+            # Tenant for S3 bucket scoping
+            tenant=current_user.tenant_name,
         )
         
         # Process and index KB (S3 upload + chunking + enrichment + embedding + vector storage)
@@ -272,8 +274,6 @@ async def create_kb_from_files(
             "source_type": source_type,
         }
     
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
         

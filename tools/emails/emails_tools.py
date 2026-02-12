@@ -11,9 +11,8 @@ from datetime import datetime
 
 from framework.decorators import tool
 from framework.base_client import depends_on_client
-from framework.context.tool_context import get_bearer_token
 from framework.exceptions import ToolError
-from tools.graphql.client_singleton import get_graphql_client
+from tools.internal.graphql_helper import execute_graphql
 
 # Use dynamic agent name for consistency
 EMAILS_AGENT_NAME = "EmailsAgent"
@@ -93,6 +92,39 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
       createdByUserId
       updatedByUserId
     }
+  }
+}
+"""
+
+FETCH_EMAIL_QUERY = """
+query FetchEmail($messageId: String!) {
+  fetchEmail(messageId: $messageId) {
+    id
+    threadId
+    from {
+      id
+      email
+      closestRecordUuid
+    }
+    to {
+      id
+      email
+      closestRecordUuid
+    }
+    cc {
+      id
+      email
+      closestRecordUuid
+    }
+    subject
+    messageId
+    direction
+    sourceRecordId
+    messageTimestamp
+    snippet
+    body
+    createdByUserId
+    updatedByUserId
   }
 }
 """
@@ -200,6 +232,27 @@ mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
 @depends_on_client("graphql")
 @tool(
     agent=EMAILS_AGENT_NAME,
+    name="get_email",
+    description="Get a specific email by messageId with full details including body, recipients, and metadata.",
+    tags=["emails", "read", "graphql"],
+    group="Emails",
+    icon="gmail",
+    icon_type="custom",
+    source_type="emails",
+)
+async def get_email(message_id: str) -> dict[str, Any]:
+    """Get an email by messageId with complete details."""
+    return await execute_graphql(
+        "FetchEmail",
+        FETCH_EMAIL_QUERY,
+        {"messageId": message_id},
+        tool_name="get_email",
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=EMAILS_AGENT_NAME,
     name="emails",
     description="Fetch recent emails",
     tags=["emails", "search", "filter", "graphql"],
@@ -223,10 +276,6 @@ async def emails(
     Returns:
         dict: GraphQL result payload
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="emails")
-    
     # If querying for a specific record, use the threads endpoint
     if record_id:
         variables = {
@@ -235,24 +284,18 @@ async def emails(
                 "days": 30
             }
         }
-        
         logger.info(f"Fetching email threads for record {record_id}")
-        bearer_token = get_bearer_token()
-        return await client.execute(
+        return await execute_graphql(
             "FetchRecordThreads",
             FETCH_RECORD_THREADS_QUERY,
-            variables=variables,
-            profile="default",
-            bearer_token_override=bearer_token
+            variables,
+            tool_name="emails",
         )
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "FetchEmails",
         FETCH_EMAILS_QUERY,
-        variables=None,
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="emails",
     )
 
 
@@ -281,26 +324,18 @@ async def email_threads(
     Returns:
         dict: Email threads with metadata and all emails in each thread
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="email_threads")
-    
     variables = {
         "input": {
             "recordId": record_id,
             "days": days
         }
     }
-    
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "FetchRecordThreads",
         FETCH_RECORD_THREADS_QUERY,
-        variables=variables,
-        profile="default",
-        bearer_token_override=bearer_token
+        variables,
+        tool_name="email_threads",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -330,18 +365,12 @@ async def account_email_threads(
     if not account_id or not account_id.strip():
         raise ToolError("account_id is required", tool_name="account_email_threads")
 
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="account_email_threads")
-
     variables = {"input": {"accountId": account_id.strip(), "offset": offset, "limit": limit}}
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "GetAccountEmailThreads",
         ACCOUNT_EMAIL_THREADS_QUERY,
-        variables=variables,
-        profile="default",
-        bearer_token_override=bearer_token,
+        variables,
+        tool_name="account_email_threads",
     )
 
 
@@ -368,10 +397,6 @@ async def email_volume_analytics(
     Wrapper for Syncly GraphQL `getEmailVolumeAnalytics`.
     Returns the `Analytic` payload (labels/datasets/breakdown).
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="email_volume_analytics")
-
     input_payload: dict[str, Any] = {}
     if record_ids is not None:
         input_payload["recordIds"] = record_ids
@@ -388,13 +413,11 @@ async def email_volume_analytics(
     if first_contact_only is not None:
         input_payload["firstContactOnly"] = first_contact_only
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "GetEmailVolumeAnalytics",
         EMAIL_VOLUME_ANALYTICS_QUERY,
-        variables={"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": input_payload},
+        tool_name="email_volume_analytics",
     )
 
 
@@ -419,10 +442,6 @@ async def email_recipient_roles_analytics(
     Wrapper for Syncly GraphQL `getEmailRecipientRolesAnalytics`.
     Returns the `Analytic` payload (labels/datasets/breakdown).
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="email_recipient_roles_analytics")
-
     input_payload: dict[str, Any] = {}
     if record_ids is not None:
         input_payload["recordIds"] = record_ids
@@ -435,13 +454,11 @@ async def email_recipient_roles_analytics(
     if view_uuid is not None:
         input_payload["viewUuid"] = view_uuid
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "GetEmailRecipientRolesAnalytics",
         EMAIL_RECIPIENT_ROLES_ANALYTICS_QUERY,
-        variables={"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": input_payload},
+        tool_name="email_recipient_roles_analytics",
     )
 
 
@@ -491,10 +508,6 @@ async def draft_email(
     if not validate_email_format(to.strip()):
         raise ToolError(f"Invalid email format: {to}", tool_name="draft_email")
     
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="draft_email")
-    
     variables = {
         "input": {
             "to": to.strip(),
@@ -512,13 +525,11 @@ async def draft_email(
     logger.info(f"Creating email draft for {to} with subject: {subject}")
     
     try:
-        bearer_token = get_bearer_token()
-        data = await client.execute(
+        data = await execute_graphql(
             "CreateEmailDraft",
             CREATE_EMAIL_DRAFT_MUTATION,
-            variables=variables,
-            profile="default",
-            bearer_token_override=bearer_token
+            variables,
+            tool_name="draft_email",
         )
         
         # Handle both wrapped and unwrapped GraphQL responses
@@ -610,10 +621,6 @@ async def send_email(
     if "@" not in to or "." not in to:
         raise ToolError(f"Invalid email format: {to}", tool_name="send_email")
     
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="send_email")
-    
     variables = {
         "input": {
             "to": to,
@@ -630,13 +637,11 @@ async def send_email(
     logger.info(f"Sending email to {to} with subject: {subject}")
     
     try:
-        bearer_token = get_bearer_token()
-        data = await client.execute(
+        data = await execute_graphql(
             "SendEmail",
             SEND_EMAIL_MUTATION,
-            variables=variables,
-            profile="default",
-            bearer_token_override=bearer_token
+            variables,
+            tool_name="send_email",
         )
         
         # Handle both wrapped and unwrapped GraphQL responses

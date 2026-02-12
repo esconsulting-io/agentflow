@@ -19,7 +19,7 @@ This replaces scattered, useless LLM tests with a comprehensive suite that:
 
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -57,7 +57,7 @@ class TestRealLLMServiceIntegration:
 
         # Create test environment
         environment = {
-            "start_time": datetime.utcnow(),
+            "start_time": datetime.now(timezone.utc),
             "api_calls_made": 0,
             "total_tokens_used": 0,
             "total_cost": 0.0,
@@ -71,7 +71,7 @@ class TestRealLLMServiceIntegration:
         print(f"   • API calls made: {environment['api_calls_made']}")
         print(f"   • Total tokens: {environment['total_tokens_used']}")
         print(f"   • Total cost: ${environment['total_cost']:.6f}")
-        print(f"   • Test duration: {(datetime.utcnow() - environment['start_time']).total_seconds():.1f}s")
+        print(f"   • Test duration: {(datetime.now(timezone.utc) - environment['start_time']).total_seconds():.1f}s")
 
     async def test_complete_mathematical_reasoning_workflow(self, real_llm_environment):
         """

@@ -11,13 +11,13 @@ These tests validate the complete PostgreSQL integration including:
 
 import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 
@@ -54,8 +54,8 @@ class TestPostgreSQLIntegration:
             tool_count=0,
             sub_agent_count=0,
             llm_config={"model": "gpt-4o-mini", "temperature": 0.7},
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
             is_active=True,
         )
 
@@ -101,30 +101,34 @@ class TestPostgreSQLIntegration:
         assert conversation.conversation_id == conversation_id
         assert conversation.title == "Test Conversation"
 
-        # Add user message
-        user_msg = await ConversationService.add_user_message(
-            conversation_id=conversation_id, content="Hello, this is a test message"
+        # Add user message part
+        user_part = await ConversationService.add_user_message_part(
+            conversation_id=conversation_id, content="Hello, this is a test message", seq=0
         )
 
-        assert user_msg is not None
-        assert user_msg.role == MessageRole.USER
-        assert user_msg.content == "Hello, this is a test message"
+        assert user_part is not None
+        assert user_part.part_type == "user"
+        assert user_part.content == "Hello, this is a test message"
 
-        # Add assistant message
-        assistant_msg = await ConversationService.add_assistant_message(
+        # Add agent text segment
+        agent_part = await ExecutionService.record_text_segment(
             conversation_id=conversation_id,
+            call_id=f"call-{uuid.uuid4().hex[:8]}",
+            parent_call_id=None,
+            root_call_id=None,
             content="Hello! I'm here to help with your test.",
+            seq=1,
         )
 
-        assert assistant_msg is not None
-        assert assistant_msg.role == MessageRole.ASSISTANT
+        assert agent_part is not None
+        assert agent_part.part_type == "agent"
 
-        # Get conversation messages
-        messages = await ConversationService.get_conversation_messages(conversation_id)
+        # Get conversation parts
+        parts = await ConversationService.get_conversation_parts(conversation_id)
 
-        assert len(messages) == 2
-        assert messages[0].role == MessageRole.USER
-        assert messages[1].role == MessageRole.ASSISTANT
+        assert len(parts) == 2
+        assert parts[0].part_type == "user"
+        assert parts[1].part_type == "agent"
 
         # Update conversation title
         updated_conv = await ConversationService.update_conversation(conversation_id, title="Updated Test Conversation")
@@ -136,7 +140,7 @@ class TestPostgreSQLIntegration:
         stats = await ConversationService.get_conversation_stats(conversation_id)
         assert stats["message_count"] == 2
         assert "user" in stats["role_counts"]
-        assert "assistant" in stats["role_counts"]
+        assert "agent" in stats["role_counts"]
 
         # Cleanup
         deleted = await ConversationService.delete_conversation(conversation_id)
@@ -151,22 +155,25 @@ class TestPostgreSQLIntegration:
         # Create conversation first
         await ConversationService.create_conversation(conversation_id=conversation_id, title="Tool Test")
 
-        # Start execution
-        tool_call = await ExecutionService.start_execution(
+        # Start execution part
+        part = await ExecutionService.start_execution_part(
             call_id=call_id,
             conversation_id=conversation_id,
             tool_name="test_tool",
-            execution_type=ExecutionType.TOOL,
+            part_type="tool",
             input_data={"param": "value"},
+            parent_call_id=None,
+            root_call_id=call_id,
+            seq=0,
         )
 
-        assert tool_call is not None
-        assert tool_call.call_id == call_id
-        assert tool_call.status == "running"
+        assert part is not None
+        assert part.call_id == call_id
+        assert part.status == "running"
 
-        # Complete execution
-        completed = await ExecutionService.complete_execution(
-            call_id=call_id, output_data={"result": "success"}, status="completed"
+        # Complete execution part
+        completed = await ExecutionService.complete_execution_part(
+            part_id=call_id, output_data={"result": "success"}, status="completed"
         )
 
         assert completed is not None
@@ -174,10 +181,11 @@ class TestPostgreSQLIntegration:
         assert completed.output_data == {"result": "success"}
         assert completed.duration_ms is not None
 
-        # Get execution
-        retrieved = await ExecutionService.get_execution(call_id)
-        assert retrieved is not None
-        assert retrieved.tool_name == "test_tool"
+        # Retrieve via parts
+        db = await get_database()
+        parts = await db.get_parts_by_call_id(call_id)
+        assert len(parts) >= 1
+        assert parts[0].tool_name == "test_tool"
 
         # Cleanup
         await ConversationService.delete_conversation(conversation_id)
@@ -190,12 +198,15 @@ class TestPostgreSQLIntegration:
 
         # Create conversation and execution
         await ConversationService.create_conversation(conversation_id=conversation_id)
-        await ExecutionService.start_execution(
+        await ExecutionService.start_execution_part(
             call_id=call_id,
             conversation_id=conversation_id,
             tool_name="test_tool",
-            execution_type=ExecutionType.TOOL,
+            part_type="tool",
             input_data={},
+            parent_call_id=None,
+            root_call_id=call_id,
+            seq=0,
         )
 
         # Create execution metrics

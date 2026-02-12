@@ -370,7 +370,7 @@ config = AgentConfig(
     name="MyCustomAgent",
     description="An agent specialized in custom task processing",
     llm_config={
-        "model": "gpt-4o-mini",
+        "model": "openai/gpt-5-mini",
         "temperature": 0.7,
         "max_tokens": 1500
     },
@@ -389,6 +389,72 @@ my_agent.register_tool(my_custom_tool)
 
 # The agent is now ready to use!
 ```
+
+## 🧠 **Adding New LLM Models**
+
+AgentFlow uses a centralized model registry to manage all supported LLM models. To add a new model:
+
+### 1. Edit the Model Registry
+
+Open `framework/llm/model_registry.py` and add your model to `MODEL_REGISTRY`:
+
+```python
+# Add both the short name and provider-qualified name
+"new-model": ModelSpec("New Model", 128000, "provider", "Description"),
+"provider/new-model": ModelSpec(
+    "New Model",
+    128000,                              # Context window in tokens
+    "provider",                          # Provider: openai, anthropic, google, xai
+    "Description of the model",
+    cost_per_1k_tokens={"input": 0.001, "output": 0.002},  # Cost per 1K tokens
+    max_tokens=8192,                     # Max output tokens
+    default_temperature=0.7,             # Default temperature
+    max_temperature=1.0,                 # Max temperature
+),
+```
+
+### 2. ModelSpec Fields
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | Yes | Display name shown in UI |
+| `context_window` | Yes | Max input tokens |
+| `provider` | Yes | One of: `openai`, `anthropic`, `google`, `xai` |
+| `description` | Yes | Short description for UI |
+| `cost_per_1k_tokens` | No | Dict with `input` and `output` costs per 1K tokens |
+| `max_tokens` | No | Max output tokens |
+| `supported_reasoning_efforts` | No | List of supported reasoning levels |
+| `default_temperature` | No | Default temperature (0.0-2.0) |
+| `min_temperature` / `max_temperature` | No | Temperature bounds |
+
+### 3. Pricing Format
+
+Pricing is stored as **cost per 1,000 tokens**. The UI multiplies by 1000 to display per-million:
+
+```python
+# Example: $2.50 per 1M input, $10 per 1M output
+cost_per_1k_tokens={"input": 0.0025, "output": 0.01}
+```
+
+### 4. Vision Support
+
+If your model supports vision/images, add a pattern to `VISION_PATTERNS`:
+
+```python
+VISION_PATTERNS: tuple[str, ...] = (
+    "gpt-5",
+    "grok-",
+    "claude-sonnet-4",
+    # Add your pattern here
+)
+```
+
+### 5. Verification
+
+After adding a model:
+1. Restart the backend server
+2. Check `GET /models` returns your new model
+3. Verify it appears in the UI model selector
 
 ## 📊 **Knowledge Base Integration**
 
@@ -473,7 +539,7 @@ config = AgentConfig(
     name="ExampleAgent",
     description="Example agent configuration",
     llm_config={
-        "model": "gpt-4o",
+        "model": "openai/gpt-5.2",
         "temperature": 0.3,
         "max_tokens": 2000
     },

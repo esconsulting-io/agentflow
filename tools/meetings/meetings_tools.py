@@ -8,9 +8,8 @@ from pydantic import BaseModel, Field
 from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
-from framework.context.tool_context import get_bearer_token
 from framework.logging.enhanced_logger import get_logger
-from tools.graphql.client_singleton import get_graphql_client
+from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
 
@@ -675,18 +674,12 @@ mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
 )
 async def get_meeting(uuid: str) -> dict[str, Any]:
     """Get a meeting by UUID with complete details."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="get_meeting")
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "Meeting",
         MEETING_QUERY,
         {"uuid": uuid},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="get_meeting",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -701,16 +694,10 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
 )
 async def meeting_purposes() -> dict[str, Any]:
     """List available meeting purposes (types) for the current tenant."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="meeting_purposes")
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    data = await execute_graphql(
         "Purposes",
         PURPOSES_QUERY,
-        variables=None,
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="meeting_purposes",
     )
     purposes = data.get("purposes", []) if isinstance(data, dict) else []
     return {"count": len(purposes), "purposes": purposes}
@@ -728,16 +715,11 @@ async def meeting_purposes() -> dict[str, Any]:
 )
 async def search_integration_records(query: str, limit: int = 10) -> dict[str, Any]:
     """Resolve human record names (e.g., Apple) to IntegrationRecord IDs."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="search_integration_records")
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    data = await execute_graphql(
         "SearchIntegrationRecords",
         SEARCH_INTEGRATION_RECORDS_QUERY,
-        variables={"input": {"query": query}},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": {"query": query}},
+        tool_name="search_integration_records",
     )
     records = data.get("searchIntegrationRecords", []) if isinstance(data, dict) else []
     if isinstance(limit, int) and limit > 0:
@@ -781,8 +763,6 @@ async def meetings(
     Returns simplified format with attendee preview (first 5 names only).
     For full attendee details, use get_meeting (by uuid).
     """
-    client = await get_graphql_client()
-
     # Build query payload
     query_payload: dict[str, Any] = {"offset": offset}
     if name is not None:
@@ -820,10 +800,12 @@ async def meetings(
     if responseStatus is not None:
         query_payload["responseStatus"] = responseStatus
 
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="meetings")
-    bearer_token = get_bearer_token()
-    data = await client.execute("Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default", bearer_token_override=bearer_token)
+    data = await execute_graphql(
+        "Meetings",
+        MEETINGS_QUERY,
+        {"query": query_payload},
+        tool_name="meetings",
+    )
     
     # Transform to LLM-friendly format
     raw_meetings = data.get('meetings', [])
@@ -853,20 +835,12 @@ async def meetings(
 )
 async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
     """Edit the next steps for a meeting."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="edit_meeting_next_steps")
-
-    input_payload = {"uuid": uuid, "nextSteps": nextSteps}
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "EditMeetingNextSteps",
         EDIT_MEETING_NEXT_STEPS_MUTATION,
-        {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": {"uuid": uuid, "nextSteps": nextSteps}},
+        tool_name="edit_meeting_next_steps",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -889,10 +863,8 @@ async def link_meeting_to_record(
     meetingUuid: str | None = None,
 ) -> dict[str, Any]:
     """Link a meeting to a CRM record."""
-    client = await get_graphql_client()
-
     # Build input payload
-    input_payload = {
+    input_payload: dict[str, Any] = {
         "uuid": uuid,
         "recordType": recordType,
         "recordUuid": recordUuid,
@@ -906,17 +878,12 @@ async def link_meeting_to_record(
     if meetingUuid is not None:
         input_payload["meetingUuid"] = meetingUuid
 
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="link_meeting_to_record")
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "LinkMeetingToRecord",
         LINK_MEETING_TO_RECORD_MUTATION,
         {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="link_meeting_to_record",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -931,20 +898,12 @@ async def link_meeting_to_record(
 )
 async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
     """Unlink a meeting from its associated record."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="unlink_meeting_to_record")
-
-    input_payload = {"uuid": uuid}
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "UnlinkMeetingToRecord",
         UNLINK_MEETING_TO_RECORD_MUTATION,
-        {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": {"uuid": uuid}},
+        tool_name="unlink_meeting_to_record",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -959,20 +918,12 @@ async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
 )
 async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
     """Link a meeting to its closest matching record."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="link_meeting_to_closest_record")
-
-    input_payload = {"uuid": uuid}
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "LinkMeetingToClosestRecord",
         LINK_MEETING_TO_CLOSEST_RECORD_MUTATION,
-        {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": {"uuid": uuid}},
+        tool_name="link_meeting_to_closest_record",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -987,20 +938,12 @@ async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
 )
 async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
     """Edit the purpose of a meeting."""
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="edit_meeting_purpose")
-
-    input_payload = {"uuid": uuid, "purposeUuid": purposeUuid}
-    bearer_token = get_bearer_token()
-    data = await client.execute(
+    return await execute_graphql(
         "EditMeetingPurpose",
         EDIT_MEETING_PURPOSE_MUTATION,
-        {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        {"input": {"uuid": uuid, "purposeUuid": purposeUuid}},
+        tool_name="edit_meeting_purpose",
     )
-    return data
 
 
 @depends_on_client("graphql")
@@ -1026,10 +969,6 @@ async def calendar_search(
     isLinked: bool = True,
     repIds: list[str] | None = None,
 ) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="calendar_search")
-
     query_payload: dict[str, Any] = {
         "startDateTime": startDateTime,
         "endDateTime": endDateTime,
@@ -1047,13 +986,11 @@ async def calendar_search(
     if repIds is not None:
         query_payload["repIds"] = repIds
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "CalendarSearch",
         CALENDAR_SEARCH_QUERY,
         {"query": query_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="calendar_search",
     )
 
 
@@ -1068,16 +1005,11 @@ async def calendar_search(
     icon_type="custom",
 )
 async def google_calendar_event(eventId: str, calendarId: str | None = None) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="google_calendar_event")
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "GoogleCalendarEvent",
         GOOGLE_CALENDAR_EVENT_QUERY,
         {"eventId": eventId, "calendarId": calendarId},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="google_calendar_event",
     )
 
 
@@ -1098,11 +1030,7 @@ async def google_calendar_event_instances(
     timeMax: str | None = None,
     maxResults: int | None = None,
 ) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="google_calendar_event_instances")
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "GoogleCalendarEventInstances",
         GOOGLE_CALENDAR_EVENT_INSTANCES_QUERY,
         {
@@ -1112,8 +1040,7 @@ async def google_calendar_event_instances(
             "timeMax": timeMax,
             "maxResults": maxResults,
         },
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="google_calendar_event_instances",
     )
 
 
@@ -1144,10 +1071,6 @@ async def create_meeting(
     createMeetLink: bool = True,
     overwriteExisting: bool = False,
 ) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="create_meeting")
-
     meeting_payload: dict[str, Any] = {
         "name": name,
         "startDateTime": startDateTime,
@@ -1180,13 +1103,11 @@ async def create_meeting(
     if sendUpdates is not None:
         input_payload["sendUpdates"] = sendUpdates
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "CreateMeetingInGoogleCalendar",
         CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
         {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="create_meeting",
     )
 
 
@@ -1217,10 +1138,6 @@ async def update_meeting(
         meetingUuid: UUID of the meeting to update
         scope: For recurring events: INSTANCE (this instance only) or SERIES (all instances)
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="update_meeting")
-
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if calendarId is not None:
         input_payload["calendarId"] = calendarId
@@ -1241,13 +1158,11 @@ async def update_meeting(
     if attendeeEmails is not None:
         input_payload["attendeeEmails"] = attendeeEmails
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "UpdateMeetingInGoogleCalendar",
         UPDATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
         {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="update_meeting",
     )
 
 
@@ -1272,10 +1187,6 @@ async def delete_meeting(
         meetingUuid: UUID of the meeting to delete
         scope: For recurring events: INSTANCE (this instance only) or SERIES (all instances)
     """
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="delete_meeting")
-
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if calendarId is not None:
         input_payload["calendarId"] = calendarId
@@ -1284,13 +1195,11 @@ async def delete_meeting(
     if sendUpdates is not None:
         input_payload["sendUpdates"] = sendUpdates
 
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "DeleteMeetingInGoogleCalendar",
         DELETE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
         {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="delete_meeting",
     )
 
 
@@ -1308,16 +1217,11 @@ async def schedule_bot_for_meeting(
     meetingUuid: str,
     forAllFutureInstances: bool = False,
 ) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="schedule_bot_for_meeting")
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "ScheduleBotForMeeting",
         SCHEDULE_BOT_FOR_MEETING_MUTATION,
         {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="schedule_bot_for_meeting",
     )
 
 
@@ -1335,16 +1239,11 @@ async def delete_bot_for_meeting(
     meetingUuid: str,
     forAllFutureInstances: bool = False,
 ) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="delete_bot_for_meeting")
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "DeleteBotForMeeting",
         DELETE_BOT_FOR_MEETING_MUTATION,
         {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="delete_bot_for_meeting",
     )
 
 
@@ -1369,21 +1268,16 @@ async def get_transcripts(
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="get_transcripts")
-    bearer_token = get_bearer_token()
     input_payload: dict[str, Any] = {}
     if meetingId:
         input_payload["meetingId"] = meetingId
     if accountId:
         input_payload["accountId"] = accountId
-    return await client.execute(
+    return await execute_graphql(
         "GetTranscripts",
         GET_TRANSCRIPTS_QUERY,
         {"input": input_payload},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="get_transcripts",
     )
 
 
@@ -1401,18 +1295,13 @@ async def get_transcript(
     botId: str,
     include_text: bool = True,
 ) -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="get_transcript")
-    bearer_token = get_bearer_token()
     query = GET_TRANSCRIPT_WITH_TEXT_QUERY if include_text else GET_TRANSCRIPT_QUERY
     operation = "GetTranscriptWithText" if include_text else "GetTranscript"
-    return await client.execute(
+    return await execute_graphql(
         operation,
         query,
         {"input": {"botId": botId}},
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="get_transcript",
     )
 
 
@@ -1427,16 +1316,10 @@ async def get_transcript(
     icon_type="custom",
 )
 async def tenant_meeting_recording_settings() -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="tenant_meeting_recording_settings")
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "TenantMeetingRecordingSettings",
         TENANT_MEETING_RECORDING_SETTINGS_QUERY,
-        variables=None,
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="tenant_meeting_recording_settings",
     )
 
 
@@ -1451,14 +1334,8 @@ async def tenant_meeting_recording_settings() -> dict[str, Any]:
     icon_type="custom",
 )
 async def my_recall_bot_settings() -> dict[str, Any]:
-    client = await get_graphql_client()
-    if client is None:
-        raise ToolError("GraphQL client not available", tool_name="my_recall_bot_settings")
-    bearer_token = get_bearer_token()
-    return await client.execute(
+    return await execute_graphql(
         "MyRecallBotSettings",
         MY_RECALL_BOT_SETTINGS_QUERY,
-        variables=None,
-        profile="default",
-        bearer_token_override=bearer_token,
+        tool_name="my_recall_bot_settings",
     )

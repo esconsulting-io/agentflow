@@ -91,13 +91,6 @@ class SubAgent(Agent):
                     description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
                 ),
             ),
-            "reasoning_effort": (
-                Optional[Literal["minimal", "low", "medium", "high"]],
-                Field(
-                    default=None,
-                    description="Override reasoning effort for this sub-agent call. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
-                ),
-            ),
         }
         # Hard-break on unknown keys (e.g., legacy 'additional_context')
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
@@ -195,12 +188,8 @@ class SubAgent(Agent):
         return self._registration_metadata
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """Override Agent._do to handle JSON input and conversation store."""
+        """Override Agent._do to handle JSON input."""
         await self._load_prompt_context()
-        # NOTE: Sub-agent threaded memory persistence has been intentionally disabled.
-        # We rely on `tool_calls` for deterministic UI reconstruction and do not persist
-        # per-sub-agent conversation history across refresh/restart.
-        kwargs.pop("reset_conversation_history", None)
 
         message = input
         if isinstance(input, str):

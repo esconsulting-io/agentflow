@@ -12,7 +12,7 @@ This script creates additional test data (conversations, messages).
 import asyncio
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,7 +33,7 @@ DEFAULT_AGENT_IDS = {
 async def seed_database():
     """Seed the database with development data."""
     try:
-        from framework.database.base import ConversationData, MessageData
+        from framework.database.base import ConversationData, ConversationPartData
         from framework.database.connection import get_database
 
         print("=" * 70)
@@ -79,6 +79,8 @@ async def seed_database():
 
         print()
 
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+
         # Seed conversations
         print("Creating sample conversations...")
 
@@ -102,47 +104,57 @@ async def seed_database():
 
         print()
 
-        # Seed messages
-        print("Creating sample messages...")
+        # Seed conversation_parts
+        print("Creating sample conversation parts...")
 
         for conv in sample_conversations:
-            messages = [
-                MessageData(
-                    message_id=str(uuid4()),
+            call_id_1 = f"call_seed_{uuid4().hex[:12]}"
+            call_id_2 = f"call_seed_{uuid4().hex[:12]}"
+            parts = [
+                ConversationPartData(
+                    part_id=f"seed_user_{uuid4().hex[:12]}",
                     conversation_id=conv.conversation_id,
-                    role="user",
+                    part_type="user",
+                    seq=0,
                     content="Hello! Can you help me with a task?",
-                    timestamp=conv.created_at,
+                    started_at=conv.created_at,
                 ),
-                MessageData(
-                    message_id=str(uuid4()),
+                ConversationPartData(
+                    part_id=f"seed_agent_{uuid4().hex[:12]}",
                     conversation_id=conv.conversation_id,
-                    role="assistant",
+                    part_type="agent",
+                    seq=1,
+                    call_id=call_id_1,
+                    root_call_id=call_id_1,
                     content="Of course! I'd be happy to help. What would you like assistance with?",
-                    timestamp=conv.created_at + timedelta(seconds=2),
+                    started_at=conv.created_at + timedelta(seconds=2),
                 ),
-                MessageData(
-                    message_id=str(uuid4()),
+                ConversationPartData(
+                    part_id=f"seed_user_{uuid4().hex[:12]}",
                     conversation_id=conv.conversation_id,
-                    role="user",
+                    part_type="user",
+                    seq=2,
                     content="I need to analyze some data.",
-                    timestamp=conv.created_at + timedelta(seconds=5),
+                    started_at=conv.created_at + timedelta(seconds=5),
                 ),
-                MessageData(
-                    message_id=str(uuid4()),
+                ConversationPartData(
+                    part_id=f"seed_agent_{uuid4().hex[:12]}",
                     conversation_id=conv.conversation_id,
-                    role="assistant",
+                    part_type="agent",
+                    seq=3,
+                    call_id=call_id_2,
+                    root_call_id=call_id_2,
                     content="I can help you with data analysis. What type of data are you working with?",
-                    timestamp=conv.created_at + timedelta(seconds=7),
+                    started_at=conv.created_at + timedelta(seconds=7),
                 ),
             ]
 
-            for msg in messages:
+            for p in parts:
                 try:
-                    await db.create_message(msg)
-                    print(f"  ✓ Created message in {conv.title}")
+                    await db.create_conversation_part(p)
+                    print(f"  ✓ Created part (seq={p.seq}, type={p.part_type}) in {conv.title}")
                 except Exception as e:
-                    print(f"  ⚠ Message may already exist: {e}")
+                    print(f"  ⚠ Part may already exist: {e}")
 
         print()
         print("=" * 70)
@@ -152,7 +164,7 @@ async def seed_database():
         print("Sample data created:")
         print(f"  - {len(created_agents)} agents")
         print(f"  - {len(sample_conversations)} conversations")
-        print(f"  - {len(sample_conversations) * 4} messages")
+        print(f"  - {len(sample_conversations) * 4} conversation parts")
         print()
         print("You can now:")
         print("  - Start the application: python -m uvicorn main:app --reload")

@@ -33,6 +33,24 @@ from sqlalchemy.sql import func
 Base = declarative_base()
 
 
+class VECTOR(sa.types.UserDefinedType):
+    """pgvector type (dimensionless in baseline)."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw):  # type: ignore[override]
+        return "VECTOR"
+
+
+class TSVECTOR(sa.types.UserDefinedType):
+    """PostgreSQL tsvector type."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw):  # type: ignore[override]
+        return "TSVECTOR"
+
+
 class Agent(Base):
     """Agent table storing agent configurations. FOR MIGRATIONS ONLY."""
 
@@ -57,10 +75,6 @@ class Agent(Base):
     enable_reflection = Column(Boolean, default=False, nullable=False)
     enable_retrieval = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)
-    planning_config = Column(JSON)
-    reflection_config = Column(JSON)
-    retrieval_config = Column(JSON)
-    knowledge_bases = Column(JSON)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     target_conversation_messages = Column(Integer, default=30, nullable=False)
     preserve_recent_turns = Column(Integer, default=10, nullable=False)
@@ -103,8 +117,7 @@ class Conversation(Base):
 
     # Relationships
     agent = relationship("Agent", back_populates="conversations")
-    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
-    tool_calls = relationship("ToolCall", back_populates="conversation", cascade="all, delete-orphan")
+    conversation_parts = relationship("ConversationPart", back_populates="conversation", cascade="all, delete-orphan")
     execution_metrics = relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
     attachments = relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
 
@@ -118,102 +131,6 @@ class Conversation(Base):
     )
 
 
-class Message(Base):
-    """Message table storing individual chat messages. FOR MIGRATIONS ONLY."""
-
-    __tablename__ = "messages"
-
-    message_id = Column(String(255), primary_key=True)
-    conversation_id = Column(
-        String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    role = Column(String(50), nullable=False)  # user, assistant, tool, system
-    content = Column(Text, nullable=False)
-    tool_calls = Column(JSON)  # Structured tool call information
-    tool_call_id = Column(String(255))
-    parent_call_id = Column(String(255))
-    call_depth = Column(Integer, default=0)
-    timestamp = Column(DateTime, default=func.now(), nullable=False)
-    extra_metadata = Column(JSON)
-    llm_params = Column(JSON)  # LLM configuration snapshot for this message
-    seq = Column(Integer, nullable=False)  # Monotonically increasing within conversation
-    call_id = Column(String(255))  # This execution's ID (NULL for user messages)
-    root_call_id = Column(String(255))  # Links to root execution (same as call_id for root messages)
-
-    # Relationships
-    conversation = relationship("Conversation", back_populates="messages")
-    attachments = relationship("Attachment", back_populates="message", cascade="all, delete-orphan")
-
-    # Constraints and indexes
-    __table_args__ = (
-        CheckConstraint("role IN ('user', 'assistant', 'tool', 'system')", name="check_message_role"),
-        CheckConstraint("call_depth >= 0", name="check_call_depth_positive"),
-        Index("idx_messages_conversation_id", "conversation_id"),
-        Index("idx_messages_timestamp", "timestamp"),
-        Index("idx_messages_role", "role"),
-        Index("idx_messages_tool_call_id", "tool_call_id"),
-        Index("idx_messages_parent_call_id", "parent_call_id"),
-        Index("idx_messages_conversation_seq", "conversation_id", "seq"),
-        Index("idx_messages_root_call_id", "root_call_id"),
-    )
-
-
-class ToolCall(Base):
-    """Tool call table storing tool execution records. FOR MIGRATIONS ONLY."""
-
-    __tablename__ = "tool_calls"
-
-    call_id = Column(String(255), primary_key=True)
-    conversation_id = Column(
-        String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    message_id = Column(String(255), ForeignKey("messages.message_id", ondelete="SET NULL"))
-    tool_name = Column(String(255), nullable=False)
-    execution_type = Column(String(50), nullable=False)  # tool, agent, sub_agent
-    input_data = Column(JSON, nullable=False)
-    output_data = Column(JSON)
-    error_info = Column(JSON)
-    parent_call_id = Column(String(255))
-    root_call_id = Column(String(255))
-    call_depth = Column(Integer, default=0)
-    started_at = Column(DateTime, default=func.now(), nullable=False)
-    completed_at = Column(DateTime)
-    duration_ms = Column(Integer)
-    status = Column(String(50), default="running", nullable=False)  # running, completed, failed, cancelled
-    display_metadata = Column(JSON)  # Stores icon, icon_color, animation_type, etc. for UI rendering
-    seq = Column(Integer, nullable=False)  # Monotonically increasing within conversation
-
-    # Relationships
-    conversation = relationship("Conversation", back_populates="tool_calls")
-    message = relationship("Message")
-    execution_metrics = relationship("ExecutionMetric", back_populates="tool_call", cascade="all, delete-orphan")
-
-    # Constraints and indexes
-    __table_args__ = (
-        CheckConstraint(
-            "execution_type IN ('tool', 'agent', 'sub_agent')",
-            name="check_execution_type",
-        ),
-        CheckConstraint(
-            "status IN ('running', 'completed', 'failed', 'cancelled')",
-            name="check_tool_call_status",
-        ),
-        CheckConstraint("call_depth >= 0", name="check_tool_call_depth_positive"),
-        CheckConstraint("duration_ms >= 0", name="check_duration_positive"),
-        Index("idx_tool_calls_conversation_id", "conversation_id"),
-        Index("idx_tool_calls_tool_name", "tool_name"),
-        Index("idx_tool_calls_status", "status"),
-        Index("idx_tool_calls_started_at", "started_at"),
-        Index("idx_tool_calls_parent_call_id", "parent_call_id"),
-        Index("idx_tool_calls_root_call_id", "root_call_id"),
-        Index("idx_tool_calls_execution_type", "execution_type"),
-        Index("idx_tool_calls_conversation_seq", "conversation_id", "seq"),
-    )
-
 
 class ExecutionMetric(Base):
     """Execution metrics table storing performance and LLM usage data. FOR MIGRATIONS ONLY."""
@@ -223,8 +140,7 @@ class ExecutionMetric(Base):
     metric_id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
     call_id = Column(
         String(255),
-        ForeignKey("tool_calls.call_id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=False,  # Logical join to conversation_parts.call_id (FK dropped in migration 005)
     )
     conversation_id = Column(
         String(255),
@@ -253,7 +169,6 @@ class ExecutionMetric(Base):
 
     # Relationships
     conversation = relationship("Conversation", back_populates="execution_metrics")
-    tool_call = relationship("ToolCall", back_populates="execution_metrics")
 
     # Constraints and indexes
     __table_args__ = (
@@ -271,21 +186,87 @@ class ExecutionMetric(Base):
     )
 
 
+class ConversationPart(Base):
+    """Unified conversation parts table. FOR MIGRATIONS ONLY.
+
+    Replaces both `messages` and `tool_calls` tables. Every conversation element
+    (user messages, agent text segments, tool/sub-agent executions) is a row
+    ordered by seq, with parent_call_id creating the nesting tree.
+    """
+
+    __tablename__ = "conversation_parts"
+
+    part_id = Column(String(255), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    part_type = Column(String(50), nullable=False)  # user, system, agent, tool, sub_agent
+    seq = Column(Integer, nullable=False)
+
+    content = Column(Text)  # Original display content
+    enrichment_data = Column(JSON)  # KB, attachments, entities (user parts; composed with content for LLM)
+
+    call_id = Column(String(255))  # Execution ID (NULL for user/system)
+    parent_call_id = Column(String(255))  # Nesting scope (NULL for root-level)
+    root_call_id = Column(String(255))  # Root execution of the turn
+
+    tool_name = Column(String(255))  # Tool/sub-agent name
+    input_data = Column(JSON)
+    output_data = Column(JSON)
+    error_info = Column(JSON)
+    status = Column(String(50))  # running, completed, failed, cancelled (NULL for user/system/agent text)
+
+    started_at = Column(DateTime, default=func.now(), nullable=False)
+    completed_at = Column(DateTime)
+    duration_ms = Column(Integer)
+
+    display_metadata = Column(JSON)  # UI hints (icon, colors, animation)
+    extra_metadata = Column(JSON)  # Catch-all (llm_params, sources, citations, etc.)
+
+    # Relationships
+    conversation = relationship("Conversation", back_populates="conversation_parts")
+
+    # Constraints and indexes
+    __table_args__ = (
+        CheckConstraint(
+            "part_type IN ('user', 'system', 'agent', 'tool', 'sub_agent')",
+            name="check_part_type",
+        ),
+        CheckConstraint(
+            "status IS NULL OR status IN ('running', 'completed', 'failed', 'cancelled')",
+            name="check_part_status",
+        ),
+        CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="check_part_duration_positive"),
+        Index("idx_cp_conversation_id", "conversation_id"),
+        Index("idx_cp_conversation_seq", "conversation_id", "seq"),
+        Index("idx_cp_parent_call_id", "parent_call_id"),
+        Index("idx_cp_root_call_id", "root_call_id"),
+        Index("idx_cp_call_id", "call_id"),
+        Index("idx_cp_part_type", "part_type"),
+        Index("idx_cp_tool_name", "tool_name"),
+        Index("idx_cp_status", "status"),
+        Index("idx_cp_started_at", "started_at"),
+        Index("idx_cp_conversation_tool_type", "conversation_id", "tool_name", "part_type"),
+    )
+
+
 class Attachment(Base):
-    """Attachment table storing file attachments linked to messages. FOR MIGRATIONS ONLY."""
+    """Attachment table storing file attachments linked to conversation parts. FOR MIGRATIONS ONLY."""
 
     __tablename__ = "attachments"
 
     attachment_id = Column(String(255), primary_key=True)
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("conversations.conversation_id", ondelete="SET NULL"),
+        nullable=True,  # Nullable for universal uploads not tied to a conversation
     )
-    message_id = Column(
+    part_id = Column(
         String(255),
-        ForeignKey("messages.message_id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("conversation_parts.part_id", ondelete="SET NULL"),
+        nullable=True,  # Links attachment to a conversation_part (user part)
     )
     filename = Column(String(500), nullable=False)
     file_type = Column(String(50), nullable=False)
@@ -297,13 +278,12 @@ class Attachment(Base):
 
     # Relationships
     conversation = relationship("Conversation", back_populates="attachments")
-    message = relationship("Message", back_populates="attachments")
 
     # Constraints and indexes
     __table_args__ = (
         CheckConstraint("file_size >= 0", name="check_file_size_positive"),
         Index("idx_attachments_conversation_id", "conversation_id"),
-        Index("idx_attachments_message_id", "message_id"),
+        Index("idx_attachments_part_id", "part_id"),
         Index("idx_attachments_file_type", "file_type"),
         Index("idx_attachments_uploaded_at", "uploaded_at"),
     )
@@ -351,16 +331,21 @@ class KBDocumentModel(Base):
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
     chunk_metadata = Column(postgresql.JSONB)
+    embedding = Column(VECTOR)
+    content_tsvector = Column(
+        TSVECTOR,
+        sa.Computed("to_tsvector('english', content)", persisted=True),
+    )
     
     # File tracking for incremental updates
     source_file = Column(String(500), nullable=False)
     s3_key = Column(String(1000))
     file_hash = Column(String(64))
-    file_modified_at = Column(DateTime)
+    file_modified_at = Column(DateTime(timezone=True))
     s3_etag = Column(String(255))
     
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
 
     # Relationship
     knowledge_base = relationship("KnowledgeBaseModel", back_populates="documents")
@@ -373,33 +358,13 @@ class KBDocumentModel(Base):
         Index("idx_kb_documents_kb_chunk", "kb_id", "chunk_index"),
         Index("idx_kb_documents_file_hash", "file_hash"),
         Index("idx_kb_documents_s3_key", "s3_key"),
+        Index("idx_kb_documents_fts", "content_tsvector", postgresql_using="gin"),
+        Index("idx_kb_documents_meta", "chunk_metadata", postgresql_using="gin"),
     )
     
     # Note: Vector column embedding VECTOR(1536) will be added dynamically by PGVectorDB
     # when it knows the embedding dimension from the embedder model
 
-
-class EnrichmentCacheModel(Base):
-    """Enrichment cache for LLM enrichment results. FOR MIGRATIONS ONLY."""
-    
-    __tablename__ = "enrichment_cache"
-    
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    cache_key = Column(Text, nullable=False, unique=True, index=True)
-    content_hash = Column(Text, nullable=False, index=True)
-    schema_hash = Column(Text, nullable=False)
-    enriched_metadata = Column(postgresql.JSONB, nullable=False)
-    model_used = Column(Text, nullable=False)
-    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
-    accessed_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    access_count = Column(Integer, default=0, nullable=False)
-    
-    # Indexes
-    __table_args__ = (
-        Index("idx_enrichment_cache_content_schema", "content_hash", "schema_hash"),
-        Index("idx_enrichment_cache_expires", "expires_at"),
-    )
 
 
 
@@ -515,6 +480,63 @@ class AgentTools(Base):
     )
 
 
+class AgentKBs(Base):
+    """Agent knowledge base assignments (many-to-many). FOR MIGRATIONS ONLY.
+    
+    Maps which knowledge bases are available to which agents.
+    """
+    
+    __tablename__ = "agent_kbs"
+    
+    agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
+    kb_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True)
+    config = Column(JSONB, server_default='{}')
+    is_active = Column(Boolean, server_default=sa.text('true'), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    
+    __table_args__ = (
+        Index("idx_agent_kbs_agent", "agent_id"),
+        Index("idx_agent_kbs_kb", "kb_id"),
+        Index("idx_agent_kbs_active", "is_active"),
+    )
+
+
+class Artifact(Base):
+    """Artifact table storing interactive UI component data. FOR MIGRATIONS ONLY.
+    
+    Artifacts are first-class, backend-managed entities that represent interactive
+    UI components (email drafts, meeting schedulers, etc.) with structured content
+    and user interaction state.
+    """
+    
+    __tablename__ = "artifacts"
+    
+    artifact_id = Column(String(36), primary_key=True)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    artifact_type = Column(String(50), nullable=False)  # e.g., "draft_email", "draft_meeting_invite"
+    content = Column(JSONB, nullable=False)  # Structured artifact data
+    state = Column(JSONB, nullable=False, server_default='{}')  # User interaction state
+    created_by_part_id = Column(String(255))  # Soft reference (no FK — artifact is created mid-stream before part row exists)
+    updated_by_part_id = Column(String(255))  # Soft reference
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    
+    # Relationships
+    conversation = relationship("Conversation")
+    
+    # Indexes
+    __table_args__ = (
+        Index("idx_artifacts_conversation", "conversation_id"),
+        Index("idx_artifacts_type", "artifact_type"),
+        Index("idx_artifacts_created_at", "created_at"),
+    )
+
+
 class LLMConfigurationModel(Base):
     """LLM configuration for API key management. FOR MIGRATIONS ONLY.
     """
@@ -527,7 +549,6 @@ class LLMConfigurationModel(Base):
     encrypted_api_key = Column(Text, nullable=True)
     key_source = Column(String(50), nullable=False, server_default='syncly')  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
-    rate_limits = Column(JSONB, nullable=True)
     is_active = Column(Boolean, nullable=False, server_default=sa.text('true'), index=True)
     created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
@@ -540,3 +561,7 @@ class LLMConfigurationModel(Base):
         Index('ix_llm_configs_provider', 'provider'),
         Index('ix_llm_configs_deleted', 'deleted_at'),
     )
+
+
+
+

@@ -6,6 +6,7 @@ Integrates with the existing file attachment system.
 """
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,18 @@ from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def _sanitize_identifier(name: str) -> str:
+    """Sanitize SQL identifier to alphanumeric and underscore only.
+
+    Prevents SQL injection via table/column names.
+    """
+    sanitized = re.sub(r"[^a-zA-Z0-9_]", "", name)
+    # Ensure it doesn't start with a number
+    if sanitized and sanitized[0].isdigit():
+        sanitized = "_" + sanitized
+    return sanitized or "table"
 
 # Global DuckDB connection (in-memory) with thread safety
 import contextlib
@@ -58,7 +71,7 @@ def get_duckdb_connection():
     group="data_analysis",
     icon="duckdb",
 )
-def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
+async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
     """
     Load uploaded files into DuckDB tables.
 
@@ -85,7 +98,7 @@ def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]
 
         for i, file_id in enumerate(file_ids):
             # Get file content and metadata
-            attachment = get_attachment_content(file_id)
+            attachment = await get_attachment_content(file_id)
             if not attachment:
                 logger.warning(f"File not found: {file_id}")
                 continue
@@ -95,8 +108,9 @@ def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]
             file_type = metadata["file_type"]
             file_path = metadata["file_path"]
 
-            # Generate table name
-            table_name = f"{table_prefix}_{i+1}"
+            # Generate table name with sanitized prefix
+            safe_prefix = _sanitize_identifier(table_prefix)
+            table_name = f"{safe_prefix}_{i+1}"
 
             logger.info(f"Loading {file_name} ({file_type}) into table '{table_name}'")
 

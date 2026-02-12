@@ -2,7 +2,7 @@
 S3 service for tenant-scoped file uploads, downloads, and operations.
 
 Each tenant gets their own S3 bucket following the Syncly API pattern:
-  syncly-{ENVIRONMENT}-{tenant}-agentflow
+  syncly-{ENVIRONMENT}-{tenant}-pipeline
 
 API verified: boto3 v1.x
 """
@@ -39,7 +39,7 @@ class S3Service:
         
         # Per-tenant bucket following Syncly API pattern
         environment = os.getenv("ENVIRONMENT", "dev")
-        self.bucket_name = f"syncly-{environment}-{tenant}-agentflow"
+        self.bucket_name = f"syncly-{environment}-{tenant}-pipeline"
         
         # Lazy validation flag
         self._bucket_validated = False
@@ -143,8 +143,8 @@ class S3Service:
             return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
 
         if local_file_path is None:
-            temp_dir = "uploads/temp"
-            os.makedirs(temp_dir, exist_ok=True)
+            import tempfile
+            temp_dir = tempfile.mkdtemp(prefix="agentflow_s3_")
             local_file_path = os.path.join(temp_dir, os.path.basename(s3_key))
 
         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)

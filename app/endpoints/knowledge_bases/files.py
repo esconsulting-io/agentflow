@@ -48,6 +48,13 @@ async def list_kb_files(
                         except Exception as e:
                             logger.debug(f"Could not get S3 metadata for {doc['s3_key']}: {e}")
                     
+                    # Ensure last_modified is never null - use created_at as fallback, then empty string
+                    last_modified = ""
+                    if doc.get("updated_at"):
+                        last_modified = doc["updated_at"].isoformat()
+                    elif doc.get("created_at"):
+                        last_modified = doc["created_at"].isoformat()
+                    
                     files_data.append({
                         "filename": filename,
                         "filepath": doc["source_file"] or doc["document_id"],
@@ -55,10 +62,10 @@ async def list_kb_files(
                         "s3_key": doc.get("s3_key"),
                         "file_hash": doc.get("file_hash"),
                         "chunk_count": doc.get("chunk_count", 0),
-                        "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else None,
-                        "last_modified": doc.get("updated_at", "").isoformat() if doc.get("updated_at") else None,
+                        "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else "",
+                        "last_modified": last_modified,
                         "processing_status": "processed",
-                        "s3_status": "uploaded" if doc.get("s3_key") else "unknown",
+                        "s3_status": "uploaded" if doc.get("s3_key") else "processed",
                         "size_bytes": size_bytes,
                         "size_mb": size_mb,
                         "file_type": file_type,
@@ -89,12 +96,12 @@ async def list_kb_files(
                         {
                             "filename": file_info["filename"],
                             "filepath": file_info["filepath"],
-                            "size_bytes": file_info["size_bytes"],
-                            "size_mb": file_info["size_mb"],
-                            "file_type": file_info["file_type"],
-                            "chunk_count": file_info.get("chunk_count"),
-                            "last_modified": file_info["last_modified"],
-                            "processing_status": file_info.get("processing_status", "unknown"),
+                            "size_bytes": file_info.get("size_bytes", 0),
+                            "size_mb": file_info.get("size_mb", 0.0),
+                            "file_type": file_info.get("file_type", "UNKNOWN"),
+                            "chunk_count": file_info.get("chunk_count", 0) or 0,
+                            "last_modified": file_info.get("last_modified") or "",
+                            "processing_status": file_info.get("processing_status") or "processed",
                             "s3_status": s3_status,
                             "s3_key": s3_key,
                         }

@@ -169,32 +169,56 @@ class TenantProvisioner:
     
     async def seed_default_data(self, tenant: str) -> None:
         """
-        Seed default data (system agents, etc.) into the tenant's database.
+        Seed default data (system agents, tools, and relationships) into the tenant's database.
+        
+        This calls the seed scripts that:
+        1. Create system agents (MainAgent, SalesforceAgent, etc.)
+        2. Create agent_subagents relationships
+        3. Create tools and agent_tools assignments
         
         Args:
             tenant: The tenant name (database name)
         """
+        import os
+        
+        # Ensure TENANT env var is set for the seed scripts
+        original_tenant = os.environ.get("TENANT")
+        os.environ["TENANT"] = tenant
+        
         try:
-            from framework.database.tenant_database import TenantDatabase
+            # Import seed functions from scripts
+            from scripts.seed_system_agents import seed_agents
+            from scripts.seed_system_tools import seed_tools
             
-            # Get a database connection for this tenant
-            db = TenantDatabase(tenant)
+            # Step 1: Seed system agents and their relationships
+            logger.info(f"Seeding system agents for tenant '{tenant}'...")
+            agent_result = await seed_agents(
+                dry_run=False,
+                sync_relationships=True,
+                rebuild_relationships=False,
+            )
+            logger.info(f"Agent seeding result: {agent_result.get('agents_seeded', 0)} agents, "
+                       f"{agent_result.get('relationships_created', 0)} relationships")
             
-            # Import and run seeding logic
-            from framework.agents.agent_seeder import seed_default_agents
+            # Step 2: Seed system tools and assign to agents
+            logger.info(f"Seeding system tools for tenant '{tenant}'...")
+            tool_result = await seed_tools()
+            logger.info(f"Tool seeding result: {tool_result.get('tools_seeded', 0)} tools created")
             
-            async with db.session() as session:
-                await seed_default_agents(session)
-                await session.commit()
+            logger.info(f"Successfully seeded default data for tenant '{tenant}'")
             
-            logger.info(f"Seeded default data for tenant '{tenant}'")
-            
-        except ImportError:
-            # Agent seeder may not exist yet - skip seeding
-            logger.warning(f"Agent seeder not available, skipping default data seeding for tenant '{tenant}'")
+        except ImportError as e:
+            logger.warning(f"Seed scripts not available for tenant '{tenant}': {e}")
+            raise
         except Exception as e:
             logger.error(f"Failed to seed default data for tenant '{tenant}': {e}")
             raise
+        finally:
+            # Restore original TENANT value
+            if original_tenant is not None:
+                os.environ["TENANT"] = original_tenant
+            elif "TENANT" in os.environ:
+                del os.environ["TENANT"]
     
     async def provision_tenant(
         self,

@@ -15,7 +15,7 @@ For now, these tests are skipped pending architectural rework.
 
 import uuid
 import pytest
-from datetime import datetime
+from datetime import datetime, timezone
 
 from framework.database.connection import get_database
 from framework.database.base import ConversationData
@@ -34,8 +34,8 @@ async def test_tenant_isolation():
         id=str(uuid.uuid4()),
         name=f"test_tenant_1_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -43,8 +43,8 @@ async def test_tenant_isolation():
         id=str(uuid.uuid4()),
         name=f"test_tenant_2_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -106,8 +106,8 @@ async def test_user_level_isolation():
         id=str(uuid.uuid4()),
         name=f"test_tenant_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -118,8 +118,8 @@ async def test_user_level_isolation():
         tenant_id=tenant.id,
         auth0_user_id=f"auth0|test_user1_{uuid.uuid4().hex[:8]}",
         email="user1@test.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -128,8 +128,8 @@ async def test_user_level_isolation():
         tenant_id=tenant.id,
         auth0_user_id=f"auth0|test_user2_{uuid.uuid4().hex[:8]}",
         email="user2@test.com",
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )
@@ -189,8 +189,8 @@ async def test_access_control_service():
         id=str(uuid.uuid4()),
         name=f"test_tenant_{uuid.uuid4().hex[:8]}",
         auth0_tenant_id=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
         is_active=True,
         metadata={}
     )

@@ -1,8 +1,7 @@
 """
 Excel Knowledge Source
 
-Specialized knowledge source for Excel spreadsheets (.xlsx, .xls)
-with ML-powered table extraction and data analysis.
+Specialized knowledge source for Excel spreadsheets (.xlsx, .xls).
 """
 
 import logging
@@ -18,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 class ExcelKnowledgeSource(BaseKnowledgeSource):
     """
-    Knowledge source for Excel files with ML-enhanced table processing.
+    Knowledge source for Excel files.
 
     Extracts content from .xlsx and .xls files including:
     - Worksheet data and structure
@@ -41,16 +40,20 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
         self.chunking_config = chunking_config
         self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
-    async def _read_excel(self, file_path: str) -> tuple[str, dict]:
+    async def _read_excel(self, file_path: str, max_rows: int = 1000) -> tuple[str, dict]:
         """
         Reads an Excel file and returns its content with metadata.
 
         Requires pandas - will fail if not installed.
+        
+        Args:
+            file_path: Path to the Excel file
+            max_rows: Maximum rows to read per sheet (default 1000)
         """
         import pandas as pd
 
         # Read all sheets
-        all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=self.max_rows_per_sheet)
+        all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=max_rows)
 
         content_parts = []
         metadata = {"sheet_count": len(all_sheets), "sheets": []}
@@ -103,7 +106,7 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Load and process Excel files with ML-enhanced table extraction and batch enrichment.
+        Load and process Excel files with optional batch enrichment.
         """
         # Step 1: Load all files and prepare metadata
         files_to_process = []
@@ -133,41 +136,13 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                 }
 
                 # Merge user-supplied metadata
-                base = Path(file_path).name
                 if self.kb_metadata:
                     chunking_metadata.update(self.kb_metadata)
-
-                # Apply ML processing if enabled (especially table extraction)
-                ml_results = {}
-                if self.enable_ml_processing and self.ml_processor:
-                    try:
-                        ml_results = await self.ml_processor.process_document(
-                            file_path,
-                            enable_layout_detection=self.enable_layout_detection,
-                            enable_table_extraction=self.enable_table_extraction,
-                            confidence_threshold=self.ml_confidence_threshold,
-                        )
-
-                        # Enhance content with ML results
-                        if ml_results.get("tables") or ml_results.get("layout_elements"):
-                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
-                                content, file_path, ml_results
-                            )
-                            content = enhanced_content
-                            chunking_metadata.update(ml_metadata)
-                            logger.debug(
-                                f"ML processing enhanced {file_path}: "
-                                f"{len(ml_results.get('tables', []))} tables, "
-                                f"{len(ml_results.get('layout_elements', []))} elements"
-                            )
-                    except Exception as e:
-                        logger.warning(f"ML processing failed for {file_path}: {e}")
 
                 files_to_process.append({
                     "path": file_path,
                     "content": content,
                     "metadata": chunking_metadata,
-                    "ml_results": ml_results,  # Store ML results for later reference
                 })
 
             except Exception as e:
@@ -237,10 +212,6 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                             "character_count": (
                                 enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
-                            # ML processing results
-                            "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (len(file_data["ml_results"].get("tables", [])) if file_data["ml_results"] else 0),
-                            "ml_elements_extracted": (len(file_data["ml_results"].get("layout_elements", [])) if file_data["ml_results"] else 0),
                         },
                     )
 

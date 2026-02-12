@@ -20,6 +20,7 @@ from app.endpoints.sfdc import router as sfdc_router
 from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tasks import router as tasks_router
 from app.endpoints.tool_cache import router as tool_cache_router
+from app.endpoints.tenant import router as tenant_router
 
 # Export all routers
 __all__ = [
@@ -43,4 +44,5 @@ __all__ = [
     "completions_router",
     "batches_router",
     "files_router",
+    "tenant_router",
 ]

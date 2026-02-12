@@ -9,9 +9,10 @@ import json
 import re
 from typing import Any
 
-from fastapi import Form, HTTPException
+from fastapi import Depends, Form, HTTPException
 
 from app.endpoints.knowledge_bases import logger, router
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.processors import (
     create_kb_instance,
     parse_field_alphas,
@@ -58,6 +59,8 @@ async def create_kb_from_url(
     # Multi-vector weights
     default_title_alpha: float | None = Form(None),
     default_field_alphas: str | None = Form(None),
+    # Auth - needed for tenant-scoped operations
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Create knowledge base from website URL.
@@ -155,6 +158,8 @@ async def create_kb_from_url(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
+            # Tenant for S3 bucket scoping
+            tenant=current_user.tenant_name,
             # Website-specific parameters
             max_crawl_depth=max_crawl_depth,
             max_crawl_pages=max_crawl_pages,
@@ -187,8 +192,6 @@ async def create_kb_from_url(
             "source_type": "website",
         }
     
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from URL: {e}", exc_info=True)
         raise HTTPException(

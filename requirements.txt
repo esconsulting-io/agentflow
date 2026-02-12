@@ -45,7 +45,7 @@ alembic>=1.13.0  # Database migration tool for SQLAlchemy
 # NOTE: The pgvector PostgreSQL extension must be installed separately:
 # - Local: brew install pgvector (macOS) or apt install postgresql-15-pgvector (Linux)
 # - Docker: Use pgvector/pgvector:pg16 image
-# - Fly.io: Included in fly postgres create (see docs/POSTGRES_DEPLOYMENT.md)
+# - AWS RDS: Enable pgvector extension in your RDS PostgreSQL instance
 
 # FAISS backend - high-performance in-memory fallback (CPU-only)
 faiss-cpu>=1.7.0  # CPU-only FAISS for in-memory testing/fallback (avoids CUDA dependencies)
@@ -109,3 +109,4 @@ xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
 # torchaudio>=2.1.0
 # --index-url https://pypi.org/simple/
 # flashrank>=0.2.0  # Lightweight document reranking with cross-encoders
+xmltodict>=0.13.0  # Generic XML to dict parsing for artifacts

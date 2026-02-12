@@ -8,7 +8,6 @@ Based on Anthropic's research: https://www.anthropic.com/news/contextual-retriev
 """
 
 import asyncio
-import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,10 +23,10 @@ logger = get_logger()
 
 @dataclass
 class ContextualConfig:
-    """Configuration for contextual processing."""
+    """Configuration for contextual processing.
+    """
 
-    model: str = "anthropic/claude-3-haiku-20240307"  # Cost-effective model
-    enable_prompt_caching: bool = True
+    model: str | None = None  # Must be provided
     max_context_tokens: int = 8000
     max_retries: int = 3
     batch_size: int = 10
@@ -41,7 +40,9 @@ class ContxtProcessor:
     This implements Anthropic's contextual retrieval approach:
     1. For each chunk, generate explanatory context using the full document
     2. Prepend this context to the chunk before embedding
-    3. Use prompt caching for cost efficiency
+    
+    For very long documents, the processor will summarize the document first
+    to fit within token limits before generating chunk context.
 
     Example:
         Original chunk: "The company's revenue grew by 3% over the previous quarter."
@@ -51,27 +52,10 @@ class ContxtProcessor:
         The company's revenue grew by 3% over the previous quarter."
     """
 
-    # Standard prompt template from Anthropic's research
-    DOCUMENT_CONTEXT_PROMPT = """<document>
-{doc_content}
-</document>"""
-
-    CHUNK_CONTEXT_PROMPT = """Here is the chunk we want to situate within the whole document:
-
-<chunk>
-{chunk_content}
-</chunk>
-
-Please give a short succinct context to situate this chunk within the overall document for the purposes of improving search retrieval of the chunk. Answer only with the succinct context and nothing else."""
-
     def __init__(self, config: ContextualConfig | None = None):
         """Initialize the contextual processor."""
         self.config = config or ContextualConfig()
         self._llm_service: LLMService | None = None
-        self._document_cache: dict[str, str] = {}  # Simple in-memory cache
-        self._context_cache: dict[str, str] = {}  # Cache generated contexts
-        self._request_batch_queue: list[dict] = []
-        self._batch_lock = asyncio.Lock()
 
     @property
     def llm_service(self) -> "LLMService":
@@ -171,28 +155,10 @@ Please give a short succinct context to situate this chunk within the overall do
 
         return contextualized_chunks
 
-    def _optimize_context_prompt(self, document_content: str, chunk_content: str) -> str:
-        """
-        Optimize the context generation prompt for efficiency.
-
-        Uses prompt caching when enabled and creates more focused prompts.
-        """
-        # Use cached document summary if available and content is long
-        cache_key = f"doc_{hash(document_content) if len(document_content) > 1000 else document_content[:100]}"
-
-        if self.config.enable_prompt_caching and cache_key in self._document_cache:
-            doc_text = self._document_cache[cache_key]
-        elif len(document_content) > self.config.max_context_tokens * 3:
-            # Create a summary for very long documents
-            doc_text = f"[Document Summary: {document_content[:500]}...{document_content[-500:]}]"
-            if self.config.enable_prompt_caching:
-                self._document_cache[cache_key] = doc_text
-        else:
-            doc_text = document_content
-
-        # Create optimized prompt with clear instructions
+    def _build_context_prompt(self, document_content: str, chunk_content: str) -> str:
+        """Build the context generation prompt for a chunk."""
         return f"""<document>
-{doc_text}
+{document_content}
 </document>
 
 <chunk>
@@ -204,15 +170,19 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
     async def _generate_context_for_chunk(
         self, document_content: str, chunk: Document, document_id: str | None = None
     ) -> Document:
-        """Generate contextual information for a single chunk."""
+        """Generate contextual information for a single chunk.
+        
+        For very long documents (> max_context_tokens * 4 characters), the document
+        is first summarized to fit within token limits.
+        """
         max_tokens = self.config.max_context_tokens
         doc_text = document_content
+        
+        # Summarize very long documents to fit within token limits
         if isinstance(doc_text, str) and len(doc_text) > max_tokens * 4:
             try:
                 summary_prompt = (
-                    "Summarize the following document succinctly (<="
-                    + str(max_tokens)
-                    + " tokens):\n\n"
+                    f"Summarize the following document succinctly (<={max_tokens} tokens):\n\n"
                     + document_content
                 )
                 summary_resp = await self.llm_service.create_chat_completion(
@@ -226,8 +196,8 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
             except Exception:
                 pass  # Use full content if summarization fails
         
-        optimized_prompt = self._optimize_context_prompt(doc_text, chunk.content)
-        messages = [{"role": "user", "content": optimized_prompt}]
+        prompt = self._build_context_prompt(doc_text, chunk.content)
+        messages = [{"role": "user", "content": prompt}]
 
         # API verified: litellm completion v1.0+
         response = await self.llm_service.create_chat_completion(
@@ -282,30 +252,3 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
 
         context = processed_chunk.metadata.get("context", "")
         return processed_chunk.content, context
-
-    def get_cost_estimate(self, num_chunks: int, avg_document_tokens: int = 8000) -> dict[str, Any]:
-        """
-        Estimate the cost of contextual processing.
-
-        Based on Anthropic's research: ~$1.02 per million document tokens
-        with prompt caching enabled.
-        """
-        # Rough estimates based on Anthropic's figures
-        total_document_tokens = num_chunks * avg_document_tokens
-
-        if self.config.enable_prompt_caching:
-            # With caching: $1.02 per million document tokens
-            cost_per_million = 1.02
-        else:
-            # Without caching: roughly 10x more expensive
-            cost_per_million = 10.20
-
-        estimated_cost = (total_document_tokens / 1_000_000) * cost_per_million
-
-        return {
-            "num_chunks": num_chunks,
-            "total_document_tokens": total_document_tokens,
-            "estimated_cost_usd": round(estimated_cost, 4),
-            "cost_per_million_tokens": cost_per_million,
-            "prompt_caching_enabled": self.config.enable_prompt_caching,
-        }

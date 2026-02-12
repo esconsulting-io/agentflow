@@ -8,7 +8,7 @@ JSON-ready list (used by both HTTP non-stream responses and local utilities).
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -59,7 +59,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
             {
                 "type": "error",
                 "content": {"error_message": str(e), "error_type": type(e).__name__},
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
                 "seq": seq_fallback,
             }
         )

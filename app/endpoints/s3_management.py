@@ -18,10 +18,6 @@ from fastapi import Path as FastAPIPath
 from pydantic import BaseModel
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
-from framework.attachments.ingestion import (
-    load_metadata,
-    save_metadata,
-)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 
@@ -31,7 +27,6 @@ logger = get_logger()
 router = APIRouter(
     prefix="/api/s3",
     tags=["s3-management"],
-    dependencies=[Depends(get_current_user)]
 )
 
 
@@ -57,16 +52,6 @@ class S3BucketStats(BaseModel):
     knowledge_bases_count: int
     query_results_count: int
     temp_files_count: int
-
-
-class MigrationStatus(BaseModel):
-    """File migration status."""
-
-    total_files: int
-    migrated_files: int
-    failed_files: int
-    errors: list[str]
-    completed: bool
 
 
 @router.get("/status")
@@ -245,97 +230,6 @@ async def upload_file_to_s3(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.post("/migrate-attachments", response_model=MigrationStatus)
-async def migrate_attachments_to_s3(current_user: Auth0User = Depends(get_current_user)):
-    """Migrate existing local attachment files to S3 (tenant-scoped)."""
-    try:
-        s3_service = get_s3_service(current_user.tenant_name)
-
-        # Load attachment metadata
-        all_metadata = load_metadata()
-        attachments = all_metadata.get("attachments", {})
-
-        # Find attachments without S3 keys
-        to_migrate = []
-        for file_id, metadata in attachments.items():
-            if not metadata.get("s3_key") and metadata.get("file_path"):
-                local_path = metadata["file_path"]
-                if os.path.exists(local_path):
-                    to_migrate.append((file_id, metadata))
-
-        migration_status = MigrationStatus(
-            total_files=len(to_migrate),
-            migrated_files=0,
-            failed_files=0,
-            errors=[],
-            completed=False,
-        )
-
-        # Migrate files
-        for file_id, metadata in to_migrate:
-            try:
-                local_path = metadata["file_path"]
-                agent_id = metadata.get("agent_id", "unknown")
-                conversation_id = metadata.get("conversation_id", "unknown")
-                original_name = metadata.get("original_name", "unknown")
-
-                # Determine S3 path structure
-                if agent_id == "universal":
-                    s3_key = await s3_service.upload_file(
-                        local_path,
-                        "attachments",
-                        "universal",
-                        conversation_id,
-                        f"{file_id}_{original_name}",
-                        metadata={
-                            "file_id": file_id,
-                            "agent_id": agent_id,
-                            "conversation_id": conversation_id,
-                            "migrated_from": "local_storage",
-                        },
-                    )
-                else:
-                    s3_key = await s3_service.upload_file(
-                        local_path,
-                        "attachments",
-                        f"{agent_id}_{conversation_id}",
-                        f"{file_id}_{original_name}",
-                        metadata={
-                            "file_id": file_id,
-                            "agent_id": agent_id,
-                            "conversation_id": conversation_id,
-                            "migrated_from": "local_storage",
-                        },
-                    )
-
-                # Update metadata with S3 key
-                metadata["s3_key"] = s3_key
-                migration_status.migrated_files += 1
-
-                logger.info(f"Migrated attachment {file_id} to S3: {s3_key}")
-
-            except Exception as e:
-                error_msg = f"Failed to migrate {file_id}: {str(e)}"
-                migration_status.errors.append(error_msg)
-                migration_status.failed_files += 1
-                logger.error(error_msg)
-
-        # Save updated metadata
-        if migration_status.migrated_files > 0:
-            save_metadata(all_metadata)
-
-        migration_status.completed = True
-
-        logger.info(
-            f"Migration completed: {migration_status.migrated_files} migrated, {migration_status.failed_files} failed"
-        )
-        return migration_status
-
-    except Exception as e:
-        logger.error(f"Error during migration: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
 @router.delete("/file/{file_key:path}")
 async def delete_s3_file(
     current_user: Auth0User = Depends(get_current_user),
@@ -359,8 +253,6 @@ async def delete_s3_file(
         else:
             raise HTTPException(status_code=500, detail="Failed to delete file")
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting S3 file: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -391,143 +283,8 @@ async def get_s3_download_url(
             "file_key": file_key,
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error generating download URL: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.post("/import-attachments")
-async def import_s3_attachments_to_metadata(current_user: Auth0User = Depends(get_current_user)):
-    """Import S3 attachment files into the local metadata system (tenant-scoped)."""
-    try:
-        s3_service = get_s3_service(current_user.tenant_name)
-
-        # List all attachment files in S3
-        s3_files = await s3_service.list_files(prefix="attachments/", max_keys=1000)
-
-        # Load existing metadata
-        all_metadata = load_metadata()
-        existing_attachments = all_metadata.get("attachments", {})
-
-        imported_count = 0
-        skipped_count = 0
-        errors = []
-
-        for s3_file in s3_files:
-            try:
-                s3_key = s3_file["key"]
-
-                # Skip files that are already in metadata
-                # Check by s3_key
-                existing_by_s3_key = None
-                for file_id, metadata in existing_attachments.items():
-                    if metadata.get("s3_key") == s3_key:
-                        existing_by_s3_key = file_id
-                        break
-
-                if existing_by_s3_key:
-                    skipped_count += 1
-                    continue
-
-                # Get detailed metadata from S3
-                file_metadata = await s3_service.get_file_metadata(s3_key)
-                s3_metadata = file_metadata.get("metadata", {})
-
-                # Parse S3 key to extract information
-                # Format: attachments/{agent_id}/{conversation_id}/{file_id}_{original_name}
-                # or attachments/{agent_id}_{conversation_id}/{file_id}_{original_name}
-                key_parts = s3_key.split("/")
-                if len(key_parts) < 3:
-                    errors.append(f"Invalid S3 key format: {s3_key}")
-                    continue
-
-                # Extract path components
-                path_components = key_parts[1:]  # Skip 'attachments/'
-
-                # Try to determine agent_id, conversation_id, and filename
-                if len(path_components) >= 3:
-                    # Format: attachments/universal/{conversation_id}/{file_info}
-                    agent_id = path_components[0]
-                    conversation_id = path_components[1]
-                    file_info = path_components[2]
-                elif len(path_components) >= 2:
-                    # Format: attachments/{agent_id}_{conversation_id}/{file_info}
-                    combined_id = path_components[0]
-                    if "_" in combined_id:
-                        agent_id, conversation_id = combined_id.split("_", 1)
-                    else:
-                        agent_id = combined_id
-                        conversation_id = "unknown"
-                    file_info = path_components[1]
-                else:
-                    # Fallback
-                    agent_id = "unknown"
-                    conversation_id = "unknown"
-                    file_info = path_components[-1] if path_components else "unknown"
-
-                # Parse file_info (file_id_original_name)
-                if "_" in file_info:
-                    file_id, original_name = file_info.split("_", 1)
-                else:
-                    file_id = f"s3_import_{len(existing_attachments)}"
-                    original_name = file_info
-
-                # Determine file type from extension
-                from pathlib import Path
-
-                file_ext = Path(original_name).suffix.lower()
-                if file_ext:
-                    file_type = file_ext[1:]  # Remove leading dot
-                else:
-                    file_type = "unknown"
-
-                # Create attachment metadata entry
-                attachment_metadata = {
-                    "file_id": file_id,
-                    "original_name": original_name,
-                    "file_type": file_type,
-                    "file_size": s3_file["size"],
-                    "agent_id": agent_id,
-                    "conversation_id": conversation_id,
-                    "uploaded_at": s3_file["last_modified"],
-                    "estimated_tokens": 0,  # Will be calculated when first accessed
-                    "summary": s3_metadata.get("summary", f"S3 imported file: {original_name}"),
-                    "file_path": None,  # No local file path for S3-only files
-                    "s3_key": s3_key,
-                    "s3_imported": True,
-                    "s3_metadata": s3_metadata,
-                }
-
-                # Add to metadata
-                existing_attachments[file_id] = attachment_metadata
-                imported_count += 1
-
-                logger.info(f"Imported S3 attachment: {s3_key} -> {file_id}")
-
-            except Exception as e:
-                error_msg = f"Failed to import {s3_file['key']}: {str(e)}"
-                errors.append(error_msg)
-                logger.error(error_msg)
-
-        # Save updated metadata
-        if imported_count > 0:
-            save_metadata(all_metadata)
-
-        logger.info(f"S3 import completed: {imported_count} imported, {skipped_count} skipped, {len(errors)} errors")
-
-        return {
-            "message": "S3 attachment import completed",
-            "imported_count": imported_count,
-            "skipped_count": skipped_count,
-            "error_count": len(errors),
-            "errors": errors[:10],  # Show first 10 errors
-            "total_s3_files": len(s3_files),
-        }
-
-    except Exception as e:
-        logger.error(f"Error during S3 attachment import: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 

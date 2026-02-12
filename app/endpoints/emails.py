@@ -6,21 +6,19 @@ This module provides REST API endpoints for email operations:
 - POST /emails/send - Send an email (Gmail/Outlook)
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, Field
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from typing import Any
 import logging
 
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from tools.graphql.client_singleton import get_graphql_client
 
 logger = logging.getLogger(__name__)
 
-# Router with authentication required for all routes
 router = APIRouter(
     prefix="/emails",
     tags=["emails"],
-    dependencies=[Depends(get_current_user)]
 )
 
 # GraphQL Mutations
@@ -79,7 +77,10 @@ class SendEmailResponse(BaseModel):
 
 
 @router.post("/draft", response_model=CreateDraftResponse)
-async def create_email_draft(request: CreateDraftRequest):
+async def create_email_draft(
+    request: CreateDraftRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Create an email draft via the user's connected email provider.
     
@@ -164,15 +165,16 @@ async def create_email_draft(request: CreateDraftRequest):
                 message=f"Failed to create draft: {error_msg}"
             )
     
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error creating draft: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to create draft: {str(e)}")
 
 
 @router.post("/send", response_model=SendEmailResponse)
-async def send_email(request: SendEmailRequest):
+async def send_email(
+    request: SendEmailRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Send an email immediately via the connected provider.
     
@@ -245,8 +247,6 @@ async def send_email(request: SendEmailRequest):
                 message=message or "Failed to send email"
             )
     
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error sending email: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")

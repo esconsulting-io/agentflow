@@ -49,17 +49,16 @@ class SearchFilesTool(Tool):
         file_type: str = "",
         conversation_id: str = "",
         limit: int = 10,
-        **kwargs,
     ) -> str:
         """Search for uploaded files matching the criteria."""
 
         try:
-            # Extract agent_id from context if available
-            context = kwargs.get("_context", {})
-            agent_id = context.get("agent_id", "")
+            # Get agent_id from context for filtering
+            from framework.context.tool_context import get_agent_id
+            agent_id = get_agent_id() or ""
 
             # Search attachments
-            results = search_attachment_files(
+            results = await search_attachment_files(
                 query=query,
                 file_type=file_type,
                 conversation_id=conversation_id,

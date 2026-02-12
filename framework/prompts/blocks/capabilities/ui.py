@@ -1,24 +1,68 @@
 """
-UI prompt block - comprehensive UI strategy and formatting guidelines.
+UI prompt block - UI components and artifacts.
+
+Artifact sub-blocks (ARTIFACT_DRAFT_EMAIL, ARTIFACT_DRAFT_MEETING_INVITE) are
+exported individually so sub-agents can include only their domain-specific
+artifact instructions via build_prompt(blocks=[...]).
 """
 
-# Unified UI block combining strategy and formatting
+# ---------------------------------------------------------------------------
+# Artifact sub-blocks (importable by sub-agents)
+# ---------------------------------------------------------------------------
+
+ARTIFACT_DRAFT_EMAIL = """**Email Draft:**
+`<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
+Required: to, subject, body. Optional: cc, bcc, attachments.
+Sign off with user's name. To revise: add `id="art_xxx"` attribute."""
+
+ARTIFACT_DRAFT_MEETING_INVITE = """**Meeting Scheduler:**
+`<draft_meeting_invite><name>...</name><startDateTime>ISO</startDateTime><endDateTime>ISO</endDateTime><attendees>email1,email2</attendees><description>...</description></draft_meeting_invite>`
+Required: name, startDateTime, endDateTime. Optional: attendees, description.
+To revise: add `id="art_xxx"` attribute.
+Use this when proposing a *new* meeting the user can edit + save + schedule. Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the live sidebar for latest details)."""
+
+# ---------------------------------------------------------------------------
+# Main Agent only: passthrough instructions for sub-agent artifacts
+# ---------------------------------------------------------------------------
+
+ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
+After calling the `account_summary` tool, emit the full result as an `<account_summary>` artifact.
+Wrap the tool's JSON output in the tag: `<account_summary>{"account_id":"...","summary":"...","recommendations":[...],...}</account_summary>`
+To refresh an existing summary: `<account_summary id="art_xxx">...updated data...</account_summary>`"""
+
+ARTIFACT_COMPANY_NEWS = """**Company News:**
+After calling the `company_news` tool, emit the full result as a `<company_news>` artifact.
+Wrap the tool's JSON output in the tag: `<company_news>{"company_name":"...","summary":"...","sources":[...],...}</company_news>`
+To refresh: `<company_news id="art_xxx">...updated data...</company_news>`"""
+
+ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
+When a sub-agent tool result contains an artifact marker like `[artifact:type:id]`, include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it."""
+
+# ---------------------------------------------------------------------------
+# Composed UI block (used by Main Agent via the "ui" block key)
+# ---------------------------------------------------------------------------
+
 UI = """<ui>
-**When to use UI elements:**
-- Highlights → ONLY for critical, urgent, or exceptional information. Do NOT use for greetings or routine responses.
-- Charts → Trends and comparisons.
-- Tables → Structured multi-row data.
-- Email drafts → Outbound message prep.
-- Code blocks → Technical output.
+Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
-**Syntax rules:**
-- `<highlight>...</highlight>`
-- `<code language="python|sql|bash|...">...</code>` or `<json>...</json>`
-- `<line_chart title="..." x="..." y="..." />` `<bar_chart title="..." x="..." y="..." />` `<donut_chart title="..." labels="..." values="..." />` `<sparkline values="..." />`
-- `<badge variant="success|error|warning|processing" size="small|medium|large" outline="true" pulse="true" icon="info|bell|fire" />`
-- `<table data='[{"col":"val"}]' pagesize="5" />` — single quotes around data, JSON double quotes, no line breaks, self-closing.
-- `<table data='[{"col":"val"}]' pagesize="5" />` — self-closing only; put the full dataset in `data` wrapped in single quotes; do not echo data elsewhere; optional attrs: `columns`, `pagesize`, `searchable`, `paginated`, `striped`.
-- `<email_draft><to>...</to><subject>...</subject><body>...</body></email_draft>` — `to`, `subject`, `body` required; `cc`, `attachments` optional.
+**When to use:**
+- Tables → 4+ rows of data (bullets for fewer)
+- Charts → Trends, comparisons
+- Highlights → Critical/urgent only (never routine)
 
-Mix XML-style tags with Markdown for clarity. Pair narrative text with a visual element when it adds value.
+**Syntax:**
+
+Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
+Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
+Display: `<highlight>...</highlight>` `<code language="...">...</code>` `<json>{...}</json>`
+Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
+
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
+
+**Citations:**
+`<cite type="kb|web|email|meeting|file" id="ID">LABEL</cite>`
+ID must come from tool output. Cite every tool-derived fact.
+For emails use `messageId` (provider ID) as the id, not the numeric `id`.
+
+Never wrap XML in code fences.
 </ui>"""

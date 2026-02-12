@@ -26,7 +26,8 @@ class AccessControlService:
         Returns:
             True if access is allowed
         """
-        has_access = await (await get_database()).verify_conversation_access(conversation_id, user_id)
+        db = await get_database()
+        has_access = await db.verify_conversation_access(conversation_id, user_id)
         if not has_access and raise_on_deny:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         return has_access

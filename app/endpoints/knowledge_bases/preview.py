@@ -3,12 +3,13 @@ import os as _os
 import tempfile
 from typing import Any
 
-from fastapi import File, Form, HTTPException, UploadFile  # type: ignore
+from fastapi import Depends, File, Form, HTTPException, UploadFile  # type: ignore
 from starlette.responses import StreamingResponse  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
 from framework.llm.llm_protocol import LLMService
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
 
@@ -111,6 +112,7 @@ async def preview_knowledge_base(
     stream: bool = Form(False),
     # Optional: when true, return a flattened, table-friendly set of rows
     flatten: bool = Form(False),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Preview chunking/enrichment on a small subset of uploaded files without persisting a KB.
@@ -531,8 +533,6 @@ async def preview_knowledge_base(
             },
             "suggestions": suggestions,
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error generating KB preview: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error generating preview: {str(e)}") from e

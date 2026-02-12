@@ -49,13 +49,20 @@ from framework.knowledge.sources.website import WebsiteKnowledgeSource
 # Import VDB types
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
+# Import constants
+from framework.knowledge.constants import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_CONTEXT_MAX_CHARS,
+    DEFAULT_TITLE_ALPHA,
+    DEFAULT_FIELD_ALPHAS,
+    RERANKER_EXPANSION_FACTOR,
+)
+
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
-# Composition modules for better organization
-from framework.knowledge.kb_ingestion import KBIngestion
-# KBPersistence removed - persistence methods are on KnowledgeBase directly
+# KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
 
 logger = get_logger()
 
@@ -86,9 +93,10 @@ class KnowledgeBase:
         description: str | None = None,
         source_paths: list[str] | None = None,
         source_type: str = "file",
-        # Ownership
+        # Ownership / Tenant
         is_public: bool = False,
         created_by_user_id: str | None = None,
+        tenant: str | None = None,
         # Basic configuration
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -97,7 +105,7 @@ class KnowledgeBase:
         icon_color: str = "blue",
         animation_type: str = "none",
         # Chunking configuration
-        chunk_size: int = 1200,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
         overlap_percentage: float = 0.15,
         chunking_strategy: str | None = None,
         # Vector database configuration
@@ -112,7 +120,7 @@ class KnowledgeBase:
         # Contextual retrieval config
         contextual_mode: str = "field",
         contextual_batch_size: int = 10,
-        context_max_chars: int = 320,
+        context_max_chars: int = DEFAULT_CONTEXT_MAX_CHARS,
         # Multi-vector config
         default_title_alpha: float | None = None,
         default_field_alphas: dict[str, float] | None = None,
@@ -157,6 +165,7 @@ class KnowledgeBase:
                 source_type=source_type,
                 is_public=is_public,
                 created_by_user_id=created_by_user_id,
+                tenant=tenant,
                 tags=tags or [],
                 group=group,
                 icon=icon,
@@ -203,9 +212,10 @@ class KnowledgeBase:
         self.name = cfg.name
         self.description = cfg.description
         
-        # Ownership properties
+        # Ownership / Tenant properties
         self._is_public = cfg.is_public
         self._created_by_user_id = cfg.created_by_user_id
+        self._tenant = cfg.tenant
         self.tags = list(cfg.tags) if cfg.tags else []
         self.group = cfg.group
         self.icon = cfg.icon
@@ -282,9 +292,6 @@ class KnowledgeBase:
 
         # Track last update time
         self.updated_at = datetime.now(timezone.utc)
-        
-        # Composition: delegate ingestion to separate module
-        self._ingestion = KBIngestion(self)
     
     @classmethod
     def from_config(cls, config: "KBConfig") -> "KnowledgeBase":
@@ -565,13 +572,13 @@ class KnowledgeBase:
 
     @property
     def contextual_processor(self):
-        """Get the contextual processor, creating if needed."""
+        """Get the contextual processor, creating if needed.
+        """
         if self._contextual_processor is None and self.contextual_model:
             try:
                 config = ContextualConfig(
                     model=self.contextual_model,
                     batch_size=self.contextual_batch_size,
-                    enable_prompt_caching=True,
                 )
                 self._contextual_processor = ContxtProcessor(config)
             except Exception as e:
@@ -1141,34 +1148,6 @@ class KnowledgeBase:
         results["vector_index_optimized"] = True
         return results
 
-    async def _apply_enrichment(self, documents: list[BaseDocument]) -> list[BaseDocument]:
-        """Apply LLM enrichment to documents (runs before embedding)."""
-        if not self.enrichment_schema:
-            return documents
-        
-        enrichment_service = ServiceRegistry.get("enrichment_service")
-        
-        items = [
-            (doc.content, {"chunk_id": doc.id, "source_file": doc.metadata.get("source_file")})
-            for doc in documents
-        ]
-        
-        results = await enrichment_service.enrich_batch(
-            items=items,
-            schema=self.enrichment_schema,
-        )
-        
-        for doc, result in zip(documents, results):
-            if result.get("success"):
-                enriched_metadata = result.get("metadata", {})
-                
-                if hasattr(doc.metadata, "update"):
-                    doc.metadata.update(enriched_metadata)
-                elif isinstance(doc.metadata, dict):
-                    doc.metadata.update(enriched_metadata)
-        
-        return documents
-
     async def _apply_contextual_retrieval(self, documents: list[BaseDocument]) -> list[BaseDocument]:
         """Apply contextual retrieval if enabled (Anthropic technique)."""
         if not self.contextual_processor:
@@ -1455,7 +1434,11 @@ class KnowledgeBase:
         
         config = build_kb_config_dict(self)
         
-        s3_bucket = os.getenv("BUCKET", "syncly-dev-syncly-pipeline")
+        # Dynamic bucket name using tenant
+        if not self._tenant:
+            raise ValueError("KnowledgeBase requires tenant for S3 bucket")
+        environment = os.getenv("ENVIRONMENT", "dev")
+        s3_bucket = f"syncly-{environment}-{self._tenant}-pipeline"
         s3_prefix = f"knowledge_bases/{self._id}/"
         
         async with db.async_session_factory() as session:
@@ -1523,6 +1506,7 @@ class KnowledgeBase:
                 source_type=config["source_type"],
                 is_public=record.is_public,
                 created_by_user_id=record.created_by_user_id,
+                tenant=config.get("tenant"),
                 # Configuration fields
                 tags=config["tags"],
                 group=config["group"],
@@ -1559,6 +1543,26 @@ class KnowledgeBase:
             kb._s3_prefix = record.s3_prefix
             
             return kb
+
+    @classmethod
+    async def load_from_database_by_name(cls, name: str) -> Optional["KnowledgeBase"]:
+        """Load KB from PostgreSQL by name."""
+        from framework.database.connection import get_database
+        from framework.database.migration_models import KnowledgeBaseModel
+        
+        db = await get_database()
+        
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name)
+            )
+            record = result.scalar_one_or_none()
+            
+            if not record:
+                return None
+            
+            # Delegate to load_from_database with the found ID
+            return await cls.load_from_database(str(record.id))
 
     @classmethod
     async def register(cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True) -> None:

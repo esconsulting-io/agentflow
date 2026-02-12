@@ -40,7 +40,6 @@ from .llm import (
 router = APIRouter(
     prefix="/api/completions",
     tags=["completions"],
-    dependencies=[Depends(get_current_user)],
 )
 logger = get_logger()
 
@@ -240,7 +239,6 @@ async def _submit_async_request(
 
     await create_job(
         job_id=job_id,
-        tenant_id=_tenant_id(current_user),
         user_id=_user_id(current_user),
         items=items_serialized,
         metadata=metadata,

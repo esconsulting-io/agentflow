@@ -1,170 +1,160 @@
 """
-Test sub-agent conversation history persistence and retrieval.
+Test sub-agent conversation history persistence and retrieval via conversation_parts.
 
-This test verifies that sub-agents can store and reuse their conversation history
-across multiple calls within the same conversation_id.
-
-NOTE: This test is skipped because InMemoryConversationStore has been removed.
+Verifies that:
+- The _rebuild_llm_history_from_parts method correctly reconstructs LLM history
+- Sub-agent scoped memory queries return isolated, per-agent-name history
+- Different conversations have isolated history
 """
 
 import pytest
+from unittest.mock import AsyncMock, patch
 
-# Skip all tests - InMemoryConversationStore has been removed
 pytestmark = [
     pytest.mark.core,
-    pytest.mark.slow,
     pytest.mark.sub_agents,
-    pytest.mark.skip(reason="InMemoryConversationStore has been removed"),
 ]
 
 from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.decorators.sub_agent import sub_agent
-from framework.services import ServiceRegistry
+from framework.database.base import ConversationPartData
+from framework.utils.datetime_utils import utc_now_naive
 
 
-@sub_agent(name="MemoryTestSubAgent", description="Sub-agent for testing conversation history")
-class MemoryTestSubAgent(SubAgent):
-    """Simple sub-agent that echoes back what it remembers."""
-
-    async def _do(self, input: str, context, **kwargs):
-        # Call parent to handle store operations and conversation loop
-        async for event in super()._do(input, context, **kwargs):
-            yield event
-
-
-@pytest.fixture
-def setup_conversation_store():
-    """Setup ConversationStore for testing."""
-    store = InMemoryConversationStore()
-    ServiceRegistry.register("conversation_store", store)
-    yield store
-    # Cleanup
-    if ServiceRegistry.has("conversation_store"):
-        ServiceRegistry.clear()
-
-
-@pytest.mark.asyncio
-async def test_sub_agent_conversation_history_persistence(setup_conversation_store):
-    """Test that sub-agent stores and reuses conversation history across calls."""
-    store = setup_conversation_store
-
-    # Create a master agent and sub-agent
-    master_agent = Agent(name="TestMasterAgent")
-    sub_agent = MemoryTestSubAgent()
-
-    # Register sub-agent with master agent
-    master_agent.register_sub_agent(sub_agent)
-
-    # Conversation ID for this test
-    conversation_id = "test_conv_123"
-
-    # First call to sub-agent
-    first_response = []
-    async for event in sub_agent.execute_as_tool(
-        message="Hello, my name is Alice. Remember this!",
+def _make_part(
+    part_type: str,
+    content: str,
+    seq: int,
+    conversation_id: str = "conv_test",
+    **kwargs,
+) -> ConversationPartData:
+    return ConversationPartData(
+        part_id=f"p_{conversation_id}_{seq}",
         conversation_id=conversation_id,
-        verbose=True,
-    ):
-        first_response.append(event)
-
-    # Verify store has data
-    thread_key = f"{conversation_id}::{sub_agent.identifier}"
-    stored_messages = store.load_messages(thread_key)
-    assert len(stored_messages) >= 2  # At least user + assistant messages
-
-    # Verify user message was stored
-    user_messages = [msg for msg in stored_messages if msg.get("role") == "user"]
-    assert len(user_messages) >= 1
-    assert "Alice" in user_messages[0]["content"]
-
-    # Second call to same sub-agent in same conversation
-    second_response = []
-    async for event in sub_agent.execute_as_tool(
-        message="What's my name?", conversation_id=conversation_id, verbose=True
-    ):
-        second_response.append(event)
-
-    # Verify store now has more messages (history accumulated)
-    updated_messages = store.load_messages(thread_key)
-    assert len(updated_messages) > len(stored_messages)
-
-    # Verify both interactions are stored
-    all_user_messages = [msg for msg in updated_messages if msg.get("role") == "user"]
-    assert len(all_user_messages) >= 2
-    assert any("Alice" in msg["content"] for msg in all_user_messages)
-    assert any("What's my name" in msg["content"] for msg in all_user_messages)
+        part_type=part_type,
+        seq=seq,
+        content=content,
+        started_at=utc_now_naive(),
+        **kwargs,
+    )
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_conversation_history_reset(setup_conversation_store):
-    """Test that reset_conversation_history clears sub-agent memory."""
-    store = setup_conversation_store
+async def test_rebuild_llm_history_user_and_agent():
+    """Reconstruct user + agent parts into LLM history."""
+    parts = [
+        _make_part("user", "Hello", 0),
+        _make_part("agent", "Hi there!", 1, call_id="a1"),
+        _make_part("user", "How are you?", 2),
+        _make_part("agent", "I'm doing well.", 3, call_id="a2"),
+    ]
 
-    # Create sub-agent
-    sub_agent = MemoryTestSubAgent()
-    conversation_id = "test_conv_reset_456"
-
-    # First call - establish some history
-    async for _event in sub_agent.execute_as_tool(
-        message="Remember: the secret code is 12345", conversation_id=conversation_id
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
     ):
-        pass
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
-    # Verify history exists
-    thread_key = f"{conversation_id}::{sub_agent.identifier}"
-    stored_messages = store.load_messages(thread_key)
-    assert len(stored_messages) >= 2
-
-    # Second call with reset flag
-    async for _event in sub_agent.execute_as_tool(
-        message="What was the secret code?",
-        conversation_id=conversation_id,
-        reset_conversation_history=True,
-    ):
-        pass
-
-    # Verify history was reset and only contains the new interaction
-    reset_messages = store.load_messages(thread_key)
-    # Should only have the new user message + assistant response
-    user_messages = [msg for msg in reset_messages if msg.get("role") == "user"]
-    assert len(user_messages) == 1
-    assert "What was the secret code" in user_messages[0]["content"]
-    assert not any("12345" in msg.get("content", "") for msg in reset_messages)
+    assert len(history) == 4
+    assert history[0]["role"].value == "user"
+    assert history[0]["content"] == "Hello"
+    assert history[1]["role"].value == "assistant"
+    assert history[1]["content"] == "Hi there!"
+    assert history[2]["role"].value == "user"
+    assert history[2]["content"] == "How are you?"
+    assert history[3]["role"].value == "assistant"
+    assert history[3]["content"] == "I'm doing well."
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_conversation_isolation(setup_conversation_store):
-    """Test that different conversation_ids have isolated history."""
-    store = setup_conversation_store
+async def test_rebuild_llm_history_with_tool_results():
+    """Tool/sub-agent parts with completed status become tool result messages.
 
-    sub_agent = MemoryTestSubAgent()
+    Tool parts have parent_call_id = agent's call_id, so they're nested.
+    The rebuild method fetches all parts and includes direct children of root agents.
+    """
+    parts = [
+        _make_part("user", "Look up the weather", 0),
+        _make_part("agent", "I'll check the weather.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",  # child of agent a1
+            tool_name="weather_tool",
+            status="completed",
+            output_data={"temperature": 72},
+        ),
+        _make_part("agent", "It's 72 degrees.", 3, call_id="a1"),
+    ]
 
-    # First conversation
-    conv1_id = "conv_isolation_1"
-    async for _event in sub_agent.execute_as_tool(message="I like pizza", conversation_id=conv1_id):
-        pass
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
-    # Second conversation (different ID)
-    conv2_id = "conv_isolation_2"
-    async for _event in sub_agent.execute_as_tool(message="I like burgers", conversation_id=conv2_id):
-        pass
-
-    # Verify conversations are isolated
-    thread1_key = f"{conv1_id}::{sub_agent.identifier}"
-    thread2_key = f"{conv2_id}::{sub_agent.identifier}"
-
-    messages1 = store.load_messages(thread1_key)
-    messages2 = store.load_messages(thread2_key)
-
-    # Each should only contain their own conversation
-    conv1_content = " ".join(msg.get("content", "") for msg in messages1)
-    conv2_content = " ".join(msg.get("content", "") for msg in messages2)
-
-    assert "pizza" in conv1_content
-    assert "pizza" not in conv2_content
-    assert "burgers" in conv2_content
-    assert "burgers" not in conv1_content
+    # user, assistant (pre-tool), tool result, assistant (post-tool)
+    assert len(history) == 4
+    assert history[0]["content"] == "Look up the weather"
+    assert history[1]["content"] == "I'll check the weather."
+    assert history[2]["role"].value == "tool"
+    assert history[2]["name"] == "weather_tool"
+    assert history[3]["content"] == "It's 72 degrees."
 
 
-# Removed per product decision: pruning thresholds for sub-agents are not enforced in tests
+@pytest.mark.asyncio
+async def test_rebuild_consecutive_agent_segments_merged():
+    """Multiple consecutive agent segments with the same call_id merge into one message."""
+    parts = [
+        _make_part("user", "Tell me a story", 0),
+        _make_part("agent", "Once upon a time...", 1, call_id="a1"),
+        _make_part("agent", "The end.", 2, call_id="a1"),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 2  # user + one merged assistant
+    assert history[1]["content"] == "Once upon a time...\n\nThe end."
+
+
+@pytest.mark.asyncio
+async def test_rebuild_user_content_passthrough():
+    """User parts use original content as-is (enrichment_data is metadata only)."""
+    parts = [
+        _make_part(
+            "user", "What about Adams Group?", 0,
+            enrichment_data={
+                "entities": [{"system": "salesforce", "type": "Account", "id": "001", "name": "Adams Group"}],
+            },
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 1
+    # Original content passed through without enrichment composition
+    assert history[0]["content"] == "What about Adams Group?"
+
+
+@pytest.mark.asyncio
+async def test_empty_parts_returns_empty_history():
+    """No parts returns empty history."""
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=[],
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert history == []

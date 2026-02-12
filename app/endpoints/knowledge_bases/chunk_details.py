@@ -1,12 +1,17 @@
-from fastapi import HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.knowledge.search_models import SearchParams
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 
 @router.get("/{id}/chunks/{chunk_id}")
-async def get_chunk_details(id: str = Path(...), chunk_id: str = Path(...)):
+async def get_chunk_details(
+    id: str = Path(...),
+    chunk_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+):
     kb = await get_kb_from_database(id)
 
     try:

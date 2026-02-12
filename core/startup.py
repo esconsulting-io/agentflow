@@ -172,20 +172,6 @@ class Application:
         # Note: S3 service is now tenant-scoped and created on-demand via get_s3_service(tenant)
         # It is no longer registered globally in ServiceRegistry
         
-        # Initialize Enrichment service for metadata extraction (PostgreSQL caching)
-        try:
-            from framework.services.enrichment_service import get_enrichment_service
-            
-            enrichment_service = get_enrichment_service(
-                db=self.db,
-                cache_ttl_days=30,
-            )
-            ServiceRegistry.register("enrichment_service", enrichment_service)
-            logger.debug("EnrichmentService registered with PostgreSQL caching")
-        except Exception as e:
-            logger.warning(f"EnrichmentService not available: {e}")
-            # Non-critical - enrichment is optional
-
     async def _load_application_tools(self) -> None:
         """Load application tools (both code-based and database-persisted)."""
         from framework.registry import global_tool_registry

@@ -10,10 +10,11 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 from fastapi import APIRouter, HTTPException, Path, Depends
+from framework.utils.datetime_utils import utc_now_naive
 from pydantic import BaseModel
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
@@ -40,7 +41,6 @@ from framework.models.approval_models import ApprovalConfig
 router = APIRouter(
     prefix="/agent",
     tags=["agent-management"],
-    dependencies=[Depends(get_current_user)]
 )
 
 def _config_to_dict(config_obj: object) -> dict:
@@ -50,6 +50,63 @@ def _config_to_dict(config_obj: object) -> dict:
     if hasattr(config_obj, "__dict__"):
         return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
     return {}
+
+
+def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigResponse:
+    """Build an AgentConfigResponse from an agent instance and knowledge base IDs."""
+    return AgentConfigResponse(
+        name=agent.name,
+        description=getattr(agent, "description", None),
+        icon=getattr(agent, "icon", None),
+        llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
+        system_prompt=getattr(agent, "system_prompt", ""),
+        custom_instructions=getattr(agent, "custom_instructions", None),
+        additional_context=getattr(agent, "additional_context", None),
+        examples=getattr(agent, "examples", None),
+        max_turns=getattr(agent, "max_turns", 10),
+        enable_planning=getattr(agent, "enable_planning", False),
+        enable_reflection=getattr(agent, "enable_reflection", False),
+        enable_retrieval=getattr(agent, "enable_retrieval", False),
+        max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
+        planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
+        reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
+        retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
+        knowledge_bases=kb_ids,
+        tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
+        sub_agent_count=(len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0),
+    )
+
+
+async def _apply_agent_config_updates(
+    agent_id: str,
+    config_update: AgentConfigUpdate,
+) -> AgentConfigResponse:
+    """
+    Apply config updates to an agent and return the updated response.
+    
+    Shared logic for PATCH and PUT agent config endpoints.
+    """
+    db = await get_database()
+    
+    # Build updates dict (only non-None fields)
+    updates = config_update.model_dump(exclude_none=True)
+    updates["updated_at"] = utc_now_naive()
+    
+    # Update in database
+    updated = await db.update_agent(agent_id, updates)
+    
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    
+    # Invalidate cache
+    registry = get_agent_registry()
+    await registry.invalidate_cache(agent_id)
+    
+    # Return updated config
+    agent = await get_agent_by_id(agent_id)
+    kb_ids = await db.get_agent_kb_ids(agent_id)
+    
+    return _build_agent_config_response(agent, kb_ids)
 
 
 # =============================================================================
@@ -97,9 +154,6 @@ async def get_agent_info(
             sub_agent_count=sub_agent_count,
             capabilities=capabilities,
         )
-    except HTTPException:
-        # Re-raise HTTPExceptions (like 404) without wrapping
-        raise
     except Exception as e:
         logger.error(f"Error getting agent info: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -196,8 +250,6 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
         
         return {"message": f"Agent '{agent.name}' deleted successfully", "agent_id": agent_id}
         
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error deleting agent: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -208,27 +260,11 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
     """Get complete agent configuration."""
     agent = await get_agent_by_id(agent_id)
 
-    return AgentConfigResponse(
-        name=agent.name,
-        description=getattr(agent, "description", None),
-        icon=getattr(agent, "icon", None),
-        llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
-        system_prompt=getattr(agent, "system_prompt", ""),
-        custom_instructions=getattr(agent, "custom_instructions", None),
-        additional_context=getattr(agent, "additional_context", None),
-        examples=getattr(agent, "examples", None),
-        max_turns=getattr(agent, "max_turns", 10),
-        enable_planning=getattr(agent, "enable_planning", False),
-        enable_reflection=getattr(agent, "enable_reflection", False),
-        enable_retrieval=getattr(agent, "enable_retrieval", False),
-        max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-        planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-        reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
-        retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
-        knowledge_bases=getattr(agent, "knowledge_bases", None),
-        tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-        sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
-    )
+    # Get KB IDs from junction table
+    db = await get_database()
+    kb_ids = await db.get_agent_kb_ids(agent_id)
+
+    return _build_agent_config_response(agent, kb_ids)
 
 
 @router.patch("/{agent_id}/config", response_model=AgentConfigResponse)
@@ -244,52 +280,7 @@ async def patch_agent_config(
     Requires authentication.
     """
     try:
-        db = await get_database()
-        
-        # Build updates dict (only non-None fields)
-        updates = {}
-        update_dict = config_update.model_dump(exclude_none=True)
-        
-        for key, value in update_dict.items():
-            updates[key] = value
-        
-        # Add timestamp
-        updates["updated_at"] = datetime.utcnow()
-        
-        # Update in database
-        updated = await db.update_agent(agent_id, updates)
-        
-        if not updated:
-            raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-        
-        # Invalidate cache
-        registry = get_agent_registry()
-        await registry.invalidate_cache(agent_id)
-        
-        # Return updated config
-        agent = await get_agent_by_id(agent_id)
-        
-        return AgentConfigResponse(
-            name=agent.name,
-            description=getattr(agent, "description", None),
-            icon=getattr(agent, "icon", None),
-            llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
-            system_prompt=getattr(agent, "system_prompt", ""),
-            custom_instructions=getattr(agent, "custom_instructions", None),
-            additional_context=getattr(agent, "additional_context", None),
-            examples=getattr(agent, "examples", None),
-            max_turns=getattr(agent, "max_turns", 10),
-            enable_planning=getattr(agent, "enable_planning", False),
-            enable_reflection=getattr(agent, "enable_reflection", False),
-            enable_retrieval=getattr(agent, "enable_retrieval", False),
-            max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-            planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-            reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
-            retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
-            knowledge_bases=getattr(agent, "knowledge_bases", None),
-            tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-            sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
-        )
+        return await _apply_agent_config_updates(agent_id, config_update)
     except HTTPException:
         raise
     except Exception as e:
@@ -312,55 +303,7 @@ async def update_agent_config(
     Note: This is now equivalent to PATCH. Consider using PATCH for partial updates.
     """
     try:
-        from framework.database.connection import get_database
-        
-        db = await get_database()
-        
-        # Build updates dict (only non-None fields)
-        updates = {}
-        update_dict = config_update.model_dump(exclude_none=True)
-        
-        for key, value in update_dict.items():
-            updates[key] = value
-        
-        # Add timestamp
-        updates["updated_at"] = datetime.utcnow()
-        
-        # Update in database
-        updated = await db.update_agent(agent_id, updates)
-        
-        if not updated:
-            raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-        
-        # Invalidate cache
-        registry = get_agent_registry()
-        if hasattr(registry, 'invalidate_cache'):
-            await registry.invalidate_cache(agent_id)
-        
-        # Return updated config
-        agent = await get_agent_by_id(agent_id)
-
-        return AgentConfigResponse(
-            name=agent.name,
-            description=getattr(agent, "description", None),
-            icon=getattr(agent, "icon", None),
-            llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
-            system_prompt=getattr(agent, "system_prompt", ""),
-            custom_instructions=getattr(agent, "custom_instructions", None),
-            additional_context=getattr(agent, "additional_context", None),
-            examples=getattr(agent, "examples", None),
-            max_turns=getattr(agent, "max_turns", 10),
-            enable_planning=getattr(agent, "enable_planning", False),
-            enable_reflection=getattr(agent, "enable_reflection", False),
-            enable_retrieval=getattr(agent, "enable_retrieval", False),
-            max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-            planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-            reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
-            retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
-            knowledge_bases=getattr(agent, "knowledge_bases", None),
-            tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-            sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
-        )
+        return await _apply_agent_config_updates(agent_id, config_update)
     except HTTPException:
         raise
     except Exception as e:
@@ -408,9 +351,6 @@ async def list_tools(
 
         logger.debug(f"Agent '{agent.name}' has {len(enriched)} tools available")
         return enriched
-    except HTTPException:
-        # Re-raise HTTPExceptions (like 404) without wrapping
-        raise
     except Exception as e:
         logger.error(f"Error listing tools for agent {agent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -448,9 +388,6 @@ async def get_tool_info(
             examples=tool.get_examples(),
             requires_approval=(bool(tool.requires_approval()) if hasattr(tool, "requires_approval") else None),
         )
-    except HTTPException:
-        # Re-raise HTTPExceptions (like 404) without wrapping
-        raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -480,8 +417,6 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
             "success": True,
             "requires_approval": bool(tool.requires_approval and tool.requires_approval()),
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Failed to update tool approval: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -518,7 +453,9 @@ async def register_tool(
             tags=request.tags,
             group=request.group,
             icon=request.icon,
+            icon_type=request.icon_type,
             icon_color=request.icon_color,
+            icon_variant=request.icon_variant,
             args_schema=request.args_schema,
             param_descriptions=request.param_descriptions,
             examples=request.examples,
@@ -528,6 +465,10 @@ async def register_tool(
             credentials=request.credentials,
             require_approval=request.require_approval,
         )
+        
+        # Assign tool to agent via junction table (required for DB persistence)
+        db = await get_database()
+        await db.assign_tool_to_agent(agent_id, request.name)
         
         # Now register tool instance with agent for runtime use
         agent = await get_agent_by_id(agent_id)
@@ -571,6 +512,8 @@ async def register_tool(
                     target_agent = await registry.get_agent_by_id(target_id)
                     if target_agent and target_agent is not agent:
                         target_agent.register_tool(tool)
+                        # Also assign in junction table for persistence
+                        await db.assign_tool_to_agent(target_id, request.name)
                 except Exception:
                     continue
 
@@ -579,6 +522,8 @@ async def register_tool(
             sub_agent = await get_sub_agent_by_id(agent, request.target_sub_agent_id)
             if sub_agent:
                 sub_agent.register_tool(tool)
+                # Also assign in junction table for persistence
+                await db.assign_tool_to_agent(request.target_sub_agent_id, request.name)
 
         logger.info(f"Registered tool '{request.name}' with agent '{agent_id}' (persisted to DB)")
         return {
@@ -586,8 +531,6 @@ async def register_tool(
             "tool_id": tool_data.tool_id,
             "persisted": True,
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error registering tool: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -638,7 +581,7 @@ async def generate_tool_code(
         # Call LLM (non-streaming)
         response = await llm_service.create_chat_completion(
             messages=messages,
-            model=model or "openai/gpt-4o",
+            model=model or "openai/gpt-5.2",
             temperature=temperature,
             stream=False,
         )
@@ -767,8 +710,6 @@ async def generate_tool_code(
             "group": request.group,
             "args_schema": args_schema,
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error generating tool code: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -804,8 +745,6 @@ async def dry_run_tool(request: ToolDryRunRequest, agent_id: str = Path(..., des
         # Execute securely
         result = await tool._execute_securely(validated_args, context=None)  # type: ignore
         return {"success": True, "result": result}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error during tool dry-run: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -841,8 +780,6 @@ async def persist_tool(
         with open(path, "w", encoding="utf-8") as f:
             f.write(contents)
         return {"message": "Tool persisted", "path": path}
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error persisting tool: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -873,8 +810,6 @@ async def unregister_tool(
             return {"message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"}
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error unregistering tool: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

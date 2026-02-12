@@ -70,7 +70,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
 
         Args:
             llm_service: LLM service for generating expanded queries.
-                         If None, will get from ServiceRegistry.
+                         If None, will get from ServiceRegistry on first use.
             config: Configuration for the processor
         """
         default_config = QueryProcessorConfig(
@@ -79,7 +79,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             priority=45,  # Between HyDE (40) and multi-query (50)
             config={
                 "include_original": True,
-                "model": "gpt-4o-mini",
+                "model": "gpt-5-nano",
                 "temperature": 0.3,  # Lower temp for focused expansion
                 "max_tokens": 150,
                 "prompt_template": QUERY_EXPANSION_PROMPT,
@@ -93,20 +93,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             default_config.priority = config.priority
             default_config.config.update(config.config)
 
-        super().__init__(default_config)
-
-        # Initialize LLM service
-        self.llm_service = llm_service
-        if not self.llm_service:
-            try:
-                from framework.llm.llm_protocol import LLMService
-
-                self.llm_service = ServiceRegistry.get("llm_service", LLMService)
-            except Exception as e:
-                logger.error(f"Failed to get LLM service from registry: {e}")
-                raise QueryProcessorError(
-                    "LLM service not available", self.processor_type, "initialization"
-                ) from e
+        super().__init__(default_config, llm_service)
 
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
         """
@@ -144,7 +131,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
 
             # Generate expanded query using LLM
             completion = await asyncio.wait_for(
-                self.llm_service.create_chat_completion(
+                self._get_llm_service().create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
                     model=model,
                     temperature=temperature,

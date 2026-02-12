@@ -11,7 +11,7 @@ Setup:
 """
 
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -51,7 +51,7 @@ async def fetch_company_web_results_google(
     Returns:
         dict with web search results
     """
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
 
     try:
         api_key = os.getenv("GOOGLE_API_KEY")
@@ -115,7 +115,7 @@ async def fetch_company_web_results_google(
             "search_time": data.get("searchInformation", {}).get("searchTime", 0),
             "results": results,
             "items_count": len(results),
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except httpx.HTTPStatusError as e:
@@ -130,7 +130,7 @@ async def fetch_company_web_results_google(
             "success": False,
             "error": error_msg,
             "source": "Google Custom Search",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except Exception as e:
@@ -139,5 +139,5 @@ async def fetch_company_web_results_google(
             "success": False,
             "error": str(e),
             "source": "Google Custom Search",
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }

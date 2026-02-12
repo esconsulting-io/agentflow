@@ -14,29 +14,30 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional, TYPE_CHECKING
 
-from sqlalchemy import and_, desc, func, or_, select, text, case, cast, Integer
+from framework.utils.datetime_utils import utc_now_naive
+
+from sqlalchemy import and_, desc, func, or_, select, text, cast, Integer
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from framework.database.base import (
+    ArtifactData,
     AttachmentData,
     ConversationData,
+    ConversationPartData,
     DatabaseConfig,
     DatabaseInterface,
     ExecutionMetricData,
-    MessageData,
-    ToolCallData,
     UserSettingsData,
 )
 from framework.database.migration_models import (
     Agent,
+    Artifact,
     Attachment,
     Conversation,
+    ConversationPart,
     ExecutionMetric,
-    KnowledgeBaseModel,
-    Message,
-    ToolCall,
     ToolModel,
     UserSettings,
 )
@@ -97,6 +98,33 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Database health check failed: {e}")
             return False
 
+    # ---------------------------------------------------------------------------
+    # Field-name mapping helpers
+    # ---------------------------------------------------------------------------
+    # SQLAlchemy's declarative Base reserves the ``metadata`` attribute for the
+    # MetaData registry, so all ORM models use ``extra_metadata`` as the column
+    # name.  The Pydantic / service layer uses the friendlier ``metadata`` name.
+    # This mapping ensures generic update helpers translate correctly.
+    _FIELD_TO_COLUMN: dict[str, str] = {"metadata": "extra_metadata"}
+
+    def _apply_updates(
+        self,
+        db_obj: Any,
+        updates: dict[str, Any],
+        *,
+        skip_keys: set[str] | None = None,
+        skip_none: bool = False,
+    ) -> None:
+        """Apply a dict of updates to a SQLAlchemy model, mapping field names to column names."""
+        for key, value in updates.items():
+            if skip_keys and key in skip_keys:
+                continue
+            if skip_none and value is None:
+                continue
+            column = self._FIELD_TO_COLUMN.get(key, key)
+            if hasattr(db_obj, column):
+                setattr(db_obj, column, value)
+
     # Conversation operations
     async def create_conversation(self, conversation: ConversationData) -> ConversationData:
         """Create a new conversation."""
@@ -149,16 +177,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 logger.info(f"Found conversation {conversation_id} in database")
 
-                # Apply updates
-                for key, value in updates.items():
-                    if hasattr(db_conversation, key):
-                        old_value = getattr(db_conversation, key)
-                        setattr(db_conversation, key, value)
-                        logger.info(f"Updated {key}: '{old_value}' → '{value}'")
-                    else:
-                        logger.warning(f"Field '{key}' not found on conversation model")
+                self._apply_updates(db_conversation, updates)
 
-                db_conversation.updated_at = datetime.utcnow()
+                db_conversation.updated_at = utc_now_naive()
                 logger.debug(f"Updated timestamp to: {db_conversation.updated_at}")
 
                 logger.debug("Committing changes to database...")
@@ -220,300 +241,211 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete conversation {conversation_id}: {e}")
             raise
 
-    # Message operations
-    async def create_message(self, message: MessageData) -> MessageData:
-        """Create a new message."""
+    # Conversation Parts operations
+    async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
+        """Create a new conversation part record."""
         try:
             async with self.async_session_factory() as session:
-                db_message = Message(
-                    message_id=message.message_id,
-                    conversation_id=message.conversation_id,
-                    role=message.role.value,
-                    content=message.content,
-                    tool_calls=message.tool_calls,
-                    tool_call_id=message.tool_call_id,
-                    parent_call_id=message.parent_call_id,
-                    call_depth=message.call_depth,
-                    timestamp=message.timestamp,
-                    extra_metadata=message.metadata,
-                    llm_params=message.llm_params,
-                    seq=message.seq,
-                    call_id=message.call_id,
-                    root_call_id=message.root_call_id,
+                db_part = ConversationPart(
+                    part_id=part.part_id,
+                    conversation_id=part.conversation_id,
+                    part_type=part.part_type,
+                    seq=part.seq,
+                    content=part.content,
+                    enrichment_data=part.enrichment_data,
+                    call_id=part.call_id,
+                    parent_call_id=part.parent_call_id,
+                    root_call_id=part.root_call_id,
+                    tool_name=part.tool_name,
+                    input_data=part.input_data,
+                    output_data=part.output_data,
+                    error_info=part.error_info,
+                    status=part.status,
+                    started_at=part.started_at or utc_now_naive(),
+                    completed_at=part.completed_at,
+                    duration_ms=part.duration_ms,
+                    display_metadata=part.display_metadata,
+                    extra_metadata=part.extra_metadata,
                 )
-                session.add(db_message)
-                try:
-                    await session.commit()
-                except IntegrityError:
-                    # Idempotency: retries/double-submits may attempt to re-insert the same
-                    # message_id. Treat that as success and return the existing row.
-                    await session.rollback()
-                    existing = await session.get(Message, message.message_id)
-                    if existing is not None:
-                        return self._message_to_data(existing)
-                    raise
-
-                await session.refresh(db_message)
-                return self._message_to_data(db_message)
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to create message {message.message_id}: {e}")
-            raise
-
-    async def get_message(self, message_id: str) -> MessageData | None:
-        """Get a message by ID."""
-        try:
-            async with self.async_session_factory() as session:
-                db_message = await session.get(Message, message_id)
-                return self._message_to_data(db_message) if db_message else None
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get message {message_id}: {e}")
-            raise
-
-    # Tool Call Operations
-    async def create_tool_call(self, tool_call_data: ToolCallData) -> ToolCallData | None:
-        """Create a new tool call record."""
-        try:
-            async with self.async_session_factory() as session:
-                db_tool_call = ToolCall(
-                    call_id=tool_call_data.call_id,
-                    conversation_id=tool_call_data.conversation_id,
-                    message_id=tool_call_data.message_id,
-                    tool_name=tool_call_data.tool_name,
-                    execution_type=tool_call_data.execution_type.value
-                    if hasattr(tool_call_data.execution_type, "value")
-                    else tool_call_data.execution_type,
-                    input_data=tool_call_data.input_data,
-                    output_data=tool_call_data.output_data,
-                    error_info=tool_call_data.error_info,
-                    parent_call_id=tool_call_data.parent_call_id,
-                    root_call_id=tool_call_data.root_call_id,
-                    call_depth=tool_call_data.call_depth,
-                    started_at=tool_call_data.started_at,
-                    completed_at=tool_call_data.completed_at,
-                    status=tool_call_data.status,
-                    duration_ms=tool_call_data.duration_ms,
-                    display_metadata=tool_call_data.display_metadata,
-                    seq=tool_call_data.seq,
-                )
-                call_id_for_log = tool_call_data.call_id
-
-                session.add(db_tool_call)
+                session.add(db_part)
                 await session.commit()
-                await session.refresh(db_tool_call)
-
-                logger.info(f"✅ Successfully created tool call {call_id_for_log} in database")
-                return self._tool_call_to_data(db_tool_call)
-
+                await session.refresh(db_part)
+                return self._conversation_part_to_data(db_part)
         except SQLAlchemyError as e:
-            logger.error(
-                f"❌ SQLAlchemy error creating tool call: {e}",
-                exc_info=True,
-            )
+            logger.error(f"Failed to create conversation part {part.part_id}: {e}")
             raise
 
-    async def update_tool_call(self, call_id: str, updates: dict[str, Any]) -> Any | None:
-        """Update an existing tool call record."""
+    async def update_conversation_part(self, part_id: str, updates: dict[str, Any]) -> ConversationPartData | None:
+        """Update an existing conversation part record."""
         try:
             async with self.async_session_factory() as session:
-                db_tool_call = await session.get(ToolCall, call_id)
-                if not db_tool_call:
-                    logger.error(f"❌ Tool call {call_id} not found in database")
+                db_part = await session.get(ConversationPart, part_id)
+                if not db_part:
+                    logger.error(f"Conversation part {part_id} not found")
                     return None
 
-                # Apply updates
                 for key, value in updates.items():
-                    if hasattr(db_tool_call, key):
-                        old_value = getattr(db_tool_call, key)
-
-                        # Handle datetime conversion for timestamp fields
+                    if hasattr(db_part, key):
                         if key in ["completed_at", "started_at"] and isinstance(value, str):
                             try:
-                                from datetime import datetime
-
-                                # Parse ISO format timestamp string to datetime object
                                 parsed_dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                                # Convert to naive UTC datetime to match database storage
                                 value = parsed_dt.replace(tzinfo=None)
-                            except (ValueError, AttributeError) as e:
-                                logger.error(f"❌ Failed to parse {key} timestamp '{value}': {e}")
-                                # Skip this update if timestamp parsing fails
+                            except (ValueError, AttributeError):
                                 continue
+                        setattr(db_part, key, value)
 
-                        setattr(db_tool_call, key, value)
+                if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
+                    db_part.completed_at = utc_now_naive()
+
+                await session.commit()
+                await session.refresh(db_part)
+                return self._conversation_part_to_data(db_part)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update conversation part {part_id}: {e}")
+            raise
+
+    async def get_conversation_parts(
+        self,
+        conversation_id: str,
+        parent_call_id: str | None = "__unset__",
+        limit: int = 1000,
+        offset: int = 0,
+    ) -> list[ConversationPartData]:
+        """Get conversation parts ordered by seq.
+
+        Args:
+            conversation_id: The conversation ID.
+            parent_call_id: If "__unset__" (default), return all parts.
+                If None, return only root-level parts (parent_call_id IS NULL).
+                If a string, return parts with that specific parent_call_id.
+            limit: Max number of parts to return.
+            offset: Offset for pagination.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ConversationPart).where(
+                    ConversationPart.conversation_id == conversation_id
+                )
+                if parent_call_id != "__unset__":
+                    if parent_call_id is None:
+                        stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
                     else:
-                        logger.warning(f"⚠️ Field '{key}' not found on tool call model")
-
-                # Update completed_at if status is completed/failed/cancelled
-                if updates.get("status") in ["completed", "failed", "cancelled"] and not db_tool_call.completed_at:
-                    db_tool_call.completed_at = datetime.utcnow()
-
-                await session.commit()
-
-                await session.refresh(db_tool_call)
-
-                result = self._tool_call_to_data(db_tool_call)
-                return result
-
-        except SQLAlchemyError as e:
-            logger.error(f"❌ SQLAlchemy error updating tool call {call_id}: {e}", exc_info=True)
-            raise
-
-    async def list_tool_calls(self, conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
-        """List tool calls for a conversation, ordered by seq."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(ToolCall).where(ToolCall.conversation_id == conversation_id)
-                stmt = stmt.order_by(ToolCall.seq).limit(limit).offset(offset)
+                        stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
+                stmt = stmt.order_by(ConversationPart.seq).limit(limit).offset(offset)
                 result = await session.execute(stmt)
-                tool_calls = result.scalars().all()
-
-                return [self._tool_call_to_data(tc) for tc in tool_calls]
-
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list tool calls: {e}")
+            logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
-    async def get_tool_call(self, call_id: str) -> Any | None:
-        """Get a specific tool call record."""
-        try:
-            async with self.async_session_factory() as session:
-                db_tool_call = await session.get(ToolCall, call_id)
-                if db_tool_call:
-                    return self._tool_call_to_data(db_tool_call)
-                return None
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get tool call {call_id}: {e}")
-            raise
-
-    def _tool_call_to_data(self, db_tool_call: ToolCall) -> dict[str, Any]:
-        """Convert database ToolCall model to data dictionary."""
-        return {
-            "call_id": db_tool_call.call_id,
-            "conversation_id": db_tool_call.conversation_id,
-            "message_id": db_tool_call.message_id,
-            "tool_name": db_tool_call.tool_name,
-            "execution_type": db_tool_call.execution_type,
-            "input_data": db_tool_call.input_data,
-            "output_data": db_tool_call.output_data,
-            "error_info": db_tool_call.error_info,
-            "parent_call_id": db_tool_call.parent_call_id,
-            "root_call_id": db_tool_call.root_call_id,
-            "call_depth": db_tool_call.call_depth,
-            "started_at": db_tool_call.started_at,
-            "completed_at": db_tool_call.completed_at,
-            "duration_ms": db_tool_call.duration_ms,
-            "status": db_tool_call.status,
-            "display_metadata": db_tool_call.display_metadata,
-            "seq": db_tool_call.seq if db_tool_call.seq is not None else 0,
-        }
-
-    async def get_conversation_messages(
-        self, conversation_id: str, limit: int = 100, offset: int = 0
-    ) -> list[MessageData]:
-        """Get messages for a conversation, ordered by seq."""
+    async def get_parts_by_parent_call_id(self, parent_call_id: str, *, limit: int = 1000) -> list[ConversationPartData]:
+        """Get parts for a specific parent_call_id ordered by seq ASC."""
         try:
             async with self.async_session_factory() as session:
                 stmt = (
-                    select(Message)
+                    select(ConversationPart)
                     .where(
-                        Message.conversation_id == conversation_id,
+                        ConversationPart.parent_call_id == parent_call_id,
                     )
-                    .order_by(Message.seq)
+                    .order_by(ConversationPart.seq)
                     .limit(limit)
-                    .offset(offset)
                 )
-
                 result = await session.execute(stmt)
-                messages = result.scalars().all()
-
-                return [self._message_to_data(msg) for msg in messages]
-
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get messages for conversation {conversation_id}: {e}")
+            logger.error(f"Failed to get parts by parent_call_id {parent_call_id}: {e}")
             raise
 
-    async def update_message(self, message_id: str, updates: dict[str, Any]) -> MessageData | None:
-        """Update a message."""
-        try:
-            async with self.async_session_factory() as session:
-                db_message = await session.get(Message, message_id)
-                if not db_message:
-                    return None
-
-                for key, value in updates.items():
-                    if hasattr(db_message, key):
-                        setattr(db_message, key, value)
-
-                await session.commit()
-                await session.refresh(db_message)
-
-                return self._message_to_data(db_message)
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update message {message_id}: {e}")
-            raise
-
-    async def delete_message(self, message_id: str) -> bool:
-        """Delete a message."""
-        try:
-            async with self.async_session_factory() as session:
-                db_message = await session.get(Message, message_id)
-                if not db_message:
-                    return False
-
-                await session.delete(db_message)
-                await session.commit()
-                return True
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to delete message {message_id}: {e}")
-            raise
-
-    # Tool call operations
-    async def get_conversation_tool_calls(
-        self, conversation_id: str, limit: int = 100, offset: int = 0
-    ) -> list[ToolCallData]:
-        """Get tool calls for a conversation."""
+    async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
+        """Get parts produced within a given call_id scope ordered by seq ASC."""
         try:
             async with self.async_session_factory() as session:
                 stmt = (
-                    select(ToolCall)
-                    .where(ToolCall.conversation_id == conversation_id)
-                    .order_by(ToolCall.started_at)
-                    .limit(limit)
-                    .offset(offset)
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.call_id == call_id,
+                    )
+                    .order_by(ConversationPart.seq)
                 )
-
                 result = await session.execute(stmt)
-                tool_calls = result.scalars().all()
-
-                return [self._tool_call_to_data(tc) for tc in tool_calls]
-
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get tool calls for conversation {conversation_id}: {e}")
+            logger.error(f"Failed to get parts by call_id {call_id}: {e}")
             raise
 
-    async def get_tool_call_hierarchy(self, root_call_id: str) -> list[ToolCallData]:
-        """Get the full hierarchy of tool calls for a root call."""
+    async def get_sub_agent_history_parts(
+        self,
+        conversation_id: str,
+        tool_name: str,
+        before_seq: int,
+        *,
+        limit: int = 1000,
+    ) -> list[ConversationPartData]:
+        """Get parts from previous invocations of a named sub-agent in a conversation.
+
+        Finds all prior sub_agent parts with the given tool_name, then loads
+        all children (parts whose parent_call_id is one of those sub-agent call_ids),
+        ordered by seq. Used to construct scoped sub-agent memory.
+        """
         try:
             async with self.async_session_factory() as session:
-                stmt = (
-                    select(ToolCall)
-                    .where(ToolCall.root_call_id == root_call_id)
-                    .order_by(ToolCall.call_depth, ToolCall.started_at)
+                # Find prior sub-agent invocation call_ids
+                sub_agent_stmt = (
+                    select(ConversationPart.call_id)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.part_type == "sub_agent",
+                        ConversationPart.tool_name == tool_name,
+                        ConversationPart.seq < before_seq,
+                    )
+                    .order_by(ConversationPart.seq)
                 )
+                result = await session.execute(sub_agent_stmt)
+                prior_call_ids = [row[0] for row in result.all()]
 
-                result = await session.execute(stmt)
-                tool_calls = result.scalars().all()
+                if not prior_call_ids:
+                    return []
 
-                return [self._tool_call_to_data(tc) for tc in tool_calls]
-
+                # Load all children of those invocations
+                children_stmt = (
+                    select(ConversationPart)
+                    .where(ConversationPart.parent_call_id.in_(prior_call_ids))
+                    .order_by(ConversationPart.seq)
+                    .limit(limit)
+                )
+                result = await session.execute(children_stmt)
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get tool call hierarchy for {root_call_id}: {e}")
+            logger.error(f"Failed to get sub-agent history for {tool_name} in {conversation_id}: {e}")
             raise
+
+    def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
+        """Convert database ConversationPart model to ConversationPartData."""
+        return ConversationPartData(
+            part_id=db_part.part_id,
+            conversation_id=db_part.conversation_id,
+            part_type=db_part.part_type,
+            seq=db_part.seq if db_part.seq is not None else 0,
+            content=db_part.content,
+            enrichment_data=db_part.enrichment_data,
+            call_id=db_part.call_id,
+            parent_call_id=db_part.parent_call_id,
+            root_call_id=db_part.root_call_id,
+            tool_name=db_part.tool_name,
+            input_data=db_part.input_data,
+            output_data=db_part.output_data,
+            error_info=db_part.error_info,
+            status=db_part.status,
+            started_at=db_part.started_at,
+            completed_at=db_part.completed_at,
+            duration_ms=db_part.duration_ms,
+            display_metadata=db_part.display_metadata,
+            extra_metadata=db_part.extra_metadata,
+        )
 
     # Execution metrics operations
     async def create_execution_metric(self, metric: ExecutionMetricData) -> ExecutionMetricData:
@@ -624,13 +556,18 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     # Attachment operations
     async def create_attachment(self, attachment: AttachmentData) -> AttachmentData:
-        """Create a new attachment record."""
+        """Create a new attachment record.
+        
+        Handles idempotency: if attachment_id already exists, returns existing record.
+        """
+        from sqlalchemy.exc import IntegrityError
+        
         try:
             async with self.async_session_factory() as session:
                 db_attachment = Attachment(
                     attachment_id=attachment.attachment_id,
                     conversation_id=attachment.conversation_id,
-                    message_id=attachment.message_id,
+                    part_id=attachment.part_id,
                     filename=attachment.filename,
                     file_type=attachment.file_type,
                     file_size=attachment.file_size,
@@ -640,7 +577,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                     uploaded_at=attachment.uploaded_at,
                 )
                 session.add(db_attachment)
-                await session.commit()
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    # Idempotency: retries/double-submits may re-insert same attachment_id
+                    # Treat as success and return the existing row
+                    await session.rollback()
+                    existing = await session.get(Attachment, attachment.attachment_id)
+                    if existing is not None:
+                        logger.debug(f"Attachment {attachment.attachment_id} already exists, returning existing")
+                        return self._attachment_to_data(existing)
+                    raise  # Re-raise if it wasn't a duplicate key error
                 await session.refresh(db_attachment)
 
                 return self._attachment_to_data(db_attachment)
@@ -660,11 +607,11 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get attachment {attachment_id}: {e}")
             raise
 
-    async def get_message_attachments(self, message_id: str) -> list[AttachmentData]:
-        """Get attachments for a message."""
+    async def get_part_attachments(self, part_id: str) -> list[AttachmentData]:
+        """Get attachments for a conversation part."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Attachment).where(Attachment.message_id == message_id).order_by(Attachment.uploaded_at)
+                stmt = select(Attachment).where(Attachment.part_id == part_id).order_by(Attachment.uploaded_at)
 
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
@@ -672,7 +619,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return [self._attachment_to_data(att) for att in attachments]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get attachments for message {message_id}: {e}")
+            logger.error(f"Failed to get attachments for part {part_id}: {e}")
             raise
 
     async def delete_attachment(self, attachment_id: str) -> bool:
@@ -690,6 +637,190 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete attachment {attachment_id}: {e}")
             raise
+
+    async def get_conversation_attachments(
+        self,
+        conversation_id: str,
+        file_type: str | None = None,
+        limit: int = 100,
+    ) -> list[AttachmentData]:
+        """Get attachments for a conversation with optional filtering."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
+                
+                if file_type:
+                    stmt = stmt.where(Attachment.file_type == file_type)
+                
+                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+                
+                result = await session.execute(stmt)
+                attachments = result.scalars().all()
+                
+                return [self._attachment_to_data(att) for att in attachments]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get attachments for conversation {conversation_id}: {e}")
+            raise
+
+    async def search_attachments(
+        self,
+        query: str = "",
+        file_type: str | None = None,
+        conversation_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AttachmentData]:
+        """Search attachments by various criteria."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Attachment)
+                
+                if query:
+                    stmt = stmt.where(Attachment.filename.ilike(f"%{query}%"))
+                
+                if file_type:
+                    stmt = stmt.where(Attachment.file_type == file_type)
+                
+                if conversation_id:
+                    stmt = stmt.where(Attachment.conversation_id == conversation_id)
+                
+                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+                
+                result = await session.execute(stmt)
+                attachments = result.scalars().all()
+                
+                return [self._attachment_to_data(att) for att in attachments]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to search attachments: {e}")
+            raise
+
+    async def update_attachment_part(self, attachment_id: str, part_id: str) -> bool:
+        """Link an attachment to a conversation part after the part is created."""
+        try:
+            async with self.async_session_factory() as session:
+                db_attachment = await session.get(Attachment, attachment_id)
+                if not db_attachment:
+                    return False
+
+                db_attachment.part_id = part_id
+                await session.commit()
+                return True
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update attachment {attachment_id} part: {e}")
+            raise
+
+    # Artifact operations
+    async def create_artifact(self, artifact: ArtifactData) -> ArtifactData:
+        """Create a new artifact record."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = Artifact(
+                    artifact_id=artifact.artifact_id,
+                    conversation_id=artifact.conversation_id,
+                    artifact_type=artifact.artifact_type,
+                    content=artifact.content,
+                    state=artifact.state,
+                    created_by_part_id=artifact.created_by_part_id,
+                    updated_by_part_id=artifact.updated_by_part_id,
+                )
+                session.add(db_artifact)
+                await session.commit()
+                await session.refresh(db_artifact)
+
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create artifact {artifact.artifact_id}: {e}")
+            raise
+
+    async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
+        """Get an artifact by ID."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = await session.get(Artifact, artifact_id)
+                return self._artifact_to_data(db_artifact) if db_artifact else None
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get artifact {artifact_id}: {e}")
+            raise
+
+    async def get_artifacts_by_conversation(self, conversation_id: str) -> list[ArtifactData]:
+        """Get all artifacts for a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(Artifact)
+                    .where(Artifact.conversation_id == conversation_id)
+                    .order_by(Artifact.created_at)
+                )
+                result = await session.execute(stmt)
+                artifacts = result.scalars().all()
+
+                return [self._artifact_to_data(a) for a in artifacts]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get artifacts for conversation {conversation_id}: {e}")
+            raise
+
+    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
+        """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = await session.get(Artifact, artifact_id)
+                if not db_artifact:
+                    return None
+
+                # Merge new state with existing state
+                current_state = db_artifact.state or {}
+                current_state.update(state)
+                db_artifact.state = current_state
+
+                await session.commit()
+                await session.refresh(db_artifact)
+
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact state {artifact_id}: {e}")
+            raise
+
+    async def update_artifact_content(
+        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str
+    ) -> ArtifactData | None:
+        """Update an artifact's content (agent updating an existing artifact)."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = await session.get(Artifact, artifact_id)
+                if not db_artifact:
+                    return None
+
+                db_artifact.content = content
+                db_artifact.updated_by_part_id = updated_by_part_id
+
+                await session.commit()
+                await session.refresh(db_artifact)
+
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact content {artifact_id}: {e}")
+            raise
+
+    def _artifact_to_data(self, db_artifact: Artifact) -> ArtifactData:
+        """Convert SQLAlchemy Artifact to ArtifactData."""
+        return ArtifactData(
+            artifact_id=db_artifact.artifact_id,
+            conversation_id=db_artifact.conversation_id,
+            artifact_type=db_artifact.artifact_type,
+            content=db_artifact.content,
+            state=db_artifact.state or {},
+            created_by_part_id=db_artifact.created_by_part_id,
+            updated_by_part_id=db_artifact.updated_by_part_id,
+            created_at=db_artifact.created_at,
+            updated_at=db_artifact.updated_at,
+        )
 
     # Agent operations
     async def create_agent(self, agent: "AgentConfig") -> "AgentConfig":
@@ -714,10 +845,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     enable_reflection=agent.enable_reflection,
                     enable_retrieval=agent.enable_retrieval,
                     max_reflection_attempts=agent.max_reflection_attempts,
-                    planning_config=agent.planning_config,
-                    reflection_config=agent.reflection_config,
-                    retrieval_config=agent.retrieval_config,
-                    knowledge_bases=agent.knowledge_bases,
                     max_conversation_messages=agent.max_conversation_messages,
                     target_conversation_messages=agent.target_conversation_messages,
                     preserve_recent_turns=agent.preserve_recent_turns,
@@ -775,16 +902,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 logger.info(f"Found agent {agent_id} in database")
 
-                # Apply updates
-                for key, value in updates.items():
-                    if hasattr(db_agent, key):
-                        old_value = getattr(db_agent, key)
-                        setattr(db_agent, key, value)
-                        logger.info(f"Updated {key}: '{old_value}' → '{value}'")
-                    else:
-                        logger.warning(f"Field '{key}' not found on agent model")
+                self._apply_updates(db_agent, updates)
 
-                db_agent.updated_at = datetime.utcnow()
+                db_agent.updated_at = utc_now_naive()
                 logger.debug(f"Updated timestamp to: {db_agent.updated_at}")
 
                 logger.debug("Committing changes to database...")
@@ -864,15 +984,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(stmt)
                     db_agent = result.scalar_one_or_none()
                 
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 
                 if db_agent:
                     # Update existing agent
-                    for key, value in agent_data.items():
-                        if key in ("agent_id", "created_at", "tenant_id"):
-                            continue
-                        if hasattr(db_agent, key) and value is not None:
-                            setattr(db_agent, key, value)
+                    self._apply_updates(
+                        db_agent, agent_data,
+                        skip_keys={"agent_id", "created_at"},
+                        skip_none=True,
+                    )
                     db_agent.updated_at = now
                     logger.info(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
                 else:
@@ -899,10 +1019,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                         enable_reflection=agent_data.get("enable_reflection", False),
                         enable_retrieval=agent_data.get("enable_retrieval", False),
                         max_reflection_attempts=agent_data.get("max_reflection_attempts", 3),
-                        planning_config=agent_data.get("planning_config"),
-                        reflection_config=agent_data.get("reflection_config"),
-                        retrieval_config=agent_data.get("retrieval_config"),
-                        knowledge_bases=agent_data.get("knowledge_bases"),
                         max_conversation_messages=agent_data.get("max_conversation_messages", 50),
                         target_conversation_messages=agent_data.get("target_conversation_messages", 30),
                         preserve_recent_turns=agent_data.get("preserve_recent_turns", 10),
@@ -1025,7 +1141,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 
                 db_tool = ToolModel(
                     tool_id=tool_id,
@@ -1089,13 +1205,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_tool:
                     return None
                 
-                for key, value in updates.items():
-                    if key in ("tool_id", "created_at"):
-                        continue
-                    if hasattr(db_tool, key) and value is not None:
-                        setattr(db_tool, key, value)
+                self._apply_updates(
+                    db_tool, updates,
+                    skip_keys={"tool_id", "created_at"},
+                    skip_none=True,
+                )
                 
-                db_tool.updated_at = datetime.utcnow()
+                db_tool.updated_at = utc_now_naive()
                 await session.commit()
                 await session.refresh(db_tool)
                 
@@ -1173,15 +1289,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(stmt)
                     db_tool = result.scalar_one_or_none()
                 
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 
                 if db_tool:
                     # Update existing tool
-                    for key, value in tool_data.items():
-                        if key in ("tool_id", "created_at", "tenant_id", "agent_id"):
-                            continue
-                        if hasattr(db_tool, key) and value is not None:
-                            setattr(db_tool, key, value)
+                    self._apply_updates(
+                        db_tool, tool_data,
+                        skip_keys={"tool_id", "created_at"},
+                        skip_none=True,
+                    )
                     db_tool.updated_at = now
                     logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.tool_id})")
                 else:
@@ -1275,74 +1391,73 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get tools for agent {agent_id}: {e}")
             raise
 
+    # ==========================================================================
+    # Agent-KB assignment operations (agent_kbs table)
+    # ==========================================================================
+
+    async def assign_kb_to_agent(self, agent_id: str, kb_id: str, config: dict[str, Any] | None = None) -> bool:
+        """Assign a knowledge base to an agent in the agent_kbs junction table."""
+        import json
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                # Serialize config to JSON string for asyncpg
+                config_json = json.dumps(config or {})
+                await session.execute(
+                    text("""
+                        INSERT INTO agent_kbs (agent_id, kb_id, config, is_active)
+                        VALUES (:agent_id, CAST(:kb_id AS uuid), CAST(:config AS jsonb), true)
+                        ON CONFLICT (agent_id, kb_id) DO UPDATE SET
+                            config = COALESCE(CAST(:config AS jsonb), agent_kbs.config),
+                            is_active = true,
+                            updated_at = CURRENT_TIMESTAMP
+                    """),
+                    {"agent_id": agent_id, "kb_id": kb_id, "config": config_json},
+                )
+                await session.commit()
+                logger.debug(f"Assigned KB '{kb_id}' to agent {agent_id}")
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to assign KB '{kb_id}' to agent {agent_id}: {e}")
+            raise
+
+    async def unassign_kb_from_agent(self, agent_id: str, kb_id: str) -> bool:
+        """Remove a knowledge base assignment from an agent (sets is_active=false)."""
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                result = await session.execute(
+                    text("""
+                        UPDATE agent_kbs 
+                        SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                        WHERE agent_id = :agent_id AND kb_id = CAST(:kb_id AS uuid)
+                    """),
+                    {"agent_id": agent_id, "kb_id": kb_id},
+                )
+                await session.commit()
+                if result.rowcount > 0:
+                    logger.debug(f"Unassigned KB '{kb_id}' from agent {agent_id}")
+                    return True
+                return False
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to unassign KB '{kb_id}' from agent {agent_id}: {e}")
+            raise
+
+    async def get_agent_kb_ids(self, agent_id: str) -> list[str]:
+        """Get all knowledge base IDs assigned to an agent."""
+        try:
+            async with self.async_session_factory() as session:
+                from sqlalchemy import text
+                result = await session.execute(
+                    text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
+                    {"agent_id": agent_id},
+                )
+                return [row[0] for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get KBs for agent {agent_id}: {e}")
+            raise
+
     # Bulk operations
-    async def bulk_create_messages(self, messages: list[MessageData]) -> list[MessageData]:
-        """Create multiple messages in a single transaction."""
-        try:
-            async with self.async_session_factory() as session:
-                db_messages = []
-                for msg in messages:
-                    db_message = Message(
-                        message_id=msg.message_id,
-                        conversation_id=msg.conversation_id,
-                        role=msg.role.value,
-                        content=msg.content,
-                        tool_calls=msg.tool_calls,
-                        tool_call_id=msg.tool_call_id,
-                        parent_call_id=msg.parent_call_id,
-                        call_depth=msg.call_depth,
-                        timestamp=msg.timestamp,
-                        extra_metadata=msg.metadata,
-                    )
-                    db_messages.append(db_message)
-                    session.add(db_message)
-
-                await session.commit()
-                for db_msg in db_messages:
-                    await session.refresh(db_msg)
-
-                return [self._message_to_data(db_msg) for db_msg in db_messages]
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to bulk create messages: {e}")
-            raise
-
-    async def bulk_create_tool_calls(self, tool_calls: list[ToolCallData]) -> list[ToolCallData]:
-        """Create multiple tool calls in a single transaction."""
-        try:
-            async with self.async_session_factory() as session:
-                db_tool_calls = []
-                for tc in tool_calls:
-                    db_tool_call = ToolCall(
-                        call_id=tc.call_id,
-                        conversation_id=tc.conversation_id,
-                        message_id=tc.message_id,
-                        tool_name=tc.tool_name,
-                        execution_type=tc.execution_type.value,
-                        input_data=tc.input_data,
-                        output_data=tc.output_data,
-                        error_info=tc.error_info,
-                        parent_call_id=tc.parent_call_id,
-                        root_call_id=tc.root_call_id,
-                        call_depth=tc.call_depth,
-                        started_at=tc.started_at,
-                        completed_at=tc.completed_at,
-                        duration_ms=tc.duration_ms,
-                        status=tc.status,
-                    )
-                    db_tool_calls.append(db_tool_call)
-                    session.add(db_tool_call)
-
-                await session.commit()
-                for db_tc in db_tool_calls:
-                    await session.refresh(db_tc)
-
-                return [self._tool_call_to_data(db_tc) for db_tc in db_tool_calls]
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to bulk create tool calls: {e}")
-            raise
-
     async def bulk_create_agents(self, agents: list["AgentConfig"]) -> list["AgentConfig"]:
         """Create multiple agents in a single transaction."""
         try:
@@ -1365,10 +1480,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                         enable_reflection=agent.enable_reflection,
                         enable_retrieval=agent.enable_retrieval,
                         max_reflection_attempts=agent.max_reflection_attempts,
-                        planning_config=agent.planning_config,
-                        reflection_config=agent.reflection_config,
-                        retrieval_config=agent.retrieval_config,
-                        knowledge_bases=agent.knowledge_bases,
                         max_conversation_messages=agent.max_conversation_messages,
                         target_conversation_messages=agent.target_conversation_messages,
                         preserve_recent_turns=agent.preserve_recent_turns,
@@ -1397,13 +1508,16 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 search_stmt = (
                     select(Conversation)
-                    .join(Message)
+                    .join(ConversationPart, ConversationPart.conversation_id == Conversation.conversation_id)
                     .where(
                         and_(
                             Conversation.is_active == True,
                             or_(
                                 Conversation.title.ilike(f"%{query}%"),
-                                Message.content.ilike(f"%{query}%"),
+                                and_(
+                                    ConversationPart.part_type.in_(("user", "agent")),
+                                    ConversationPart.content.ilike(f"%{query}%"),
+                                ),
                             ),
                         )
                     )
@@ -1434,8 +1548,12 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
 
                 # Message stats
-                msg_stmt = select(func.count(Message.message_id).label("total_messages")).where(
-                    and_(Message.timestamp >= start_date, Message.timestamp <= end_date)
+                msg_stmt = select(func.count(ConversationPart.part_id).label("total_messages")).where(
+                    and_(
+                        ConversationPart.part_type.in_(("user", "agent")),
+                        ConversationPart.started_at >= start_date,
+                        ConversationPart.started_at <= end_date,
+                    )
                 )
 
                 # Metrics stats
@@ -1503,7 +1621,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if db_settings:
                     # Update existing
                     db_settings.settings = settings
-                    db_settings.updated_at = datetime.utcnow()
+                    db_settings.updated_at = utc_now_naive()
                 else:
                     # Create new
                     db_settings = UserSettings(
@@ -1555,51 +1673,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             is_active=db_conversation.is_active,
         )
 
-    def _message_to_data(self, db_message: Message) -> MessageData:
-        """Convert SQLAlchemy Message to MessageData."""
-        from framework.models.enums import MessageRole
-
-        return MessageData(
-            message_id=db_message.message_id,
-            conversation_id=db_message.conversation_id,
-            role=MessageRole(db_message.role),
-            content=db_message.content,
-            tool_calls=db_message.tool_calls,
-            tool_call_id=db_message.tool_call_id,
-            parent_call_id=db_message.parent_call_id,
-            call_depth=db_message.call_depth if db_message.call_depth is not None else 0,
-            timestamp=db_message.timestamp,
-            metadata=db_message.extra_metadata,
-            llm_params=db_message.llm_params,
-            seq=db_message.seq if db_message.seq is not None else 0,
-            call_id=db_message.call_id,
-            root_call_id=db_message.root_call_id,
-        )
-
-    def _tool_call_to_data(self, db_tool_call: ToolCall) -> ToolCallData:
-        """Convert SQLAlchemy ToolCall to ToolCallData."""
-        from framework.models.enums import ExecutionType
-
-        return ToolCallData(
-            call_id=db_tool_call.call_id,
-            conversation_id=db_tool_call.conversation_id,
-            message_id=db_tool_call.message_id,
-            tool_name=db_tool_call.tool_name,
-            execution_type=ExecutionType(db_tool_call.execution_type),
-            input_data=db_tool_call.input_data,
-            output_data=db_tool_call.output_data,
-            error_info=db_tool_call.error_info,
-            parent_call_id=db_tool_call.parent_call_id,
-            root_call_id=db_tool_call.root_call_id,
-            call_depth=db_tool_call.call_depth,
-            started_at=db_tool_call.started_at,
-            completed_at=db_tool_call.completed_at,
-            duration_ms=db_tool_call.duration_ms,
-            status=db_tool_call.status,
-            display_metadata=db_tool_call.display_metadata,
-            seq=db_tool_call.seq if db_tool_call.seq is not None else 0,
-        )
-
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:
         """Convert SQLAlchemy ExecutionMetric to ExecutionMetricData."""
         from framework.models.enums import ExecutionType
@@ -1628,7 +1701,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         return AttachmentData(
             attachment_id=db_attachment.attachment_id,
             conversation_id=db_attachment.conversation_id,
-            message_id=db_attachment.message_id,
+            part_id=db_attachment.part_id,
             filename=db_attachment.filename,
             file_type=db_attachment.file_type,
             file_size=db_attachment.file_size,
@@ -1663,10 +1736,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             enable_reflection=db_agent.enable_reflection,
             enable_retrieval=db_agent.enable_retrieval,
             max_reflection_attempts=db_agent.max_reflection_attempts,
-            planning_config=db_agent.planning_config,
-            reflection_config=db_agent.reflection_config,
-            retrieval_config=db_agent.retrieval_config,
-            knowledge_bases=db_agent.knowledge_bases,
+            knowledge_bases=None,
             max_conversation_messages=db_agent.max_conversation_messages,
             target_conversation_messages=db_agent.target_conversation_messages,
             preserve_recent_turns=db_agent.preserve_recent_turns,

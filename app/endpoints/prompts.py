@@ -5,7 +5,7 @@ Simple endpoints for managing agent prompt configurations using the existing
 modular prompt system.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import litellm
@@ -40,17 +40,11 @@ from framework.prompts.builder import PromptBuilder
 from framework.prompts.context_aggregation import add_prompt_context
 from framework.vision import create_vision_message
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
-from framework.services.prompt_config_store import (
-    delete_prompt_config_async,
-    get_prompt_config_async,
-    set_prompt_config_async,
-)
 
 # Router with authentication required for all routes
 router = APIRouter(
     prefix="/agent",
     tags=["prompt-configuration"],
-    dependencies=[Depends(get_current_user)]
 )
 
 # =============================================================================
@@ -72,22 +66,8 @@ def _get_default_blocks(agent_name: str) -> list[str]:
     return defaults_data.get("all_blocks", [])
 
 
-async def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationResponse:
-    """Get saved or default configuration from database."""
-    config = await get_prompt_config_async(config_key)
-    if config:
-        return PromptConfigurationResponse(
-            agent_name=agent_name,
-            selected_blocks=config["selected_blocks"],
-            include_datetime=config["include_datetime"],
-            custom_instructions=config.get("custom_instructions"),
-            block_overrides=config.get("block_overrides"),
-            custom_blocks=config.get("custom_blocks"),
-            block_order=config.get("block_order"),
-            last_updated=config.get("last_updated"),
-        )
-
-    # Return defaults
+def _get_default_config(agent_name: str) -> PromptConfigurationResponse:
+    """Return the code-defined default configuration for an agent."""
     return PromptConfigurationResponse(
         agent_name=agent_name,
         selected_blocks=_get_default_blocks(agent_name),
@@ -100,36 +80,88 @@ async def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigura
     )
 
 
-async def _save_config(config_key: str, agent_name: str, request: PromptConfigurationRequest) -> PromptConfigurationResponse:
-    """Save configuration to database and return response."""
-    # Validate first
+async def _save_config(agent_name: str, request: PromptConfigurationRequest) -> dict[str, Any]:
+    """Validate and persist prompt configuration for current user."""
     validation = validate_prompt_configuration(agent_name, {"selected_blocks": request.selected_blocks})
 
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail=f"Invalid configuration: {validation['errors']}")
 
-    # Save configuration
-    timestamp = datetime.utcnow().isoformat()
-    config = {
+    persisted = {
         "selected_blocks": request.selected_blocks,
         "include_datetime": request.include_datetime,
         "custom_instructions": request.custom_instructions,
         "block_overrides": request.block_overrides,
         "custom_blocks": request.custom_blocks,
         "block_order": request.block_order,
-        "last_updated": timestamp,
+        "last_updated": datetime.now(timezone.utc).isoformat(),
     }
-    await set_prompt_config_async(config_key, config)
+    return persisted
+
+
+async def _load_config(config_key: str, agent_name: str, current_user: Auth0User) -> PromptConfigurationResponse:
+    """Load prompt config from user settings; fall back to defaults."""
+    settings_service = await get_settings_service()
+    settings = await settings_service.get_settings(current_user.auth0_user_id)
+    saved = ((settings.get("prompt_configurations") or {}).get(config_key)) if isinstance(settings, dict) else None
+    if not isinstance(saved, dict):
+        return _get_default_config(agent_name)
+
+    selected_blocks = saved.get("selected_blocks")
+    if not isinstance(selected_blocks, list):
+        return _get_default_config(agent_name)
 
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        selected_blocks=request.selected_blocks,
-        include_datetime=request.include_datetime,
-        custom_instructions=request.custom_instructions,
-        block_overrides=request.block_overrides,
-        custom_blocks=request.custom_blocks,
-        block_order=request.block_order,
-        last_updated=timestamp,
+        selected_blocks=selected_blocks,
+        include_datetime=bool(saved.get("include_datetime", True)),
+        custom_instructions=saved.get("custom_instructions"),
+        block_overrides=saved.get("block_overrides"),
+        custom_blocks=saved.get("custom_blocks"),
+        block_order=saved.get("block_order"),
+        last_updated=saved.get("last_updated"),
+    )
+
+
+async def _persist_config(config_key: str, persisted: dict[str, Any], current_user: Auth0User) -> None:
+    """Persist prompt config under current user's settings namespace."""
+    settings_service = await get_settings_service()
+    await settings_service.update_user_settings(
+        current_user.auth0_user_id,
+        {"prompt_configurations": {config_key: persisted}},
+    )
+
+
+async def _reset_config(config_key: str, current_user: Auth0User) -> None:
+    """Remove saved prompt config for current user/key."""
+    settings_service = await get_settings_service()
+    settings = await settings_service.get_settings(current_user.auth0_user_id)
+    prompt_configs = dict((settings.get("prompt_configurations") or {}))
+    if config_key in prompt_configs:
+        prompt_configs.pop(config_key, None)
+        await settings_service.update_user_settings(
+            current_user.auth0_user_id,
+            {"prompt_configurations": prompt_configs},
+        )
+
+
+async def _save_and_persist(
+    config_key: str,
+    agent_name: str,
+    request: PromptConfigurationRequest,
+    current_user: Auth0User,
+) -> PromptConfigurationResponse:
+    persisted = await _save_config(agent_name, request)
+    await _persist_config(config_key, persisted, current_user)
+    return PromptConfigurationResponse(
+        agent_name=agent_name,
+        selected_blocks=persisted["selected_blocks"],
+        include_datetime=bool(persisted["include_datetime"]),
+        custom_instructions=persisted.get("custom_instructions"),
+        block_overrides=persisted.get("block_overrides"),
+        custom_blocks=persisted.get("custom_blocks"),
+        block_order=persisted.get("block_order"),
+        last_updated=persisted.get("last_updated"),
     )
 
 
@@ -154,31 +186,45 @@ async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID"
 
 
 @router.get("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
-async def get_prompt_configuration(agent_id: str = Path(..., description="The agent ID")):
+async def get_prompt_configuration(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(agent_id)
-    return await _get_saved_config(agent_id, agent.name)
+    return await _load_config(agent_id, agent.name, current_user)
 
 
 @router.post("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
-async def save_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
+async def save_prompt_configuration(
+    agent_id: str,
+    request: PromptConfigurationRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(agent_id)
-    return await _save_config(agent_id, agent.name, request)
+    return await _save_and_persist(agent_id, agent.name, request, current_user)
 
 
 @router.put("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
-async def update_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
+async def update_prompt_configuration(
+    agent_id: str,
+    request: PromptConfigurationRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Update prompt configuration for an agent."""
-    return await save_prompt_configuration(agent_id, request)
+    return await save_prompt_configuration(agent_id, request, current_user)
 
 
 @router.delete("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
-async def reset_prompt_configuration(agent_id: str = Path(..., description="The agent ID")):
+async def reset_prompt_configuration(
+    agent_id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(agent_id)
-    await delete_prompt_config_async(agent_id)
-    return await _get_saved_config(agent_id, agent.name)
+    await _reset_config(agent_id, current_user)
+    return _get_default_config(agent.name)
 
 
 @router.post("/{agent_id}/prompts/preview")
@@ -286,8 +332,6 @@ async def preview_system_prompt(
 
         return SystemPromptPreviewResponse(system_prompt=final_prompt, tokens_estimated=estimated_tokens)
 
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"Error previewing system prompt for agent {agent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -391,22 +435,30 @@ async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, blo
     "/{agent_id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
-async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
+async def get_subagent_prompt_configuration(
+    agent_id: str,
+    subagent_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Get current prompt configuration for a sub-agent."""
     agent = await get_agent_by_id(agent_id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    config_key = f"{agent_id}:{subagent_id}"
-    return await _get_saved_config(config_key, sub_agent.name)
+    return await _load_config(f"{agent_id}:{subagent_id}", sub_agent.name, current_user)
 
 
 @router.post(
     "/{agent_id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
-async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
+async def save_subagent_prompt_configuration(
+    agent_id: str,
+    subagent_id: str,
+    request: PromptConfigurationRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Save prompt configuration for a sub-agent."""
     agent = await get_agent_by_id(agent_id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
@@ -414,32 +466,40 @@ async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, re
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     config_key = f"{agent_id}:{subagent_id}"
-    return await _save_config(config_key, sub_agent.name, request)
+    return await _save_and_persist(config_key, sub_agent.name, request, current_user)
 
 
 @router.put(
     "/{agent_id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
-async def update_subagent_prompt_configuration(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
+async def update_subagent_prompt_configuration(
+    agent_id: str,
+    subagent_id: str,
+    request: PromptConfigurationRequest,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Update prompt configuration for a sub-agent."""
-    return await save_subagent_prompt_configuration(agent_id, subagent_id, request)
+    return await save_subagent_prompt_configuration(agent_id, subagent_id, request, current_user)
 
 
 @router.delete(
     "/{agent_id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
-async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
+async def reset_subagent_prompt_configuration(
+    agent_id: str,
+    subagent_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Reset sub-agent prompt configuration to defaults."""
     agent = await get_agent_by_id(agent_id)
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    config_key = f"{agent_id}:{subagent_id}"
-    await delete_prompt_config_async(config_key)
-    return await _get_saved_config(config_key, sub_agent.name)
+    await _reset_config(f"{agent_id}:{subagent_id}", current_user)
+    return _get_default_config(sub_agent.name)
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/prompts/preview")

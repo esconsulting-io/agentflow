@@ -10,6 +10,13 @@ alwaysApply: true
 - **Project root as reference**: All imports reference from the project root directory
 - **Import ordering**: Standard library → third-party → local modules → relative within module
 
+## No Backward Compatibility or Legacy Code
+**This codebase is pre-launch. Do not write backward-compatible code.**
+- **No legacy fallbacks**: Never add fallback paths for old data formats or deprecated behavior
+- **No version guards**: Do not check for old vs new data shapes — always use the current format
+- **Clean removal**: When changing a data contract or schema, update all producers and consumers in one pass
+- **No dead code**: Remove any code that only exists to support a previous implementation
+
 ## Code Quality Standards
 - **Python version**: 3.11+ with full type hint support
 - **Formatting**: Black with 88-character line length (`black . --line-length 88`)

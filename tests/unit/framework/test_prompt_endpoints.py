@@ -74,7 +74,7 @@ class TestPromptConfigurationEndpoints:
                     "preview": "You are an AI assistant...",
                 },
                 {
-                    "id": "ui_formatting",
+                    "id": "ui",
                     "name": "UI Formatting",
                     "category": "capabilities",
                     "type": "static",
@@ -86,7 +86,7 @@ class TestPromptConfigurationEndpoints:
                     "preview": "Use XML tags for formatting...",
                 },
             ],
-            "agent_defaults": ["role", "ui_formatting"],
+            "agent_defaults": ["role", "ui"],
             "available_categories": ["core", "capabilities"],
         }
 
@@ -94,7 +94,7 @@ class TestPromptConfigurationEndpoints:
     def sample_configuration_request(self):
         """Sample configuration request for testing."""
         return PromptConfigurationRequest(
-            selected_blocks=["role", "ui_formatting"],
+            selected_blocks=["role", "ui"],
             include_datetime=True,
             custom_instructions="Test instructions",
         )
@@ -106,7 +106,7 @@ class TestPromptConfigurationEndpoints:
             mock_get_defaults.return_value = {
                 "defaults": {
                     "core": ["role", "background"],
-                    "capabilities": ["ui_formatting"],
+                    "capabilities": ["ui"],
                     "execution": ["planning"],
                     "context": ["datetime"],
                 }
@@ -114,7 +114,7 @@ class TestPromptConfigurationEndpoints:
 
             result = _get_default_blocks("TestAgent")
 
-            expected = ["role", "background", "ui_formatting", "planning", "datetime"]
+            expected = ["role", "background", "ui", "planning", "datetime"]
             assert result == expected
             mock_get_defaults.assert_called_once_with("TestAgent")
 
@@ -137,7 +137,7 @@ class TestPromptConfigurationEndpoints:
         "app.endpoints.prompts._saved_configurations",
         {
             "agent123": {
-                "selected_blocks": ["role", "ui_formatting"],
+                "selected_blocks": ["role", "ui"],
                 "include_datetime": False,
                 "custom_instructions": "Saved instructions",
                 "last_updated": "2024-01-15T10:30:00Z",
@@ -150,7 +150,7 @@ class TestPromptConfigurationEndpoints:
 
         assert isinstance(result, PromptConfigurationResponse)
         assert result.agent_name == "TestAgent"
-        assert result.selected_blocks == ["role", "ui_formatting"]
+        assert result.selected_blocks == ["role", "ui"]
         assert result.include_datetime is False
         assert result.custom_instructions == "Saved instructions"
         assert result.last_updated == "2024-01-15T10:30:00Z"
@@ -165,7 +165,7 @@ class TestPromptConfigurationEndpoints:
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.selected_blocks == ["role", "ui_formatting"]
+            assert result.selected_blocks == ["role", "ui"]
             assert result.custom_instructions == "Test instructions"
             assert result.last_updated is not None
 
@@ -250,7 +250,7 @@ class TestPromptConfigurationEndpoints:
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
-                selected_blocks=["role", "ui_formatting"],
+                selected_blocks=["role", "ui"],
                 include_datetime=True,
                 custom_instructions="Test instructions",
                 last_updated="2024-01-15T10:30:00Z",
@@ -274,7 +274,7 @@ class TestPromptConfigurationEndpoints:
             mock_preview_data = {
                 "preview": "Preview text...",
                 "full_prompt": "Full prompt text...",
-                "blocks_used": ["role", "ui_formatting"],
+                "blocks_used": ["role", "ui"],
                 "estimated_tokens": 150,
                 "metadata": {"total_blocks": 2},
             }
@@ -285,7 +285,7 @@ class TestPromptConfigurationEndpoints:
             assert result == mock_preview_data
             mock_build_preview.assert_called_once_with(
                 agent_name="TestAgent",
-                selected_blocks=["role", "ui_formatting"],
+                selected_blocks=["role", "ui"],
                 include_datetime=True,
                 custom_instructions="Test instructions",
                 block_overrides=None,
@@ -312,7 +312,7 @@ class TestPromptConfigurationEndpoints:
                 block.category = sample_blocks_data["blocks"][i]["category"]
 
             mock_list_blocks.return_value = mock_blocks
-            mock_get_defaults.return_value = ["role", "ui_formatting"]
+            mock_get_defaults.return_value = ["role", "ui"]
 
             result = await get_subagent_prompt_blocks("agent123", "subagent456")
 

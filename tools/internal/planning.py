@@ -1,7 +1,7 @@
 """
 Planning capability tool for agents.
 
-Uses @tool decorator and new progress() helper for clean progress tracking.
+Uses @tool decorator and shared LLM service for clean, consistent execution.
 """
 
 import json
@@ -10,12 +10,15 @@ from collections.abc import AsyncGenerator
 from datetime import datetime
 from typing import Any
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import DEFAULT_PLANNING_LLM_CONFIG
 from framework import tool
+from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import Plan, PlanStep, StepStatus
+from framework.models.agent_models import Plan, PlanStatus, PlanStep, StepStatus
 from framework.models.core_models import LLMParams
+from framework.prompts.templates import PLANNING_PROMPT
 from framework.prompts.utils import format_conversation_history
+from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -25,7 +28,7 @@ _plan_store: dict[str, Plan] = {}
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="MainAgent",
     tags=["planning", "capability"],
     group="Agent Capabilities",
     icon="queue_list",
@@ -43,39 +46,11 @@ async def planning(
 
     Returns plan with UUID for future reference and updates.
     """
-
-    # -----------------------------------------------------------------------------
-    # Resolve target agent
-    # -----------------------------------------------------------------------------
-    # Registry and settings import
-    from config.settings import settings
-    from app.endpoints.shared import get_agent_registry
-
-    registry = get_agent_registry()
-
-    # Extract agent name from framework context if available
-    agent_name = kwargs.get("agent_name")
-    agent = await registry.get_agent_by_name(agent_name) if agent_name else None
-
-    # Fallback 1 → MASTER_AGENT_NAME from settings (allows env override)
-    if not agent and settings and settings.MASTER_AGENT_NAME:
-        agent = await registry.get_agent_by_name(settings.MASTER_AGENT_NAME)
-
-    # Fallback 2 → If exactly one agent is registered, use that (helpful in unit tests or minimal setups)
-    if not agent:
-        agent_count = await registry.get_agent_count()
-        if agent_count == 1:
-            agent_configs = await registry.list_active_agents()
-            if len(agent_configs) == 1:
-                agent = await registry.get_agent_by_id(agent_configs[0].agent_id, use_cache=True)
-
-    # Abort if we still don't have an agent reference
-    # Note: Capability enable/disable settings only affect automatic execution in
-    # base_agent.py. When tools are called directly (e.g. via API) they should
-    # always be available, so surfacing a clear error here is important.
-    if not agent:
-        yield {"error": "No agent available for planning"}
-        return
+    # Get shared LLM service
+    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    
+    # Use default planning LLM config
+    llm_config = DEFAULT_PLANNING_LLM_CONFIG.copy()
 
     # Prepare conversation context
     conversation_text = ""
@@ -88,7 +63,7 @@ async def planning(
     if conversation_id:
         # Find plans associated with this conversation
         active_plans = [
-            plan for plan in _plan_store.values() if plan.conversation_id == conversation_id and plan.status == "active"
+            plan for plan in _plan_store.values() if plan.conversation_id == conversation_id and plan.status == PlanStatus.ACTIVE
         ]
 
         if active_plans:
@@ -109,10 +84,6 @@ async def planning(
                     plan_context += f"  {status_icon} {step.content}\n"
                 plan_context += "\n"
 
-    # Get planning configuration
-    planning_config = getattr(agent.config, "planning_config", None)
-    llm_config = planning_config.llm_config.copy() if planning_config else agent.llm_config.copy()
-
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get("_context", {}).get("llm_config_override")
     if llm_config_override:
@@ -122,42 +93,21 @@ async def planning(
     # Add response format for standard JSON parsing (not schema)
     llm_config["response_format"] = {"type": "json_object"}
 
-    # Get prompt template
-    from framework.prompts.templates import PLANNING_PROMPT as DEFAULT_PLANNING_PROMPT
-
-    prompt_template = (
-        planning_config.prompt_template
-        if planning_config and planning_config.prompt_template
-        else DEFAULT_PLANNING_PROMPT
-    )
-
     # Prepare LLM messages
-    system_prompt = agent.system_prompt
     planning_task_description = (
         f"User Query to plan for:\n{query}\n\nConversation History:\n{conversation_text}{plan_context}"
     )
-    user_content = planning_task_description + "\n\n" + prompt_template
+    user_content = planning_task_description + "\n\n" + PLANNING_PROMPT
 
     messages = [
-        {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_content},
     ]
-
-    # Ensure required keys exist by falling back to agent defaults when missing
-    try:
-        agent_llm_defaults = agent.config.llm_config or {}
-    except Exception:
-        agent_llm_defaults = {}
-    if "model" not in llm_config and agent_llm_defaults.get("model"):
-        llm_config["model"] = agent_llm_defaults["model"]
-    if "temperature" not in llm_config and "temperature" in agent_llm_defaults:
-        llm_config["temperature"] = agent_llm_defaults["temperature"]
 
     # Create LLM call params for streaming
     params = LLMParams.from_config(config=llm_config, messages=messages, stream=True)
 
     # Call LLM service with streaming enabled
-    completion_stream = await agent.llm_service.create_chat_completion(
+    completion_stream = await llm_service.create_chat_completion(
         messages=params.messages,
         model=params.model,
         temperature=params.temperature,

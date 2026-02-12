@@ -12,6 +12,7 @@ pytestmark = [
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.agents.tool_executor import ToolExecutor
 from framework.models.executable import (
     Event,
     EventMetadata,
@@ -83,7 +84,19 @@ async def test_approval_events_visible_when_verbose_false():
     )
 
     events = []
-    async for ev in master._execute_tool_calls(tool_calls, context):
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        sub_agents=master._sub_agents,  # scoped to this test master agent
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+    async for ev in executor.execute(
+        tool_calls=tool_calls,
+        context=context,
+        content="",
+        accumulated_content="",
+        accumulated_tool_calls=[],
+    ):
         events.append(ev)
 
     # Approval events should be present and re-parented to the parent container

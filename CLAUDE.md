@@ -368,7 +368,7 @@ mypy framework/
 - **Multi-dev:** Each developer gets isolated database
 - **Graceful degradation:** Works without DATABASE_URL (in-memory mode)
 - **Local:** PostgreSQL 15+ with PGVector extension required
-- **Production:** Fly.io Postgres with PGVector (auto-configured)
+- **Production:** AWS RDS PostgreSQL with PGVector
 
 ### Other Storage
 - **DuckDB** - Analytical queries (`uploads/.cache/duckdb/`)

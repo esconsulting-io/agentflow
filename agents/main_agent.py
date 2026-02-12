@@ -1,9 +1,6 @@
 from framework.agents.agent import Agent
 from framework.decorators import agent
-from framework.logging.enhanced_logger import get_logger
 from framework.prompts import build_prompt
-
-logger = get_logger()
 
 
 # Build the MainAgent system prompt using the registered blocks
@@ -32,11 +29,4 @@ class MainAgent(Agent):
     The main agent that coordinates with specialized sub-agents and custom tooling.
     """
 
-    def __init__(self, **kwargs):
-        """
-        Initialize the MainAgent.
-
-        Args:
-            **kwargs: Configuration arguments passed to parent Agent class
-        """
-        super().__init__(**kwargs)
+    pass

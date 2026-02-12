@@ -122,7 +122,7 @@ class ReciprocalRankFusion:
         if explicit_k:
             try:
                 local_k = max(int(explicit_k), 1)
-            except:
+            except (ValueError, TypeError):
                 local_k = self.k or 60
         else:
             max_results = max(len(semantic_results), len(keyword_results))
@@ -133,7 +133,7 @@ class ReciprocalRankFusion:
             try:
                 alpha = float(alpha)
                 semantic_w, keyword_w = (alpha, 1.0 - alpha) if 0.0 <= alpha <= 1.0 else (self.semantic_weight, self.keyword_weight)
-            except:
+            except (ValueError, TypeError):
                 semantic_w = self.semantic_weight
                 keyword_w = self.keyword_weight
         else:

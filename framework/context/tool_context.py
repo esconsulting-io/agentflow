@@ -14,6 +14,7 @@ from typing import Tuple
 current_bearer_token: ContextVar[str | None] = ContextVar('current_bearer_token', default=None)
 current_tenant_id: ContextVar[str | None] = ContextVar('current_tenant_id', default=None)
 current_user_id: ContextVar[str | None] = ContextVar('current_user_id', default=None)
+current_agent_id: ContextVar[str | None] = ContextVar('current_agent_id', default=None)
 
 
 def set_bearer_token(token: str | None) -> None:
@@ -82,18 +83,52 @@ def get_user_id() -> str | None:
     return current_user_id.get()
 
 
+def set_agent_id(agent_id: str | None) -> None:
+    """
+    Set agent ID for current execution context.
+    
+    Args:
+        agent_id: Agent UUID for KB access filtering
+    """
+    current_agent_id.set(agent_id)
+
+
+def get_agent_id() -> str | None:
+    """
+    Get agent ID from current execution context.
+    
+    Returns:
+        Agent ID if set, None otherwise
+        
+    Usage in tools:
+        from framework.context.tool_context import get_agent_id
+        
+        agent_id = get_agent_id()
+        if agent_id:
+            # Use for agent-scoped KB filtering
+            available_kbs = await get_agent_kb_ids(agent_id)
+    """
+    return current_agent_id.get()
+
+
 def clear_context() -> None:
     """
     Clear all context variables (useful for testing).
     
-    This resets bearer token, tenant ID, and user ID to None.
+    This resets bearer token, tenant ID, user ID, and agent ID to None.
     """
     current_bearer_token.set(None)
     current_tenant_id.set(None)
     current_user_id.set(None)
+    current_agent_id.set(None)
 
 
-def set_full_context(bearer_token: str | None, tenant_id: str | None, user_id: str | None) -> None:
+def set_full_context(
+    bearer_token: str | None,
+    tenant_id: str | None,
+    user_id: str | None,
+    agent_id: str | None = None,
+) -> None:
     """
     Set all context variables at once (convenience method).
     
@@ -101,8 +136,10 @@ def set_full_context(bearer_token: str | None, tenant_id: str | None, user_id: s
         bearer_token: Auth0 access token
         tenant_id: Tenant UUID
         user_id: User UUID
+        agent_id: Agent UUID (optional, for KB access filtering)
     """
     # Preserve None values (avoid empty-string tenant IDs which can look "present" downstream).
     set_bearer_token(bearer_token)
     current_tenant_id.set(tenant_id)
     current_user_id.set(user_id)
+    current_agent_id.set(agent_id)

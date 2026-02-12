@@ -1,9 +1,12 @@
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
 from framework.logging.enhanced_logger import get_logger
+
+if TYPE_CHECKING:
+    from framework.llm.llm_protocol import LLMService
 
 logger = get_logger()
 
@@ -41,15 +44,46 @@ class BaseQueryProcessor(ABC):
     - Step-back prompting (generating broader conceptual queries)
     """
 
-    def __init__(self, config: QueryProcessorConfig | None = None):
-        """Initialize the query processor with configuration."""
+    def __init__(
+        self,
+        config: QueryProcessorConfig | None = None,
+        llm_service: "LLMService | None" = None,
+    ):
+        """
+        Initialize the query processor with configuration.
+        
+        Args:
+            config: Processor configuration
+            llm_service: Optional LLM service. If None, will be fetched from ServiceRegistry on first use.
+        """
         self.config = config or QueryProcessorConfig()
         self.processor_type = self.__class__.__name__
+        self._llm_service = llm_service
 
         if self.config.enabled:
             logger.debug(f"Initialized {self.processor_type} with config: {self.config.config}")
         else:
             logger.debug(f"{self.processor_type} is disabled")
+
+    def _get_llm_service(self) -> "LLMService":
+        """
+        Get the LLM service, initializing from ServiceRegistry if needed.
+        
+        Raises:
+            QueryProcessorError: If LLM service is not available
+        """
+        if self._llm_service is None:
+            try:
+                from framework.llm.llm_protocol import LLMService
+                from framework.services import ServiceRegistry
+                
+                self._llm_service = ServiceRegistry.get("llm_service", LLMService)
+            except Exception as e:
+                logger.error(f"Failed to get LLM service from registry: {e}")
+                raise QueryProcessorError(
+                    "LLM service not available", self.processor_type, "initialization"
+                ) from e
+        return self._llm_service
 
     @abstractmethod
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:

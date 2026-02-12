@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import BaseModel
 
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import ExecutionType
 
 if TYPE_CHECKING:
     from framework.models.agent_models import AgentConfig
@@ -43,45 +43,37 @@ class ConversationData(BaseModel):
     is_active: bool = True
 
 
-class MessageData(BaseModel):
-    """Data structure for message records."""
+class ConversationPartData(BaseModel):
+    """Data structure for conversation part records.
 
-    message_id: str
+    Unified model for all conversation elements: user messages, agent text
+    segments, tool/sub-agent executions.
+    """
+
+    part_id: str
     conversation_id: str
-    role: MessageRole
-    content: str
-    tool_calls: list[dict[str, Any]] | None = None
-    tool_call_id: str | None = None
-    parent_call_id: str | None = None
-    call_depth: int = 0
-    timestamp: datetime
-    metadata: dict[str, Any] | None = None
-    llm_params: dict[str, Any] | None = None
-    seq: int = 0  # Monotonically increasing within conversation
-    call_id: str | None = None  # This execution's ID (NULL for user messages)
-    root_call_id: str | None = None  # Links to root execution (same as call_id for root messages)
+    part_type: str  # user, system, agent, tool, sub_agent
+    seq: int = 0
 
+    content: str | None = None
+    enrichment_data: dict[str, Any] | None = None
 
-class ToolCallData(BaseModel):
-    """Data structure for tool call records."""
-
-    call_id: str
-    conversation_id: str
-    message_id: str | None = None
-    tool_name: str
-    execution_type: ExecutionType
-    input_data: dict[str, Any]
-    output_data: dict[str, Any] | None = None
-    error_info: dict[str, Any] | None = None
+    call_id: str | None = None
     parent_call_id: str | None = None
     root_call_id: str | None = None
-    call_depth: int = 0
-    started_at: datetime
+
+    tool_name: str | None = None
+    input_data: dict[str, Any] | None = None
+    output_data: dict[str, Any] | None = None
+    error_info: dict[str, Any] | None = None
+    status: str | None = None  # running, completed, failed, cancelled
+
+    started_at: datetime | None = None
     completed_at: datetime | None = None
     duration_ms: int | None = None
-    status: str = "running"  # running, completed, failed, cancelled
-    display_metadata: dict[str, Any] | None = None  # icon, icon_color, animation_type, content_type, etc.
-    seq: int = 0  # Monotonically increasing within conversation
+
+    display_metadata: dict[str, Any] | None = None
+    extra_metadata: dict[str, Any] | None = None
 
 
 class ExecutionMetricData(BaseModel):
@@ -109,12 +101,12 @@ class AttachmentData(BaseModel):
     """Data structure for attachment records."""
 
     attachment_id: str
-    conversation_id: str
-    message_id: str
+    conversation_id: str | None = None  # Nullable for universal uploads
+    part_id: str | None = None  # Nullable - attachments uploaded before the user part exists
     filename: str
     file_type: str
     file_size: int
-    content_type: str
+    content_type: str | None = None
     file_path: str
     metadata: dict[str, Any] | None = None
     uploaded_at: datetime
@@ -137,6 +129,25 @@ class UserSettingsData(BaseModel):
     settings: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+
+
+class ArtifactData(BaseModel):
+    """Data structure for artifact records.
+    
+    Artifacts are first-class, backend-managed entities representing interactive
+    UI components (email drafts, meeting schedulers, etc.) with structured content
+    and user interaction state.
+    """
+
+    artifact_id: str
+    conversation_id: str
+    artifact_type: str  # e.g., "draft_email", "draft_meeting_invite"
+    content: dict[str, Any]  # Structured artifact data
+    state: dict[str, Any] = {}  # User interaction state (sent, cancelled, etc.)
+    created_by_part_id: str | None = None
+    updated_by_part_id: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 class DatabaseInterface(ABC):
@@ -193,60 +204,49 @@ class DatabaseInterface(ABC):
         """Delete a conversation and all related data."""
         pass
 
-    # Message operations
+    # Conversation parts operations
     @abstractmethod
-    async def create_message(self, message: MessageData) -> MessageData:
-        """Create a new message."""
+    async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
+        """Create a new conversation part record."""
         pass
 
     @abstractmethod
-    async def get_message(self, message_id: str) -> MessageData | None:
-        """Get a message by ID."""
+    async def update_conversation_part(self, part_id: str, updates: dict[str, Any]) -> ConversationPartData | None:
+        """Update an existing conversation part record."""
         pass
 
     @abstractmethod
-    async def get_conversation_messages(
-        self, conversation_id: str, limit: int = 100, offset: int = 0
-    ) -> list[MessageData]:
-        """Get messages for a conversation."""
+    async def get_conversation_parts(
+        self,
+        conversation_id: str,
+        *,
+        parent_call_id: str | None = "__unset__",
+        limit: int = 1000,
+    ) -> list[ConversationPartData]:
+        """Get conversation parts ordered by seq ASC.
+        
+        If parent_call_id is "__unset__", no parent_call_id filter is applied.
+        If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
+        """
         pass
 
     @abstractmethod
-    async def update_message(self, message_id: str, updates: dict[str, Any]) -> MessageData | None:
-        """Update a message."""
+    async def get_parts_by_parent_call_id(
+        self, parent_call_id: str, *, limit: int = 1000
+    ) -> list[ConversationPartData]:
+        """Get parts for a specific parent_call_id ordered by seq ASC."""
         pass
 
     @abstractmethod
-    async def delete_message(self, message_id: str) -> bool:
-        """Delete a message."""
-        pass
-
-    # Tool call operations
-    @abstractmethod
-    async def create_tool_call(self, tool_call: ToolCallData) -> ToolCallData:
-        """Create a new tool call record."""
+    async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
+        """Get parts produced within a given call_id scope ordered by seq ASC."""
         pass
 
     @abstractmethod
-    async def get_tool_call(self, call_id: str) -> ToolCallData | None:
-        """Get a tool call by ID."""
-        pass
-
-    @abstractmethod
-    async def update_tool_call(self, call_id: str, updates: dict[str, Any]) -> ToolCallData | None:
-        """Update a tool call."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_tool_calls(
-        self, conversation_id: str, limit: int = 100, offset: int = 0
-    ) -> list[ToolCallData]:
-        """Get tool calls for a conversation."""
-        pass
-
-    @abstractmethod
-    async def get_tool_call_hierarchy(self, root_call_id: str) -> list[ToolCallData]:
-        """Get the full hierarchy of tool calls for a root call."""
+    async def get_sub_agent_history_parts(
+        self, conversation_id: str, tool_name: str, before_seq: int, *, limit: int = 1000
+    ) -> list[ConversationPartData]:
+        """Get prior sub-agent history parts for a conversation/tool before a seq cutoff."""
         pass
 
     # Execution metrics operations
@@ -282,8 +282,13 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_message_attachments(self, message_id: str) -> list[AttachmentData]:
-        """Get attachments for a message."""
+    async def get_part_attachments(self, part_id: str) -> list[AttachmentData]:
+        """Get attachments for a conversation part."""
+        pass
+
+    @abstractmethod
+    async def update_attachment_part(self, attachment_id: str, part_id: str) -> bool:
+        """Link an attachment to a conversation part after the part is created."""
         pass
 
     @abstractmethod
@@ -292,16 +297,6 @@ class DatabaseInterface(ABC):
         pass
 
     # Bulk operations
-    @abstractmethod
-    async def bulk_create_messages(self, messages: list[MessageData]) -> list[MessageData]:
-        """Create multiple messages in a single transaction."""
-        pass
-
-    @abstractmethod
-    async def bulk_create_tool_calls(self, tool_calls: list[ToolCallData]) -> list[ToolCallData]:
-        """Create multiple tool calls in a single transaction."""
-        pass
-
     @abstractmethod
     async def bulk_create_agents(self, agents: list["AgentConfig"]) -> list["AgentConfig"]:
         """Create multiple agents in a single transaction."""
@@ -387,4 +382,32 @@ class DatabaseInterface(ABC):
         self, conversation_id: str, user_id: str | None = None
     ) -> bool:
         """Verify user has access to conversation within this tenant's database."""
+        pass
+
+    # Artifact operations
+    @abstractmethod
+    async def create_artifact(self, artifact: "ArtifactData") -> "ArtifactData":
+        """Create a new artifact."""
+        pass
+
+    @abstractmethod
+    async def get_artifact(self, artifact_id: str) -> Optional["ArtifactData"]:
+        """Get an artifact by ID."""
+        pass
+
+    @abstractmethod
+    async def get_artifacts_by_conversation(self, conversation_id: str) -> list["ArtifactData"]:
+        """Get all artifacts for a conversation."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> Optional["ArtifactData"]:
+        """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_content(
+        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str
+    ) -> Optional["ArtifactData"]:
+        """Update an artifact's content (agent updating an existing artifact)."""
         pass
