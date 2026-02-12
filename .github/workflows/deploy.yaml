@@ -1,62 +1,275 @@
-name: Deploy
+name: Deploy to Dev (Testing)
 
 on:
+  push:
+    branches:
+      - dev
   workflow_dispatch:
     inputs:
-      environment:
-        description: 'Select deployment environment'
-        required: true
-        default: 'development'
-        type: choice
-        options:
-          - development
-          - production
+      skip_tests:
+        description: 'Skip test execution'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  id-token: write # This is required for aws-actions/configure-aws-credentials@v1
+  id-token: write
   packages: write
   contents: read
 
-# We need to set some environment variables for the rest of the workflow
 env:
   AWS_DEFAULT_REGION: us-east-1
-  PRODUCTION_URL: 'https://agenticrm.app'
-  DEVELOPMENT_URL: 'https://agenticrm.app'
-  IMAGE_TAG: agentflow-${{ inputs.environment == 'production' && 'prod' || 'dev' }}:latest
+  DEV_URL: https://agent.next.syncly-dev.net
+  PROD_NEXT_URL: https://agent.next.syncly.us
 
 jobs:
-  build-push-image:
+  # Determine deployment context based on trigger type
+  determine-context:
+    name: Determine Deployment Context
     runs-on: ubuntu-latest
-    environment:
-      name: ${{ inputs.environment }}
-      url: ${{ inputs.environment == 'production' && env.PRODUCTION_URL || env.DEVELOPMENT_URL }}
+    outputs:
+      environment: ${{ steps.context.outputs.environment }}
+      skip_tests: ${{ steps.context.outputs.skip_tests }}
+      image_suffix: ${{ steps.context.outputs.image_suffix }}
+      cluster_suffix: ${{ steps.context.outputs.cluster_suffix }}
 
     steps:
-      - name: Check out the repo
-        id: checkout
+      - name: Set deployment context
+        id: context
+        run: |
+          # Always deploy to dev-next for testing
+          echo "environment=dev-next" >> $GITHUB_OUTPUT
+          
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "skip_tests=${{ inputs.skip_tests }}" >> $GITHUB_OUTPUT
+          else
+            echo "skip_tests=false" >> $GITHUB_OUTPUT
+          fi
+
+          # Set image and cluster suffixes for dev-next
+          echo "image_suffix=dev-next" >> $GITHUB_OUTPUT
+          echo "cluster_suffix=dev-next" >> $GITHUB_OUTPUT
+
+      - name: Display deployment context
+        run: |
+          echo "Environment: ${{ steps.context.outputs.environment }}"
+          echo "Skip Tests: ${{ steps.context.outputs.skip_tests }}"
+          echo "Image Suffix: ${{ steps.context.outputs.image_suffix }}"
+
+  # Run tests (temporarily disabled)
+  # test:
+  #   name: Run Tests
+  #   needs: [determine-context]
+  #   if: ${{ needs.determine-context.outputs.skip_tests != 'true' }}
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 15
+  #
+  #   steps:
+  #     - name: Check out repository
+  #       uses: actions/checkout@v4
+  #
+  #     - name: Set up Python
+  #       uses: actions/setup-python@v5
+  #       with:
+  #         python-version: '3.11'
+  #         cache: 'pip'
+  #
+  #     - name: Install dependencies
+  #       run: |
+  #         pip install --upgrade pip
+  #         pip install -r requirements.txt
+  #         pip install -r requirements-dev.txt
+  #
+  #     - name: Run tests
+  #       run: pytest tests/ -v --tb=short
+  #       continue-on-error: true  # Don't fail deploy on test failure for now
+
+  # Build and push Docker image to ECR
+  build-and-push-image:
+    name: Build & Push Docker Image
+    needs: [determine-context]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ needs.determine-context.outputs.environment }}
+      url: ${{ env.DEV_URL }}
+
+    outputs:
+      image: ${{ steps.image-meta.outputs.full-image }}
+      image-latest: ${{ steps.image-meta.outputs.full-image-latest }}
+
+    steps:
+      - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        id: setup-buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Configure AWS credentials
-        id: configure-aws-credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_GITHUB_ROLE }}
-          role-session-name: ${{ github.run_id }}
+          role-session-name: github-deploy-${{ github.run_id }}
           aws-region: ${{ env.AWS_DEFAULT_REGION }}
 
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build, tag, and push docker image to Amazon ECR
-        id: build-image
+      - name: Generate image metadata
+        id: image-meta
+        run: |
+          IMAGE_TAG="agentflow-${{ needs.determine-context.outputs.image_suffix }}:${{ github.sha }}"
+          IMAGE_TAG_LATEST="agentflow-${{ needs.determine-context.outputs.image_suffix }}:latest"
+
+          echo "tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+          echo "tag-latest=$IMAGE_TAG_LATEST" >> $GITHUB_OUTPUT
+          echo "full-image=${{ vars.AWS_ECR_REGISTRY }}/$IMAGE_TAG" >> $GITHUB_OUTPUT
+          echo "full-image-latest=${{ vars.AWS_ECR_REGISTRY }}/$IMAGE_TAG_LATEST" >> $GITHUB_OUTPUT
+
+      - name: Build and push Docker image
         env:
           REGISTRY: ${{ vars.AWS_ECR_REGISTRY }}
-          ENV: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ steps.image-meta.outputs.tag }}
+          IMAGE_TAG_LATEST: ${{ steps.image-meta.outputs.tag-latest }}
         run: |
-          docker build -t $REGISTRY/$IMAGE_TAG .
+          docker build \
+            --cache-from $REGISTRY/$IMAGE_TAG_LATEST \
+            --tag $REGISTRY/$IMAGE_TAG \
+            --tag $REGISTRY/$IMAGE_TAG_LATEST \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
+            --label "git.sha=${{ github.sha }}" \
+            --label "environment=${{ needs.determine-context.outputs.environment }}" \
+            .
+
           docker push $REGISTRY/$IMAGE_TAG
+          docker push $REGISTRY/$IMAGE_TAG_LATEST
+
+  # Deploy to ECS
+  deploy:
+    name: Deploy to ECS
+    needs: [determine-context, build-and-push-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: ${{ needs.determine-context.outputs.environment }}
+      url: ${{ env.DEV_URL }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_GITHUB_ROLE }}
+          role-session-name: github-deploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_DEFAULT_REGION }}
+
+      - name: Set deployment metadata
+        id: meta
+        run: |
+          CLUSTER_NAME="syncly-api-cluster-${{ needs.determine-context.outputs.cluster_suffix }}"
+          TASK_DEF="agentflow-next"
+          SERVICE_NAME="agentflow-service-next"
+          CONTAINER_NAME="agentflow-container-next"
+
+          echo "cluster=$CLUSTER_NAME" >> $GITHUB_OUTPUT
+          echo "task-def=$TASK_DEF" >> $GITHUB_OUTPUT
+          echo "service=$SERVICE_NAME" >> $GITHUB_OUTPUT
+          echo "container=$CONTAINER_NAME" >> $GITHUB_OUTPUT
+
+      - name: Download current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ steps.meta.outputs.task-def }} \
+            --query taskDefinition > task-definition.json
+
+          # Remove fields that can't be used in RegisterTaskDefinition
+          jq 'del(
+            .compatibilities,
+            .taskDefinitionArn,
+            .requiresAttributes,
+            .revision,
+            .status,
+            .registeredAt,
+            .registeredBy,
+            .enableFaultInjection
+          )' task-definition.json > task-definition-clean.json
+
+          mv task-definition-clean.json task-definition.json
+
+      - name: Prepare environment variables
+        id: env-vars
+        run: |
+          # Create files for secrets and vars
+          echo '${{ toJson(secrets) }}' > secrets.json
+          echo '${{ toJson(vars) }}' > vars.json
+
+          # Remove GitHub internal variables
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
+
+          # Convert to KEY=VALUE format
+          touch env-vars.txt
+
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
+
+          # Add deployment-specific variables
+          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
+          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
+          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
+
+          # Create multiline output
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
+          cat env-vars.txt >> "$GITHUB_OUTPUT"
+          echo "$EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Total environment variables: $(wc -l < env-vars.txt)"
+
+      - name: Render ECS task definition
+        id: render-task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ steps.meta.outputs.container }}
+          image: ${{ needs.build-and-push-image.outputs.image }}
+          environment-variables: ${{ steps.env-vars.outputs.ENV_VARS }}
+
+      - name: Deploy to Amazon ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render-task-def.outputs.task-definition }}
+          service: ${{ steps.meta.outputs.service }}
+          cluster: ${{ steps.meta.outputs.cluster }}
+          wait-for-service-stability: true
+          wait-for-minutes: 15
+
+      - name: Verify deployment
+        run: |
+          TASK_ARN=$(aws ecs list-tasks \
+            --cluster ${{ steps.meta.outputs.cluster }} \
+            --service-name ${{ steps.meta.outputs.service }} \
+            --desired-status RUNNING \
+            --query 'taskArns[0]' \
+            --output text)
+
+          echo "Latest task ARN: $TASK_ARN"
+
+          aws ecs describe-tasks \
+            --cluster ${{ steps.meta.outputs.cluster }} \
+            --tasks $TASK_ARN \
+            --query 'tasks[0].[lastStatus,healthStatus,containers[*].name]' \
+            --output table
+
+      - name: Deployment summary
+        run: |
+          echo "## Deployment Complete! :rocket:" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Property | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | ${{ needs.determine-context.outputs.environment }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Cluster | ${{ steps.meta.outputs.cluster }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Service | ${{ steps.meta.outputs.service }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image | \`${{ needs.build-and-push-image.outputs.image }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Commit | ${{ github.sha }} |" >> $GITHUB_STEP_SUMMARY
