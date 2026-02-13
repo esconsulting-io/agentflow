@@ -301,6 +301,8 @@ class LiteLLMService:
 
             # Still need our logic for context window calculation
             context_window = get_model_context_window(model)
+            if context_window is None:
+                raise ValueError(f"Context window not configured for model '{model}'")
             base_usage_percentage = (input_tokens / context_window * 100.0) if context_window else None
         else:
             input_tokens = 0
@@ -446,18 +448,17 @@ class LiteLLMService:
                 context_usage_percentage,
             )
             
-            # Add primary metrics for frontend
-            try:
-                context.add_custom_metric("primary_input_tokens", input_tokens)
-                context.add_custom_metric("primary_output_tokens", output_tokens)
-                context.add_custom_metric("primary_total_tokens", total_tokens_used)
-                context.add_custom_metric("primary_model", model)
-                if context_window_size:
-                    context.add_custom_metric("primary_context_window_size", context_window_size)
-                if context_usage_percentage:
-                    context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
-            except Exception:
-                pass
+            # Add primary metrics for frontend/persistence with strict invariants.
+            if context_window_size is None or context_usage_percentage is None:
+                raise RuntimeError(
+                    f"Missing context metrics for model '{model}' in streaming completion"
+                )
+            context.add_custom_metric("primary_input_tokens", input_tokens)
+            context.add_custom_metric("primary_output_tokens", output_tokens)
+            context.add_custom_metric("primary_total_tokens", total_tokens_used)
+            context.add_custom_metric("primary_model", model)
+            context.add_custom_metric("primary_context_window_size", context_window_size)
+            context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
 
     async def create_chat_completion(
         self,
@@ -667,21 +668,20 @@ class LiteLLMService:
                         context_usage_percentage,
                     )
 
-                    # Add primary metrics for frontend consumption (same as OpenAI service)
-                    try:
-                        context.add_custom_metric("primary_input_tokens", metrics["input_tokens"])
-                        context.add_custom_metric("primary_output_tokens", metrics["output_tokens"])
-                        context.add_custom_metric("primary_total_tokens", metrics["total_tokens"])
-                        context.add_custom_metric("primary_model", target_model)
-                        if context_window_size is not None:
-                            context.add_custom_metric("primary_context_window_size", context_window_size)
-                        if context_usage_percentage is not None:
-                            context.add_custom_metric(
-                                "primary_context_usage_percentage",
-                                context_usage_percentage,
-                            )
-                    except Exception:
-                        pass
+                    # Add primary metrics for frontend/persistence with strict invariants.
+                    if context_window_size is None or context_usage_percentage is None:
+                        raise RuntimeError(
+                            f"Missing context metrics for model '{target_model}' in non-stream completion"
+                        )
+                    context.add_custom_metric("primary_input_tokens", metrics["input_tokens"])
+                    context.add_custom_metric("primary_output_tokens", metrics["output_tokens"])
+                    context.add_custom_metric("primary_total_tokens", metrics["total_tokens"])
+                    context.add_custom_metric("primary_model", target_model)
+                    context.add_custom_metric("primary_context_window_size", context_window_size)
+                    context.add_custom_metric(
+                        "primary_context_usage_percentage",
+                        context_usage_percentage,
+                    )
 
             # Monitor LiteLLM overhead from headers (conditionally)
             if self.enable_overhead_monitoring:

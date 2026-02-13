@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 # ---------- GraphQL Documents ----------
 
 SLACK_CHANNELS_QUERY = """
-query SlackChannels {
-  slackChannels {
+query SlackConversations($includeDirectMessages: Boolean) {
+  slackConversations(includeDirectMessages: $includeDirectMessages) {
     id
     name
     is_private
@@ -60,27 +60,32 @@ mutation SendSlackMessage($input: SendSlackMessageInput!) {
 @depends_on_client("graphql")
 @tool(
     name="list_slack_channels",
-    description="List Slack channels the user is a member of. Returns channel id, name, and metadata.",
+    description="List Slack conversations the user is a member of, including channels and optional DMs.",
     tags=["slack", "channels", "list", "graphql"],
     group="Slack",
     icon="slack",
     icon_type="custom",
     source_type="slack",
 )
-async def list_slack_channels() -> list[dict[str, Any]]:
+async def list_slack_channels(
+    include_direct_messages: bool = True,
+) -> list[dict[str, Any]]:
     """
     List Slack channels the user is a member of.
 
     Returns:
-        list[dict]: List of Slack channels with id, name, is_private, is_general, is_shared, is_member
+        list[dict]: List of Slack conversations with id, name, is_private, is_general, is_shared, is_member
     """
+    variables = {"includeDirectMessages": include_direct_messages}
+
     try:
         data = await execute_graphql(
-            "SlackChannels",
+            "SlackConversations",
             SLACK_CHANNELS_QUERY,
+            variables,
             tool_name="list_slack_channels",
         )
-        channels = data.get("slackChannels", [])
+        channels = data.get("slackConversations", [])
         return channels
     except Exception as e:
         logger.error(f"Failed to list Slack channels: {e}")
@@ -174,7 +179,7 @@ async def post_meeting_notes_to_slack(
 @depends_on_client("graphql")
 @tool(
     name="send_slack_message",
-    description="Send a message to a Slack channel. Requires a channel name and message text.",
+    description="Send a message to a Slack channel, conversation ID, or user ID for DM.",
     tags=["slack", "message", "send", "graphql"],
     group="Slack",
     icon="slack",
@@ -244,6 +249,8 @@ async def send_slack_message(
             "success": True,
             "ts": result.get("ts"),
             "channel": result.get("channel"),
+            "text": text.strip(),
+            "thread_ts": variables["input"].get("thread_ts"),
         }
     except ToolError:
         raise

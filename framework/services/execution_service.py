@@ -29,6 +29,20 @@ class ExecutionService:
         metrics: ExecutionMetrics,
     ) -> ExecutionMetricData | None:
         """Log execution metrics for a call."""
+        custom_metrics = dict(metrics.custom_metrics or {})
+        if execution_type == ExecutionType.AGENT:
+            required_keys = (
+                "primary_model",
+                "primary_total_tokens",
+                "primary_context_window_size",
+                "primary_context_usage_percentage",
+            )
+            missing_keys = [k for k in required_keys if custom_metrics.get(k) is None]
+            if missing_keys:
+                raise ValueError(
+                    f"Missing required primary custom metrics for call_id={call_id}: {missing_keys}"
+                )
+
         metric_data = ExecutionMetricData(
             metric_id=f"metric_{uuid.uuid4().hex[:12]}",
             call_id=call_id,

@@ -21,6 +21,12 @@ Required: name, startDateTime, endDateTime. Optional: attendees, description.
 To revise: add `id="art_xxx"` attribute.
 Use this when proposing a *new* meeting the user can edit + save + schedule. Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the live sidebar for latest details)."""
 
+ARTIFACT_DRAFT_SLACK_MESSAGE = """**Slack Draft:**
+`<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts></draft_slack_message>`
+Required: channel, text. Optional: thread_ts.
+Use this when drafting a Slack message for user review/edit before sending.
+To revise: add `id="art_xxx"` attribute."""
+
 # ---------------------------------------------------------------------------
 # Main Agent only: passthrough instructions for sub-agent artifacts
 # ---------------------------------------------------------------------------
@@ -57,7 +63,7 @@ Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="...
 Display: `<highlight>...</highlight>` `<code language="...">...</code>` `<json>{...}</json>`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="kb|web|email|meeting|file" id="ID">LABEL</cite>`

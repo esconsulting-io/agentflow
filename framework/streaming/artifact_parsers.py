@@ -16,6 +16,7 @@ logger = get_logger()
 ARTIFACT_TYPES: set[str] = {
     "draft_email",
     "draft_meeting_invite",
+    "draft_slack_message",
     "account_summary",
     "company_news",
 }

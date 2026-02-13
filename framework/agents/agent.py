@@ -1221,7 +1221,9 @@ class Agent(Executable):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
             if getattr(choice, "finish_reason", None):
-                break
+                # Do not break early. Fully draining the wrapped stream allows
+                # LiteLLM metric finalization to run (primary_* custom metrics).
+                continue
         
         # Flush any remaining content from artifact middleware
         if artifact_middleware:
@@ -1603,29 +1605,26 @@ class Agent(Executable):
         if not completed and turn >= max_turns:
             raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
         if context.conversation_id:
-            try:
-                duration_ms = context.metrics_collector.get("duration_ms", 0)
-                metrics = ExecutionMetrics(
-                    duration=duration_ms / 1000.0 if duration_ms else None,
-                    success=True,
-                    total_tokens=context.metrics_collector["total_tokens"],
-                    input_tokens=context.metrics_collector["input_tokens"],
-                    output_tokens=context.metrics_collector["output_tokens"],
-                    total_cost=context.metrics_collector["total_cost"],
-                    llm_calls=context.metrics_collector["llm_calls"],
-                    models_used=list(context.metrics_collector["models_used"]),
-                    context_window_size=context.metrics_collector["context_window_size"],
-                    context_usage_percentage=context.metrics_collector["context_usage_percentage"],
-                    custom_metrics=context.get_custom_metrics(),
-                )
-                await ExecutionService.log_execution_metrics(
-                    call_id=context.call_id,
-                    conversation_id=context.conversation_id,
-                    execution_type=ExecutionType.AGENT,
-                    metrics=metrics,
-                )
-            except Exception:
-                pass
+            duration_ms = context.metrics_collector.get("duration_ms", 0)
+            metrics = ExecutionMetrics(
+                duration=duration_ms / 1000.0 if duration_ms else None,
+                success=True,
+                total_tokens=context.metrics_collector["total_tokens"],
+                input_tokens=context.metrics_collector["input_tokens"],
+                output_tokens=context.metrics_collector["output_tokens"],
+                total_cost=context.metrics_collector["total_cost"],
+                llm_calls=context.metrics_collector["llm_calls"],
+                models_used=list(context.metrics_collector["models_used"]),
+                context_window_size=context.metrics_collector["context_window_size"],
+                context_usage_percentage=context.metrics_collector["context_usage_percentage"],
+                custom_metrics=context.get_custom_metrics(),
+            )
+            await ExecutionService.log_execution_metrics(
+                call_id=context.call_id,
+                conversation_id=context.conversation_id,
+                execution_type=ExecutionType.AGENT,
+                metrics=metrics,
+            )
 
     @staticmethod
     def _extract_citations(content: str | None) -> list[dict[str, Any]]:

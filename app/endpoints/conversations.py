@@ -33,11 +33,9 @@ def _build_assistant_metadata(
     issues are visible and can be fixed at write-time.
     """
     if not metric:
-        logger.error(
-            "Missing execution metric for assistant message metadata (call_id=%s)",
-            call_id,
+        raise ValueError(
+            f"Missing execution metric for assistant message metadata (call_id={call_id})"
         )
-        return {}
 
     cm = getattr(metric, "custom_metrics", None) or {}
     required_keys = (
@@ -48,13 +46,10 @@ def _build_assistant_metadata(
     )
     missing_keys = [k for k in required_keys if cm.get(k) is None]
     if missing_keys:
-        logger.error(
-            "Execution metric missing primary custom_metrics %s "
-            "(call_id=%s metric_id=%s conversation_id=%s)",
-            missing_keys,
-            call_id,
-            getattr(metric, "metric_id", None),
-            getattr(metric, "conversation_id", None),
+        raise ValueError(
+            "Execution metric missing primary custom_metrics "
+            f"{missing_keys} (call_id={call_id} metric_id={getattr(metric, 'metric_id', None)} "
+            f"conversation_id={getattr(metric, 'conversation_id', None)})"
         )
 
     return {
