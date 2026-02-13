@@ -102,8 +102,11 @@ class AgentFactory:
             tool_assignments = agent_data.metadata.get('tool_assignments', []) if agent_data.metadata else []
             if tool_assignments:
                 from framework.registry import global_tool_registry
+                tenant_state = await global_tool_registry.get_tenant_state()
                 for tool_name in tool_assignments:
                     tool = global_tool_registry.get_tool(tool_name)
+                    if not tool:
+                        tool = tenant_state.get_user_tool(tool_name)
                     if tool:
                         agent.register_tool(tool)
                         logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
@@ -136,16 +139,24 @@ class AgentFactory:
         # Store the database agent_id on the instance
         agent._db_agent_id = agent_id
 
-        # Initialize the agent to register its tools from decorators
-        # This will call _register_capability_tools and _register_agent_specific_tools
+        # Initialize the agent to register capability tools and decorator-based tools
         agent._ensure_initialized()
 
-        # Note: No need to reload_tools_from_registry() here since tools are loaded
-        # before agents during startup. _ensure_initialized() already registered all tools.
+        # Re-scope tools using tenant-aware filtering.
+        # _ensure_initialized used global-only decorator filtering; tenant-scoped
+        # filtering ensures DB assignments (agent_tools table) are respected and
+        # user-created tools from the tenant's DB are included.
+        scoped_tools = await global_tool_registry.get_tools_for_agent_scoped(agent.name)
+        scoped_tool_ids = {t.id for t in scoped_tools}
 
-        # Load additional tools from database (if agent_tools table exists)
-        # This is for future use when we have an agent_tools table
-        await cls._load_agent_tools(agent, agent_id)
+        # Remove tools that aren't in the scoped set for this tenant
+        for name in list(agent.tool_manager._tools_by_name.keys()):
+            tool = agent.tool_manager._tools_by_name[name]
+            if tool.id not in scoped_tool_ids:
+                agent.tool_manager.remove_tool(name)
+
+        # Add scoped tools not yet registered (e.g., user-created tools)
+        agent._register_tools(scoped_tools)
 
         # Load knowledge bases from database (agent_kbs junction table)
         await cls._load_agent_kbs(agent, agent_id)
@@ -189,8 +200,12 @@ class AgentFactory:
                     tool_names = [row[0] for row in tool_assignments]
 
             # Register tools outside the session context
+            # Look up tools from both global registry (code tools) and tenant state (user tools)
+            tenant_state = await global_tool_registry.get_tenant_state()
             for tool_name in tool_names:
                 tool = global_tool_registry.get_tool(tool_name)
+                if not tool:
+                    tool = tenant_state.get_user_tool(tool_name)
                 if tool:
                     agent.register_tool(tool)
                     logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")
