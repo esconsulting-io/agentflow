@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Path, Depends
 from framework.utils.datetime_utils import utc_now_naive
 from pydantic import BaseModel
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.registry import global_tool_registry
 from framework.services import ServiceRegistry
 
 from app.endpoints.shared import (
@@ -525,6 +526,9 @@ async def register_tool(
                 # Also assign in junction table for persistence
                 await db.assign_tool_to_agent(request.target_sub_agent_id, request.name)
 
+        # Invalidate tenant tool state so next agent creation picks up new assignments
+        global_tool_registry.invalidate_tenant_state()
+
         logger.info(f"Registered tool '{request.name}' with agent '{agent_id}' (persisted to DB)")
         return {
             "message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'",
@@ -807,6 +811,8 @@ async def unregister_tool(
         success = agent.tool_manager.remove_tool(tool.name)
 
         if success:
+            # Invalidate tenant tool state so next agent creation picks up the removal
+            global_tool_registry.invalidate_tenant_state()
             return {"message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"}
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
