@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import atexit
 import json
 import logging
+import os
+import threading
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from queue import Empty, Queue
 from typing import Any
 
 import pydantic
+import requests
 
 # from framework.models import ToolResponse
 
@@ -136,6 +141,110 @@ class EnhancedJSONFormatter(logging.Formatter):
             return json.dumps(fallback_log, default=str)
 
 
+class DatadogHandler(logging.Handler):
+    """Log handler that ships JSON logs to Datadog's HTTP intake endpoint.
+
+    Batches logs and sends them asynchronously to minimize performance impact.
+    Mirrors the approach used by the TypeScript API's Winston HTTP transport.
+    """
+
+    INTAKE_URL = "https://http-intake.logs.datadoghq.com/api/v2/logs"
+
+    def __init__(
+        self,
+        api_key: str,
+        env: str = "development",
+        batch_size: int = 10,
+        flush_interval: float = 5.0,
+    ):
+        super().__init__()
+        self._api_key = api_key
+        self._env = env
+        self._batch_size = batch_size
+        self._flush_interval = flush_interval
+
+        self._queue: Queue[dict] = Queue()
+        self._shutdown = threading.Event()
+
+        self._flush_thread = threading.Thread(target=self._flush_loop, daemon=True)
+        self._flush_thread.start()
+        atexit.register(self.close)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            log_entry = self._format_record(record)
+            self._queue.put(log_entry)
+        except Exception:
+            self.handleError(record)
+
+    def _format_record(self, record: logging.LogRecord) -> dict:
+        """Convert a LogRecord into a Datadog-compatible JSON dict."""
+        entry: dict[str, Any] = {
+            "message": record.getMessage(),
+            "level": record.levelname,
+            "logger": record.name,
+            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "ddsource": "python",
+            "service": "agentflow",
+            "env": self._env,
+        }
+
+        # Carry over structured fields set by EnhancedLogger
+        for attr in ("event", "agent", "tool", "conversation_id", "message_id", "call_id"):
+            val = getattr(record, attr, None)
+            if val is not None:
+                entry[attr] = val
+
+        data = getattr(record, "data", None)
+        if data:
+            entry["data"] = data
+
+        if record.exc_info:
+            entry["error"] = {
+                "kind": str(record.exc_info[0]),
+                "message": str(record.exc_info[1]),
+                "stack": self.format(record) if self.formatter else logging.Formatter().formatException(record.exc_info),
+            }
+
+        return entry
+
+    def _flush_loop(self) -> None:
+        """Background thread that flushes batched logs to Datadog."""
+        while not self._shutdown.is_set():
+            self._shutdown.wait(timeout=self._flush_interval)
+            self._flush()
+
+    def _flush(self) -> None:
+        batch: list[dict] = []
+        while len(batch) < self._batch_size * 10:
+            try:
+                batch.append(self._queue.get_nowait())
+            except Empty:
+                break
+        if not batch:
+            return
+
+        headers = {
+            "Content-Type": "application/json",
+            "DD-API-KEY": self._api_key,
+        }
+        try:
+            requests.post(
+                self.INTAKE_URL,
+                headers=headers,
+                data=json.dumps(batch, default=json_serialize_default),
+                timeout=10,
+            )
+        except Exception:
+            # Silently drop — we don't want logging failures to crash the app
+            pass
+
+    def close(self) -> None:
+        self._shutdown.set()
+        self._flush()
+        super().close()
+
+
 class EnhancedLogger:
     """
     Enhanced logger that combines standard Python logging with structured logging
@@ -165,6 +274,15 @@ class EnhancedLogger:
                 self.logger.propagate = False
             else:
                 pass
+
+            # Add Datadog handler when API key is configured
+            dd_api_key = os.environ.get("DATADOG_API_KEY")
+            if dd_api_key:
+                dd_handler = DatadogHandler(
+                    api_key=dd_api_key,
+                    env=os.environ.get("ENVIRONMENT", "development"),
+                )
+                self.logger.addHandler(dd_handler)
 
     def set_verbosity(self, level: int | str):
         """Set the minimum log level for the logger."""
