@@ -160,6 +160,12 @@ class TenantToolState:
         """Get the set of agent names a tool is assigned to."""
         return self._tool_target_agents.get(tool_name, set())
 
+    def invalidate(self) -> None:
+        """Mark state as stale so it reloads on next access."""
+        self._loaded = False
+        self._tool_target_agents.clear()
+        self._user_tools.clear()
+
 
 class GlobalToolRegistry:
     """
@@ -311,6 +317,26 @@ class GlobalToolRegistry:
         with self._lock:
             code_tools = dict(self._tools_by_name)
         return tenant_state.get_tools_for_agent(agent_name, code_tools)
+
+    def invalidate_tenant_state(self, global_invalidation: bool = False) -> None:
+        """
+        Invalidate tenant tool state so it reloads from DB on next access.
+
+        Args:
+            global_invalidation: If True, invalidate all tenants. Otherwise just current tenant.
+        """
+        with self._tenant_lock:
+            if global_invalidation:
+                for state in self._tenant_states.values():
+                    state.invalidate()
+                self._tenant_states.clear()
+                logger.debug("Invalidated all tenant tool states")
+            else:
+                tenant_key = get_current_tenant() or "_default"
+                state = self._tenant_states.pop(tenant_key, None)
+                if state:
+                    state.invalidate()
+                logger.debug(f"Invalidated tenant tool state for '{tenant_key}'")
 
     def list_all_tools(self) -> list[Tool]:
         """Get all registered code-based tools."""

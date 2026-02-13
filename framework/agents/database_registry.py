@@ -275,6 +275,7 @@ class DatabaseBackedRegistry:
         """
         if global_invalidation:
             self._cache.clear()
+            self._name_to_id_cache.clear()
             logger.info("Invalidated entire agent cache (all tenants)")
             return
 
@@ -286,6 +287,7 @@ class DatabaseBackedRegistry:
             logger.debug(f"Invalidated cache for agent {agent_id} (tenant: {tenant_key})")
         else:
             self._cache.pop(tenant_key, None)
+            self._name_to_id_cache.pop(tenant_key, None)
             logger.info(f"Invalidated entire agent cache for tenant '{tenant_key}'")
 
     async def refresh_name_cache(self) -> None:

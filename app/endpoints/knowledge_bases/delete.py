@@ -14,11 +14,12 @@ async def delete_knowledge_base(
 ):
     kb = await get_kb_from_database(id)
 
-    # Remove from in-memory registry
-    if kb.id in KnowledgeBase._knowledge_bases:
-        del KnowledgeBase._knowledge_bases[kb.id]
-    if kb.name in KnowledgeBase._name_to_id:
-        del KnowledgeBase._name_to_id[kb.name]
+    # Remove from in-memory registry (tenant-scoped)
+    tenant_key = KnowledgeBase._tenant_key()
+    tenant_kbs = KnowledgeBase._knowledge_bases.get(tenant_key, {})
+    tenant_kbs.pop(kb.id, None)
+    tenant_names = KnowledgeBase._name_to_id.get(tenant_key, {})
+    tenant_names.pop(kb.name, None)
 
     # Delete from database (PostgreSQL + vector chunks)
     try:

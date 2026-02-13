@@ -199,6 +199,29 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert len(registry._cache) == 0
 
     @pytest.mark.asyncio
+    async def test_invalidate_cache_global_clears_name_cache(self, registry):
+        """invalidate_cache(global_invalidation=True) also clears name-to-id cache."""
+        registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
+        registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
+
+        await registry.invalidate_cache(global_invalidation=True)
+        assert len(registry._name_to_id_cache) == 0
+
+    @pytest.mark.asyncio
+    async def test_invalidate_cache_tenant_clears_name_cache(self, registry):
+        """invalidate_cache() without agent_id clears name cache for current tenant."""
+        registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
+        registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
+        registry._cache["tenant_a"] = {}
+        registry._cache["tenant_b"] = {}
+
+        with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"):
+            await registry.invalidate_cache()
+
+        assert "tenant_a" not in registry._name_to_id_cache
+        assert "AgentB" in registry._name_to_id_cache["tenant_b"]
+
+    @pytest.mark.asyncio
     async def test_refresh_name_cache_scoped_to_tenant(self, registry):
         """refresh_name_cache() only refreshes the current tenant."""
 
@@ -296,6 +319,18 @@ class TestTenantToolState:
         assert tool_state.get_user_tool("my_tool") is user_tool
         assert tool_state.get_user_tool("nonexistent") is None
 
+    def test_invalidate_resets_loaded_flag(self, tool_state):
+        """invalidate() resets _loaded so ensure_loaded() re-reads from DB."""
+        tool_state._loaded = True
+        tool_state._tool_target_agents["tool_x"] = {"AgentA"}
+        tool_state._user_tools["user_tool"] = _make_mock_tool("user_tool")
+
+        tool_state.invalidate()
+
+        assert tool_state._loaded is False
+        assert len(tool_state._tool_target_agents) == 0
+        assert len(tool_state._user_tools) == 0
+
 
 class TestGlobalToolRegistryTenantState:
     """Verify GlobalToolRegistry manages per-tenant TenantToolState."""
@@ -359,6 +394,31 @@ class TestGlobalToolRegistryTenantState:
         tool_registry._tenant_states["t2"] = TenantToolState()
 
         tool_registry.clear()
+        assert len(tool_registry._tenant_states) == 0
+
+    def test_invalidate_tenant_state_current_tenant(self, tool_registry):
+        """invalidate_tenant_state() removes current tenant's state."""
+        from framework.registry import TenantToolState
+        state_a = TenantToolState()
+        state_a._loaded = True
+        state_b = TenantToolState()
+        state_b._loaded = True
+        tool_registry._tenant_states["tenant_a"] = state_a
+        tool_registry._tenant_states["tenant_b"] = state_b
+
+        with patch("framework.registry.get_current_tenant", return_value="tenant_a"):
+            tool_registry.invalidate_tenant_state()
+
+        assert "tenant_a" not in tool_registry._tenant_states
+        assert "tenant_b" in tool_registry._tenant_states
+
+    def test_invalidate_tenant_state_global(self, tool_registry):
+        """invalidate_tenant_state(global_invalidation=True) clears all."""
+        from framework.registry import TenantToolState
+        tool_registry._tenant_states["t1"] = TenantToolState()
+        tool_registry._tenant_states["t2"] = TenantToolState()
+
+        tool_registry.invalidate_tenant_state(global_invalidation=True)
         assert len(tool_registry._tenant_states) == 0
 
 
