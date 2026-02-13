@@ -179,6 +179,16 @@ class DatadogHandler(logging.Handler):
         except Exception:
             self.handleError(record)
 
+    @staticmethod
+    def _get_tenant() -> str | None:
+        """Read the current tenant from the database connection ContextVar."""
+        try:
+            from framework.database.connection import get_current_tenant
+
+            return get_current_tenant()
+        except Exception:
+            return None
+
     def _format_record(self, record: logging.LogRecord) -> dict:
         """Convert a LogRecord into a Datadog-compatible JSON dict."""
         entry: dict[str, Any] = {
@@ -190,6 +200,10 @@ class DatadogHandler(logging.Handler):
             "service": "agentflow",
             "env": self._env,
         }
+
+        tenant = self._get_tenant()
+        if tenant:
+            entry["tenant"] = tenant
 
         # Carry over structured fields set by EnhancedLogger
         for attr in ("event", "agent", "tool", "conversation_id", "message_id", "call_id"):
