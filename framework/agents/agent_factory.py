@@ -101,7 +101,6 @@ class AgentFactory:
             # Load tool assignments from metadata
             tool_assignments = agent_data.metadata.get('tool_assignments', []) if agent_data.metadata else []
             if tool_assignments:
-                from framework.registry import global_tool_registry
                 tenant_state = await global_tool_registry.get_tenant_state()
                 for tool_name in tool_assignments:
                     tool = global_tool_registry.get_tool(tool_name)
