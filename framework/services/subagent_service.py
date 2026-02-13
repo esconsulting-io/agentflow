@@ -173,8 +173,9 @@ class SubAgentService:
 
     @staticmethod
     async def get_available_tools() -> list[dict[str, Any]]:
-        """Get catalog of all available tools from global registry."""
+        """Get catalog of all available tools (code-based + tenant's user-created)."""
         from framework.registry import global_tool_registry
+        all_tools = await global_tool_registry.list_all_tools_scoped()
         return [
             {
                 'name': tool.name,
@@ -186,6 +187,6 @@ class SubAgentService:
                 'role': getattr(tool, 'role', 'tool'),
                 'requires_approval': getattr(tool, 'require_approval', False),
             }
-            for tool in global_tool_registry.list_all_tools()
+            for tool in all_tools
         ]
 

@@ -82,10 +82,17 @@ class KnowledgeBase:
     2. Keyword arguments: KnowledgeBase(name="...", description="...", ...)
     """
 
-    # Class-level storage (replaces Registry)
-    _knowledge_bases: dict[str, "KnowledgeBase"] = {}
-    _name_to_id: dict[str, str] = {}
+    # Class-level storage, tenant-scoped: {tenant_key: {kb_id: KnowledgeBase}}
+    _knowledge_bases: dict[str, dict[str, "KnowledgeBase"]] = {}
+    # Tenant-scoped name-to-id: {tenant_key: {name: kb_id}}
+    _name_to_id: dict[str, dict[str, str]] = {}
     _lock: asyncio.Lock | None = None
+
+    @classmethod
+    def _tenant_key(cls) -> str:
+        """Get the current tenant key for KB registry scoping."""
+        from framework.database.connection import get_current_tenant
+        return get_current_tenant() or "_default"
 
     def __init__(
         self,
@@ -1566,66 +1573,80 @@ class KnowledgeBase:
 
     @classmethod
     async def register(cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True) -> None:
-        """Register a knowledge base in the global registry."""
+        """Register a knowledge base in the tenant-scoped registry."""
         if cls._lock is None:
             cls._lock = asyncio.Lock()
 
         async with cls._lock:
+            tenant_key = cls._tenant_key()
             kb_id = knowledge_base.id
             kb_name = knowledge_base.name
 
-            cls._knowledge_bases[kb_id] = knowledge_base
-            cls._name_to_id[kb_name] = kb_id
+            cls._knowledge_bases.setdefault(tenant_key, {})[kb_id] = knowledge_base
+            cls._name_to_id.setdefault(tenant_key, {})[kb_name] = kb_id
 
             if auto_initialize and hasattr(knowledge_base, "initialize"):
                 await knowledge_base.initialize()
 
     @classmethod
     def get_all(cls) -> list["KnowledgeBase"]:
-        """Get all knowledge bases as a list of KnowledgeBase instances."""
-        return list(cls._knowledge_bases.values())
+        """Get all knowledge bases for the current tenant."""
+        tenant_key = cls._tenant_key()
+        return list(cls._knowledge_bases.get(tenant_key, {}).values())
 
     @classmethod
     def get_by_name(cls, name: str) -> Optional["KnowledgeBase"]:
-        """Get a specific knowledge base by name."""
-        kb_id = cls._name_to_id.get(name)
+        """Get a specific knowledge base by name for the current tenant."""
+        tenant_key = cls._tenant_key()
+        tenant_name_map = cls._name_to_id.get(tenant_key, {})
+        kb_id = tenant_name_map.get(name)
         if kb_id is None:
             return None
-        return cls._knowledge_bases.get(kb_id)
+        return cls._knowledge_bases.get(tenant_key, {}).get(kb_id)
 
     @classmethod
     def get_by_id(cls, id: str) -> Optional["KnowledgeBase"]:
-        """Get a specific knowledge base by ID."""
-        return cls._knowledge_bases.get(id)
+        """Get a specific knowledge base by ID for the current tenant."""
+        tenant_key = cls._tenant_key()
+        return cls._knowledge_bases.get(tenant_key, {}).get(id)
 
     @classmethod
-    def clear(cls) -> None:
-        """Clear all registered knowledge bases."""
-        cls._knowledge_bases.clear()
-        cls._name_to_id.clear()
+    def clear(cls, global_clear: bool = False) -> None:
+        """Clear registered knowledge bases. By default clears current tenant only."""
+        if global_clear:
+            cls._knowledge_bases.clear()
+            cls._name_to_id.clear()
+        else:
+            tenant_key = cls._tenant_key()
+            cls._knowledge_bases.pop(tenant_key, None)
+            cls._name_to_id.pop(tenant_key, None)
 
     @classmethod
     def count(cls) -> int:
-        """Get the number of registered knowledge bases."""
-        return len(cls._knowledge_bases)
+        """Get the number of registered knowledge bases for the current tenant."""
+        tenant_key = cls._tenant_key()
+        return len(cls._knowledge_bases.get(tenant_key, {}))
 
     @classmethod
     def is_registered(cls, name: str) -> bool:
-        """Check if a knowledge base is registered."""
-        return name in cls._name_to_id
+        """Check if a knowledge base is registered for the current tenant."""
+        tenant_key = cls._tenant_key()
+        return name in cls._name_to_id.get(tenant_key, {})
 
     @classmethod
     async def search_all(
         cls, query: str, exclude_kbs: list[str] | None = None, **search_kwargs
     ) -> dict[str, list[Document]]:
-        """Search all registered knowledge bases and return results by KB name."""
+        """Search all registered knowledge bases for the current tenant and return results by KB name."""
         exclude_kbs = exclude_kbs or []
         results = {}
 
         search_tasks = []
         kb_names = []
 
-        for _id, kb in cls._knowledge_bases.items():
+        tenant_key = cls._tenant_key()
+        tenant_kbs = cls._knowledge_bases.get(tenant_key, {})
+        for _id, kb in tenant_kbs.items():
             if kb.name not in exclude_kbs:
                 search_tasks.append(kb.search(query, **search_kwargs))
                 kb_names.append(kb.name)
@@ -1729,7 +1750,7 @@ class KnowledgeBase:
 
     @classmethod
     def get(cls, id: str) -> Optional["KnowledgeBase"]:
-        """Get a specific knowledge base by ID or name."""
+        """Get a specific knowledge base by ID or name for the current tenant."""
         kb = cls.get_by_id(id)
         if kb is not None:
             return kb

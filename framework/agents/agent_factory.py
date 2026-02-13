@@ -102,8 +102,11 @@ class AgentFactory:
             tool_assignments = agent_data.metadata.get('tool_assignments', []) if agent_data.metadata else []
             if tool_assignments:
                 from framework.registry import global_tool_registry
+                tenant_state = await global_tool_registry.get_tenant_state()
                 for tool_name in tool_assignments:
                     tool = global_tool_registry.get_tool(tool_name)
+                    if not tool:
+                        tool = tenant_state.get_user_tool(tool_name)
                     if tool:
                         agent.register_tool(tool)
                         logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
@@ -189,8 +192,12 @@ class AgentFactory:
                     tool_names = [row[0] for row in tool_assignments]
 
             # Register tools outside the session context
+            # Look up tools from both global registry (code tools) and tenant state (user tools)
+            tenant_state = await global_tool_registry.get_tenant_state()
             for tool_name in tool_names:
                 tool = global_tool_registry.get_tool(tool_name)
+                if not tool:
+                    tool = tenant_state.get_user_tool(tool_name)
                 if tool:
                     agent.register_tool(tool)
                     logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")

@@ -53,14 +53,20 @@ async def list_all_tools():
         from framework.utils.icon_resolver import IconResolver
 
         all_tools = []
-        global_tools = global_tool_registry.list_all_tools()
-        for tool in global_tools:
-            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
+        # Get all tools including tenant's user-created tools
+        scoped_tools = await global_tool_registry.list_all_tools_scoped()
+        # Get tenant state for target agent info
+        tenant_state = await global_tool_registry.get_tenant_state()
+        for tool in scoped_tools:
+            # Check tenant-specific assignments first, fall back to global
+            target_agents = tenant_state.get_tool_target_agents(tool.name)
+            if not target_agents:
+                target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
                 primary_agent_name = "MainAgent" if "MainAgent" in target_agents else next(iter(target_agents))
             else:
                 primary_agent_name = "MainAgent"
-            
+
             # Resolve icon metadata
             icon_metadata = IconResolver.get_icon_metadata(
                 icon=getattr(tool, "icon", None),
@@ -69,7 +75,7 @@ async def list_all_tools():
                 icon_variant=getattr(tool, "icon_variant", None),
                 animation_type=getattr(tool, "animation_type", None)
             )
-            
+
             tool_entry = {
                 "id": tool.id,
                 "name": tool.name,
@@ -204,10 +210,12 @@ async def health_check():
     try:
         health_status = {"status": "healthy", "timestamp": _time.time(), "checks": {}}
 
-        # Check database health
+        # Check database health — use current tenant context (from Auth0 middleware
+        # or TENANT env var at startup)
         try:
+            from framework.database.connection import get_current_tenant
 
-            tenant_name = os.getenv("TENANT")
+            tenant_name = get_current_tenant() or os.getenv("TENANT")
             if tenant_name:
                 set_current_tenant(tenant_name)
                 db_healthy = await health_check_database()
@@ -221,7 +229,7 @@ async def health_check():
             else:
                 health_status["checks"]["database"] = {
                     "status": "skipped",
-                    "message": "TENANT not set; skipping database check",
+                    "message": "No tenant context; skipping database check",
                 }
         except Exception as e:
             health_status["checks"]["database"] = {

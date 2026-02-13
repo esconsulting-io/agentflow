@@ -3,6 +3,9 @@ Database-Backed Agent Registry - Single source of truth for agents.
 
 Replaces the in-memory AgentRegistry with database queries.
 All agent lookups go to the database, with optional caching for performance.
+
+Caches are tenant-scoped: each tenant gets its own cache partition
+to prevent cross-tenant data leakage.
 """
 
 import logging
@@ -11,7 +14,7 @@ from typing import Any
 
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
 
 logger = logging.getLogger(__name__)
@@ -26,6 +29,7 @@ class DatabaseBackedRegistry:
     2. All lookups go to database
     3. Lazy loading with TTL-based cache
     4. No registration method (agents are created via migrations/API)
+    5. Caches are tenant-scoped to prevent cross-tenant leakage
 
     The cache is optional and can be disabled by setting cache_ttl to 0.
     """
@@ -39,18 +43,50 @@ class DatabaseBackedRegistry:
                       Set to 0 to disable caching
             llm_service: Optional LLM service to inject into created agents
         """
-        self._cache: dict[str, tuple[Agent, float]] = {}
+        # Tenant-keyed caches: {tenant_key: {agent_id: (Agent, timestamp)}}
+        self._cache: dict[str, dict[str, tuple[Agent, float]]] = {}
         self._cache_ttl = cache_ttl
-        self._name_to_id_cache: dict[str, str] = {}
+        # Tenant-keyed name-to-id mappings: {tenant_key: {name: agent_id}}
+        self._name_to_id_cache: dict[str, dict[str, str]] = {}
         self._db = None
         self._llm_service = llm_service
-        self._initialized = False
+
+    def _tenant_key(self) -> str:
+        """Get the current tenant key for cache scoping."""
+        return get_current_tenant() or "_default"
+
+    async def _ensure_tenant_initialized(self) -> None:
+        """
+        Lazily initialize name-to-id mappings for the current tenant.
+
+        Called on first access for a tenant. Queries the tenant's database
+        to populate the name->id mapping cache.
+        """
+        tenant_key = self._tenant_key()
+        if tenant_key in self._name_to_id_cache:
+            return  # Already initialized for this tenant
+
+        db = await get_database()
+        if not db:
+            raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
+
+        try:
+            agents = await db.list_agents()
+            self._name_to_id_cache[tenant_key] = {}
+            for agent in agents:
+                self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
+
+            logger.info(f"Registry initialized for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents")
+        except Exception as e:
+            logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {e}")
+            raise
 
     async def initialize(self) -> None:
         """
-        Initialize registry by connecting to database.
+        Initialize registry by connecting to database for the current tenant.
 
         Must be called during application startup before using the registry.
+        This pre-warms the cache for the startup tenant.
 
         Raises:
             RuntimeError: If database is not configured
@@ -60,21 +96,12 @@ class DatabaseBackedRegistry:
         if not self._db:
             raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
 
-        # Pre-populate name->id mappings for performance
-        try:
-            agents = await self._db.list_agents()
-            for agent in agents:
-                self._name_to_id_cache[agent.name] = agent.agent_id
-
-            self._initialized = True
-            logger.info(f"Registry initialized with {len(self._name_to_id_cache)} agents from database")
-        except Exception as e:
-            logger.error(f"Failed to initialize registry: {e}")
-            raise
+        await self._ensure_tenant_initialized()
 
     def is_initialized(self) -> bool:
-        """Check if registry has been initialized."""
-        return self._initialized
+        """Check if registry has been initialized for the current tenant."""
+        tenant_key = self._tenant_key()
+        return tenant_key in self._name_to_id_cache
 
     async def get_agent_by_id(self, agent_id: str, use_cache: bool = True) -> Agent | None:
         """
@@ -88,20 +115,21 @@ class DatabaseBackedRegistry:
             Agent instance or None if not found
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
+        tenant_key = self._tenant_key()
+        tenant_cache = self._cache.setdefault(tenant_key, {})
 
         # Check cache if enabled and requested
-        if use_cache and self._cache_ttl > 0 and agent_id in self._cache:
-            agent, timestamp = self._cache[agent_id]
+        if use_cache and self._cache_ttl > 0 and agent_id in tenant_cache:
+            agent, timestamp = tenant_cache[agent_id]
             if time.time() - timestamp < self._cache_ttl:
                 logger.debug(f"Returning cached agent {agent_id}")
                 return agent
             else:
                 # Cache expired
-                del self._cache[agent_id]
+                del tenant_cache[agent_id]
                 logger.debug(f"Cache expired for agent {agent_id}")
 
         # Load from database
@@ -110,7 +138,7 @@ class DatabaseBackedRegistry:
 
             # Cache it if caching is enabled
             if self._cache_ttl > 0:
-                self._cache[agent_id] = (agent, time.time())
+                tenant_cache[agent_id] = (agent, time.time())
                 logger.debug(f"Cached agent {agent_id}")
 
             return agent
@@ -134,21 +162,23 @@ class DatabaseBackedRegistry:
             Agent instance or None if not found
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
+        tenant_key = self._tenant_key()
+        tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
 
         # Look up agent_id from name cache
-        agent_id = self._name_to_id_cache.get(name)
+        agent_id = tenant_name_cache.get(name)
 
         if not agent_id:
             # Try database in case name cache is stale
             try:
-                agent_data = await self._db.get_agent_by_name(name)
+                db = await get_database()
+                agent_data = await db.get_agent_by_name(name)
                 if agent_data:
                     agent_id = agent_data.agent_id
-                    self._name_to_id_cache[name] = agent_id
+                    self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
                 else:
                     logger.debug(f"Agent with name '{name}' not found in database")
                     return None
@@ -167,13 +197,13 @@ class DatabaseBackedRegistry:
             List of agent configurations from database
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
 
         try:
-            return await self._db.list_agents()
+            db = await get_database()
+            return await db.list_agents()
         except Exception as e:
             logger.error(f"Error listing agents: {e}")
             return []
@@ -192,17 +222,17 @@ class DatabaseBackedRegistry:
             List of active agent configurations
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
 
         try:
-            all_agents = await self._db.list_agents(active_only=True)
-            
+            db = await get_database()
+            all_agents = await db.list_agents(active_only=True)
+
             if include_system_agents:
                 return all_agents
-            
+
             # Filter out system agents if not wanted
             return [agent for agent in all_agents if getattr(agent, 'implementation_type', 'system') != 'system']
         except Exception as e:
@@ -220,50 +250,62 @@ class DatabaseBackedRegistry:
             True if agent exists, False otherwise
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
 
         try:
-            agent_data = await self._db.get_agent(agent_id)
+            db = await get_database()
+            agent_data = await db.get_agent(agent_id)
             return agent_data is not None
         except Exception as e:
             logger.error(f"Error checking agent existence {agent_id}: {e}")
             return False
 
-    async def invalidate_cache(self, agent_id: str | None = None) -> None:
+    async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
         """
         Invalidate cache for specific agent or all agents.
 
+        By default, scoped to current tenant. Use global_invalidation=True
+        to clear all tenants' caches.
+
         Args:
-            agent_id: Specific agent to invalidate, or None for all
+            agent_id: Specific agent to invalidate, or None for all in scope
+            global_invalidation: If True, clear all tenants' caches
         """
-        if agent_id:
-            self._cache.pop(agent_id, None)
-            logger.debug(f"Invalidated cache for agent {agent_id}")
-        else:
+        if global_invalidation:
             self._cache.clear()
-            logger.info("Invalidated entire agent cache")
+            logger.info("Invalidated entire agent cache (all tenants)")
+            return
+
+        tenant_key = self._tenant_key()
+        tenant_cache = self._cache.get(tenant_key, {})
+
+        if agent_id:
+            tenant_cache.pop(agent_id, None)
+            logger.debug(f"Invalidated cache for agent {agent_id} (tenant: {tenant_key})")
+        else:
+            self._cache.pop(tenant_key, None)
+            logger.info(f"Invalidated entire agent cache for tenant '{tenant_key}'")
 
     async def refresh_name_cache(self) -> None:
         """
-        Refresh the name->id mapping cache from database.
+        Refresh the name->id mapping cache from database for the current tenant.
 
         This should be called after agents are created, updated, or deleted.
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        tenant_key = self._tenant_key()
 
         try:
-            agents = await self._db.list_agents()
-            self._name_to_id_cache.clear()
+            db = await get_database()
+            agents = await db.list_agents()
+            self._name_to_id_cache[tenant_key] = {}
             for agent in agents:
-                self._name_to_id_cache[agent.name] = agent.agent_id
-            logger.info(f"Refreshed name cache with {len(self._name_to_id_cache)} agents")
+                self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
+            logger.info(f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents")
         except Exception as e:
             logger.error(f"Error refreshing name cache: {e}")
 
@@ -275,13 +317,13 @@ class DatabaseBackedRegistry:
             Number of agents
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
 
         try:
-            stats = await self._db.get_agent_stats()
+            db = await get_database()
+            stats = await db.get_agent_stats()
             return stats.get("total_agents", 0)
         except Exception as e:
             logger.error(f"Error getting agent count: {e}")
@@ -299,44 +341,50 @@ class DatabaseBackedRegistry:
             List of matching agent configurations
 
         Raises:
-            RuntimeError: If registry not initialized
+            RuntimeError: If registry not initialized for current tenant
         """
-        if not self._initialized:
-            raise RuntimeError("Registry not initialized. Call initialize() first.")
+        await self._ensure_tenant_initialized()
 
         try:
-            return await self._db.search_agents(query, limit=limit)
+            db = await get_database()
+            return await db.search_agents(query, limit=limit)
         except Exception as e:
             logger.error(f"Error searching agents: {e}")
             return []
 
     def get_cache_stats(self) -> dict[str, Any]:
         """
-        Get statistics about the cache.
+        Get statistics about the cache for the current tenant.
 
         Returns:
             Dictionary with cache statistics
         """
-        total_cached = len(self._cache)
+        tenant_key = self._tenant_key()
+        tenant_cache = self._cache.get(tenant_key, {})
+        tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
+
+        total_cached = len(tenant_cache)
         expired_count = 0
         current_time = time.time()
 
-        for agent_id, (agent, timestamp) in self._cache.items():
+        for agent_id, (agent, timestamp) in tenant_cache.items():
             if current_time - timestamp >= self._cache_ttl:
                 expired_count += 1
 
         return {
+            "tenant": tenant_key,
             "total_cached": total_cached,
             "active_cached": total_cached - expired_count,
             "expired_cached": expired_count,
             "cache_ttl": self._cache_ttl,
             "cache_enabled": self._cache_ttl > 0,
-            "name_cache_size": len(self._name_to_id_cache),
+            "name_cache_size": len(tenant_name_cache),
+            "total_tenants_cached": len(self._cache),
         }
 
     async def clear_expired_cache(self) -> int:
         """
-        Clear expired entries from cache.
+        Clear expired entries from cache for the current tenant.
 
         Returns:
             Number of expired entries removed
@@ -344,18 +392,20 @@ class DatabaseBackedRegistry:
         if self._cache_ttl == 0:
             return 0
 
+        tenant_key = self._tenant_key()
+        tenant_cache = self._cache.get(tenant_key, {})
         current_time = time.time()
         expired = []
 
-        for agent_id, (agent, timestamp) in self._cache.items():
+        for agent_id, (agent, timestamp) in tenant_cache.items():
             if current_time - timestamp >= self._cache_ttl:
                 expired.append(agent_id)
 
         for agent_id in expired:
-            del self._cache[agent_id]
+            del tenant_cache[agent_id]
 
         if expired:
-            logger.debug(f"Cleared {len(expired)} expired cache entries")
+            logger.debug(f"Cleared {len(expired)} expired cache entries for tenant '{tenant_key}'")
 
         return len(expired)
 
