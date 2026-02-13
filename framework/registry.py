@@ -121,22 +121,31 @@ class TenantToolState:
 
         self._loaded = True
 
-    def get_tools_for_agent(self, agent_name: str, code_tools: dict[str, Tool]) -> list[Tool]:
+    def get_tools_for_agent(
+        self,
+        agent_name: str,
+        code_tools: dict[str, Tool],
+        global_targets: dict[str, set[str]] | None = None,
+    ) -> list[Tool]:
         """
         Return code tools filtered by this tenant's assignments + user tools for this agent.
 
         Args:
             agent_name: Name of the agent to get tools for
             code_tools: Dict of all code-based tools (from GlobalToolRegistry._tools_by_name)
+            global_targets: Decorator-based tool targets from GlobalToolRegistry.
+                Merged with tenant DB targets so decorator restrictions are preserved.
 
         Returns:
             List of Tool instances available to this agent for this tenant
         """
         available_tools = []
 
-        # Add code tools based on tenant assignments
+        # Add code tools based on merged decorator + tenant DB assignments
         for tool_name, tool in code_tools.items():
-            target_agents = self._tool_target_agents.get(tool_name, set())
+            tenant_targets = self._tool_target_agents.get(tool_name, set())
+            decorator_targets = (global_targets or {}).get(tool_name, set())
+            target_agents = tenant_targets | decorator_targets
             if not target_agents or agent_name in target_agents:
                 available_tools.append(tool)
 
@@ -316,7 +325,8 @@ class GlobalToolRegistry:
         tenant_state = await self.get_tenant_state()
         with self._lock:
             code_tools = dict(self._tools_by_name)
-        return tenant_state.get_tools_for_agent(agent_name, code_tools)
+            global_targets = dict(self._tool_target_agents)
+        return tenant_state.get_tools_for_agent(agent_name, code_tools, global_targets)
 
     def invalidate_tenant_state(self, global_invalidation: bool = False) -> None:
         """

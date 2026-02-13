@@ -300,6 +300,44 @@ class TestTenantToolState:
         assert "tool_all" in tool_names
         assert "tool_b" not in tool_names
 
+    def test_decorator_targets_respected_with_no_db_assignment(self, tool_state):
+        """Tools with decorator targets but no DB assignment should still be restricted."""
+        tool_sf = _make_mock_tool("salesforce_query")
+        tool_all = _make_mock_tool("general_tool")
+
+        code_tools = {"salesforce_query": tool_sf, "general_tool": tool_all}
+
+        # No tenant DB assignments (empty _tool_target_agents)
+        # But decorator says salesforce_query is only for SalesforceAgent
+        global_targets = {"salesforce_query": {"SalesforceAgent"}}
+
+        # SalesforceAgent should get both tools
+        tools = tool_state.get_tools_for_agent("SalesforceAgent", code_tools, global_targets)
+        assert {t.name for t in tools} == {"salesforce_query", "general_tool"}
+
+        # MainAgent should NOT get salesforce_query (decorator restricts it)
+        tools = tool_state.get_tools_for_agent("MainAgent", code_tools, global_targets)
+        assert {t.name for t in tools} == {"general_tool"}
+
+    def test_db_assignment_extends_decorator_targets(self, tool_state):
+        """DB assignments can extend decorator targets to additional agents."""
+        tool_sf = _make_mock_tool("salesforce_query")
+        code_tools = {"salesforce_query": tool_sf}
+
+        # Decorator says SalesforceAgent only
+        global_targets = {"salesforce_query": {"SalesforceAgent"}}
+        # DB adds MainAgent as well
+        tool_state._tool_target_agents["salesforce_query"] = {"MainAgent"}
+
+        # Both agents should get it (union of decorator + DB)
+        for agent_name in ("SalesforceAgent", "MainAgent"):
+            tools = tool_state.get_tools_for_agent(agent_name, code_tools, global_targets)
+            assert any(t.name == "salesforce_query" for t in tools)
+
+        # Random agent should NOT
+        tools = tool_state.get_tools_for_agent("OtherAgent", code_tools, global_targets)
+        assert not any(t.name == "salesforce_query" for t in tools)
+
     def test_user_tools_included_in_agent_tools(self, tool_state):
         """User-created tools are included for agents they're assigned to."""
         user_tool = _make_mock_tool("user_tool_1")
