@@ -215,6 +215,9 @@ class Settings(BaseSettings):
     # Logging
     LOG_LEVEL: str = "INFO"
 
+    # Datadog
+    DATADOG_API_KEY: str | None = None
+
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
     MASTER_AGENT_NAME: str = MASTER_AGENT_NAME
