@@ -88,39 +88,49 @@ class Application:
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
 
         # ===== Phase 2: Tenant-specific pre-warming (optional) =====
+        # Pre-warming ONLY happens when the TENANT env var is explicitly set.
+        # In production, tenant context comes from Auth0 middleware per-request.
 
         tenant_name = os.getenv("TENANT")
-        if not tenant_name:
-            # For local/dev convenience, try to extract tenant from DATABASE_URL
-            try:
-                from urllib.parse import urlparse
-
-                db_url = os.getenv("DATABASE_URL", "")
-                parsed = urlparse(db_url)
-                tenant_name = (parsed.path or "").lstrip("/") or None
-            except Exception:
-                tenant_name = None
 
         if tenant_name:
-            self._startup_tenant = tenant_name
-            logger.info(f"Pre-warming for startup tenant: {tenant_name}")
+            await self._prewarm_tenant(tenant_name)
+        else:
+            logger.info(
+                "No TENANT configured — skipping pre-warming. "
+                "Agents, tools, and KBs will load lazily per-tenant on first request."
+            )
 
-            # Connect to tenant's database
+        # Step 7: Initialize additional services
+        logger.info("Initializing additional services...")
+        await self._initialize_services()
+        logger.info("Additional services initialized")
+
+        self._initialized = True
+        logger.info("AgentFlow startup completed successfully")
+        self._log_startup_summary()
+
+    async def _prewarm_tenant(self, tenant_name: str) -> None:
+        """Pre-warm caches for a specific tenant. Non-fatal — failures are logged."""
+        self._startup_tenant = tenant_name
+        logger.info(f"Pre-warming for startup tenant: {tenant_name}")
+
+        try:
             set_current_tenant(tenant_name)
 
             self.db = await get_database()
             if not self.db:
-                raise RuntimeError("Failed to connect to database. Cannot start application.")
+                logger.error("Failed to connect to database during pre-warming — continuing with lazy loading")
+                return
 
-            # Verify database health
             if not await self.db.health_check():
-                raise RuntimeError("Database health check failed. Cannot start application.")
+                logger.error("Database health check failed during pre-warming — continuing with lazy loading")
+                return
 
             logger.info("Database connection established")
 
-            # Pre-warm registry for this tenant
+            # Pre-warm registry
             await self.registry.initialize()
-
             agent_count = await self.registry.get_agent_count()
             logger.info(f"Registry initialized with {agent_count} agents")
 
@@ -139,31 +149,15 @@ class Application:
             logger.info("Loading main agent from database...")
             self.main_agent = await self.registry.get_agent_by_name("MainAgent")
 
-            if not self.main_agent:
-                raise RuntimeError(
-                    "Main agent 'MainAgent' not found in database. "
-                    "Run migrations to create default agents: python scripts/db_migrate.py"
-                )
+            if self.main_agent:
+                logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
+                tool_count = len(self.main_agent.get_tools())
+                logger.debug(f"Main agent loaded with {tool_count} tools")
+            else:
+                logger.warning("Main agent 'MainAgent' not found during pre-warming — will load lazily")
 
-            logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
-
-            # Verify tools are loaded
-            tool_count = len(self.main_agent.get_tools())
-            logger.debug(f"Main agent loaded with {tool_count} tools")
-        else:
-            logger.info(
-                "No TENANT configured — skipping pre-warming. "
-                "Agents, tools, and KBs will load lazily per-tenant on first request."
-            )
-
-        # Step 7: Initialize additional services
-        logger.info("Initializing additional services...")
-        await self._initialize_services()
-        logger.info("Additional services initialized")
-
-        self._initialized = True
-        logger.info("AgentFlow startup completed successfully")
-        self._log_startup_summary()
+        except Exception as e:
+            logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e} — continuing with lazy loading")
 
     async def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""
