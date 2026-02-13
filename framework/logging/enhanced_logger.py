@@ -7,7 +7,7 @@ import os
 import threading
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 from typing import Any
 
 import pydantic
@@ -163,7 +163,7 @@ class DatadogHandler(logging.Handler):
         self._batch_size = batch_size
         self._flush_interval = flush_interval
 
-        self._queue: Queue[dict] = Queue()
+        self._queue: Queue[dict] = Queue(maxsize=10_000)
         self._shutdown = threading.Event()
 
         self._flush_thread = threading.Thread(target=self._flush_loop, daemon=True)
@@ -173,7 +173,9 @@ class DatadogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             log_entry = self._format_record(record)
-            self._queue.put(log_entry)
+            self._queue.put_nowait(log_entry)
+        except Full:
+            pass  # Drop log rather than block or OOM
         except Exception:
             self.handleError(record)
 
@@ -241,7 +243,8 @@ class DatadogHandler(logging.Handler):
 
     def close(self) -> None:
         self._shutdown.set()
-        self._flush()
+        while not self._queue.empty():
+            self._flush()
         super().close()
 
 
