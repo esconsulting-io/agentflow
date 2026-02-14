@@ -249,7 +249,7 @@ async def create_task(
     description: str | None = None,
     dueAt: str | None = None,
     assignee_user_ids: list[str] | None = None,
-    record_type: str | None = None,
+    record_type: Literal["Account", "Opportunity", "Lead", "Contact"] | None = None,
     record_uuid: str | None = None,
     meeting_uuid: str | None = None,
     is_agenda: bool | None = None,
@@ -265,7 +265,7 @@ async def create_task(
         description: Task description
         dueAt: ISO datetime for due date
         assignee_user_ids: Array of user IDs to assign the task to
-        record_type: CRM record type (e.g., "Account", "Opportunity", "Lead")
+        record_type: CRM record type. Valid values: Account, Opportunity, Lead, Contact.
         record_uuid: CRM record UUID
         meeting_uuid: Meeting UUID if task is associated with a meeting
         is_agenda: Whether this is an agenda item

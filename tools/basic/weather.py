@@ -1,6 +1,7 @@
 import os
 import ssl
 from datetime import datetime
+from typing import Literal
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -34,13 +35,15 @@ class WeatherInput(BaseModel):
         max_retry_time=30.0,
     ),
 )
-async def get_current_weather(location: str, units: str = "imperial") -> dict:
+async def get_current_weather(
+    location: str, units: Literal["metric", "imperial", "kelvin"] = "imperial"
+) -> dict:
     """
     Get current weather conditions for a location using OpenWeatherMap API.
 
     Args:
         location: The location to get current weather for (city, state, country). Use FULL names for U.S. cities and states, not abbreviations.
-        units: Temperature units ('metric' for Celsius, 'imperial' for Fahrenheit - recommended for US locations, 'kelvin')
+        units: Temperature units. Valid values: metric (Celsius), imperial (Fahrenheit), kelvin.
 
     Returns:
         dict: Current weather information including temperature, conditions, humidity, etc.
@@ -115,13 +118,15 @@ async def get_current_weather(location: str, units: str = "imperial") -> dict:
         max_retry_time=30.0,
     ),
 )
-async def get_weather_forecast(location: str, units: str = "metric") -> dict:
+async def get_weather_forecast(
+    location: str, units: Literal["metric", "imperial", "kelvin"] = "metric"
+) -> dict:
     """
     Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
 
     Args:
         location: The location to get forecast for (city, state, country). Use FULL names for U.S. cities and states, not abbreviations.
-        units: Temperature units ('metric' for Celsius, 'imperial' for Fahrenheit - recommended for US locations, 'kelvin')
+        units: Temperature units. Valid values: metric (Celsius), imperial (Fahrenheit), kelvin.
 
     Returns:
         dict: 5-day forecast with 3-hour intervals, includes daily summaries

@@ -7,7 +7,7 @@ This enables the creation of living, dynamic plans that can evolve during conver
 
 from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
@@ -29,7 +29,7 @@ from tools.internal.planning import _plan_store
 )
 async def update_plan(
     plan_uuid: str,
-    operation: str,
+    operation: Literal["add_step", "update_step", "remove_step", "complete_step"],
     step_id: str | None = None,
     step_content: str | None = None,
     **kwargs,  # Framework-injected context

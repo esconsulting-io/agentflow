@@ -20,7 +20,7 @@ logger = get_logger()
 async def search_web(
     query: str,
     num_results: int = 3,
-    include_metadata: bool = False,
+    include_metadata: bool = True,
 ) -> dict[str, Any]:
     """
     Search the web using Perplexity AI for intelligent, research-focused results.

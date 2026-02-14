@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 MessageDirection = Literal["INBOUND", "OUTBOUND"]
 # Analytics time interval granularity
 AnalyticsInterval = Literal["monthly", "weekly", "daily", "quarterly", "yearly"]
+# Analytics timeframe presets
+AnalyticsTimeframe = Literal["past_week", "past_month", "past_quarter", "past_year"]
 
 # GraphQL Queries
 FETCH_EMAILS_QUERY = """
@@ -393,7 +395,7 @@ async def email_volume_analytics(
     record_ids: list[str] | None = None,
     rep_ids: list[str] | None = None,
     interval: AnalyticsInterval | None = None,
-    timeframe: str | None = None,
+    timeframe: AnalyticsTimeframe | None = None,
     direction: MessageDirection | None = None,
     view_uuid: str | None = None,
     first_contact_only: bool | None = None,
@@ -406,7 +408,7 @@ async def email_volume_analytics(
         record_ids: Optional list of integration record UUIDs to scope analytics.
         rep_ids: Optional list of rep/user IDs to scope analytics.
         interval: Optional bucket interval (monthly, weekly, daily, quarterly, yearly).
-        timeframe: Optional timeframe hint (common values: past_week, past_month, past_quarter, past_year).
+        timeframe: Optional timeframe preset (past_week, past_month, past_quarter, past_year).
         direction: Optional message direction filter (INBOUND or OUTBOUND).
         view_uuid: Optional saved view UUID to scope analytics.
         first_contact_only: Optional flag to include only first-contact emails.
@@ -449,7 +451,7 @@ async def email_recipient_roles_analytics(
     record_ids: list[str] | None = None,
     rep_ids: list[str] | None = None,
     interval: AnalyticsInterval | None = None,
-    timeframe: str | None = None,
+    timeframe: AnalyticsTimeframe | None = None,
     view_uuid: str | None = None,
 ) -> dict[str, Any]:
     """
@@ -460,7 +462,7 @@ async def email_recipient_roles_analytics(
         record_ids: Optional list of integration record UUIDs to scope analytics.
         rep_ids: Optional list of rep/user IDs to scope analytics.
         interval: Optional bucket interval (monthly, weekly, daily, quarterly, yearly).
-        timeframe: Optional timeframe hint (common values: past_week, past_month, past_quarter, past_year).
+        timeframe: Optional timeframe preset (past_week, past_month, past_quarter, past_year).
         view_uuid: Optional saved view UUID to scope analytics.
     """
     input_payload: dict[str, Any] = {}
