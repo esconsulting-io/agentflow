@@ -15,6 +15,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.subagent_service import SubAgentService
 from framework.database.connection import get_database
+from framework.registry import global_tool_registry
 
 logger = get_logger()
 
@@ -186,7 +187,9 @@ async def create_sub_agent(
         from app.endpoints.shared import get_agent_registry
         registry = get_agent_registry()
         await registry.invalidate_cache(agent_id)
-        
+        # Invalidate tenant tool state in case tool_assignments were included
+        global_tool_registry.invalidate_tenant_state()
+
         # Get KB IDs from junction table
         db = await get_database()
         kb_ids = await db.get_agent_kb_ids(created.agent_id)
@@ -383,7 +386,9 @@ async def update_sub_agent(
         registry = get_agent_registry()
         await registry.invalidate_cache(agent_id)
         await registry.invalidate_cache(subagent_id)
-        
+        # Invalidate tenant tool state in case tool_assignments changed
+        global_tool_registry.invalidate_tenant_state()
+
         # Get KB IDs from junction table
         db = await get_database()
         kb_ids = await db.get_agent_kb_ids(updated.agent_id)
@@ -568,6 +573,9 @@ async def assign_tool_to_subagent(
                 metadata['tool_assignments'] = tool_assignments
                 await db.update_agent(subagent_id, {'metadata': metadata, 'tool_count': len(tool_assignments)})
         
+        # Invalidate tenant tool state so next agent creation picks up new assignments
+        global_tool_registry.invalidate_tenant_state()
+
         logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
         return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
         
@@ -638,6 +646,9 @@ async def remove_tool_from_subagent(
                 metadata['tool_assignments'] = tool_assignments
                 await db.update_agent(subagent_id, {'metadata': metadata, 'tool_count': len(tool_assignments)})
         
+        # Invalidate tenant tool state so next agent creation picks up the removal
+        global_tool_registry.invalidate_tenant_state()
+
         logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
         return None
         

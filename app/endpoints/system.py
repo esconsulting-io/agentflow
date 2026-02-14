@@ -53,14 +53,20 @@ async def list_all_tools():
         from framework.utils.icon_resolver import IconResolver
 
         all_tools = []
-        global_tools = global_tool_registry.list_all_tools()
-        for tool in global_tools:
-            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
+        # Get all tools including tenant's user-created tools
+        scoped_tools = await global_tool_registry.list_all_tools_scoped()
+        # Get tenant state for target agent info
+        tenant_state = await global_tool_registry.get_tenant_state()
+        for tool in scoped_tools:
+            # Check tenant-specific assignments first, fall back to global
+            target_agents = tenant_state.get_tool_target_agents(tool.name)
+            if not target_agents:
+                target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
                 primary_agent_name = "MainAgent" if "MainAgent" in target_agents else next(iter(target_agents))
             else:
                 primary_agent_name = "MainAgent"
-            
+
             # Resolve icon metadata
             icon_metadata = IconResolver.get_icon_metadata(
                 icon=getattr(tool, "icon", None),
@@ -69,7 +75,7 @@ async def list_all_tools():
                 icon_variant=getattr(tool, "icon_variant", None),
                 animation_type=getattr(tool, "animation_type", None)
             )
-            
+
             tool_entry = {
                 "id": tool.id,
                 "name": tool.name,
@@ -202,86 +208,88 @@ async def health_check():
     import time as _time
 
     try:
+        from framework.database.connection import get_current_tenant
+
         health_status = {"status": "healthy", "timestamp": _time.time(), "checks": {}}
 
-        # Check database health
-        try:
+        tenant_name = get_current_tenant() or os.getenv("TENANT")
 
-            tenant_name = os.getenv("TENANT")
-            if tenant_name:
-                set_current_tenant(tenant_name)
-                db_healthy = await health_check_database()
-                health_status["checks"]["database"] = {
-                    "status": "healthy" if db_healthy else "unhealthy",
-                    "message": "Database connection verified" if db_healthy else "Database connection failed",
-                    "tenant": tenant_name,
-                }
-                if not db_healthy:
-                    health_status["status"] = "unhealthy"
-            else:
-                health_status["checks"]["database"] = {
-                    "status": "skipped",
-                    "message": "TENANT not set; skipping database check",
-                }
-        except Exception as e:
-            health_status["checks"]["database"] = {
-                "status": "error",
-                "error": str(e)
+        # Without tenant context (e.g. ALB health probe), return basic liveness.
+        # Tenant-scoped checks (DB, agents, KBs) require a tenant and are skipped.
+        if not tenant_name:
+            health_status["checks"]["service"] = {
+                "status": "healthy",
+                "message": "Service is running (no tenant context — tenant-scoped checks skipped)",
             }
+            return health_status
+
+        # --- Tenant-scoped checks below ---
+        set_current_tenant(tenant_name)
+
+        # Database connectivity
+        try:
+            db_healthy = await health_check_database()
+            health_status["checks"]["database"] = {
+                "status": "healthy" if db_healthy else "unhealthy",
+                "message": "Database connection verified" if db_healthy else "Database connection failed",
+                "tenant": tenant_name,
+            }
+            if not db_healthy:
+                health_status["status"] = "unhealthy"
+        except Exception as e:
+            health_status["checks"]["database"] = {"status": "error", "error": str(e)}
             health_status["status"] = "degraded"
+
+        # Agent registry
         try:
             registry = get_agent_registry()
-            agent_count = len(registry)
-            health_status["checks"]["agent_registry"] = {
-                "status": "healthy",
-                "agent_count": agent_count,
-            }
+            if registry.is_initialized():
+                stats = registry.get_cache_stats()
+                health_status["checks"]["agent_registry"] = {
+                    "status": "healthy",
+                    "cached_agents": stats.get("total_cached", 0),
+                }
+            else:
+                health_status["checks"]["agent_registry"] = {
+                    "status": "healthy",
+                    "message": "Registry available (not yet initialized for this tenant)",
+                }
         except Exception as e:
-            health_status["checks"]["agent_registry"] = {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+            health_status["checks"]["agent_registry"] = {"status": "unhealthy", "error": str(e)}
             health_status["status"] = "unhealthy"
+
+        # Knowledge bases
         try:
             from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
             kbs = await list_kbs_from_database()
-            kb_count = len(kbs)
             health_status["checks"]["knowledge_bases"] = {
                 "status": "healthy",
-                "kb_count": kb_count,
+                "kb_count": len(kbs),
             }
         except Exception as e:
-            health_status["checks"]["knowledge_bases"] = {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+            health_status["checks"]["knowledge_bases"] = {"status": "unhealthy", "error": str(e)}
             health_status["status"] = "degraded"
+
+        # Main agent
         try:
-            # Main agent optional; if not present, mark degraded
             registry = get_agent_registry()
             main_agent = await registry.get_agent_by_name("MainAgent")
             if main_agent:
-                # Resolve ID via DB lookup
-                main_agent_id = None
-                try:
-                    agent_data = await registry._db.get_agent_by_name("MainAgent")  # type: ignore[attr-defined]
-                    main_agent_id = getattr(agent_data, "agent_id", None)
-                except Exception:
-                    main_agent_id = None
                 health_status["checks"]["main_agent"] = {
                     "status": "healthy",
-                    "agent_id": main_agent_id,
                     "agent_name": main_agent.name,
                 }
             else:
-                raise Exception("Main agent not found")
+                health_status["checks"]["main_agent"] = {
+                    "status": "unhealthy",
+                    "error": "Main agent not found",
+                }
+                health_status["status"] = "unhealthy"
         except Exception as e:
-            health_status["checks"]["main_agent"] = {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+            health_status["checks"]["main_agent"] = {"status": "unhealthy", "error": str(e)}
             health_status["status"] = "unhealthy"
+
         return health_status
     except Exception as e:
         logger.error(f"Error in health check: {e}", exc_info=True)

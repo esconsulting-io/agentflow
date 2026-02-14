@@ -4,6 +4,12 @@ Framework Registry
 This module provides centralized registration for tools.
 It maintains shared instances to prevent duplication and provides capability control.
 
+Tool state is split into two layers:
+1. GlobalToolRegistry — holds code-based tool instances (from @tool decorators).
+   These are identical across all tenants.
+2. TenantToolState — holds per-tenant tool-agent assignments and user-created tools.
+   Loaded lazily from the tenant's database on first access.
+
 Note: With DB-first architecture, sub-agent relationships are managed via the
 agent_subagents table, not through in-memory registration.
 """
@@ -12,10 +18,162 @@ import threading
 from collections import defaultdict
 from typing import Any
 
+from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.tool import Tool
 
 logger = get_logger()
+
+
+class TenantToolState:
+    """
+    Per-tenant tool-agent assignments and user-created tools.
+
+    Lazily loaded from the tenant's database on first access. Holds:
+    - tool_target_agents: which code tools are assigned to which agents
+    - user_tools: user-created tools stored in the tenant's DB
+    """
+
+    def __init__(self):
+        self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
+        self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
+        self._loaded: bool = False
+
+    async def ensure_loaded(self) -> None:
+        """Load tool-agent assignments and user-created tools from the current tenant's DB."""
+        if self._loaded:
+            return
+
+        from framework.database.connection import get_database
+
+        db = await get_database()
+        if not db or not hasattr(db, "async_session_factory"):
+            logger.warning("Database not available for loading tenant tool state")
+            self._loaded = True
+            return
+
+        # Load tool-agent assignments from agent_tools table
+        try:
+            from sqlalchemy import text
+
+            async with db.async_session_factory() as session:
+                result = await session.execute(
+                    text("""
+                        SELECT at.agent_id, at.tool_name, a.name as agent_name
+                        FROM agent_tools at
+                        JOIN agents a ON at.agent_id = a.agent_id
+                        WHERE at.is_active = true AND a.is_active = true
+                    """)
+                )
+                assignments = result.fetchall()
+
+            for row in assignments:
+                tool_name = row.tool_name
+                agent_name = row.agent_name
+                self._tool_target_agents[tool_name].add(agent_name)
+
+            logger.info(f"Loaded {len(assignments)} tool-agent assignments for tenant")
+        except Exception as e:
+            logger.error(f"Failed to load tool assignments: {e}")
+
+        # Load user-created tools from tools table
+        try:
+            from framework.models.approval_models import ApprovalConfig
+            from framework.services.tool_service import ToolService
+
+            user_tools = await ToolService.list_tools(include_system=False)
+
+            if user_tools:
+                for tool_data in user_tools:
+                    try:
+                        config = tool_data.configuration or {}
+                        approval_cfg = ApprovalConfig(enabled=True) if config.get('require_approval') else None
+
+                        tool = Tool(
+                            name=tool_data.name,
+                            description=tool_data.description,
+                            function_code=tool_data.function_code,
+                            tags=config.get('tags', []),
+                            group=config.get('group'),
+                            icon=config.get('icon'),
+                            icon_type=config.get('icon_type'),
+                            icon_color=config.get('icon_color'),
+                            icon_variant=config.get('icon_variant'),
+                            animation_type=config.get('animation_type'),
+                            secure_execution=config.get('secure_execution', True),
+                            execution_timeout=config.get('execution_timeout'),
+                            llm_usage=config.get('llm_usage'),
+                            credentials=config.get('credentials'),
+                            approval_config=approval_cfg,
+                            args_schema=config.get('args_schema'),
+                            param_descriptions=config.get('param_descriptions'),
+                            examples=config.get('examples'),
+                        )
+
+                        self._user_tools[tool.name] = tool
+                    except Exception as e:
+                        logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
+                        continue
+
+                logger.info(f"Loaded {len(self._user_tools)} user-created tools for tenant")
+        except Exception as e:
+            logger.warning(f"Error loading user tools: {e}")
+
+        self._loaded = True
+
+    def get_tools_for_agent(
+        self,
+        agent_name: str,
+        code_tools: dict[str, Tool],
+        global_targets: dict[str, set[str]] | None = None,
+    ) -> list[Tool]:
+        """
+        Return code tools filtered by this tenant's assignments + user tools for this agent.
+
+        Args:
+            agent_name: Name of the agent to get tools for
+            code_tools: Dict of all code-based tools (from GlobalToolRegistry._tools_by_name)
+            global_targets: Decorator-based tool targets from GlobalToolRegistry.
+                Merged with tenant DB targets so decorator restrictions are preserved.
+
+        Returns:
+            List of Tool instances available to this agent for this tenant
+        """
+        available_tools = []
+
+        # Add code tools based on merged decorator + tenant DB assignments
+        for tool_name, tool in code_tools.items():
+            tenant_targets = self._tool_target_agents.get(tool_name, set())
+            decorator_targets = (global_targets or {}).get(tool_name, set())
+            target_agents = tenant_targets | decorator_targets
+            if not target_agents or agent_name in target_agents:
+                available_tools.append(tool)
+
+        # Add user-created tools that are assigned to this agent
+        for tool_name, tool in self._user_tools.items():
+            target_agents = self._tool_target_agents.get(tool_name, set())
+            if not target_agents or agent_name in target_agents:
+                available_tools.append(tool)
+
+        return available_tools
+
+    def get_user_tool(self, name: str) -> Tool | None:
+        """Get a user-created tool by name."""
+        return self._user_tools.get(name)
+
+    def list_user_tools(self) -> list[Tool]:
+        """Get all user-created tools for this tenant."""
+        return list(self._user_tools.values())
+
+    def get_tool_target_agents(self, tool_name: str) -> set[str]:
+        """Get the set of agent names a tool is assigned to."""
+        return self._tool_target_agents.get(tool_name, set())
+
+    def invalidate(self) -> None:
+        """Mark state as stale so it reloads on next access."""
+        self._loaded = False
+        self._tool_target_agents.clear()
+        self._user_tools.clear()
 
 
 class GlobalToolRegistry:
@@ -29,12 +187,14 @@ class GlobalToolRegistry:
     - Shared tool instances prevent memory waste and duplication logs
     - Capability tools can be enabled/disabled per agent via enable_* flags
     - Thread-safe registration and retrieval
-    - Support for agent-specific tool targeting
+    - Support for agent-specific tool targeting via TenantToolState
     """
 
     def __init__(self):
         self._tools_by_name: dict[str, Tool] = {}
         self._tools_by_id: dict[str, Tool] = {}
+        # Global code-based tool targets (from @tool(agent="X") decorators).
+        # These are populated at import time and are the same for all tenants.
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
         self._capability_tools: set[str] = {
             "retrieval",
@@ -43,6 +203,10 @@ class GlobalToolRegistry:
             "reflection",
         }
         self._lock = threading.RLock()
+
+        # Tenant-keyed state: {tenant_key: TenantToolState}
+        self._tenant_states: dict[str, TenantToolState] = {}
+        self._tenant_lock = threading.RLock()
 
         logger.debug("GlobalToolRegistry initialized")
 
@@ -102,7 +266,10 @@ class GlobalToolRegistry:
 
     def get_tools_for_agent(self, agent_name: str) -> list[Tool]:
         """
-        Get all tools available to a specific agent.
+        Get all code-based tools available to a specific agent.
+
+        Uses the global (decorator-based) _tool_target_agents only.
+        For tenant-aware filtering, use get_tools_for_agent_scoped() instead.
 
         Args:
             agent_name: Name of the agent
@@ -122,10 +289,81 @@ class GlobalToolRegistry:
 
             return available_tools
 
+    async def get_tenant_state(self) -> TenantToolState:
+        """
+        Get or create the TenantToolState for the current tenant.
+
+        Lazily loads tool-agent assignments and user tools from the
+        current tenant's database on first access.
+
+        Returns:
+            TenantToolState for the current tenant
+        """
+        tenant_key = get_current_tenant() or "_default"
+
+        with self._tenant_lock:
+            if tenant_key not in self._tenant_states:
+                self._tenant_states[tenant_key] = TenantToolState()
+
+        state = self._tenant_states[tenant_key]
+        await state.ensure_loaded()
+        return state
+
+    async def get_tools_for_agent_scoped(self, agent_name: str) -> list[Tool]:
+        """
+        Get all tools available to an agent, scoped to the current tenant.
+
+        Combines global code-based tools with tenant-specific assignments
+        and user-created tools.
+
+        Args:
+            agent_name: Name of the agent
+
+        Returns:
+            List of Tool instances available to this agent for the current tenant
+        """
+        tenant_state = await self.get_tenant_state()
+        with self._lock:
+            code_tools = dict(self._tools_by_name)
+            global_targets = dict(self._tool_target_agents)
+        return tenant_state.get_tools_for_agent(agent_name, code_tools, global_targets)
+
+    def invalidate_tenant_state(self, global_invalidation: bool = False) -> None:
+        """
+        Invalidate tenant tool state so it reloads from DB on next access.
+
+        Args:
+            global_invalidation: If True, invalidate all tenants. Otherwise just current tenant.
+        """
+        with self._tenant_lock:
+            if global_invalidation:
+                for state in self._tenant_states.values():
+                    state.invalidate()
+                self._tenant_states.clear()
+                logger.debug("Invalidated all tenant tool states")
+            else:
+                tenant_key = get_current_tenant() or "_default"
+                state = self._tenant_states.pop(tenant_key, None)
+                if state:
+                    state.invalidate()
+                logger.debug(f"Invalidated tenant tool state for '{tenant_key}'")
+
     def list_all_tools(self) -> list[Tool]:
-        """Get all registered tools."""
+        """Get all registered code-based tools."""
         with self._lock:
             return list(self._tools_by_name.values())
+
+    async def list_all_tools_scoped(self) -> list[Tool]:
+        """Get all tools including tenant's user-created tools."""
+        tenant_state = await self.get_tenant_state()
+        with self._lock:
+            all_tools = list(self._tools_by_name.values())
+        # Add user tools that aren't already in code tools
+        code_names = {t.name for t in all_tools}
+        for tool in tenant_state.list_user_tools():
+            if tool.name not in code_names:
+                all_tools.append(tool)
+        return all_tools
 
     def is_capability_tool(self, tool_name: str) -> bool:
         """Check if a tool is a capability tool."""
@@ -146,7 +384,9 @@ class GlobalToolRegistry:
             self._tools_by_name.clear()
             self._tools_by_id.clear()
             self._tool_target_agents.clear()
-            logger.debug("GlobalToolRegistry cleared")
+        with self._tenant_lock:
+            self._tenant_states.clear()
+        logger.debug("GlobalToolRegistry cleared")
 
     def get_stats(self) -> dict[str, Any]:
         """Get registry statistics."""
@@ -156,59 +396,24 @@ class GlobalToolRegistry:
                 "capability_tools": len(self._capability_tools & set(self._tools_by_name.keys())),
                 "tools_with_targets": len([name for name, targets in self._tool_target_agents.items() if targets]),
                 "tool_names": list(self._tools_by_name.keys()),
+                "tenant_states_cached": len(self._tenant_states),
             }
 
     async def load_from_database(self) -> int:
         """
-        Load tool-agent assignments from the database (agent_tools table).
-        
-        This populates the _tool_target_agents mapping from DB, ensuring
-        runtime tool availability matches what's configured in the database.
-        
-        Note: This only loads the agent_tools assignments, not the tool
-        definitions themselves. Tool instances must still be registered
-        via register_tool() (typically by importing tool modules).
-        
+        Load tool-agent assignments from the database (agent_tools table)
+        into the current tenant's TenantToolState.
+
+        This is now a convenience wrapper around get_tenant_state().ensure_loaded().
+        The actual loading happens lazily per-tenant.
+
         Returns:
             Number of tool-agent assignments loaded
         """
-        from framework.database.connection import get_database
-        
-        db = await get_database()
-        if not db or not hasattr(db, "async_session_factory"):
-            logger.warning("Database not available for loading tool assignments")
-            return 0
-        
-        try:
-            from sqlalchemy import text
-            
-            async with db.async_session_factory() as session:
-                # Load all active tool-agent assignments
-                result = await session.execute(
-                    text("""
-                        SELECT at.agent_id, at.tool_name, a.name as agent_name
-                        FROM agent_tools at
-                        JOIN agents a ON at.agent_id = a.agent_id
-                        WHERE at.is_active = true AND a.is_active = true
-                    """)
-                )
-                assignments = result.fetchall()
-            
-            with self._lock:
-                # Clear existing target agents (will be repopulated from DB)
-                self._tool_target_agents.clear()
-                
-                for row in assignments:
-                    tool_name = row.tool_name
-                    agent_name = row.agent_name
-                    self._tool_target_agents[tool_name].add(agent_name)
-            
-            logger.info(f"Loaded {len(assignments)} tool-agent assignments from database")
-            return len(assignments)
-            
-        except Exception as e:
-            logger.error(f"Failed to load tool assignments from database: {e}")
-            return 0
+        tenant_state = await self.get_tenant_state()
+        # Count assignments
+        total = sum(len(agents) for agents in tenant_state._tool_target_agents.values())
+        return total
 
 
 # Global instance

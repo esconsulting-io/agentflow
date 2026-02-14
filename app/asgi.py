@@ -45,6 +45,18 @@ from app.lifespan import lifespan
 logger = get_logger()
 
 
+# Filter noisy Uvicorn access logs (health checks, docs)
+class _UvicornAccessFilter(logging.Filter):
+    _NOISY_PATHS = ("/health", "/docs", "/redoc", "/openapi.json")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not any(path in msg for path in self._NOISY_PATHS)
+
+
+logging.getLogger("uvicorn.access").addFilter(_UvicornAccessFilter())
+
+
 # Set Log Level
 log_level = os.getenv("LOG_LEVEL", "INFO")
 try:

@@ -112,8 +112,8 @@ AUTH0_KEY_PREFIX = 'https://syncly.us/'
 # Cache TTL: 30 minutes (matches Syncly API pattern)
 CACHE_TTL_MINUTES = 30
 
-# DynamoDB table name (same as Syncly API)
-USER_TENANTS_TABLE = 'user-tenants'
+# DynamoDB table name (configurable via env var, defaults to next environment)
+USER_TENANTS_TABLE = os.getenv('USER_TENANTS_TABLE', 'user-tenants-next')
 
 
 async def read_user_cache(auth0_user_id: str) -> dict | None:
