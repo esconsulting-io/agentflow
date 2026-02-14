@@ -4,8 +4,9 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 import os
-from typing import Any
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Any, Annotated
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict, NoDecode
 from framework.logging.enhanced_logger import get_logger
 
 # Set this as early as possible in the application lifecycle
@@ -203,7 +204,7 @@ class Settings(BaseSettings):
     AUTH0_DOMAIN: str | None = None
     AUTH0_AUDIENCE: str | None = None
     AUTH0_ISSUER: str | None = None
-    AUTH0_ALGORITHMS: list[str] = ["RS256"]
+    AUTH0_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
@@ -221,6 +222,42 @@ class Settings(BaseSettings):
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
     MASTER_AGENT_NAME: str = MASTER_AGENT_NAME
+
+    @field_validator("AUTH0_ALGORITHMS", mode="before")
+    @classmethod
+    def _parse_auth0_algorithms(cls, value: Any) -> list[str]:
+        """Allow AUTH0_ALGORITHMS as JSON array, bracketed list, or comma-separated string."""
+        if value is None or value == "":
+            return ["RS256"]
+        if isinstance(value, list):
+            parsed = [str(item).strip() for item in value if str(item).strip()]
+            if parsed:
+                return parsed
+            raise ValueError("AUTH0_ALGORITHMS list cannot be empty")
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return ["RS256"]
+
+            # Accept values like: ['RS256'] or ["RS256"] or [RS256]
+            if raw.startswith("[") and raw.endswith("]"):
+                inner = raw[1:-1].strip()
+                if not inner:
+                    raise ValueError("AUTH0_ALGORITHMS list cannot be empty")
+                parts = [part.strip().strip("'\"") for part in inner.split(",")]
+                parsed = [part for part in parts if part]
+                if parsed:
+                    return parsed
+                raise ValueError("AUTH0_ALGORITHMS list cannot be empty")
+
+            # Accept comma-separated values like: RS256,HS256
+            parts = [part.strip().strip("'\"") for part in raw.split(",")]
+            parsed = [part for part in parts if part]
+            if parsed:
+                return parsed
+            raise ValueError("AUTH0_ALGORITHMS value is invalid")
+
+        raise ValueError("AUTH0_ALGORITHMS must be a list or string")
 
 
 # Create settings instance

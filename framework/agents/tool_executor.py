@@ -399,7 +399,7 @@ class ToolExecutor:
                     "name": result["tool_name"],
                     "content": content_for_history,
                 })
-        
+
         # Prune conversation history if needed
         context.conversation_history = await self.memory_manager.manage_conversation_history(
             context.conversation_history or []

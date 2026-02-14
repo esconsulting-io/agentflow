@@ -16,6 +16,7 @@ logger = get_logger()
 ARTIFACT_TYPES: set[str] = {
     "draft_email",
     "draft_meeting_invite",
+    "draft_slack_message",
     "account_summary",
     "company_news",
 }
@@ -24,6 +25,7 @@ ARTIFACT_TYPES: set[str] = {
 # These are display-only components parsed by the frontend
 UI_COMPONENT_TAGS: set[str] = {
     # Data display
+    "calendar",
     "meetings",
     "table",
     "timeline",

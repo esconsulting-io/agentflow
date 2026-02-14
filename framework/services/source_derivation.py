@@ -9,6 +9,7 @@ when available, with conservative fallbacks).
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote, urlparse
 
 
 def normalize_tool_calls(tool_calls: list[Any]) -> list[dict[str, Any]]:
@@ -107,6 +108,56 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
             out["url"] = url.strip()
         
         return out
+
+    def _normalize_text(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        return text or None
+
+    def _source_name_from_url(url: str) -> str | None:
+        try:
+            hostname = (urlparse(url).hostname or "").strip().lower()
+            if not hostname:
+                return None
+            if hostname.startswith("www."):
+                hostname = hostname[4:]
+            return hostname
+        except Exception:
+            return None
+
+    def _favicon_for_url(url: str) -> str | None:
+        if not isinstance(url, str) or not url.strip():
+            return None
+        return f"https://www.google.com/s2/favicons?sz=32&domain_url={quote(url.strip(), safe='')}"
+
+    def _compact_web_source(
+        *,
+        url: Any,
+        title: Any = None,
+        snippet: Any = None,
+        description: Any = None,
+        source_name: Any = None,
+        favicon: Any = None,
+    ) -> dict[str, Any] | None:
+        normalized_url = _normalize_text(url)
+        if not normalized_url:
+            return None
+
+        normalized_title = _normalize_text(title)
+        normalized_snippet = _normalize_text(snippet)
+        normalized_description = _normalize_text(description) or normalized_snippet
+        normalized_source_name = _normalize_text(source_name) or _source_name_from_url(normalized_url)
+        normalized_favicon = _normalize_text(favicon) or _favicon_for_url(normalized_url)
+
+        return {
+            "url": normalized_url,
+            "title": normalized_title,
+            "snippet": normalized_snippet,
+            "description": normalized_description,
+            "source_name": normalized_source_name,
+            "favicon": normalized_favicon,
+        }
 
     sources: dict[str, Any] = {
         "web": [],
@@ -217,7 +268,9 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
                 if isinstance(citations, list):
                     for u in citations[:10]:
                         if isinstance(u, str) and u:
-                            sources["web"].append({"url": u})
+                            compact = _compact_web_source(url=u)
+                            if compact:
+                                sources["web"].append(compact)
 
             results = output.get("results")
             if isinstance(results, list):
@@ -229,32 +282,45 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
                         continue
                     url = rmd.get("source_url")
                     if isinstance(url, str) and url:
-                        sources["web"].append(
-                            {
-                                "url": url,
-                                "title": rmd.get("source_title"),
-                                "snippet": (
-                                    (rmd.get("search_result") or {}).get("snippet")
-                                    if isinstance(rmd.get("search_result"), dict)
-                                    else None
-                                ),
-                            }
+                        result_metadata = (
+                            rmd.get("search_result") if isinstance(rmd.get("search_result"), dict) else {}
                         )
+                        compact = _compact_web_source(
+                            url=url,
+                            title=rmd.get("source_title") or result_metadata.get("title"),
+                            snippet=result_metadata.get("snippet"),
+                            description=rmd.get("source_description")
+                            or result_metadata.get("description")
+                            or result_metadata.get("snippet"),
+                            source_name=rmd.get("source_name")
+                            or result_metadata.get("source_name")
+                            or result_metadata.get("site_name"),
+                            favicon=rmd.get("source_favicon")
+                            or result_metadata.get("favicon")
+                            or result_metadata.get("favicon_url"),
+                        )
+                        if compact:
+                            sources["web"].append(compact)
 
             for key in ("citations", "sources"):
                 val = output.get(key)
                 if isinstance(val, list):
                     for item in val[:10]:
                         if isinstance(item, str) and item.startswith("http"):
-                            sources["web"].append({"url": item})
+                            compact = _compact_web_source(url=item)
+                            if compact:
+                                sources["web"].append(compact)
                         elif isinstance(item, dict) and isinstance(item.get("url"), str):
-                            sources["web"].append(
-                                {
-                                    "url": item.get("url"),
-                                    "title": item.get("title"),
-                                    "snippet": item.get("snippet"),
-                                }
+                            compact = _compact_web_source(
+                                url=item.get("url"),
+                                title=item.get("title"),
+                                snippet=item.get("snippet"),
+                                description=item.get("description"),
+                                source_name=item.get("source_name") or item.get("site_name"),
+                                favicon=item.get("favicon") or item.get("favicon_url"),
                             )
+                            if compact:
+                                sources["web"].append(compact)
 
         # --- Salesforce ---
         # Heuristic extraction from tool outputs containing Salesforce record IDs.
@@ -346,10 +412,24 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
             out.append(it)
         return out
 
-    sources["web"] = _dedupe_by(
-        [w for w in sources["web"] if isinstance(w, dict) and w.get("url")],
-        lambda w: w.get("url"),
-    )
+    web_by_url: dict[str, dict[str, Any]] = {}
+    web_order: list[str] = []
+    for web_item in sources["web"]:
+        if not isinstance(web_item, dict):
+            continue
+        web_url = _normalize_text(web_item.get("url"))
+        if not web_url:
+            continue
+        if web_url not in web_by_url:
+            web_by_url[web_url] = {"url": web_url}
+            web_order.append(web_url)
+        existing = web_by_url[web_url]
+        for field in ("title", "snippet", "description", "source_name", "favicon"):
+            if not existing.get(field):
+                value = _normalize_text(web_item.get(field))
+                if value:
+                    existing[field] = value
+    sources["web"] = [web_by_url[url] for url in web_order]
     sources["meetings"] = _dedupe_by(
         [m for m in sources["meetings"] if isinstance(m, dict) and m.get("uuid")],
         lambda m: m.get("uuid"),

@@ -12,6 +12,7 @@ This should be run during deployment, after database migrations and agent seedin
 """
 
 import asyncio
+import argparse
 import importlib
 import json
 import os
@@ -199,7 +200,67 @@ def _infer_tool_type(tool) -> str:
     return "custom"
 
 
-async def seed_tools() -> dict[str, Any]:
+async def _prune_missing_system_tools(*, db: Any, active_tool_names: set[str]) -> dict[str, int]:
+    """
+    Deactivate system tools and agent assignments that are no longer present in code.
+    """
+    from sqlalchemy import text
+
+    async with db.async_session_factory() as session:
+        # Identify stale system tools first so we can deactivate matching assignments.
+        stale_tool_rows = await session.execute(
+            text(
+                """
+                SELECT name
+                FROM tools
+                WHERE is_system_tool = true
+                  AND is_active = true
+                  AND NOT (name = ANY(:active_names))
+                """
+            ),
+            {"active_names": list(active_tool_names)},
+        )
+        stale_tool_names = [row.name for row in stale_tool_rows.fetchall()]
+
+        tools_deactivated = 0
+        assignments_deactivated = 0
+
+        if stale_tool_names:
+            tools_result = await session.execute(
+                text(
+                    """
+                    UPDATE tools
+                    SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                    WHERE is_system_tool = true
+                      AND is_active = true
+                      AND name = ANY(:stale_names)
+                    """
+                ),
+                {"stale_names": stale_tool_names},
+            )
+            tools_deactivated = tools_result.rowcount or 0
+
+            assignments_result = await session.execute(
+                text(
+                    """
+                    UPDATE agent_tools
+                    SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                    WHERE is_active = true
+                      AND tool_name = ANY(:stale_names)
+                    """
+                ),
+                {"stale_names": stale_tool_names},
+            )
+            assignments_deactivated = assignments_result.rowcount or 0
+
+        await session.commit()
+        return {
+            "tools_deactivated": tools_deactivated,
+            "assignments_deactivated": assignments_deactivated,
+        }
+
+
+async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
     """
     Main function to discover and seed all system tools.
     """
@@ -216,6 +277,12 @@ async def seed_tools() -> dict[str, Any]:
     failed_imports = sum(1 for r in import_results.values() if r["status"] == "error")
     
     logger.info(f"Successfully imported {successful_imports} modules, {failed_imports} failed")
+
+    if prune_missing and failed_imports > 0:
+        raise RuntimeError(
+            "Refusing to prune tools because one or more tool modules failed to import. "
+            "Fix import errors and rerun."
+        )
     
     # Get all registered tools
     tools = get_registered_tools()
@@ -242,6 +309,8 @@ async def seed_tools() -> dict[str, Any]:
         "tools_found": len(tools),
         "tools_seeded": 0,
         "tools_updated": 0,
+        "tools_pruned": 0,
+        "assignments_pruned": 0,
         "errors": [],
     }
     
@@ -281,6 +350,16 @@ async def seed_tools() -> dict[str, Any]:
             error_msg = f"Failed to seed {tool_data['name']}: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
+
+    if prune_missing:
+        active_tool_names = {tool_data["name"] for tool_data in tools}
+        prune_stats = await _prune_missing_system_tools(db=db, active_tool_names=active_tool_names)
+        results["tools_pruned"] = prune_stats["tools_deactivated"]
+        results["assignments_pruned"] = prune_stats["assignments_deactivated"]
+        logger.info(
+            "Pruned missing system tools: "
+            f"{results['tools_pruned']} tools, {results['assignments_pruned']} agent assignments"
+        )
     
     # Summary
     logger.info(f"\n=== Tool Seeding Complete ===")
@@ -289,6 +368,9 @@ async def seed_tools() -> dict[str, Any]:
     logger.info(f"Tools found: {results['tools_found']}")
     logger.info(f"Tools created: {results['tools_seeded']}")
     logger.info(f"Tools updated: {results['tools_updated']}")
+    if prune_missing:
+        logger.info(f"Tools pruned: {results['tools_pruned']}")
+        logger.info(f"Assignments pruned: {results['assignments_pruned']}")
     if results["errors"]:
         logger.error(f"Errors: {len(results['errors'])}")
         for err in results["errors"]:
@@ -301,6 +383,14 @@ async def main():
     """Entry point for the script."""
     from dotenv import load_dotenv
     load_dotenv()
+
+    parser = argparse.ArgumentParser(description="Seed system tools from code.")
+    parser.add_argument(
+        "--prune-missing",
+        action="store_true",
+        help="Deactivate system tools (and agent assignments) that no longer exist in code.",
+    )
+    args = parser.parse_args()
     
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
@@ -309,7 +399,7 @@ async def main():
         sys.exit(1)
     
     try:
-        results = await seed_tools()
+        results = await seed_tools(prune_missing=args.prune_missing)
         
         if results["errors"]:
             sys.exit(1)
