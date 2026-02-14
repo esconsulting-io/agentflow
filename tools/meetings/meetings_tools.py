@@ -75,7 +75,7 @@ class MeetingAttendeeInput(BaseModel):
     name: str | None = None
     email: str | None = None
     hasAttended: bool | None = None
-    responseStatus: str | None = None
+    responseStatus: ResponseStatus | None = None
     isInternal: bool | None = None
 
 
@@ -116,7 +116,7 @@ class MeetingsQueryInput(BaseModel):
     recordId: str | None = None
     recordIds: list[str] | None = None
     repIds: list[str] | None = None
-    responseStatus: str | None = None
+    responseStatus: ResponseStatus | None = None
 
 
 # ---------- GraphQL documents ----------

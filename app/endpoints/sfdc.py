@@ -16,7 +16,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.context.tool_context import set_full_context
 from framework.utils.salesforce_links import build_salesforce_record_url
 from tools.salesforce.client_singleton import get_salesforce_client
-from tools.salesforce.core import run_in_threadpool
+from tools.salesforce.salesforce_client import run_in_threadpool
 
 logger = get_logger()
 

@@ -8,7 +8,7 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from tools.salesforce.client_singleton import get_salesforce_client
-from tools.salesforce.core import run_in_threadpool
+from tools.salesforce.salesforce_client import run_in_threadpool
 
 logger = get_logger()
 

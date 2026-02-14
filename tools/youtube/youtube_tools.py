@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from config.settings import MASTER_AGENT_NAME
 from framework.base_client import depends_on_client
@@ -18,13 +18,17 @@ from tools.youtube.client_singleton import get_youtube_client
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def search_youtube_videos(query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
+async def search_youtube_videos(
+    query: str,
+    max_results: int = 10,
+    order: Literal["relevance", "date", "viewCount", "rating", "title"] = "relevance",
+) -> dict[str, Any]:
     """Search YouTube for videos.
 
     Args:
         query: Search query string.
         max_results: Max number of results (1-50).
-        order: Result ordering (e.g., relevance, date, viewCount, rating).
+        order: Result ordering. Valid values: relevance, date, viewCount, rating, title.
 
     Returns:
         JSON with a "results" array of compact video items.
