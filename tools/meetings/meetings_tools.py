@@ -20,7 +20,7 @@ SendUpdates = Literal["all", "externalOnly", "none"]
 # Google Calendar attendee response status
 ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
 # Supported CRM record types for meeting linking
-RecordType = Literal["Account", "Opportunity", "Contact"]
+RecordType = Literal["Account", "Opportunity", "Lead", "Contact"]
 
 
 # ---------- Helper functions for LLM-friendly responses ----------

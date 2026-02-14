@@ -1619,12 +1619,21 @@ class Agent(Executable):
                 context_usage_percentage=context.metrics_collector["context_usage_percentage"],
                 custom_metrics=context.get_custom_metrics(),
             )
-            await ExecutionService.log_execution_metrics(
-                call_id=context.call_id,
-                conversation_id=context.conversation_id,
-                execution_type=ExecutionType.AGENT,
-                metrics=metrics,
-            )
+            try:
+                await ExecutionService.log_execution_metrics(
+                    call_id=context.call_id,
+                    conversation_id=context.conversation_id,
+                    execution_type=ExecutionType.AGENT,
+                    metrics=metrics,
+                )
+            except Exception as e:
+                logger.error(
+                    "log_execution_metrics failed for completed agent call: %s | call=%s conversation=%s",
+                    e,
+                    context.call_id,
+                    context.conversation_id,
+                    exc_info=True,
+                )
 
     @staticmethod
     def _extract_citations(content: str | None) -> list[dict[str, Any]]:
