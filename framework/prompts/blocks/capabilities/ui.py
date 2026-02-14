@@ -55,6 +55,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 - Tables → 4+ rows of data (bullets for fewer)
 - Charts → Trends, comparisons
 - Highlights → Critical/urgent only (never routine)
+- Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
 
 **Syntax:**
 
@@ -62,12 +63,16 @@ Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
 Display: `<highlight>...</highlight>` `<code language="...">...</code>` `<json>{...}</json>`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
+Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
+Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
+Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
 """ + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="kb|web|email|meeting|file" id="ID">LABEL</cite>`
-ID must come from tool output. Cite every tool-derived fact.
+ID must come from tool output. Cite facts referenced in prose.
+UI components are self-contained — do not restate their content as text or citations.
 For emails use `messageId` (provider ID) as the id, not the numeric `id`.
 
 Never wrap XML in code fences.

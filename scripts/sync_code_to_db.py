@@ -13,6 +13,7 @@ Typical usage:
 import argparse
 import asyncio
 import os
+from urllib.parse import urlparse
 
 # Add project root to path for imports (match other scripts).
 import sys
@@ -26,7 +27,13 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-async def _run(*, sync_agents: bool, sync_tools: bool, rebuild_relationships: bool) -> None:
+async def _run(
+    *,
+    sync_agents: bool,
+    sync_tools: bool,
+    rebuild_relationships: bool,
+    prune_missing_tools: bool,
+) -> None:
     # Import inside to avoid side effects unless running.
     if sync_agents:
         from scripts.seed_system_agents import seed_agents
@@ -40,7 +47,7 @@ async def _run(*, sync_agents: bool, sync_tools: bool, rebuild_relationships: bo
     if sync_tools:
         from scripts.seed_system_tools import seed_tools
 
-        await seed_tools()
+        await seed_tools(prune_missing=prune_missing_tools)
 
 
 async def main() -> None:
@@ -62,10 +69,22 @@ async def main() -> None:
         action="store_true",
         help="Rebuild MainAgent->sub-agent relationships for system/code agents (non-destructive for dynamic agents).",
     )
+    parser.add_argument(
+        "--prune-missing-tools",
+        action="store_true",
+        help="Deactivate missing system tools and stale agent tool assignments.",
+    )
     args = parser.parse_args()
 
     if not os.getenv("TENANT"):
-        logger.warning("TENANT not set; ensure database is tenant-scoped correctly.")
+        db_url = os.getenv("DATABASE_URL", "")
+        parsed = urlparse(db_url) if db_url else None
+        inferred_tenant = (parsed.path or "").lstrip("/") if parsed else ""
+        if inferred_tenant:
+            os.environ["TENANT"] = inferred_tenant
+            logger.info(f"TENANT not set; inferred TENANT='{inferred_tenant}' from DATABASE_URL")
+        else:
+            logger.warning("TENANT not set; ensure database is tenant-scoped correctly.")
     if not os.getenv("DATABASE_URL"):
         raise RuntimeError("DATABASE_URL is required")
 
@@ -73,6 +92,7 @@ async def main() -> None:
         sync_agents=not args.no_agents,
         sync_tools=not args.no_tools,
         rebuild_relationships=bool(args.rebuild_relationships),
+        prune_missing_tools=bool(args.prune_missing_tools),
     )
 
 

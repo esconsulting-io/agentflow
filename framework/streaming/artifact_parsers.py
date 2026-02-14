@@ -25,6 +25,7 @@ ARTIFACT_TYPES: set[str] = {
 # These are display-only components parsed by the frontend
 UI_COMPONENT_TAGS: set[str] = {
     # Data display
+    "calendar",
     "meetings",
     "table",
     "timeline",

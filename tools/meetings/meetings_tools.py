@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
@@ -19,6 +19,8 @@ CalendarUpdateScope = Literal["INSTANCE", "SERIES"]
 SendUpdates = Literal["all", "externalOnly", "none"]
 # Google Calendar attendee response status
 ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
+# Supported CRM record types for meeting linking
+RecordType = Literal["Account", "Opportunity", "Contact"]
 
 
 # ---------- Helper functions for LLM-friendly responses ----------
@@ -43,6 +45,8 @@ def _format_meeting(meeting: dict) -> dict:
         'uuid': meeting['uuid'],
         'name': meeting['name'],
         'description': meeting.get('description'),
+        'startDateTime': meeting.get('startDateTime'),
+        'endDateTime': meeting.get('endDateTime'),
         'date': start.strftime('%Y-%m-%d'),
         'day': start.strftime('%A'),
         'time': start.strftime('%I:%M %p'),
@@ -55,6 +59,7 @@ def _format_meeting(meeting: dict) -> dict:
         'attendees_count': len(attendees),
         'attendees_preview': attendee_emails,
         'external_count': sum(1 for a in attendees if not a.get('isInternal')),
+        'internalOnly': all(a.get('isInternal') for a in attendees) if attendees else True,
         'rating': meeting['rating']['rating'] if meeting.get('rating') else None,
         'is_recurring': meeting.get('isRecurring', False),
         'has_bot_scheduled': meeting.get('hasBotScheduled', False),
@@ -104,8 +109,6 @@ class MeetingsQueryInput(BaseModel):
     fullDay: bool | None = None
     externalOnly: bool | None = None
     internalOnly: bool | None = None
-    isAttendee: bool | None = None
-    isAccepted: bool | None = None
     startDateTime: str | None = None
     endDateTime: str | None = None
     inverse: bool | None = None
@@ -113,7 +116,6 @@ class MeetingsQueryInput(BaseModel):
     recordId: str | None = None
     recordIds: list[str] | None = None
     repIds: list[str] | None = None
-    offset: int = Field(default=0, ge=0)
     responseStatus: str | None = None
 
 
@@ -334,30 +336,6 @@ query CalendarSearch($query: CalendarSearchInput) {
 }
 """
 
-GOOGLE_CALENDAR_EVENT_QUERY = """
-query GoogleCalendarEvent($eventId: ID!, $calendarId: String) {
-  googleCalendarEvent(eventId: $eventId, calendarId: $calendarId)
-}
-"""
-
-GOOGLE_CALENDAR_EVENT_INSTANCES_QUERY = """
-query GoogleCalendarEventInstances(
-  $eventId: ID!
-  $calendarId: String
-  $timeMin: String
-  $timeMax: String
-  $maxResults: Int
-) {
-  googleCalendarEventInstances(
-    eventId: $eventId
-    calendarId: $calendarId
-    timeMin: $timeMin
-    timeMax: $timeMax
-    maxResults: $maxResults
-  )
-}
-"""
-
 CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
 mutation CreateMeetingInGoogleCalendar($input: CreateMeetingInGoogleCalendarInput!) {
   createMeetingInGoogleCalendar(input: $input) {
@@ -528,28 +506,6 @@ query SearchIntegrationRecords($input: SearchIntegrationRecordsInput!) {
 """
 
 
-EDIT_MEETING_NEXT_STEPS_MUTATION = """
-mutation EditMeetingNextSteps($input: EditMeetingNextStepsInput!) {
-  editMeetingNextSteps(input: $input) {
-    meeting {
-      uuid
-      name
-      nextSteps
-      updatedBy {
-        userId
-        email
-        firstName
-        lastName
-        __typename
-      }
-      updatedAt
-      __typename
-    }
-    __typename
-  }
-}
-"""
-
 
 LINK_MEETING_TO_RECORD_MUTATION = """
 mutation LinkMeetingToRecord($input: LinkMeetingToRecordInput!) {
@@ -602,33 +558,6 @@ mutation UnlinkMeetingToRecord($input: UnlinkMeetingToRecordInput!) {
 """
 
 
-LINK_MEETING_TO_CLOSEST_RECORD_MUTATION = """
-mutation LinkMeetingToClosestRecord($input: LinkMeetingToClosestRecordInput!) {
-  linkMeetingToClosestRecord(input: $input) {
-    meeting {
-      uuid
-      name
-      closestRecord {
-        id
-        name
-        type
-        __typename
-      }
-      updatedBy {
-        userId
-        email
-        firstName
-        lastName
-        __typename
-      }
-      updatedAt
-      __typename
-    }
-    __typename
-  }
-}
-"""
-
 
 EDIT_MEETING_PURPOSE_MUTATION = """
 mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
@@ -673,7 +602,12 @@ mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
     source_type="meetings",
 )
 async def get_meeting(uuid: str) -> dict[str, Any]:
-    """Get a meeting by UUID with complete details."""
+    """
+    Get a meeting by UUID with complete details.
+
+    Args:
+        uuid: Meeting UUID (from meetings/calendar_search results).
+    """
     return await execute_graphql(
         "Meeting",
         MEETING_QUERY,
@@ -714,7 +648,13 @@ async def meeting_purposes() -> dict[str, Any]:
     icon_type="custom",
 )
 async def search_integration_records(query: str, limit: int = 10) -> dict[str, Any]:
-    """Resolve human record names (e.g., Apple) to IntegrationRecord IDs."""
+    """
+    Resolve record names (e.g., Apple) to IntegrationRecord IDs.
+
+    Args:
+        query: Record name text to search (account/opportunity/lead/contact).
+        limit: Maximum records to return (default: 10).
+    """
     data = await execute_graphql(
         "SearchIntegrationRecords",
         SEARCH_INTEGRATION_RECORDS_QUERY,
@@ -746,8 +686,6 @@ async def meetings(
     fullDay: bool | None = None,
     externalOnly: bool | None = None,
     internalOnly: bool | None = None,
-    isAttendee: bool | None = None,
-    isAccepted: bool | None = None,
     startDateTime: str | None = None,
     endDateTime: str | None = None,
     inverse: bool | None = None,
@@ -755,16 +693,35 @@ async def meetings(
     recordId: str | None = None,
     recordIds: list[str] | None = None,
     repIds: list[str] | None = None,
-    offset: int = 0,
     responseStatus: ResponseStatus | None = None,
 ) -> dict[str, Any]:
     """
     Query meetings with various filtering options.
     Returns simplified format with attendee preview (first 5 names only).
     For full attendee details, use get_meeting (by uuid).
+
+    Args:
+        name: Optional meeting name contains filter.
+        purposeUuid: Optional single purpose UUID (from meeting_purposes).
+        purposeUuids: Optional list of purpose UUIDs (from meeting_purposes).
+        rating: Optional meeting rating value.
+        fullDay: Optional full-day filter (true: only full-day, false: only timed).
+        externalOnly: Optional external filter. true means include only meetings with at least one external attendee.
+        internalOnly: Optional internal filter. true means include only meetings with internal attendees only.
+        startDateTime: Optional range start in ISO 8601.
+        endDateTime: Optional range end in ISO 8601.
+        inverse: Optional reverse-range mode used by historical timeline views.
+        attendeeEmail: Optional attendee email filter.
+        recordId: Optional single CRM record UUID (closestRecordUuid).
+        recordIds: Optional list of CRM record UUIDs.
+        repIds: Optional list of rep IDs (`self` is supported by API behavior).
+        responseStatus: Optional attendee response status filter (needsAction, declined, tentative, accepted).
     """
+    if externalOnly and internalOnly:
+        raise ToolError("Invalid filter: externalOnly and internalOnly cannot both be true.")
+
     # Build query payload
-    query_payload: dict[str, Any] = {"offset": offset}
+    query_payload: dict[str, Any] = {}
     if name is not None:
         query_payload["name"] = name
     if purposeUuid is not None:
@@ -779,10 +736,6 @@ async def meetings(
         query_payload["externalOnly"] = externalOnly
     if internalOnly is not None:
         query_payload["internalOnly"] = internalOnly
-    if isAttendee is not None:
-        query_payload["isAttendee"] = isAttendee
-    if isAccepted is not None:
-        query_payload["isAccepted"] = isAccepted
     if startDateTime is not None:
         query_payload["startDateTime"] = startDateTime
     if endDateTime is not None:
@@ -826,26 +779,6 @@ async def meetings(
 @depends_on_client("graphql")
 @tool(
     agent="MeetingsAgent",
-    name="edit_meeting_next_steps",
-    description="Update the next steps for a meeting.",
-    tags=["meetings", "next_steps", "follow_up", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
-    """Edit the next steps for a meeting."""
-    return await execute_graphql(
-        "EditMeetingNextSteps",
-        EDIT_MEETING_NEXT_STEPS_MUTATION,
-        {"input": {"uuid": uuid, "nextSteps": nextSteps}},
-        tool_name="edit_meeting_next_steps",
-    )
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
     name="link_meeting_to_record",
     description="Link a meeting to a CRM record (Account, Opportunity, Lead, etc.).",
     tags=["meetings", "link", "crm", "graphql"],
@@ -855,14 +788,25 @@ async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
 )
 async def link_meeting_to_record(
     uuid: str,
-    recordType: str,
+    recordType: RecordType,
     recordUuid: str,
     accountUuid: str | None = None,
     opportunityUuid: str | None = None,
     leadUuid: str | None = None,
     meetingUuid: str | None = None,
 ) -> dict[str, Any]:
-    """Link a meeting to a CRM record."""
+    """
+    Link a meeting to a CRM record.
+
+    Args:
+        uuid: Meeting UUID to link.
+        recordType: CRM record type (Account, Opportunity, Lead, Contact).
+        recordUuid: CRM integration record UUID.
+        accountUuid: Optional account UUID helper for account links.
+        opportunityUuid: Optional opportunity UUID helper for opportunity links.
+        leadUuid: Optional lead UUID helper for lead links.
+        meetingUuid: Optional meeting UUID alias used by some legacy flows.
+    """
     # Build input payload
     input_payload: dict[str, Any] = {
         "uuid": uuid,
@@ -909,26 +853,6 @@ async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
 @depends_on_client("graphql")
 @tool(
     agent="MeetingsAgent",
-    name="link_meeting_to_closest_record",
-    description="Automatically link a meeting to the closest matching CRM record.",
-    tags=["meetings", "auto_link", "crm", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
-    """Link a meeting to its closest matching record."""
-    return await execute_graphql(
-        "LinkMeetingToClosestRecord",
-        LINK_MEETING_TO_CLOSEST_RECORD_MUTATION,
-        {"input": {"uuid": uuid}},
-        tool_name="link_meeting_to_closest_record",
-    )
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
     name="edit_meeting_purpose",
     description="Update the purpose/category of a meeting.",
     tags=["meetings", "purpose", "category", "graphql"],
@@ -937,7 +861,13 @@ async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
     icon_type="custom",
 )
 async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
-    """Edit the purpose of a meeting."""
+    """
+    Edit the purpose of a meeting.
+
+    Args:
+        uuid: Meeting UUID to update.
+        purposeUuid: Purpose UUID from meeting_purposes.
+    """
     return await execute_graphql(
         "EditMeetingPurpose",
         EDIT_MEETING_PURPOSE_MUTATION,
@@ -969,6 +899,24 @@ async def calendar_search(
     isLinked: bool = True,
     repIds: list[str] | None = None,
 ) -> dict[str, Any]:
+    """
+    Search meetings using the calendar search index.
+
+    Args:
+        startDateTime: Required range start in ISO 8601.
+        endDateTime: Required range end in ISO 8601.
+        purposeUuids: Optional list of purpose UUIDs.
+        fullDay: Optional full-day filter.
+        externalOnly: Optional external filter. true means at least one external attendee.
+        internalOnly: Optional internal filter. true means internal-only meetings.
+        isAttendee: Optional attendee scoping flag (API-level behavior).
+        isAccepted: Optional accepted-attendee scoping flag (API-level behavior).
+        isLinked: Whether to include only linked meetings (default: true).
+        repIds: Optional list of rep IDs.
+    """
+    if externalOnly and internalOnly:
+        raise ToolError("Invalid filter: externalOnly and internalOnly cannot both be true.")
+
     query_payload: dict[str, Any] = {
         "startDateTime": startDateTime,
         "endDateTime": endDateTime,
@@ -991,56 +939,6 @@ async def calendar_search(
         CALENDAR_SEARCH_QUERY,
         {"query": query_payload},
         tool_name="calendar_search",
-    )
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="google_calendar_event",
-    description="Fetch a raw Google Calendar event by eventId (JSON).",
-    tags=["meetings", "calendar", "google", "read", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def google_calendar_event(eventId: str, calendarId: str | None = None) -> dict[str, Any]:
-    return await execute_graphql(
-        "GoogleCalendarEvent",
-        GOOGLE_CALENDAR_EVENT_QUERY,
-        {"eventId": eventId, "calendarId": calendarId},
-        tool_name="google_calendar_event",
-    )
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="google_calendar_event_instances",
-    description="Fetch raw Google Calendar event instances for a recurring event (JSON).",
-    tags=["meetings", "calendar", "google", "read", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def google_calendar_event_instances(
-    eventId: str,
-    calendarId: str | None = None,
-    timeMin: str | None = None,
-    timeMax: str | None = None,
-    maxResults: int | None = None,
-) -> dict[str, Any]:
-    return await execute_graphql(
-        "GoogleCalendarEventInstances",
-        GOOGLE_CALENDAR_EVENT_INSTANCES_QUERY,
-        {
-            "eventId": eventId,
-            "calendarId": calendarId,
-            "timeMin": timeMin,
-            "timeMax": timeMax,
-            "maxResults": maxResults,
-        },
-        tool_name="google_calendar_event_instances",
     )
 
 
@@ -1071,6 +969,26 @@ async def create_meeting(
     createMeetLink: bool = True,
     overwriteExisting: bool = False,
 ) -> dict[str, Any]:
+    """
+    Create (schedule) a meeting in Google Calendar.
+
+    Args:
+        name: Meeting title.
+        startDateTime: Meeting start in ISO 8601.
+        endDateTime: Meeting end in ISO 8601.
+        timezone: Optional IANA timezone (e.g., America/New_York).
+        description: Optional meeting description/body.
+        meetingGoal: Optional meeting goal text.
+        meetingLink: Optional explicit meeting URL.
+        recurrence: Optional Google-style recurrence payload.
+        purposeUuid: Optional purpose UUID from meeting_purposes.
+        stage: Optional stage label.
+        attendeeEmails: Optional attendee email list.
+        calendarId: Optional target calendar ID.
+        sendUpdates: Optional email update mode (all, externalOnly, none).
+        createMeetLink: Whether to auto-create a Meet link (default: true).
+        overwriteExisting: Whether to overwrite existing external event if linked (default: false).
+    """
     meeting_payload: dict[str, Any] = {
         "name": name,
         "startDateTime": startDateTime,
@@ -1261,6 +1179,13 @@ async def get_transcripts(
     meetingId: str | None = None,
     accountId: str | None = None,
 ) -> dict[str, Any]:
+    """
+    List transcript summaries for a meeting or account.
+
+    Args:
+        meetingId: Optional meeting UUID.
+        accountId: Optional account UUID. Provide meetingId or accountId.
+    """
     if not meetingId and not accountId:
         raise ToolError(
             "Provide meetingId or accountId",
@@ -1295,6 +1220,13 @@ async def get_transcript(
     botId: str,
     include_text: bool = True,
 ) -> dict[str, Any]:
+    """
+    Get a single transcript by bot ID.
+
+    Args:
+        botId: Recall bot ID (from get_transcripts result).
+        include_text: Include full transcript text in response (default: true).
+    """
     query = GET_TRANSCRIPT_WITH_TEXT_QUERY if include_text else GET_TRANSCRIPT_QUERY
     operation = "GetTranscriptWithText" if include_text else "GetTranscript"
     return await execute_graphql(

@@ -144,7 +144,7 @@ async def get_reminder(uuid: str) -> dict[str, Any]:
     Get details of a specific reminder.
 
     Args:
-        uuid: The reminder UUID
+        uuid: Reminder UUID (from list_reminders or create_reminder).
 
     Returns:
         dict: Reminder details including title, scheduledAt, status, linked meeting/task
@@ -197,12 +197,12 @@ async def create_reminder(
 
     Args:
         title: Reminder title (required)
-        scheduled_at: When to remind (ISO datetime string, required)
+        scheduled_at: When to remind (ISO 8601 datetime, e.g. 2026-02-13T14:00:00Z or 2026-02-13T14:00:00-05:00).
         body: Optional longer description
         delivery_method: How to deliver (in_app, slack, email). Default: in_app
-        meeting_uuid: Optional UUID of related meeting
-        task_uuid: Optional UUID of related task
-        record_id: Optional CRM record ID
+        meeting_uuid: Optional related meeting UUID (from meetings/get_meeting).
+        task_uuid: Optional related task UUID (from tasks tool results).
+        record_id: Optional CRM integration record ID/UUID.
 
     Returns:
         dict: Created reminder with uuid, title, scheduledAt, status
@@ -263,7 +263,7 @@ async def cancel_reminder(uuid: str) -> dict[str, Any]:
     Cancel a pending reminder.
 
     Args:
-        uuid: The reminder UUID to cancel
+        uuid: Reminder UUID to cancel (from list_reminders).
 
     Returns:
         dict: Cancelled reminder with updated status

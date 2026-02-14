@@ -20,6 +20,8 @@ EMAILS_PROMPT = _prompt_result.prompt
     custom_instructions=(
         "Use `emails` to fetch recent emails. "
         "Use `email_threads(record_id=...)` or `account_email_threads(account_id=...)` to fetch threaded conversations. "
+        "Use provider `messageId` values when calling `get_email(message_id=...)` (not numeric `id`). "
+        "For analytics tools, prefer valid interval enums and common timeframe values (past_week, past_month, past_quarter, past_year). "
         "When drafting an email for the user to review, emit a <draft_email> artifact so they can review, edit, and send it. "
         "Use `send_email` only when the user explicitly asks to send without review. "
         "Use `email_volume_analytics` and `email_recipient_roles_analytics` when the user asks for email activity trends. "

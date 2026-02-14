@@ -241,7 +241,12 @@ mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
     source_type="emails",
 )
 async def get_email(message_id: str) -> dict[str, Any]:
-    """Get an email by messageId with complete details."""
+    """
+    Get an email by messageId with complete details.
+
+    Args:
+        message_id: Provider message ID (`messageId`) from email/thread tool results.
+    """
     return await execute_graphql(
         "FetchEmail",
         FETCH_EMAIL_QUERY,
@@ -318,7 +323,7 @@ async def email_threads(
     Get email threads associated with a specific record.
     
     Args:
-        record_id: The ID of the record to fetch email threads for
+        record_id: Integration record UUID to fetch email threads for.
         days: Number of days to look back for emails (default: 30)
     
     Returns:
@@ -359,7 +364,7 @@ async def account_email_threads(
 
     Args:
         account_id: Account UUID (IntegrationRecord id)
-        offset: Pagination offset (default: 0)
+        offset: Pagination offset (default: 0, must be >= 0)
         limit: Pagination limit (default: 25)
     """
     if not account_id or not account_id.strip():
@@ -396,6 +401,15 @@ async def email_volume_analytics(
     """
     Wrapper for Syncly GraphQL `getEmailVolumeAnalytics`.
     Returns the `Analytic` payload (labels/datasets/breakdown).
+
+    Args:
+        record_ids: Optional list of integration record UUIDs to scope analytics.
+        rep_ids: Optional list of rep/user IDs to scope analytics.
+        interval: Optional bucket interval (monthly, weekly, daily, quarterly, yearly).
+        timeframe: Optional timeframe hint (common values: past_week, past_month, past_quarter, past_year).
+        direction: Optional message direction filter (INBOUND or OUTBOUND).
+        view_uuid: Optional saved view UUID to scope analytics.
+        first_contact_only: Optional flag to include only first-contact emails.
     """
     input_payload: dict[str, Any] = {}
     if record_ids is not None:
@@ -441,6 +455,13 @@ async def email_recipient_roles_analytics(
     """
     Wrapper for Syncly GraphQL `getEmailRecipientRolesAnalytics`.
     Returns the `Analytic` payload (labels/datasets/breakdown).
+
+    Args:
+        record_ids: Optional list of integration record UUIDs to scope analytics.
+        rep_ids: Optional list of rep/user IDs to scope analytics.
+        interval: Optional bucket interval (monthly, weekly, daily, quarterly, yearly).
+        timeframe: Optional timeframe hint (common values: past_week, past_month, past_quarter, past_year).
+        view_uuid: Optional saved view UUID to scope analytics.
     """
     input_payload: dict[str, Any] = {}
     if record_ids is not None:
@@ -603,6 +624,8 @@ async def send_email(
         to: Recipient email address (required)
         subject: Email subject line (required)
         body: Email body content (required)
+        cc: Optional CC recipients (comma-separated email addresses)
+        bcc: Optional BCC recipients (comma-separated email addresses)
     
     Returns:
         dict: Send result with provider response

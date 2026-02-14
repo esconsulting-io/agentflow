@@ -25,6 +25,7 @@ CAPABILITIES = """**Your Capabilities:**
 
 **Productivity**:
 - File reading/writing
+- Reminders (create, list, get, cancel)
 - Google Drive operations
 - Weather information
 - Calculations
