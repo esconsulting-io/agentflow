@@ -1178,6 +1178,8 @@ class Agent(Executable):
             msg_id_for_artifacts = f"msg_asst_{context.call_id}"
             artifact_middleware = ArtifactMiddleware(context.conversation_id, msg_id_for_artifacts)
 
+        # Intentionally drain the full stream (no early break on finish_reason)
+        # so LiteLLM can finalize primary_* custom metrics.
         async for chunk in stream_generator:
             # Check cancellation during streaming for responsive cancellation
             if context.cancellation_token and context.cancellation_token.is_set():
@@ -1220,11 +1222,6 @@ class Agent(Executable):
             if getattr(delta, "tool_calls", None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
-            if getattr(choice, "finish_reason", None):
-                # Do not break early. Fully draining the wrapped stream allows
-                # LiteLLM metric finalization to run (primary_* custom metrics).
-                continue
-        
         # Flush any remaining content from artifact middleware
         if artifact_middleware:
             final_content = await artifact_middleware.flush()
