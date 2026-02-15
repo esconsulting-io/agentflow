@@ -126,15 +126,35 @@ def _build_timeline_from_parts(
         else:
             children_by_parent.setdefault(p.parent_call_id, []).append(p)
 
-    # Group root-level parts into "turns". A turn starts with a user part and
-    # collects subsequent agent text parts until the next user part.
+    def _is_background_agent_part(part: ConversationPartData) -> bool:
+        if part.part_type != "agent":
+            return False
+        extra = getattr(part, "extra_metadata", None) or {}
+        return bool(extra.get("background"))
+
+    def _part_sort_key(p: ConversationPartData) -> tuple[int, int, str]:
+        return (
+            int(p.seq) if p.seq is not None else 0,
+            int(p.started_at.timestamp() * 1000) if p.started_at else 0,
+            str(getattr(p, "part_id", "")),
+        )
+
+    # Group root-level parts into "turns".
+    # A turn starts with a user part and collects subsequent non-user parts until
+    # the next user part, except background completion parts which are emitted as
+    # standalone assistant turns to preserve chronological UX.
     turns: list[list[ConversationPartData]] = []
     current_turn: list[ConversationPartData] = []
-    for p in root_parts:
+    for p in sorted(root_parts, key=_part_sort_key):
         if p.part_type == "user":
             if current_turn:
                 turns.append(current_turn)
             current_turn = [p]
+        elif _is_background_agent_part(p):
+            if current_turn:
+                turns.append(current_turn)
+                current_turn = []
+            turns.append([p])
         else:
             current_turn.append(p)
     if current_turn:
@@ -155,6 +175,9 @@ def _build_timeline_from_parts(
         dm = ep.display_metadata or {}
         display_label = dm.get("label") or dm.get("display_name") or ep.tool_name
         call_type = ep.part_type
+        input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}
+        is_non_blocking = call_type in {"sub_agent", "tool"} and input_payload.get("blocking") is False
+        execution_status = ep.status
 
         # For top-level executions (children of the root agent), ep.seq is already in the root
         # agent's global seq space (assigned from the parent ExecutionContext). For nested executions
@@ -178,6 +201,8 @@ def _build_timeline_from_parts(
                 "display_name": display_label,
                 "label": dm.get("label"),
                 "content_type": dm.get("content_type"),
+                "non_blocking": is_non_blocking,
+                "execution_status": execution_status,
             },
             "timestamp": ep.started_at.isoformat() if ep.started_at else None,
             "call_type": call_type,
@@ -197,7 +222,26 @@ def _build_timeline_from_parts(
         # Emit nested children (sub-agent text segments + nested tools) rebased after START.
         if ep.call_id and ep.call_id in children_by_parent:
             for child in sorted(children_by_parent[ep.call_id], key=_child_sort_key):
-                if child.part_type == "agent" and child.content:
+                child_extra = getattr(child, "extra_metadata", None) or {}
+                approval_event_type = child_extra.get("approval_event_type")
+                if (
+                    child.part_type == "agent"
+                    and isinstance(approval_event_type, str)
+                    and approval_event_type
+                ):
+                    events.append({
+                        "type": approval_event_type,
+                        "call_id": ep.call_id,
+                        "parent_call_id": ep.parent_call_id,
+                        "root_call_id": ep.root_call_id or ep.call_id,
+                        "content": child_extra.get("approval_payload") or {},
+                        "timestamp": child.started_at.isoformat() if child.started_at else None,
+                        "call_type": call_type,
+                        "call_name": ep.tool_name,
+                        "seq": seq_cursor,
+                    })
+                    seq_cursor += 1
+                elif child.part_type == "agent" and child.content:
                     # Lift sub-agent text segments into the visible container.
                     # For DB storage, sub-agent text segments use parent_call_id=self.call_id,
                     # but streaming emits them with parent_call_id=ep.parent_call_id.
@@ -238,6 +282,8 @@ def _build_timeline_from_parts(
                     "display_name": display_label,
                     "label": dm.get("label"),
                     "content_type": dm.get("content_type"),
+                    "non_blocking": is_non_blocking,
+                    "execution_status": execution_status,
                 },
                 "timestamp": ep.completed_at.isoformat(),
                 "call_type": call_type,
@@ -252,7 +298,12 @@ def _build_timeline_from_parts(
                 "root_call_id": ep.root_call_id or ep.call_id,
                 "content": ep.error_info,
                 "display_config": {"icon": "exclamation-circle", "title": ep.tool_name, "duration_ms": ep.duration_ms},
-                "metadata": {"display_name": display_label, "label": dm.get("label")},
+                "metadata": {
+                    "display_name": display_label,
+                    "label": dm.get("label"),
+                    "non_blocking": is_non_blocking,
+                    "execution_status": execution_status,
+                },
                 "timestamp": (ep.completed_at or ep.started_at).isoformat() if (ep.completed_at or ep.started_at) else None,
                 "call_type": call_type,
                 "call_name": ep.tool_name,
@@ -296,10 +347,16 @@ def _build_timeline_from_parts(
             getattr(metric, "timestamp", None),
         )
 
+        has_background_agent = any(_is_background_agent_part(ap) for ap in agent_parts)
+
         # Collect tool/sub-agent execution parts that are direct children of this agent.
         # These have parent_call_id = root_call_id (the agent's call_id).
-        exec_parts = children_by_parent.get(root_call_id, []) if root_call_id else []
-        exec_parts = [p for p in exec_parts if p.part_type in ("tool", "sub_agent")]
+        # Background completion turns are standalone assistant messages and should not
+        # rehydrate previous tool containers from the original call graph.
+        exec_parts: list[ConversationPartData] = []
+        if not has_background_agent:
+            exec_parts = children_by_parent.get(root_call_id, []) if root_call_id else []
+            exec_parts = [p for p in exec_parts if p.part_type in ("tool", "sub_agent")]
 
         unified_events: list[dict[str, Any]] = []
 
@@ -372,18 +429,39 @@ def _build_timeline_from_parts(
         # Sort unified events by seq for deterministic ordering
         unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
 
+        # Background completion turns are written by the batch processor, but they
+        # still reference the originating root_call_id. Reuse that execution metric
+        # when available so model/tokens/context stats render consistently.
+        # If legacy data is missing metrics for a background turn, avoid 500s.
+        if has_background_agent:
+            if metric is not None:
+                try:
+                    asst_metadata = _build_assistant_metadata(metric, root_call_id)
+                except ValueError:
+                    asst_metadata = {}
+            else:
+                asst_metadata = {}
+        else:
+            asst_metadata = _build_assistant_metadata(metric, root_call_id)
+
         asst_msg: dict[str, Any] = {
-            "id": f"msg_asst_{root_call_id}" if root_call_id else last_agent.part_id,
+            "id": last_agent.part_id,
             "role": "assistant",
             "content": full_content,
             "timestamp": ts_ms,
             "seq": last_agent.seq,
-            "metadata": _build_assistant_metadata(metric, root_call_id),
+            "metadata": asst_metadata,
             "unifiedEvents": unified_events,
         }
         ui_messages.append(asst_msg)
 
-    ui_messages.sort(key=lambda m: int(m.get("seq") or 0))
+    ui_messages.sort(
+        key=lambda m: (
+            int(m.get("seq") or 0),
+            int(m.get("timestamp") or 0),
+            str(m.get("id") or ""),
+        )
+    )
     return ui_messages
 
 # Router with authentication required for all routes

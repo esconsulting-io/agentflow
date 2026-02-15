@@ -400,12 +400,26 @@ class Tool(Executable):
     def _openai_parameters_schema(self) -> dict[str, Any]:
         """Single source of truth for OpenAI parameter schema (cached)."""
         if not self.args_schema:
-            return {"type": "object", "properties": {}, "required": []}
-        try:
-            return get_parameter_schema_clean(self.args_schema)
-        except Exception as e:
-            logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
-            return {"type": "object", "properties": {}, "required": []}
+            base_schema: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
+        else:
+            try:
+                base_schema = get_parameter_schema_clean(self.args_schema)
+            except Exception as e:
+                logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
+                base_schema = {"type": "object", "properties": {}, "required": []}
+        # Global execution-control flag for async delegation.
+        # This is orchestrator-handled and stripped before tool validation/execution.
+        properties = base_schema.setdefault("properties", {})
+        if isinstance(properties, dict) and "blocking" not in properties:
+            properties["blocking"] = {
+                "type": "boolean",
+                "description": "Whether to wait for this tool result in the current turn. Set false to run in background.",
+                "default": True,
+            }
+        required = base_schema.get("required")
+        if isinstance(required, list):
+            base_schema["required"] = [r for r in required if r != "blocking"]
+        return base_schema
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return the tool definition in OpenAI function calling format."""
@@ -757,6 +771,9 @@ class Tool(Executable):
             raw_input=input,
             args_model=self.args_schema,
         )
+        # `blocking` is an execution control flag handled by the orchestrator.
+        # Never pass it into tool business-argument validation/execution.
+        args.pop("blocking", None)
 
         if self._has_params:
             validated_args = self.validate_parameters(args)

@@ -4,8 +4,14 @@ Batch job processor.
 Handles background processing of batch jobs submitted via the API.
 """
 from __future__ import annotations
-from typing import Any, TYPE_CHECKING
-from framework.batch.job_store import mark_processing, mark_completed, mark_failed, save_results
+import contextlib
+import json
+from typing import TYPE_CHECKING, Any
+
+from framework.batch.job_store import mark_completed, mark_failed, mark_processing, save_results
+from framework.models.executable import Event, EventType
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 
@@ -13,6 +19,16 @@ if TYPE_CHECKING:
     from app.endpoints.completions import CompletionRequest
 
 logger = get_logger()
+_APPROVAL_EVENT_TYPES: set[EventType] = {
+    EventType.APPROVAL_REQUIRED,
+    EventType.APPROVAL_PENDING,
+    EventType.APPROVAL_APPROVED,
+    EventType.APPROVAL_DENIED,
+    EventType.APPROVAL_MODIFIED,
+    EventType.APPROVAL_TIMEOUT,
+    EventType.APPROVAL_BYPASSED,
+    EventType.APPROVAL_ESCALATED,
+}
 
 
 async def process_batch_job(
@@ -28,14 +44,14 @@ async def process_batch_job(
         request_payload: Serialized CompletionRequest
         tenant_id: Tenant identifier for multi-tenancy
     """
-    # Import inside function to avoid circular import
-    from app.endpoints.completions import CompletionRequest
-    request = CompletionRequest.model_validate(request_payload)
-    config = request.to_config()
-
     await mark_processing(job_id)
-    
+
     try:
+        # Import inside function to avoid circular import
+        from app.endpoints.completions import CompletionRequest
+
+        request = CompletionRequest.model_validate(request_payload)
+        config = request.to_config()
         results = await execute_operation(config, tenant_id=tenant_id)
         
         # Format results for storage
@@ -68,5 +84,326 @@ async def process_batch_job(
         await mark_failed(job_id, str(exc))
 
 
-__all__ = ["process_batch_job"]
+def _coerce_output_data(result: Any) -> dict[str, Any] | None:
+    if isinstance(result, dict):
+        return result
+    if isinstance(result, str):
+        return {"result": result, "type": "string"}
+    if result is not None:
+        return {"result": str(result), "type": "other"}
+    return None
+
+
+def _build_background_completion_content(tool_name: str, success: bool, result: Any, role: str) -> str:
+    """Build user-facing follow-up content after background async completion."""
+    if not success:
+        if isinstance(result, dict):
+            err = result.get("error_message") or result.get("error") or str(result)
+        else:
+            err = str(result)
+        return f"Background {role} '{tool_name}' failed: {err}"
+
+    if isinstance(result, str) and result.strip():
+        return result
+
+    if isinstance(result, (dict, list)):
+        return json.dumps(result, ensure_ascii=False)
+
+    return f"Background {role} '{tool_name}' completed."
+
+
+async def _persist_background_approval_event(
+    *,
+    conversation_id: str,
+    root_call_id: str | None,
+    event: Event,
+) -> None:
+    if event.type not in _APPROVAL_EVENT_TYPES:
+        return
+    approval_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    approval_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
+    await ExecutionService.record_text_segment(
+        conversation_id=conversation_id,
+        call_id=event.call_id,
+        parent_call_id=event.call_id,
+        root_call_id=root_call_id,
+        content="",
+        seq=approval_seq,
+        extra_metadata={
+            "approval_event_type": event.type.value,
+            "approval_payload": approval_payload,
+            "background": True,
+        },
+        part_id=f"bg_appr_{event.call_id}_{approval_seq}",
+    )
+
+
+async def process_sub_agent_job(
+    job_id: str,
+    *,
+    sub_agent: Any,
+    raw_args: str,
+    tool_call_id: str,
+    tool_name: str,
+    conversation_id: str | None,
+    message_id: str | None,
+    parent_call_id: str,
+    root_call_id: str | None,
+    scoped_history: list[dict[str, Any]],
+    model_override: str | None = None,
+    temperature_override: float | None = None,
+    request_context: dict[str, Any] | None = None,
+) -> None:
+    """Execute a queued background sub-agent job and persist terminal state."""
+    background_result: Any = None
+    success = False
+    await mark_processing(job_id)
+    try:
+        runner = sub_agent.run(
+            input=raw_args,
+            call_id=tool_call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=False,
+            verbose=False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=scoped_history,
+            model_override=model_override,
+            temperature_override=temperature_override,
+            request_context=request_context,
+        )
+        async for event in runner:
+            if conversation_id and event.type in _APPROVAL_EVENT_TYPES:
+                try:
+                    await _persist_background_approval_event(
+                        conversation_id=conversation_id,
+                        root_call_id=root_call_id,
+                        event=event,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Failed to persist background sub-agent approval event",
+                        extra={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
+                    )
+            if event.type == EventType.END and isinstance(event.content, dict):
+                background_result = event.content.get("result")
+            elif event.type == EventType.ERROR:
+                background_result = event.content
+
+        is_error_result = isinstance(background_result, dict) and "error_message" in background_result
+        success = not is_error_result
+        await save_results(
+            job_id,
+            [
+                {
+                    "index": 0,
+                    "success": success,
+                    "result": background_result,
+                    "error": None if success else str(background_result),
+                }
+            ],
+        )
+    except Exception as exc:
+        background_result = {
+            "error_message": str(exc),
+            "error_type": type(exc).__name__,
+        }
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                [{"index": 0, "success": False, "result": None, "error": str(exc)}],
+            )
+    finally:
+        output_data = _coerce_output_data(background_result)
+        if success:
+            try:
+                await mark_completed(job_id)
+            except Exception as exc:
+                logger.error("Failed to mark background job completed", extra={"job_id": job_id, "error": str(exc)})
+        else:
+            try:
+                await mark_failed(job_id, str(background_result))
+            except Exception as exc:
+                logger.error("Failed to mark background job failed", extra={"job_id": job_id, "error": str(exc)})
+        try:
+            await ExecutionService.complete_execution_part(
+                part_id=tool_call_id,
+                output_data=output_data,
+                error_info=None if success else output_data,
+                status="completed" if success else "failed",
+            )
+        except Exception as exc:
+            logger.error(
+                "Failed to complete execution part for background sub-agent job",
+                extra={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
+            )
+        if conversation_id:
+            try:
+                notification_seq = await ConversationService.reserve_seq_block(
+                    conversation_id,
+                    block_size=1,
+                )
+                notification_content = _build_background_completion_content(
+                    tool_name=tool_name,
+                    success=success,
+                    result=background_result,
+                    role="sub-agent",
+                )
+                await ExecutionService.record_text_segment(
+                    conversation_id=conversation_id,
+                    call_id=root_call_id or parent_call_id,
+                    parent_call_id=None,
+                    root_call_id=root_call_id,
+                    content=notification_content,
+                    seq=notification_seq,
+                    extra_metadata={
+                        "background_task_id": job_id,
+                        "background": True,
+                        "tool_name": tool_name,
+                        "background_success": success,
+                    },
+                    part_id=f"bg_{job_id}",
+                )
+            except Exception as exc:
+                logger.error(
+                    "Failed to record background sub-agent completion segment",
+                    extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+                )
+
+
+async def process_tool_job(
+    job_id: str,
+    *,
+    tool_obj: Any,
+    raw_args: str,
+    tool_call_id: str,
+    tool_name: str,
+    conversation_id: str | None,
+    message_id: str | None,
+    parent_call_id: str,
+    root_call_id: str | None,
+    request_context: dict[str, Any] | None = None,
+) -> None:
+    """Execute a queued background tool job and persist terminal state."""
+    background_result: Any = None
+    success = False
+    await mark_processing(job_id)
+    try:
+        runner = tool_obj.run(
+            input=raw_args,
+            call_id=tool_call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=False,
+            verbose=False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            request_context=request_context,
+        )
+        async for event in runner:
+            if conversation_id and event.type in _APPROVAL_EVENT_TYPES:
+                try:
+                    await _persist_background_approval_event(
+                        conversation_id=conversation_id,
+                        root_call_id=root_call_id,
+                        event=event,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Failed to persist background tool approval event",
+                        extra={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
+                    )
+            if event.type == EventType.END and isinstance(event.content, dict):
+                background_result = event.content.get("result")
+            elif event.type == EventType.ERROR:
+                background_result = event.content
+
+        is_error_result = isinstance(background_result, dict) and "error_message" in background_result
+        success = not is_error_result
+        await save_results(
+            job_id,
+            [
+                {
+                    "index": 0,
+                    "success": success,
+                    "result": background_result,
+                    "error": None if success else str(background_result),
+                }
+            ],
+        )
+    except Exception as exc:
+        background_result = {
+            "error_message": str(exc),
+            "error_type": type(exc).__name__,
+        }
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                [{"index": 0, "success": False, "result": None, "error": str(exc)}],
+            )
+    finally:
+        output_data = _coerce_output_data(background_result)
+        if success:
+            try:
+                await mark_completed(job_id)
+            except Exception as exc:
+                logger.error("Failed to mark background tool job completed", extra={"job_id": job_id, "error": str(exc)})
+        else:
+            try:
+                await mark_failed(job_id, str(background_result))
+            except Exception as exc:
+                logger.error("Failed to mark background tool job failed", extra={"job_id": job_id, "error": str(exc)})
+        try:
+            await ExecutionService.complete_execution_part(
+                part_id=tool_call_id,
+                output_data=output_data,
+                error_info=None if success else output_data,
+                status="completed" if success else "failed",
+            )
+        except Exception as exc:
+            logger.error(
+                "Failed to complete execution part for background tool job",
+                extra={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
+            )
+        if conversation_id:
+            try:
+                notification_seq = await ConversationService.reserve_seq_block(
+                    conversation_id,
+                    block_size=1,
+                )
+                notification_content = _build_background_completion_content(
+                    tool_name=tool_name,
+                    success=success,
+                    result=background_result,
+                    role="tool",
+                )
+                await ExecutionService.record_text_segment(
+                    conversation_id=conversation_id,
+                    call_id=root_call_id or parent_call_id,
+                    parent_call_id=None,
+                    root_call_id=root_call_id,
+                    content=notification_content,
+                    seq=notification_seq,
+                    extra_metadata={
+                        "background_task_id": job_id,
+                        "background": True,
+                        "tool_name": tool_name,
+                        "background_success": success,
+                    },
+                    part_id=f"bg_{job_id}",
+                )
+            except Exception as exc:
+                logger.error(
+                    "Failed to record background tool completion segment",
+                    extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+                )
+            except Exception as exc:
+                logger.error(
+                    "Failed to record background sub-agent completion segment",
+                    extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+                )
+
+
+__all__ = ["process_batch_job", "process_sub_agent_job", "process_tool_job"]
 

@@ -241,6 +241,35 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete conversation {conversation_id}: {e}")
             raise
 
+    async def reserve_conversation_seq_block(self, conversation_id: str, block_size: int) -> int:
+        """Atomically reserve a contiguous seq block for a conversation."""
+        if block_size <= 0:
+            raise ValueError("block_size must be > 0")
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET next_seq = next_seq + :block_size
+                    WHERE conversation_id = :conversation_id
+                    RETURNING next_seq - :block_size AS start_seq
+                    """
+                )
+                result = await session.execute(
+                    stmt,
+                    {"conversation_id": conversation_id, "block_size": int(block_size)},
+                )
+                row = result.first()
+                if row is None:
+                    raise ValueError(f"Conversation not found: {conversation_id}")
+                await session.commit()
+                return int(row.start_seq)
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to reserve seq block for conversation {conversation_id}: {e}"
+            )
+            raise
+
     # Conversation Parts operations
     async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
         """Create a new conversation part record."""
@@ -331,7 +360,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
                     else:
                         stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
-                stmt = stmt.order_by(ConversationPart.seq).limit(limit).offset(offset)
+                stmt = (
+                    stmt.order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.part_id,
+                    )
+                    .limit(limit)
+                    .offset(offset)
+                )
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
@@ -348,7 +385,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .where(
                         ConversationPart.parent_call_id == parent_call_id,
                     )
-                    .order_by(ConversationPart.seq)
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.part_id,
+                    )
                     .limit(limit)
                 )
                 result = await session.execute(stmt)
@@ -367,7 +408,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .where(
                         ConversationPart.call_id == call_id,
                     )
-                    .order_by(ConversationPart.seq)
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.part_id,
+                    )
                 )
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
@@ -401,7 +446,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.tool_name == tool_name,
                         ConversationPart.seq < before_seq,
                     )
-                    .order_by(ConversationPart.seq)
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.part_id,
+                    )
                 )
                 result = await session.execute(sub_agent_stmt)
                 prior_call_ids = [row[0] for row in result.all()]
@@ -413,7 +462,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 children_stmt = (
                     select(ConversationPart)
                     .where(ConversationPart.parent_call_id.in_(prior_call_ids))
-                    .order_by(ConversationPart.seq)
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.part_id,
+                    )
                     .limit(limit)
                 )
                 result = await session.execute(children_stmt)

@@ -204,6 +204,11 @@ class DatabaseInterface(ABC):
         """Delete a conversation and all related data."""
         pass
 
+    @abstractmethod
+    async def reserve_conversation_seq_block(self, conversation_id: str, block_size: int) -> int:
+        """Atomically reserve a contiguous seq block and return its starting seq."""
+        pass
+
     # Conversation parts operations
     @abstractmethod
     async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:

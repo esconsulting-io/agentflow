@@ -230,12 +230,13 @@ class ExecutionService:
         content: str,
         seq: int,
         extra_metadata: dict[str, Any] | None = None,
+        part_id: str | None = None,
     ) -> ConversationPartData:
         """Write an agent text segment as a conversation_part."""
         db = await get_database()
-        part_id = f"seg_{uuid.uuid4().hex[:12]}"
+        generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
         return await db.create_conversation_part(ConversationPartData(
-            part_id=part_id,
+            part_id=generated_part_id,
             conversation_id=conversation_id,
             part_type="agent",
             seq=seq,

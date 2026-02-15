@@ -24,6 +24,7 @@ pytestmark = [
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.agents.tool_executor import ToolExecutor
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
 from framework.tools.tool import Tool
@@ -191,11 +192,11 @@ class TestTemperatureCascade:
             "temperature" in sub_agent_execute_sig.parameters
         ), "SubAgent.execute_as_tool method should accept temperature parameter"
 
-        # Check Agent._execute_tool_calls signature
-        tool_calls_sig = inspect.signature(self.master_agent._execute_tool_calls)
+        # Check ToolExecutor.execute signature
+        tool_calls_sig = inspect.signature(ToolExecutor.execute)
         assert (
             "temperature_override" in tool_calls_sig.parameters
-        ), "Agent._execute_tool_calls method should accept temperature_override parameter"
+        ), "ToolExecutor.execute method should accept temperature_override parameter"
 
         print("✅ All agent methods have correct temperature parameter signatures")
 
@@ -210,7 +211,7 @@ class TestTemperatureCascade:
             "Frontend BaseAgentRequest.temperature_override",
             "API Endpoint kwargs (build_llm_overrides)",
             "Agent._do(temperature_override=...)",
-            "Agent._execute_tool_calls(temperature_override=...)",
+            "ToolExecutor.execute(temperature_override=...)",
             "Sub-agent.run(temperature_override=...)",
             "Sub-agent.chat(temperature_override=...)",
             "LLM Service with temperature",

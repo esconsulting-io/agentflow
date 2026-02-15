@@ -443,9 +443,9 @@ async def chat_with_agent(
             ],
         }
 
-        # Get the next seq number for continuing existing conversations
-        # Must be done BEFORE persisting user message so seq values are correct
-        initial_seq = await ConversationService.get_max_seq(conversation_id) if not is_new_conversation else 0
+        # Reserve a unique seq range for this request so concurrent writers
+        # (other chat requests/background completions) cannot collide.
+        initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
         # Persist the raw user message (without any context tags) exactly once.
         # This preserves a clean conversation history for the UI while allowing the LLM
@@ -615,8 +615,8 @@ async def run_sub_agent_directly(
         if getattr(request, "reset_conversation_history", None) is not None:
             kwargs["reset_conversation_history"] = request.reset_conversation_history
 
-        # Get the next seq number for continuing existing conversations
-        initial_seq = await ConversationService.get_max_seq(conversation_id) if conversation_id else 0
+        # Reserve a unique seq range for this request to avoid seq collisions.
+        initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
         # Per-request context for sub-agent system prompt (only enrich SalesforceAgent).
         # Include global personalization for all sub-agents; add Salesforce context as needed.

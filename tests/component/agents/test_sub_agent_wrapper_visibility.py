@@ -13,6 +13,7 @@ pytestmark = [
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.agents.tool_executor import ToolExecutor
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
@@ -70,7 +71,19 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
     )
 
     events = []
-    async for ev in master._execute_tool_calls(tool_calls, context):
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        sub_agents=master._sub_agents,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+    async for ev in executor.execute(
+        tool_calls=tool_calls,
+        context=context,
+        content="",
+        accumulated_content="",
+        accumulated_tool_calls=[],
+    ):
         events.append(ev)
 
     # There should be exactly one wrapper END with wrapper call_id
@@ -114,7 +127,19 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
     )
 
     events = []
-    async for ev in master._execute_tool_calls(tool_calls, context):
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        sub_agents=master._sub_agents,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+    async for ev in executor.execute(
+        tool_calls=tool_calls,
+        context=context,
+        content="",
+        accumulated_content="",
+        accumulated_tool_calls=[],
+    ):
         events.append(ev)
 
     # Expect at least one DELTA on the wrapper call_id (re-emitted inner deltas)
