@@ -83,6 +83,7 @@ class Tool(Executable):
         self,
         name: str,
         description: str,
+        label: str | None = None,
         func: Callable[..., Any] | None = None,
         function_code: str | None = None,
         tags: list[str] | None = None,
@@ -115,6 +116,7 @@ class Tool(Executable):
 
         Args:
             name: Tool name
+            label: UI-friendly display label (defaults to name)
             description: Tool description
             func: Function to wrap (sync or async)
             function_code: Source code for secure execution (optional)
@@ -154,6 +156,7 @@ class Tool(Executable):
         # Tool-specific attributes
         self.func = func
         self.function_code = function_code
+        self.label = label
         self.tags = tags or []
         self.group = group
         self.icon_color = icon_color
@@ -455,6 +458,7 @@ class Tool(Executable):
             metadata = EventMetadata(
                 icon=self.icon,
                 display_name=self.name,
+                label=self.label or self.name,
                 description=self.description,
                 content_type=self.inferred_content_type,
                 icon_color=self.icon_color,
@@ -814,6 +818,7 @@ class Tool(Executable):
             metadata=EventMetadata(
                 icon=self.icon or getattr(self, "_default_icon", None),
                 display_name=f"{self.name}",
+                label=self.label or self.name,
                 description="Waiting for approval…",
                 content_type="approval",
             ),
@@ -857,6 +862,7 @@ class Tool(Executable):
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
                         display_name=f"{self.name}",
+                        label=self.label or self.name,
                         description="Approval denied",
                         content_type="approval",
                     ),
@@ -902,6 +908,7 @@ class Tool(Executable):
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
                         display_name=f"{self.name}",
+                        label=self.label or self.name,
                         description="Approval granted",
                         content_type="approval",
                     ),
@@ -1012,6 +1019,7 @@ class Tool(Executable):
         return {
             **base_dict,
             "id": self.id,
+            "label": getattr(self, "label", None),
             "parameters": self._openai_parameters_schema,
             "group": getattr(self, "group", None),
             "tags": getattr(self, "tags", []),

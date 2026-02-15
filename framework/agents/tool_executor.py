@@ -166,6 +166,7 @@ class ToolExecutor:
                                 "animation_type": getattr(display_obj, "animation_type", None),
                                 "content_type": getattr(display_obj, "inferred_content_type", None),
                                 "display_name": getattr(display_obj, "name", tool_name),
+                                "label": getattr(display_obj, "label", None) or getattr(display_obj, "name", tool_name),
                                 "description": getattr(display_obj, "description", None),
                                 "source_type": getattr(display_obj, "source_type", None),
                             }

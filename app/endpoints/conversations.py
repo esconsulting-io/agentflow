@@ -153,6 +153,7 @@ def _build_timeline_from_parts(
         """
         events: list[dict[str, Any]] = []
         dm = ep.display_metadata or {}
+        display_label = dm.get("label") or dm.get("display_name") or ep.tool_name
         call_type = ep.part_type
 
         # For top-level executions (children of the root agent), ep.seq is already in the root
@@ -171,10 +172,11 @@ def _build_timeline_from_parts(
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),
                 "animation_type": dm.get("animation_type"),
-                "title": dm.get("display_name") or ep.tool_name,
+                "title": display_label,
             },
             "metadata": {
-                "display_name": dm.get("display_name") or ep.tool_name,
+                "display_name": display_label,
+                "label": dm.get("label"),
                 "content_type": dm.get("content_type"),
             },
             "timestamp": ep.started_at.isoformat() if ep.started_at else None,
@@ -229,11 +231,12 @@ def _build_timeline_from_parts(
                 "display_config": {
                     "icon": dm.get("icon"),
                     "icon_color": dm.get("icon_color"),
-                    "title": dm.get("display_name") or ep.tool_name,
+                    "title": display_label,
                     "duration_ms": ep.duration_ms,
                 },
                 "metadata": {
-                    "display_name": dm.get("display_name") or ep.tool_name,
+                    "display_name": display_label,
+                    "label": dm.get("label"),
                     "content_type": dm.get("content_type"),
                 },
                 "timestamp": ep.completed_at.isoformat(),
@@ -249,7 +252,7 @@ def _build_timeline_from_parts(
                 "root_call_id": ep.root_call_id or ep.call_id,
                 "content": ep.error_info,
                 "display_config": {"icon": "exclamation-circle", "title": ep.tool_name, "duration_ms": ep.duration_ms},
-                "metadata": {"display_name": ep.tool_name},
+                "metadata": {"display_name": display_label, "label": dm.get("label")},
                 "timestamp": (ep.completed_at or ep.started_at).isoformat() if (ep.completed_at or ep.started_at) else None,
                 "call_type": call_type,
                 "call_name": ep.tool_name,

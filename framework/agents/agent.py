@@ -588,6 +588,7 @@ class Agent(Executable):
             sub_agent_tool = Tool(
                 func=sub_agent_tool_wrapper,
                 name=agent.name,
+                label=getattr(agent.__class__, "_sub_agent_tool_label", None),
                 description=agent.description or f"Sub-agent: {agent.name}",
                 callable_type=ExecutionType.SUB_AGENT,
                 args_schema=tool_schema,

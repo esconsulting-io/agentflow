@@ -45,6 +45,7 @@ class EventMetadata:
     """Metadata for events."""
     icon: str | None = None
     display_name: str | None = None
+    label: str | None = None
     description: str | None = None
     content_type: str | None = None
     icon_color: str | None = None

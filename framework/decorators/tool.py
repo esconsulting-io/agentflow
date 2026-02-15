@@ -350,6 +350,7 @@ def tool(func: Callable[P, R]) -> "DecoratedToolFunction[P, R]": ...
 def tool(
     *,
     name: str | None = None,
+    label: str | None = None,
     description: str | None = None,
     agent: str | None = None,
     tags: list[str] | None = None,
@@ -370,6 +371,7 @@ def tool(
     func: Callable[P, R] | None = None,
     *,
     name: str | None = None,
+    label: str | None = None,
     description: str | None = None,
     agent: str | None = None,
     tags: list[str] | None = None,
@@ -397,6 +399,7 @@ def tool(
     Args:
         func: Function to decorate (when used without parentheses)
         name: Tool name (defaults to function name)
+        label: UI-friendly display label (defaults to tool name)
         description: Tool description (defaults to first line of docstring)
         agent: Target agent name (optional, for targeting specific agents)
         tags: Tags for categorization
@@ -529,6 +532,9 @@ def tool(
                 if source_type is not None:
                     tool_instance.source_type = source_type
                     logger.debug(f"Updated source_type for existing tool '{func_name}'")
+                if label is not None:
+                    tool_instance.label = label
+                    logger.debug(f"Updated label for existing tool '{func_name}'")
             except Exception:
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
@@ -536,6 +542,7 @@ def tool(
             # Create new Tool instance and register it globally
             tool_instance = Tool(
                 name=func_name,
+                label=label,
                 description=func_description,
                 func=func,
                 tags=tags or [],
