@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import JobMetadata, create_job, get_status
 from framework.batch.processor import process_sub_agent_job, process_tool_job
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -314,6 +314,7 @@ class ToolExecutor:
                                 "parent_call_id": context.call_id,
                                 "root_call_id": context.root_call_id,
                             },
+                            tenant_id=get_tenant_id(),
                         )
                         await create_job(
                             job_id=job_id,
@@ -443,6 +444,7 @@ class ToolExecutor:
                                 "parent_call_id": context.call_id,
                                 "root_call_id": context.root_call_id,
                             },
+                            tenant_id=get_tenant_id(),
                         )
                         await create_job(
                             job_id=job_id,

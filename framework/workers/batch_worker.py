@@ -17,6 +17,8 @@ from typing import Optional, Any
 from framework.workers.base import TenantWorker, PollingWorker
 from framework.batch.job_store import (
     get_pending_jobs,
+    mark_failed,
+    mark_processing,
 )
 from framework.batch.processor import process_batch_job
 from framework.logging.enhanced_logger import get_logger
@@ -48,7 +50,7 @@ class BatchJobWorker(PollingWorker):
         """Check for and process pending batch jobs."""
         try:
             # Get pending jobs for this tenant
-            pending_jobs = await get_pending_jobs()
+            pending_jobs = await get_pending_jobs(tenant_id=self.tenant)
             
             if not pending_jobs:
                 logger.debug(f"No pending batch jobs for tenant '{self.tenant}'")
@@ -100,6 +102,12 @@ class BatchJobWorker(PollingWorker):
                 exc_info=True,
                 extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc)},
             )
+            failed = await mark_failed(job_id, str(exc))
+            if not failed:
+                # Dispatch can fail before processor transitions queued->processing.
+                started = await mark_processing(job_id)
+                if started:
+                    await mark_failed(job_id, str(exc))
 
 
 class SingleBatchJobWorker(TenantWorker):

@@ -232,9 +232,11 @@ async def _submit_async_request(
 ) -> OperationJobResponse:
     job_id = str(uuid.uuid4())
     items_serialized = request.serialized_items()
+    tenant = _tenant_id(current_user)
     metadata = JobMetadata(
         operation=request.operation,
         config=request.serialized_config(),
+        tenant_id=tenant,
     )
 
     await create_job(
@@ -245,7 +247,6 @@ async def _submit_async_request(
     )
 
     payload_dict = request.model_dump()
-    tenant = _tenant_id(current_user)
 
     background_tasks.add_task(process_batch_job, job_id, payload_dict, tenant)
 

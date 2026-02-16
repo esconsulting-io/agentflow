@@ -22,11 +22,13 @@ class JobMetadata:
 
     operation: str | None = None
     config: dict[str, Any] | None = None
+    tenant_id: str | None = None
 
     def to_json(self) -> str:
         payload = {
             "operation": self.operation,
             "config": self.config or {},
+            "tenant_id": self.tenant_id,
         }
         return json.dumps(payload)
 
@@ -433,12 +435,14 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
 
 
 async def get_pending_jobs(
+    tenant_id: str | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     """
     Get pending (queued) jobs, optionally filtered by tenant.
     
     Args:
+        tenant_id: Optional tenant scope for queued jobs
         limit: Maximum number of jobs to return
         
     Returns:
@@ -470,6 +474,19 @@ async def get_pending_jobs(
             if metadata:
                 if isinstance(metadata, str):
                     metadata = json.loads(metadata)
+            if tenant_id is not None:
+                metadata_tenant_id = metadata.get("tenant_id") if isinstance(metadata, dict) else None
+                if metadata_tenant_id != tenant_id:
+                    logger.warning(
+                        "Skipping queued batch job outside tenant scope",
+                        extra={
+                            "job_id": job.get("job_id"),
+                            "worker_tenant_id": tenant_id,
+                            "job_tenant_id": metadata_tenant_id,
+                        },
+                    )
+                    continue
+            if metadata:
                 job["request_payload"] = metadata.get("config", {})
             jobs.append(job)
         
