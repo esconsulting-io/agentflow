@@ -1,6 +1,10 @@
 import types
+import sys
 
 import pytest
+
+# Optional dependency used by artifact parsing; not needed for timeline unit tests.
+sys.modules.setdefault("xmltodict", types.SimpleNamespace())
 
 from app.endpoints.conversations import _build_timeline_from_parts
 from framework.database.base import ConversationPartData
@@ -79,4 +83,28 @@ def test_timeline_projects_async_tool_approval_event():
     start_events = [e for e in events if e.get("type") == "start" and e.get("call_id") == "t1"]
     assert start_events, "Expected tool start event"
     assert start_events[0].get("metadata", {}).get("non_blocking") is True
+
+
+@pytest.mark.core
+def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
+    parts = [
+        _part("user", 0, content="Do the thing"),
+        _part("agent", 1, content="", call_id="a_cancel", status="cancelled"),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_cancel")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    events = assistant_messages[0].get("unifiedEvents") or []
+    root_end_events = [
+        e
+        for e in events
+        if e.get("type") == "end" and not e.get("parent_call_id") and e.get("call_id") == "a_cancel"
+    ]
+    assert len(root_end_events) == 1
+    end_event = root_end_events[0]
+    assert end_event.get("metadata", {}).get("display_name") == "Cancelled"
+    assert end_event.get("metadata", {}).get("execution_status") == "cancelled"
+    assert end_event.get("content", {}).get("cancelled") is True
 

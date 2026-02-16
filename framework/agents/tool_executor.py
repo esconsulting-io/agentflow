@@ -600,10 +600,21 @@ class ToolExecutor:
                     try:
                         tool_result_data = tool_results.get(tool_call_id, {})
                         result = tool_result_data.get("result")
+                        was_request_cancelled = bool(
+                            context.cancellation_token and context.cancellation_token.is_set()
+                        )
                         is_background_pending = (
                             isinstance(result, dict)
                             and result.get("mode") == "non_blocking"
                             and str(result.get("status")) in {"running", "queued", "processing"}
+                        )
+                        is_cancelled_result = (
+                            isinstance(result, dict)
+                            and str(result.get("error_type") or "") == "OperationCancelled"
+                        )
+                        is_cancelled = is_cancelled_result or (
+                            was_request_cancelled
+                            and (is_background_pending or not tool_result_data.get("success"))
                         )
                         if isinstance(result, dict):
                             output_data = result
@@ -613,9 +624,17 @@ class ToolExecutor:
                             output_data = {"result": str(result), "type": "other"}
                         else:
                             output_data = None
-                        exec_status = "completed" if tool_result_data.get("success") else "failed"
-                        exec_error = {"error_message": str(result)} if not tool_result_data.get("success") else None
-                        if not is_background_pending:
+                        exec_status = (
+                            "cancelled"
+                            if is_cancelled
+                            else ("completed" if tool_result_data.get("success") else "failed")
+                        )
+                        exec_error = (
+                            {"error_message": str(result)}
+                            if (not tool_result_data.get("success") and exec_status != "cancelled")
+                            else None
+                        )
+                        if not is_background_pending or is_cancelled:
                             await ExecutionService.complete_execution_part(
                                 part_id=tool_call_id,
                                 output_data=output_data,

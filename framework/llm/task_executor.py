@@ -4,6 +4,7 @@ Task executor for LLM batch operations.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -90,6 +91,7 @@ async def execute_operation(
     config: OperationConfig,
     tenant_id: str | None,
     max_concurrent: int = 10,
+    cancellation_token: asyncio.Event | None = None,
 ) -> list[dict[str, Any]]:
     """Run the supplied operation synchronously and return normalized results."""
 
@@ -109,6 +111,7 @@ async def execute_operation(
         response_format=config.response_format,
         max_concurrent=max_concurrent,
         tenant_id=tenant_id,
+        cancellation_token=cancellation_token,
     )
 
     normalized: list[dict[str, Any]] = []

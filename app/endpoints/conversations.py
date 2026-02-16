@@ -309,6 +309,30 @@ def _build_timeline_from_parts(
                 "call_name": ep.tool_name,
                 "seq": end_seq,
             })
+        elif ep.status == "cancelled":
+            events.append({
+                "type": "end",
+                "call_id": ep.call_id,
+                "parent_call_id": ep.parent_call_id,
+                "root_call_id": ep.root_call_id or ep.call_id,
+                "content": ep.output_data or {"cancelled": True},
+                "display_config": {
+                    "icon": dm.get("icon"),
+                    "icon_color": dm.get("icon_color"),
+                    "title": display_label,
+                    "duration_ms": ep.duration_ms,
+                },
+                "metadata": {
+                    "display_name": "Cancelled",
+                    "label": dm.get("label"),
+                    "non_blocking": is_non_blocking,
+                    "execution_status": execution_status,
+                },
+                "timestamp": (ep.completed_at or ep.started_at).isoformat() if (ep.completed_at or ep.started_at) else None,
+                "call_type": call_type,
+                "call_name": ep.tool_name,
+                "seq": end_seq,
+            })
 
         return events, seq_cursor
 
@@ -348,6 +372,7 @@ def _build_timeline_from_parts(
         )
 
         has_background_agent = any(_is_background_agent_part(ap) for ap in agent_parts)
+        is_cancelled_root = any((ap.status or "") == "cancelled" for ap in agent_parts)
 
         # Collect tool/sub-agent execution parts that are direct children of this agent.
         # These have parent_call_id = root_call_id (the agent's call_id).
@@ -405,21 +430,36 @@ def _build_timeline_from_parts(
             tool_events, _ = _tool_events(ep)
             unified_events.extend(tool_events)
 
-        # Agent end event - seq must come after ALL events (text + execution)
-        if root_call_id and (has_execution or len(agent_parts) > 1):
+        # Agent terminal event - seq must come after ALL events (text + execution).
+        # Cancelled roots may have no text/tool events, but must still emit a terminal event
+        # so the UI preserves the assistant turn as a first-class cancelled response.
+        should_emit_terminal = bool(root_call_id and (has_execution or len(agent_parts) > 1 or is_cancelled_root))
+        if should_emit_terminal:
             max_seq = 0
             for ev in unified_events:
                 ev_seq = ev.get("seq")
                 if isinstance(ev_seq, int) and ev_seq > max_seq:
                     max_seq = ev_seq
             agent_end_seq = max_seq + 1
+            terminal_metadata: dict[str, Any]
+            terminal_content: dict[str, Any]
+            if is_cancelled_root:
+                terminal_metadata = {
+                    "display_name": "Cancelled",
+                    "icon": "x_circle",
+                    "execution_status": "cancelled",
+                }
+                terminal_content = {"result": full_content, "cancelled": True}
+            else:
+                terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
+                terminal_content = {"result": full_content}
             unified_events.append({
                 "type": "end",
                 "call_id": root_call_id,
                 "parent_call_id": None,
                 "root_call_id": root_call_id,
-                "content": {"result": full_content},
-                "metadata": {"display_name": "Assistant", "icon": "check_circle"},
+                "content": terminal_content,
+                "metadata": terminal_metadata,
                 "timestamp": last_agent.started_at.isoformat() if last_agent.started_at else None,
                 "call_type": "agent",
                 "call_name": "Assistant",

@@ -231,6 +231,7 @@ class ExecutionService:
         seq: int,
         extra_metadata: dict[str, Any] | None = None,
         part_id: str | None = None,
+        status: str | None = None,
     ) -> ConversationPartData:
         """Write an agent text segment as a conversation_part."""
         db = await get_database()
@@ -246,6 +247,7 @@ class ExecutionService:
             root_call_id=root_call_id,
             started_at=utc_now_naive(),
             extra_metadata=extra_metadata,
+            status=status,
         ))
 
     @staticmethod

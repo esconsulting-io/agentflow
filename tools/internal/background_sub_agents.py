@@ -61,7 +61,7 @@ async def get_background_sub_agent_result(
     response: dict[str, Any] = {
         "task_id": task_id,
         "status": status,
-        "ready": status in {"completed", "failed"},
+        "ready": status in {"completed", "failed", "cancelled"},
         "tool_call_id": config.get("tool_call_id"),
         "tool_name": config.get("tool_name"),
         "created_at": job.get("created_at").isoformat() if job.get("created_at") else None,
@@ -76,7 +76,7 @@ async def get_background_sub_agent_result(
             response["running_for_seconds"] = int(max(elapsed, 0))
             response["stale"] = elapsed > 900
 
-    if include_output and status in {"completed", "failed"}:
+    if include_output and status in {"completed", "failed", "cancelled"}:
         rows = await get_results(task_id, offset=0, limit=1)
         if rows:
             response["output"] = rows[0].get("result")

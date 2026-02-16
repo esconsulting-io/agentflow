@@ -8,7 +8,15 @@ import contextlib
 import json
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.job_store import mark_completed, mark_failed, mark_processing, save_results
+from framework.batch.job_store import (
+    get_status,
+    mark_cancelled,
+    mark_completed,
+    mark_failed,
+    mark_processing,
+    save_results,
+)
+from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -44,7 +52,15 @@ async def process_batch_job(
         request_payload: Serialized CompletionRequest
         tenant_id: Tenant identifier for multi-tenancy
     """
-    await mark_processing(job_id)
+    started = await mark_processing(job_id)
+    if not started:
+        logger.info(
+            "Skipping batch job processing because job is not queued",
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
+        return
+    batch_call_id = f"batch_{job_id}"
+    cancellation_token = await register_call(batch_call_id)
 
     try:
         # Import inside function to avoid circular import
@@ -52,7 +68,11 @@ async def process_batch_job(
 
         request = CompletionRequest.model_validate(request_payload)
         config = request.to_config()
-        results = await execute_operation(config, tenant_id=tenant_id)
+        results = await execute_operation(
+            config,
+            tenant_id=tenant_id,
+            cancellation_token=cancellation_token,
+        )
         
         # Format results for storage
         formatted = [
@@ -66,7 +86,15 @@ async def process_batch_job(
         ]
         
         await save_results(job_id, formatted)
-        await mark_completed(job_id)
+        completed = await mark_completed(job_id)
+        if not completed:
+            current = await get_status(job_id)
+            if current and current.get("status") == "cancelled":
+                logger.info(
+                    "Batch job completed work but remains cancelled by user request",
+                    extra={"job_id": job_id, "tenant_id": tenant_id},
+                )
+                return
         
         logger.info(f"Batch job {job_id} completed successfully", extra={
             "job_id": job_id,
@@ -74,7 +102,12 @@ async def process_batch_job(
             "total_items": len(formatted),
             "successful_items": sum(1 for r in formatted if r["success"]),
         })
-        
+    except OperationCancelled:
+        await mark_cancelled(job_id, "Operation cancelled by user request")
+        logger.info(
+            f"Batch job {job_id} cancelled",
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
     except Exception as exc:
         logger.error(f"Batch job {job_id} failed: {exc}", exc_info=True, extra={
             "job_id": job_id,
@@ -82,6 +115,8 @@ async def process_batch_job(
             "error": str(exc),
         })
         await mark_failed(job_id, str(exc))
+    finally:
+        await deregister_call(batch_call_id)
 
 
 def _coerce_output_data(result: Any) -> dict[str, Any] | None:
@@ -94,8 +129,18 @@ def _coerce_output_data(result: Any) -> dict[str, Any] | None:
     return None
 
 
+def _is_cancelled_result(result: Any) -> bool:
+    return (
+        isinstance(result, dict)
+        and str(result.get("error_type") or "") == "OperationCancelled"
+    )
+
+
 def _build_background_completion_content(tool_name: str, success: bool, result: Any, role: str) -> str:
     """Build user-facing follow-up content after background async completion."""
+    if _is_cancelled_result(result):
+        return f"Background {role} '{tool_name}' cancelled by user."
+
     if not success:
         if isinstance(result, dict):
             err = result.get("error_message") or result.get("error") or str(result)
@@ -157,7 +202,13 @@ async def process_sub_agent_job(
     """Execute a queued background sub-agent job and persist terminal state."""
     background_result: Any = None
     success = False
-    await mark_processing(job_id)
+    started = await mark_processing(job_id)
+    if not started:
+        logger.info(
+            "Skipping background sub-agent job because job is not queued",
+            extra={"job_id": job_id, "tool_call_id": tool_call_id},
+        )
+        return
     try:
         runner = sub_agent.run(
             input=raw_args,
@@ -216,6 +267,7 @@ async def process_sub_agent_job(
             )
     finally:
         output_data = _coerce_output_data(background_result)
+        is_cancelled = _is_cancelled_result(background_result)
         if success:
             try:
                 await mark_completed(job_id)
@@ -223,15 +275,18 @@ async def process_sub_agent_job(
                 logger.error("Failed to mark background job completed", extra={"job_id": job_id, "error": str(exc)})
         else:
             try:
-                await mark_failed(job_id, str(background_result))
+                if is_cancelled:
+                    await mark_cancelled(job_id, "Operation cancelled by user request")
+                else:
+                    await mark_failed(job_id, str(background_result))
             except Exception as exc:
                 logger.error("Failed to mark background job failed", extra={"job_id": job_id, "error": str(exc)})
         try:
             await ExecutionService.complete_execution_part(
                 part_id=tool_call_id,
                 output_data=output_data,
-                error_info=None if success else output_data,
-                status="completed" if success else "failed",
+                error_info=None if (success or is_cancelled) else output_data,
+                status="completed" if success else ("cancelled" if is_cancelled else "failed"),
             )
         except Exception as exc:
             logger.error(
@@ -288,7 +343,13 @@ async def process_tool_job(
     """Execute a queued background tool job and persist terminal state."""
     background_result: Any = None
     success = False
-    await mark_processing(job_id)
+    started = await mark_processing(job_id)
+    if not started:
+        logger.info(
+            "Skipping background tool job because job is not queued",
+            extra={"job_id": job_id, "tool_call_id": tool_call_id},
+        )
+        return
     try:
         runner = tool_obj.run(
             input=raw_args,
@@ -344,6 +405,7 @@ async def process_tool_job(
             )
     finally:
         output_data = _coerce_output_data(background_result)
+        is_cancelled = _is_cancelled_result(background_result)
         if success:
             try:
                 await mark_completed(job_id)
@@ -351,15 +413,18 @@ async def process_tool_job(
                 logger.error("Failed to mark background tool job completed", extra={"job_id": job_id, "error": str(exc)})
         else:
             try:
-                await mark_failed(job_id, str(background_result))
+                if is_cancelled:
+                    await mark_cancelled(job_id, "Operation cancelled by user request")
+                else:
+                    await mark_failed(job_id, str(background_result))
             except Exception as exc:
                 logger.error("Failed to mark background tool job failed", extra={"job_id": job_id, "error": str(exc)})
         try:
             await ExecutionService.complete_execution_part(
                 part_id=tool_call_id,
                 output_data=output_data,
-                error_info=None if success else output_data,
-                status="completed" if success else "failed",
+                error_info=None if (success or is_cancelled) else output_data,
+                status="completed" if success else ("cancelled" if is_cancelled else "failed"),
             )
         except Exception as exc:
             logger.error(

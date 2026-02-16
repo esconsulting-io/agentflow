@@ -19,6 +19,7 @@ from config.settings import (
     LITELLM_BUDGET_DURATION,
     LITELLM_MAX_BUDGET,
 )
+from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
 from framework.llm.model_registry import get_model_context_window, map_reasoning_effort_for_model
 from framework.services.tenant_llm_service import TenantLLMService
@@ -319,7 +320,6 @@ class LiteLLMService:
                     and context.cancellation_token
                     and context.cancellation_token.is_set()
                 ):
-                    from framework.cancellation import OperationCancelled
                     raise OperationCancelled(getattr(context, "call_id", "unknown"))
 
                 # Track first token timing
@@ -407,6 +407,9 @@ class LiteLLMService:
                             token_count = 1
                         
                         output_tokens += token_count
+        except OperationCancelled:
+            # Preserve cooperative cancellation semantics for upstream handling.
+            raise
         except Exception as stream_error:
             # Streaming failed
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
@@ -740,6 +743,7 @@ class LiteLLMService:
         seed: int | None = None,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
+        cancellation_token: asyncio.Event | None = None,
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.
@@ -757,6 +761,9 @@ class LiteLLMService:
         """
         if not message_sets:
             return []
+        if cancellation_token and cancellation_token.is_set():
+            from framework.cancellation import OperationCancelled
+            raise OperationCancelled("batch")
         
         if stream:
             logger.warning("Streaming not recommended for batch operations - using non-streaming mode")
@@ -768,6 +775,9 @@ class LiteLLMService:
             """Process a single completion with error handling"""
             async with semaphore:
                 try:
+                    if cancellation_token and cancellation_token.is_set():
+                        from framework.cancellation import OperationCancelled
+                        raise OperationCancelled("batch")
                     result: Any = await self.create_chat_completion(
                         messages=messages,
                         model=model,
@@ -836,6 +846,15 @@ class LiteLLMService:
                     }
                 
                 except Exception as e:
+                    if type(e).__name__ == "OperationCancelled":
+                        return {
+                            "success": False,
+                            "content": None,
+                            "usage": None,
+                            "cost": None,
+                            "model": model,
+                            "error": "Operation cancelled by user request",
+                        }
                     logger.error(f"Batch completion item failed: {e}")
                     return {
                         "success": False,
@@ -865,6 +884,9 @@ class LiteLLMService:
                 })
             else:
                 final_results.append(result)
+        if cancellation_token and cancellation_token.is_set():
+            from framework.cancellation import OperationCancelled
+            raise OperationCancelled("batch")
         
         # Calculate aggregate stats
         total_succeeded = sum(1 for r in final_results if r["success"])

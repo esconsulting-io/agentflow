@@ -2,8 +2,10 @@
 Centralized batch processing service for LLM operations.
 """
 
+import asyncio
 import json
 from typing import Any, Callable
+from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -35,6 +37,7 @@ class BatchLLMService:
         response_format: dict | None = None,
         max_concurrent: int = 10,
         tenant_id: str | None = None,
+        cancellation_token: asyncio.Event | None = None,
     ) -> list[dict]:
         """
         Process a batch of items through the LLM.
@@ -59,10 +62,14 @@ class BatchLLMService:
         """
         if not items:
             return []
+        if cancellation_token and cancellation_token.is_set():
+            raise OperationCancelled("batch")
         
         # Build message sets for all items
         message_sets = []
         for item in items:
+            if cancellation_token and cancellation_token.is_set():
+                raise OperationCancelled("batch")
             try:
                 messages = build_messages(item)
                 message_sets.append(messages)
@@ -81,6 +88,7 @@ class BatchLLMService:
             response_format=response_format,
             max_tokens=max_tokens,
             tenant_id=tenant_id,
+            cancellation_token=cancellation_token,
         )
         
         # Format results

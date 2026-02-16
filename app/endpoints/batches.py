@@ -8,7 +8,8 @@ import io
 import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
-from framework.batch.job_store import get_status, get_results
+from framework.batch.job_store import get_status, get_results, mark_cancelled
+from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.models import JobStatusResponse, JobResultsResponse, OperationJobResponse
@@ -109,4 +110,61 @@ async def get_batch_output(
         return Response(content=csv_data, media_type="text/csv")
 
     raise HTTPException(status_code=400, detail="Unsupported format")
+
+
+@router.post("/{batch_id}/cancel")
+async def cancel_batch(
+    batch_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> dict[str, object]:
+    """Request cancellation for a queued or processing batch job."""
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    current_status = str(job.get("status") or "")
+    if current_status == "cancelled":
+        return {
+            "success": True,
+            "job_id": batch_id,
+            "status": "cancelled",
+            "message": "Batch job already cancelled",
+        }
+    if current_status in {"completed", "failed"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot cancel batch job in terminal state '{current_status}'",
+        )
+
+    await cancel_call(f"batch_{batch_id}")
+
+    metadata = job.get("metadata")
+    metadata_dict = json.loads(metadata) if isinstance(metadata, str) and metadata else metadata
+    tool_call_id = None
+    if isinstance(metadata_dict, dict):
+        config = metadata_dict.get("config")
+        if isinstance(config, dict):
+            tool_call_id = config.get("tool_call_id")
+    if isinstance(tool_call_id, str) and tool_call_id:
+        await cancel_call(tool_call_id)
+
+    cancelled = await mark_cancelled(batch_id, "Operation cancelled by user request")
+    if not cancelled:
+        # A concurrent worker transition can make this non-cancellable between reads.
+        fresh = await get_status(batch_id)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot cancel batch job in state '{fresh.get('status') if fresh else 'unknown'}'",
+        )
+
+    logger.info(
+        "Batch cancellation requested",
+        extra={"batch_id": batch_id, "user_id": current_user.auth0_user_id},
+    )
+    return {
+        "success": True,
+        "job_id": batch_id,
+        "status": "cancelled",
+        "message": "Batch cancellation requested",
+    }
 

@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.batch.processor import (
+    _build_background_completion_content,
+    _is_cancelled_result,
+    process_sub_agent_job,
+    process_tool_job,
+)
+
+
+class _NeverRunTool:
+    def __init__(self) -> None:
+        self.called = False
+
+    async def run(self, **kwargs):  # type: ignore[override]
+        self.called = True
+        yield None
+
+
+@pytest.mark.asyncio
+async def test_process_tool_job_skips_when_job_not_queued():
+    tool = _NeverRunTool()
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()) as complete_part,
+    ):
+        await process_tool_job(
+            job_id="tool_job_skip",
+            tool_obj=tool,
+            raw_args="{}",
+            tool_call_id="tool_call_1",
+            tool_name="test_tool",
+            conversation_id=None,
+            message_id=None,
+            parent_call_id="parent_1",
+            root_call_id="root_1",
+            request_context=None,
+        )
+
+    assert tool.called is False
+    save_results.assert_not_awaited()
+    mark_completed.assert_not_awaited()
+    mark_failed.assert_not_awaited()
+    complete_part.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_sub_agent_job_skips_when_job_not_queued():
+    sub_agent = _NeverRunTool()
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()) as complete_part,
+    ):
+        await process_sub_agent_job(
+            job_id="sub_agent_job_skip",
+            sub_agent=sub_agent,
+            raw_args="{}",
+            tool_call_id="sub_call_1",
+            tool_name="test_sub_agent",
+            conversation_id=None,
+            message_id=None,
+            parent_call_id="parent_1",
+            root_call_id="root_1",
+            scoped_history=[],
+            request_context=None,
+        )
+
+    assert sub_agent.called is False
+    save_results.assert_not_awaited()
+    mark_completed.assert_not_awaited()
+    mark_failed.assert_not_awaited()
+    complete_part.assert_not_awaited()
+
+
+def test_is_cancelled_result_detects_operation_cancelled_payload():
+    assert _is_cancelled_result({"error_type": "OperationCancelled"}) is True
+    assert _is_cancelled_result({"error_type": "OtherError"}) is False
+    assert _is_cancelled_result({"error_type": None}) is False
+    assert _is_cancelled_result("not-a-dict") is False
+
+
+def test_background_completion_content_for_cancelled_result():
+    content = _build_background_completion_content(
+        tool_name="sendEmail",
+        success=False,
+        result={"error_type": "OperationCancelled"},
+        role="tool",
+    )
+    assert content == "Background tool 'sendEmail' cancelled by user."
