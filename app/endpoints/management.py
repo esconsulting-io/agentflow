@@ -366,11 +366,7 @@ async def get_tool_info(
     try:
         agent = await get_agent_by_id(agent_id)
 
-        try:
-            uuid.UUID(tool_identifier)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found") from None
-        tool = agent.tool_manager.get_tool_by_id(tool_identifier)
+        tool = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
@@ -389,6 +385,8 @@ async def get_tool_info(
             examples=tool.get_examples(),
             requires_approval=(bool(tool.requires_approval()) if hasattr(tool, "requires_approval") else None),
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -403,11 +401,7 @@ class ToolApprovalUpdate(BaseModel):
 async def update_tool_approval(agent_id: str, tool_identifier: str, update: ToolApprovalUpdate):
     try:
         agent = await get_agent_by_id(agent_id)
-        try:
-            uuid.UUID(tool_identifier)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found") from None
-        tool = agent.tool_manager.get_tool_by_id(tool_identifier)
+        tool = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
         if update.enabled:
@@ -418,6 +412,8 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
             "success": True,
             "requires_approval": bool(tool.requires_approval and tool.requires_approval()),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to update tool approval: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -496,11 +492,12 @@ async def register_tool(
             icon_color=request.icon_color,
             icon_variant=request.icon_variant,
             secure_execution=request.secure_execution,
-            llm_usage=request.llm_usage,
-            credentials=request.credentials,
             approval_config=approval_cfg,
             **tool_kwargs,
         )
+        # Keep runtime tool ID aligned with the persisted DB tool_id so
+        # /tools/{tool_id} and deletion by tool_id work deterministically.
+        tool._id = tool_data.tool_id
 
         # Register with agent (runtime)
         agent.register_tool(tool)
@@ -532,7 +529,8 @@ async def register_tool(
         logger.info(f"Registered tool '{request.name}' with agent '{agent_id}' (persisted to DB)")
         return {
             "message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'",
-            "tool_id": tool_data.tool_id,
+            "tool_id": tool.id,
+            "persisted_tool_id": tool_data.tool_id,
             "persisted": True,
         }
     except Exception as e:
@@ -799,11 +797,7 @@ async def unregister_tool(
         agent = await get_agent_by_id(agent_id)
 
         # Get the tool first to find its name for removal
-        try:
-            uuid.UUID(tool_identifier)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found") from None
-        tool = agent.tool_manager.get_tool_by_id(tool_identifier)
+        tool = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
@@ -816,6 +810,8 @@ async def unregister_tool(
             return {"message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"}
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error unregistering tool: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

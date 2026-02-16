@@ -40,9 +40,11 @@ async def main():
         return r.json()
 
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
+        (a for a in agents if a.get("id")), None
+    )
     if not master:
-        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
+        raise RuntimeError("No agents found. Is the server seeded/started?")
     parent_agent_id = master["id"]
 
     # Create a demo agent via the real route: POST /agent/{agent_id}/subagents
@@ -100,7 +102,7 @@ async def main():
     print("KNOWLEDGE BASES (agent config accepts knowledge_bases: list[str])")
     print("=" * 60)
 
-    kbs = await api_get("/knowledge-bases")
+    kbs = await api_get("/api/knowledge-bases")
     if kbs:
         kb_id = kbs[0].get("id")
         if kb_id:

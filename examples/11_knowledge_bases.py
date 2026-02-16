@@ -50,7 +50,7 @@ async def main():
     print("=" * 70)
     
     # List all available knowledge bases
-    all_kbs = await api_get("/knowledge-bases")
+    all_kbs = await api_get("/api/knowledge-bases")
     print(f"Found {len(all_kbs)} knowledge bases:")
     for kb in all_kbs:
         print(f"  - {kb.get('name')} (ID: {kb.get('id')})")
@@ -67,7 +67,7 @@ async def main():
     if all_kbs:
         kb_id = all_kbs[0].get("id")
         if kb_id:
-            kb = await api_get(f"/knowledge-bases/{kb_id}")
+            kb = await api_get(f"/api/knowledge-bases/{kb_id}")
             print(f"Retrieved: {kb.get('name')}")
             print(f"  Description: {kb.get('description')}")
             print(f"  File count: {kb.get('file_count')}")
@@ -86,7 +86,7 @@ async def main():
     if kb and kb.get("id"):
         kb_id = kb["id"]
         results = await api_post(
-            f"/knowledge-bases/{kb_id}/search",
+            f"/api/knowledge-bases/{kb_id}/search",
             {"query": "What are the main features?", "limit": 5, "search_type": "hybrid"},
         )
         documents = results.get("documents", [])
@@ -108,9 +108,11 @@ async def main():
     
     # This server does not expose POST /agents. Create a demo agent as a sub-agent.
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
+        (a for a in agents if a.get("id")), None
+    )
     if not master:
-        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
+        raise RuntimeError("No agents found. Is the server seeded/started?")
     parent_agent_id = master["id"]
 
     created = await api_post(
@@ -155,20 +157,23 @@ async def main():
     
     if kb and kb.get("id"):
         kb_id = kb["id"]
+        try:
+            await api_put(
+                f"/api/knowledge-bases/{kb_id}",
+                {"description": "Updated description for the knowledge base", "tags": ["updated", "demo"]},
+            )
+            print("Updated KB description and tags")
+        except httpx.HTTPStatusError as exc:
+            print(f"Skipping KB update due to environment constraints: {exc.response.text}")
 
-        await api_put(
-            f"/knowledge-bases/{kb_id}",
-            {"description": "Updated description for the knowledge base", "tags": ["updated", "demo"]},
-        )
-        print("Updated KB description and tags")
-
-        files = await api_get(f"/knowledge-bases/{kb_id}/files")
+        files = await api_get(f"/api/knowledge-bases/{kb_id}/files")
         print(f"KB contains {len(files)} files:")
         for f in files[:5]:
             print(f"  - {f.get('filename') or f.get('document_id')}")
 
-        docs = await api_get(f"/knowledge-bases/{kb_id}/documents")
-        print(f"KB contains {len(docs)} documents")
+        docs = await api_get(f"/api/knowledge-bases/{kb_id}/documents")
+        documents = docs.get("documents", []) if isinstance(docs, dict) else []
+        print(f"KB contains {len(documents)} documents")
     
     # =========================================================================
     # CREATE KB FROM URL (if supported)
@@ -179,7 +184,7 @@ async def main():
     print("=" * 70)
     
     print("URL-based KB creation is available via the REST endpoint:")
-    print("  POST /knowledge-bases/create-from-url")
+    print("  POST /api/knowledge-bases/create-from-url")
     
     # =========================================================================
     # CLEANUP

@@ -35,22 +35,28 @@ Important: the current server does **not** expose `POST /agents` (top-level agen
 ### Advanced Patterns
 - **[05_agent_configuration.py](05_agent_configuration.py)** - Config updates via `PATCH /agent/{id}/config`
 - **[06_streaming.py](06_streaming.py)** - SSE streaming via `POST /agent/{id}/chat` with `stream=true`
-- **[07_conversations.py](07_conversations.py)** - Conversation listing/retrieval via `/agent/conversations/*`
+- **[07_conversations.py](07_conversations.py)** - Conversation listing/retrieval via `/api/conversations/*`
 
 ### Complete Example
 - **[08_complete_workflow.py](08_complete_workflow.py)** - Full customer support system with tools and sub-agents
 
 ### Discovery and System
-- **[09_system_and_discovery.py](09_system_and_discovery.py)** - System health + `/agents` + `/tools` + conversations
+- **[09_system_and_discovery.py](09_system_and_discovery.py)** - System health + `/agents` + per-agent tools + conversations
 
 ### Advanced Features
 - **[10_advanced_features.py](10_advanced_features.py)** - Quick chat, tool registration, typed responses (parsing events)
 
 ### Knowledge Bases
-- **[11_knowledge_bases.py](11_knowledge_bases.py)** - KB list/search + chat with `knowledge_base_ids`
+- **[11_knowledge_bases.py](11_knowledge_bases.py)** - KB list/search (`/api/knowledge-bases`) + chat with `knowledge_base_ids`
+- **[18_knowledge_base_mutations.py](18_knowledge_base_mutations.py)** - KB metadata mutations + files/documents inspection
 
 ### Design Documentation
 - **[API_DESIGN_NOTES.md](API_DESIGN_NOTES.md)** - API design observations and improvement recommendations
+
+### New Backend Coverage
+- **[13_conversation_api.py](13_conversation_api.py)** - Canonical `/api/conversations` list/timeline/llm-format/update/delete workflow
+- **[14_attachments_and_vision.py](14_attachments_and_vision.py)** - Attachment upload/list + attachment-aware chat (optional image path)
+- **[15_cancellation_and_timeouts.py](15_cancellation_and_timeouts.py)** - Streaming call lifecycle + `/cancel/*` inspection and cancellation
 
 ## Running Examples
 

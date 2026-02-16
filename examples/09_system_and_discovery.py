@@ -66,17 +66,29 @@ async def main():
         print()
     
     # =========================================================================
-    # LIST ALL TOOLS (GLOBAL)
+    # LIST TOOLS ACROSS AGENTS
     # =========================================================================
     
     print("=" * 60)
-    print("ALL TOOLS (GLOBAL)")
+    print("TOOLS ACROSS AGENTS")
     print("=" * 60)
     
-    all_tools = await api_get("/tools")
-    print(f"Found {len(all_tools)} tools:\n")
+    all_tools: list[dict] = []
+    for agent in agents:
+        agent_id = agent.get("id")
+        if not agent_id:
+            continue
+        agent_tools = await api_get(f"/agent/{agent_id}/tools")
+        for tool in agent_tools:
+            all_tools.append({
+                "agent_name": agent.get("name"),
+                "name": tool.get("name"),
+                "description": tool.get("description"),
+            })
+
+    print(f"Found {len(all_tools)} tools across agents:\n")
     for tool in all_tools[:15]:
-        print(f"  - {tool.get('name')}: {tool.get('description')}")
+        print(f"  - [{tool.get('agent_name')}] {tool.get('name')}: {tool.get('description')}")
     
     # =========================================================================
     # LIST TOOLS FOR SPECIFIC AGENT
@@ -101,7 +113,7 @@ async def main():
     print("CONVERSATIONS")
     print("=" * 60)
     
-    conversations = await api_get("/agent/conversations", params={"limit": 10, "offset": 0})
+    conversations = await api_get("/api/conversations", params={"limit": 10, "offset": 0})
     convs = conversations.get("conversations", [])
     print(f"Found {len(convs)} conversations:\n")
 
@@ -121,7 +133,7 @@ async def main():
 
         conv_id = convs[0].get("conversation_id")
         if conv_id:
-            full = await api_get(f"/agent/conversations/{conv_id}")
+            full = await api_get(f"/api/conversations/{conv_id}/timeline")
             msgs = full.get("messages", [])
             print(
                 f"Conversation: {full.get('conversation', {}).get('title') or 'Untitled'}"

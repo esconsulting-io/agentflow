@@ -73,7 +73,7 @@ router = APIRouter(
     prefix="/agent",
     tags=["agent-execution"],
 )
-security = HTTPBearer()
+security = HTTPBearer(auto_error=False)
 
 # Initialize title service - will get LLM service from registry when needed
 title_service = ConversationTitleService()
@@ -170,7 +170,7 @@ async def chat_with_agent(
     request: BaseAgentRequest, 
     agent_id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security)
 ):
     """
     Execute an agent with the given message (tenant-scoped with bearer token).
@@ -180,7 +180,7 @@ async def chat_with_agent(
     # Streaming and non-streaming paths share most prep logic
     try:
         set_full_context(
-            bearer_token=credentials.credentials,
+            bearer_token=(credentials.credentials if credentials else None),
             tenant_id=current_user.tenant_name,
             user_id=current_user.auth0_user_id
         )

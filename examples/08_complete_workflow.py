@@ -19,7 +19,7 @@ async def main():
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=120.0)
 
     async def api_get(path: str, *, params: dict | None = None):
         r = await client.get(path, params=params)
@@ -44,9 +44,11 @@ async def main():
         )
 
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
+        (a for a in agents if a.get("id")), None
+    )
     if not master:
-        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
+        raise RuntimeError("No agents found. Is the server seeded/started?")
     master_id = master["id"]
 
     print("=" * 70)
@@ -54,10 +56,14 @@ async def main():
     print("=" * 70)
 
     # STEP 1: Create main support agent as a dynamic sub-agent
+    run_id = uuid.uuid4().hex[:8]
+    diag_name = f"run_diagnostics_{run_id}"
+    lookup_name = f"lookup_account_{run_id}"
+
     support = await api_post(
         f"/agent/{master_id}/subagents",
         {
-            "name": "SupportHub",
+            "name": f"SupportHub-{run_id}",
             "description": "Main customer support coordinator",
             "system_prompt": "You route tech issues to TechSupport and billing to BillingSupport.",
             "enable_planning": True,
@@ -71,7 +77,7 @@ async def main():
     tech = await api_post(
         f"/agent/{support_id}/subagents",
         {
-            "name": "TechSupport",
+            "name": f"TechSupport-{run_id}",
             "description": "Technical support specialist",
             "system_prompt": "You troubleshoot technical issues step-by-step.",
         },
@@ -82,7 +88,7 @@ async def main():
     billing = await api_post(
         f"/agent/{support_id}/subagents",
         {
-            "name": "BillingSupport",
+            "name": f"BillingSupport-{run_id}",
             "description": "Billing support specialist",
             "system_prompt": "You answer billing and subscription questions accurately.",
         },
@@ -94,12 +100,12 @@ async def main():
     diag = await api_post(
         f"/agent/{tech_id}/tools",
         {
-            "name": "run_diagnostics",
+            "name": diag_name,
             "description": "Run diagnostics on a customer device",
             "function_code": """
-async def run_diagnostics(device_id: str, check_type: str = "full") -> dict:
+async def __DIAG_NAME__(device_id: str, check_type: str = "full") -> dict:
     return {"device_id": device_id, "status": "healthy", "check_type": check_type}
-""".strip(),
+""".strip().replace("__DIAG_NAME__", diag_name),
             "tags": ["diagnostics"],
             "group": "Support",
         },
@@ -109,12 +115,12 @@ async def run_diagnostics(device_id: str, check_type: str = "full") -> dict:
     lookup = await api_post(
         f"/agent/{billing_id}/tools",
         {
-            "name": "lookup_account",
+            "name": lookup_name,
             "description": "Look up customer billing info",
             "function_code": """
-async def lookup_account(customer_id: str) -> dict:
+async def __LOOKUP_NAME__(customer_id: str) -> dict:
     return {"customer_id": customer_id, "plan": "Professional", "next_billing": "2024-02-01"}
-""".strip(),
+""".strip().replace("__LOOKUP_NAME__", lookup_name),
             "tags": ["billing"],
             "group": "Support",
             "require_approval": True,
@@ -150,12 +156,10 @@ async def lookup_account(customer_id: str) -> dict:
 
     # STEP 5: Cleanup
     print("\n[Cleanup]")
-    await api_delete(f"/agent/{tech_id}/tools/{diag_id}")
-    await api_delete(f"/agent/{billing_id}/tools/{lookup_id}")
     await api_delete(f"/agent/{tech_id}")
     await api_delete(f"/agent/{billing_id}")
     await api_delete(f"/agent/{support_id}")
-    print("  ✓ Deleted tools and agents")
+    print("  ✓ Deleted agents")
 
     await client.aclose()
 
