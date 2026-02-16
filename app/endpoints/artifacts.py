@@ -50,6 +50,11 @@ class ArtifactStateUpdate(BaseModel):
     state: dict[str, Any]
 
 
+class ArtifactContentUpdate(BaseModel):
+    """Request body for updating artifact content."""
+    content: dict[str, Any]
+
+
 class ScheduleMeetingRequest(BaseModel):
     """Request body for scheduling a meeting from a draft_meeting_invite artifact."""
     name: str
@@ -136,6 +141,26 @@ async def update_artifact_state(
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
     
     return _artifact_to_response(artifact)
+
+
+@router.patch("/{artifact_id}/content", response_model=ArtifactResponse)
+async def update_artifact_content(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: ArtifactContentUpdate = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ArtifactResponse:
+    """Replace an artifact's content.
+
+    This endpoint supports inline editing for artifact-backed UI components.
+    """
+    updated = await ArtifactService.update_artifact_content(
+        artifact_id=artifact_id,
+        content=body.content,
+        updated_by_part_id=current_user.auth0_user_id,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    return _artifact_to_response(updated)
 
 
 @router.get("/conversation/{conversation_id}", response_model=list[ArtifactResponse])

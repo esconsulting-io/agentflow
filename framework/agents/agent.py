@@ -895,7 +895,14 @@ class Agent(Executable):
 
         def _reconstructed_tool_message_content(tp: Any) -> str:
             if tp.output_data:
-                return serialize_tool_result(tp.output_data, tp.tool_name)
+                llm_result = tp.output_data
+                if (
+                    tp.tool_name in {"planning", "update_plan"}
+                    and isinstance(llm_result, dict)
+                    and "artifact_id" in llm_result
+                ):
+                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
+                return serialize_tool_result(llm_result, tp.tool_name)
             if tp.error_info:
                 return json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
             if tp.status == "failed":

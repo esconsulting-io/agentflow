@@ -654,7 +654,18 @@ class ToolExecutor:
                 continue
             result = tool_results.get(tool_call_id)
             if result:
-                content_for_history = serialize_tool_result(result["result"], result["tool_name"])
+                llm_result = result["result"]
+                tool_name = result.get("tool_name")
+                # Keep artifact IDs out of planning tool history so the model
+                # cannot emit artifact passthrough markers for plans.
+                if (
+                    tool_name in {"planning", "update_plan"}
+                    and isinstance(llm_result, dict)
+                    and "artifact_id" in llm_result
+                ):
+                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
+
+                content_for_history = serialize_tool_result(llm_result, tool_name)
                 context.conversation_history.append({
                     "role": MessageRole.TOOL,
                     "tool_call_id": tool_call_id,

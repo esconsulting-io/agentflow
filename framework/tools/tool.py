@@ -201,9 +201,13 @@ class Tool(Executable):
         # Cache signature/param info once to avoid repeated inspect.signature calls.
         self._has_params = False
         self._param_names: list[str] = []
+        self._accepts_var_kwargs = False
         if self.func:
             try:
                 sig = inspect.signature(self.func)
+                self._accepts_var_kwargs = any(
+                    p.kind == p.VAR_KEYWORD for p in sig.parameters.values()
+                )
                 params = [
                     p
                     for p in sig.parameters.values()
@@ -516,7 +520,12 @@ class Tool(Executable):
         """
         return self.callable_type or ExecutionType.TOOL
 
-    async def _execute_with_retry(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
+    async def _execute_with_retry(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime_kwargs: dict[str, Any] | None = None,
+    ) -> Any:
         """Execute the function with retry logic and security."""
 
         async def execute_function():
@@ -524,7 +533,11 @@ class Tool(Executable):
             if self.secure_execution and self.function_code and self._secure_executor:
                 return await self._execute_securely(validated_args, context)
             elif self.func:
-                return await self._execute_function_directly(validated_args, context)
+                return await self._execute_function_directly(
+                    validated_args,
+                    context,
+                    runtime_kwargs=runtime_kwargs,
+                )
             else:
                 raise ValueError("No function or function code available for execution")
 
@@ -659,10 +672,17 @@ class Tool(Executable):
         except asyncio.CancelledError:
             raise
 
-    async def _execute_function_directly(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
+    async def _execute_function_directly(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime_kwargs: dict[str, Any] | None = None,
+    ) -> Any:
         """Execute function directly (non-secure)."""
         if not self.func:
             raise ValueError("No function available for direct execution")
+
+        runtime_kwargs = runtime_kwargs or {}
 
         # For sub-agent wrappers, pass context parameters so the sub-agent has
         # the necessary information for execution and DB persistence.
@@ -676,6 +696,28 @@ class Tool(Executable):
                 "message_id": context.message_id,
                 "verbose": context.verbose,
             }
+        else:
+            # Framework-injected context for tools that opt into hidden kwargs.
+            framework_kwargs: dict[str, Any] = {
+                "conversation_id": context.conversation_id,
+                "message_id": context.message_id,
+                "conversation_history": context.conversation_history,
+                "call_id": context.call_id,
+                "parent_call_id": context.parent_call_id,
+                "root_call_id": context.root_call_id,
+                "verbose": context.verbose,
+            }
+
+            if self._accepts_var_kwargs:
+                validated_args = {
+                    **runtime_kwargs,
+                    **framework_kwargs,
+                    **validated_args,
+                }
+            else:
+                for key, value in {**runtime_kwargs, **framework_kwargs}.items():
+                    if key in self._param_names and key not in validated_args:
+                        validated_args[key] = value
 
         # Execute function
         if self._is_async:
@@ -1008,7 +1050,11 @@ class Tool(Executable):
 
         # 3. Execute with retry
         try:
-            result = await self._execute_with_retry(validated_args, context)
+            result = await self._execute_with_retry(
+                validated_args,
+                context,
+                runtime_kwargs=kwargs,
+            )
         except Exception as e:
             logger.error(f"Tool '{self.name}' execution failed: {e}")
             raise

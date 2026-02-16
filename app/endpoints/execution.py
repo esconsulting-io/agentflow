@@ -480,9 +480,9 @@ async def chat_with_agent(
             verbose=request.verbose,
             call_id=runtime_call_id,
             conversation_id=conversation_id,
-            # Persist the raw user message (without context tags) in the endpoint.
-            # We intentionally pass message_id=None so the Agent does not persist the LLM-facing input.
-            message_id=None,
+            # Pass the persisted user message part ID so downstream tools can
+            # attribute artifact writes/updates to the originating request.
+            message_id=message_id,
             conversation_history=conversation_history,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq

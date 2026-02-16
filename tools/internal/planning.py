@@ -4,27 +4,24 @@ Planning capability tool for agents.
 Uses @tool decorator and shared LLM service for clean, consistent execution.
 """
 
-import json
 import uuid
 from collections.abc import AsyncGenerator
-from datetime import datetime
 from typing import Any
 
 from config.settings import DEFAULT_PLANNING_LLM_CONFIG
 from framework import tool
 from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import Plan, PlanStatus, PlanStep, StepStatus
 from framework.models.core_models import LLMParams
 from framework.prompts.templates import PLANNING_PROMPT
 from framework.prompts.utils import format_conversation_history
+from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
 
-# Simple in-memory plan store (will be replaced with proper persistence later)
-_plan_store: dict[str, Plan] = {}
+_PLAN_ARTIFACT_TYPE = "draft_plan"
 
 
 @tool(
@@ -45,6 +42,12 @@ async def planning(
     Plans persist across conversation turns and can evolve as requirements change.
 
     Returns plan with UUID for future reference and updates.
+
+    Args:
+        query: The user request to plan. The generated plan returns normalized
+            step IDs in `step_n` format (e.g. `step_1`, `step_2`) so `update_plan`
+            can target steps deterministically.
+        conversation_history: Optional recent conversation history for context.
     """
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LLMService)
@@ -61,27 +64,28 @@ async def planning(
     plan_context = ""
     conversation_id = kwargs.get("conversation_id")
     if conversation_id:
-        # Find plans associated with this conversation
-        active_plans = [
-            plan for plan in _plan_store.values() if plan.conversation_id == conversation_id and plan.status == PlanStatus.ACTIVE
-        ]
-
-        if active_plans:
+        artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        existing_plans = [a for a in artifacts if a.artifact_type == _PLAN_ARTIFACT_TYPE]
+        if existing_plans:
             plan_context = "\n\nEXISTING ACTIVE PLANS (for reference only - do not display to user):\n"
-            for plan in active_plans:
-                plan_context += f"Plan UUID: {plan.uuid}\n"
-                plan_context += f"Original Query: {plan.original_query}\n"
-                completed_steps = sum(1 for step in plan.steps if step.status == StepStatus.COMPLETED)
-                progress = (completed_steps / len(plan.steps)) * 100.0 if plan.steps else 0.0
+            for artifact in existing_plans[-3:]:
+                content = artifact.content if isinstance(artifact.content, dict) else {}
+                plan_uuid = content.get("plan_uuid", artifact.artifact_id)
+                original_query = content.get("original_query", "")
+                steps = content.get("steps", [])
+                completed_steps = sum(1 for step in steps if isinstance(step, dict) and step.get("status") == "completed")
+                progress = (completed_steps / len(steps)) * 100.0 if steps else 0.0
+
+                plan_context += f"Plan UUID: {plan_uuid}\n"
+                plan_context += f"Original Query: {original_query}\n"
                 plan_context += f"Progress: {progress:.1f}% complete\n"
                 plan_context += "Current Steps:\n"
-                for step in plan.steps:
-                    status_icon = (
-                        "✅"
-                        if step.status.value == "completed"
-                        else "⏳" if step.status.value == "in_progress" else "⬜"
-                    )
-                    plan_context += f"  {status_icon} {step.content}\n"
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    status = step.get("status")
+                    status_icon = "✅" if status == "completed" else "⏳" if status == "in_progress" else "⬜"
+                    plan_context += f"  {status_icon} {step.get('content', '')}\n"
                 plan_context += "\n"
 
     # Apply LLM config override from tool context if provided
@@ -134,61 +138,69 @@ async def planning(
         response_content = ""
 
     # Process the complete response and yield the final result with UUID
-    if response_content:
-        try:
-            # Parse the final JSON response
-            result_data = safe_json_loads(response_content)
-            if result_data and isinstance(result_data, dict):
-                # Always generate UUID for plan tracking
-                plan_uuid = str(uuid.uuid4())
-                result_data["plan_uuid"] = plan_uuid
+    if not response_content:
+        raise ValueError("planning produced empty response content")
 
-                # Create Plan object if there are plan steps
-                if result_data.get("plan_steps") and len(result_data["plan_steps"]) > 0:
-                    plan_steps = []
-                    for i, step_data in enumerate(result_data["plan_steps"]):
-                        # Create simple PlanStep from step data
-                        if isinstance(step_data, str):
-                            step = PlanStep(
-                                id=str(i + 1),  # Simple numeric IDs: "1", "2", etc.
-                                content=step_data,
-                                order=i,
-                                created_at=datetime.now(),
-                                updated_at=datetime.now(),
-                            )
-                        else:
-                            # Handle dict or other formats by extracting content
-                            content = (
-                                step_data.get("content", str(step_data))
-                                if isinstance(step_data, dict)
-                                else str(step_data)
-                            )
-                            step = PlanStep(
-                                id=str(i + 1),  # Simple numeric IDs: "1", "2", etc.
-                                content=content,
-                                order=i,
-                                created_at=datetime.now(),
-                                updated_at=datetime.now(),
-                            )
-                        plan_steps.append(step)
+    # Parse the final JSON response
+    result_data = safe_json_loads(response_content)
+    if not result_data or not isinstance(result_data, dict):
+        raise ValueError("planning response was not valid JSON object")
 
-                    plan = Plan(
-                        uuid=plan_uuid,
-                        steps=plan_steps,
-                        conversation_id=kwargs.get("conversation_id"),
-                        original_query=query,
-                    )
+    plan_uuid = str(uuid.uuid4())
+    raw_steps = result_data.get("plan_steps", [])
+    if not isinstance(raw_steps, list):
+        raise ValueError("planning response must contain plan_steps array")
 
-                    # Store the plan
-                    _plan_store[plan_uuid] = plan
-                    logger.debug(f"Created and stored plan with UUID: {plan_uuid}")
+    if not conversation_id:
+        raise ValueError("planning requires conversation_id to persist plan artifacts")
+    message_id = kwargs.get("message_id")
+    if not message_id:
+        raise ValueError("planning requires message_id to persist plan artifacts")
 
-                # Yield the complete final JSON once
-                logger.debug(f"Yielding complete JSON with plan_uuid: {plan_uuid}")
-                yield json.dumps(result_data, indent=2)
+    normalized_steps: list[dict[str, Any]] = []
+    for i, step_data in enumerate(raw_steps):
+        if isinstance(step_data, str):
+            content = step_data.strip()
+        elif isinstance(step_data, dict):
+            content = str(step_data.get("content", "")).strip()
+        else:
+            content = str(step_data).strip()
 
-        except Exception as e:
-            logger.error(f"Error post-processing planning response: {e}")
-            # Fallback: yield the original response if processing fails
-            if response_content:
-                yield response_content
+        if not content:
+            continue
+
+        normalized_steps.append(
+            {
+                "id": f"step_{i + 1}",
+                "content": content,
+                "status": "pending",
+                "order": len(normalized_steps),
+            }
+        )
+
+    if len(normalized_steps) == 0:
+        raise ValueError("planning produced no actionable plan steps after normalization")
+
+    artifact_content = {
+        "plan_uuid": plan_uuid,
+        "version": 1,
+        "original_query": query,
+        "steps": normalized_steps,
+    }
+
+    artifact = await ArtifactService.create_artifact(
+        conversation_id=conversation_id,
+        artifact_type=_PLAN_ARTIFACT_TYPE,
+        content=artifact_content,
+        created_by_part_id=message_id,
+    )
+
+    tool_result = {
+        "artifact_id": artifact.artifact_id,
+        "plan_uuid": plan_uuid,
+        "version": 1,
+        "plan_steps": normalized_steps,
+    }
+
+    logger.debug(f"Created plan artifact {artifact.artifact_id} for plan_uuid {plan_uuid}")
+    yield tool_result

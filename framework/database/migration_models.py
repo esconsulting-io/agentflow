@@ -79,7 +79,6 @@ class Agent(Base):
     target_conversation_messages = Column(Integer, default=30, nullable=False)
     preserve_recent_turns = Column(Integer, default=10, nullable=False)
     extra_metadata = Column(JSON)
-    next_seq = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)

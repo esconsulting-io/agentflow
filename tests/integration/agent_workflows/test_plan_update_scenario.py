@@ -4,6 +4,7 @@ Test the specific plan update scenario to identify why agents don't call update_
 
 import json
 
+import pytest
 import requests
 
 # Mark all tests in this module
