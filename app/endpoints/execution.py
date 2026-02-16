@@ -518,12 +518,12 @@ async def run_tool_directly(
     agent_id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security)
 ):
     """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
     try:
         set_full_context(
-            bearer_token=credentials.credentials,
+            bearer_token=(credentials.credentials if credentials else None),
             tenant_id=current_user.tenant_name,
             user_id=current_user.auth0_user_id
         )
@@ -582,11 +582,11 @@ async def run_sub_agent_directly(
     agent_id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security)
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     try:
-        bearer_token = credentials.credentials
+        bearer_token = credentials.credentials if credentials else None
         set_full_context(
             bearer_token=bearer_token,
             tenant_id=current_user.tenant_name,
