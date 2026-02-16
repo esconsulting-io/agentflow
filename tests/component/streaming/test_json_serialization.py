@@ -1,6 +1,6 @@
 import pytest
 
-from app.endpoints.shared import safe_json_serialize
+from framework.utils.sse import safe_json_serialize
 from framework.models.executable import Event
 
 # Mark all tests in this module

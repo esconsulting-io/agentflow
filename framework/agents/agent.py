@@ -544,6 +544,7 @@ class Agent(Executable):
                 message: str = "",
                 model: str | None = None,
                 temperature: float | None = None,
+                blocking: bool = True,
                 parent_call_id: str | None = None,
                 root_call_id: str | None = None,
                 verbose: bool = True,
@@ -560,6 +561,7 @@ class Agent(Executable):
                     message=message,
                     model=model,
                     temperature=temperature,
+                    blocking=blocking,
                     parent_call_id=parent_call_id,
                     root_call_id=root_call_id,
                     verbose=verbose,
@@ -588,6 +590,7 @@ class Agent(Executable):
             sub_agent_tool = Tool(
                 func=sub_agent_tool_wrapper,
                 name=agent.name,
+                label=getattr(agent.__class__, "_sub_agent_tool_label", None),
                 description=agent.description or f"Sub-agent: {agent.name}",
                 callable_type=ExecutionType.SUB_AGENT,
                 args_schema=tool_schema,
@@ -874,7 +877,13 @@ class Agent(Executable):
                 for child in children_by_parent.get(call_id, []):
                     if child.part_type in ("tool", "sub_agent"):
                         scoped_parts.append(child)
-            scoped_parts.sort(key=lambda p: p.seq)
+            scoped_parts.sort(
+                key=lambda p: (
+                    int(p.seq) if p.seq is not None else 0,
+                    int(p.started_at.timestamp() * 1000) if p.started_at else 0,
+                    str(getattr(p, "part_id", "")),
+                )
+            )
         else:
             # Sub-agent scope: only parts under the given parent
             scoped_parts = children_by_parent.get(parent_call_id, [])
@@ -883,6 +892,29 @@ class Agent(Executable):
             return []
 
         from framework.utils.serialization import serialize_tool_result
+
+        def _reconstructed_tool_message_content(tp: Any) -> str:
+            if tp.output_data:
+                llm_result = tp.output_data
+                if (
+                    tp.tool_name in {"planning", "update_plan"}
+                    and isinstance(llm_result, dict)
+                    and "artifact_id" in llm_result
+                ):
+                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
+                return serialize_tool_result(llm_result, tp.tool_name)
+            if tp.error_info:
+                return json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
+            if tp.status == "failed":
+                return "Tool call failed"
+            if tp.part_type in {"sub_agent", "tool"} and tp.status in {"running", "queued", "processing"}:
+                pending_payload = {
+                    "status": tp.status,
+                    "mode": "non_blocking",
+                    "tool_call_id": tp.call_id,
+                }
+                return serialize_tool_result(pending_payload, tp.tool_name)
+            return "No output"
 
         history: list[dict[str, Any]] = []
         i = 0
@@ -905,12 +937,20 @@ class Agent(Executable):
                 i += 1
 
             elif part.part_type == "agent":
-                # Collect consecutive agent text segments
+                # Collect consecutive agent text segments.
+                # Background completion parts (extra_metadata.background=True) are
+                # standalone assistant turns and must NOT merge with surrounding text.
                 agent_texts: list[str] = []
                 while i < n and scoped_parts[i].part_type == "agent":
+                    extra_i = getattr(scoped_parts[i], "extra_metadata", None) or {}
+                    is_bg = bool(extra_i.get("background"))
+                    if is_bg and agent_texts:
+                        break
                     if scoped_parts[i].content:
                         agent_texts.append(scoped_parts[i].content)
                     i += 1
+                    if is_bg:
+                        break
 
                 # Look ahead for consecutive tool/sub_agent parts
                 tool_parts: list = []
@@ -944,18 +984,11 @@ class Agent(Executable):
 
                     # Add corresponding tool result messages
                     for tp in tool_parts:
-                        result_content = ""
-                        if tp.output_data:
-                            result_content = serialize_tool_result(tp.output_data, tp.tool_name)
-                        elif tp.error_info:
-                            result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
-                        elif tp.status == "failed":
-                            result_content = "Tool call failed"
                         history.append({
                             "role": MessageRole.TOOL,
                             "tool_call_id": tp.call_id,
                             "name": tp.tool_name,
-                            "content": result_content or "No output",
+                            "content": _reconstructed_tool_message_content(tp),
                         })
                 else:
                     # Pure text response (no tool calls follow)
@@ -988,18 +1021,11 @@ class Agent(Executable):
                     "tool_calls": tool_calls_list,
                 })
                 for tp in tool_parts:
-                    result_content = ""
-                    if tp.output_data:
-                        result_content = serialize_tool_result(tp.output_data, tp.tool_name)
-                    elif tp.error_info:
-                        result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
-                    elif tp.status == "failed":
-                        result_content = "Tool call failed"
                     history.append({
                         "role": MessageRole.TOOL,
                         "tool_call_id": tp.call_id,
                         "name": tp.tool_name,
-                        "content": result_content or "No output",
+                        "content": _reconstructed_tool_message_content(tp),
                     })
             else:
                 i += 1

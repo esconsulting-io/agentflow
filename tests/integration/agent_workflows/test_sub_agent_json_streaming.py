@@ -26,6 +26,7 @@ import pytest
 # Framework imports
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.agents.tool_executor import ToolExecutor
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
@@ -327,7 +328,7 @@ class TestSubAgentJSONStreaming:
             parent_call_id=None,
             root_call_id=None,
             stream=True,
-            verbose=False,
+            verbose=True,
             conversation_id="tool_test",
             message_id="tool_test",
             conversation_history=[],
@@ -335,7 +336,19 @@ class TestSubAgentJSONStreaming:
 
         # Execute tool calls and collect events
         events = []
-        async for event in master_agent._execute_tool_calls(tool_calls, context):
+        executor = ToolExecutor(
+            tool_manager=master_agent.tool_manager,
+            sub_agents=master_agent._sub_agents,
+            memory_manager=master_agent.memory_manager,
+            agent_name=master_agent.name,
+        )
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            accumulated_content="",
+            accumulated_tool_calls=[],
+        ):
             events.append(event)
 
         # Find JSON events in the tool execution

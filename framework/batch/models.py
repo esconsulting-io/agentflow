@@ -12,7 +12,7 @@ class JobStatusResponse(BaseModel):
     """Response model for batch job status."""
     
     job_id: str = Field(..., description="Unique job identifier")
-    status: str = Field(..., description="Job status: queued, processing, completed, failed")
+    status: str = Field(..., description="Job status: queued, processing, completed, failed, cancelled")
     progress: dict[str, Any] = Field(..., description="Progress information with processed/total/percent")
     created_by_user_id: str | None = Field(None, description="User who created the job")
     created_at: str | None = Field(None, description="ISO timestamp when job was created")

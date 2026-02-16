@@ -5,6 +5,7 @@ Managing conversation context across multiple interactions.
 """
 
 import asyncio
+import json
 import os
 import uuid
 import httpx
@@ -49,9 +50,11 @@ async def main():
         )
 
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
+        (a for a in agents if a.get("id")), None
+    )
     if not master:
-        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
+        raise RuntimeError("No agents found. Is the server seeded/started?")
     parent_agent_id = master["id"]
 
     created = await api_post(
@@ -258,14 +261,19 @@ Remember details from earlier in the conversation and reference them when releva
     print("\n\nUser: What was the robot's name?\n")
     print("Agent: ", end="", flush=True)
     
-    stream = await agent.chat(
-        "What was the robot's name?",
-        conversation_id=conv_stream,
-        stream=True,
-    )
-    
-    async for chunk in stream:
-        print(chunk, end="", flush=True)
+    payload = {
+        "message": "What was the robot's name?",
+        "conversation_id": conv_stream,
+        "message_id": str(uuid.uuid4()),
+        "stream": True,
+    }
+    async for line in sse_post(f"/agent/{agent_id}/chat", payload):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "content" and isinstance(event.get("content"), str):
+            print(event["content"], end="", flush=True)
     
     print("\n")
     
@@ -277,15 +285,15 @@ Remember details from earlier in the conversation and reference them when releva
     print("CLEANUP")
     print("=" * 60)
     
-    # List conversations via real route: GET /agent/conversations
-    conversations = await api_get("/agent/conversations", params={"limit": 10, "offset": 0})
+    # List conversations via canonical route: GET /api/conversations
+    conversations = await api_get("/api/conversations", params={"limit": 10, "offset": 0})
     convs = conversations.get("conversations", [])
     print(f"\nServer has {len(convs)} conversations (showing up to 3):")
     for c in convs[:3]:
         print(f"  - {c.get('conversation_id')}: {c.get('title')}")
 
-    # Fetch full conversation via real route: GET /agent/conversations/{conversation_id}
-    full = await api_get(f"/agent/conversations/{conversation_id}")
+    # Fetch full conversation via canonical route: GET /api/conversations/{conversation_id}/timeline
+    full = await api_get(f"/api/conversations/{conversation_id}/timeline")
     msgs = full.get("messages", [])
     print(f"\nFetched conversation {conversation_id[:8]}... with {len(msgs)} messages")
 

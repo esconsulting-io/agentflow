@@ -91,7 +91,7 @@ async def main():
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=120.0)
 
     async def api_get(path: str, *, params: dict | None = None):
         r = await client.get(path, params=params)
@@ -118,9 +118,9 @@ async def main():
     agents = await api_get("/agents")
     root = next(
         (a for a in agents if a.get("name") == "MainAgent"), None
-    )
+    ) or next((a for a in agents if a.get("id")), None)
     if not root:
-        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
+        raise RuntimeError("No agents found. Is the server seeded/started?")
     root_id = root["id"]
 
     print("=" * 70)
@@ -142,10 +142,16 @@ async def main():
     print("FEATURE 2: FUNCTION-BASED TOOL REGISTRATION")
     print("=" * 70)
 
+    run_id = uuid.uuid4().hex[:8]
+    calc_name = f"calculate_{run_id}"
+    weather_name = f"get_weather_{run_id}"
+    search_name = f"search_documents_{run_id}"
+    custom_name = f"custom_tool_{run_id}"
+
     created = await api_post(
         f"/agent/{root_id}/subagents",
         {
-            "name": "ToolDemoAgent",
+            "name": f"ToolDemoAgent-{run_id}",
             "description": "Demo agent for advanced features",
             "system_prompt": "You are a helpful assistant with access to various tools.",
         },
@@ -155,9 +161,13 @@ async def main():
     calc_reg = await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "calculate",
+            "name": calc_name,
             "description": (calculate.__doc__ or "").strip() or "Perform a calculation",
-            "function_code": inspect.getsource(calculate),
+            "function_code": inspect.getsource(calculate).replace(
+                "async def calculate(",
+                f"async def {calc_name}(",
+                1,
+            ),
             "group": "Examples",
         },
     )
@@ -166,9 +176,13 @@ async def main():
     weather_reg = await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "get_weather",
+            "name": weather_name,
             "description": (get_weather.__doc__ or "").strip() or "Get weather",
-            "function_code": inspect.getsource(get_weather),
+            "function_code": inspect.getsource(get_weather).replace(
+                "async def get_weather(",
+                f"async def {weather_name}(",
+                1,
+            ),
             "group": "Examples",
         },
     )
@@ -177,9 +191,13 @@ async def main():
     search_reg = await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "search_documents",
+            "name": search_name,
             "description": (search_documents.__doc__ or "").strip() or "Search documents",
-            "function_code": inspect.getsource(search_documents),
+            "function_code": inspect.getsource(search_documents).replace(
+                "async def search_documents(",
+                f"async def {search_name}(",
+                1,
+            ),
             "group": "Examples",
         },
     )
@@ -188,9 +206,9 @@ async def main():
     await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "custom_tool",
+            "name": custom_name,
             "description": "A manually defined tool",
-            "function_code": "async def custom_tool(x: int) -> int:\n    return x * 2",
+            "function_code": f"async def {custom_name}(x: int) -> int:\n    return x * 2",
             "group": "Examples",
         },
     )
@@ -233,12 +251,15 @@ async def main():
             },
         )
         parsed = _extract_content(raw.get("events", []))
-        sentiment = (
-            SentimentAnalysis.model_validate_json(parsed)
-            if hasattr(SentimentAnalysis, "model_validate_json")
-            else SentimentAnalysis.parse_raw(parsed)
-        )
-        print(f"\nSentiment: {sentiment.sentiment} (confidence={sentiment.confidence})")
+        try:
+            sentiment = (
+                SentimentAnalysis.model_validate_json(parsed)
+                if hasattr(SentimentAnalysis, "model_validate_json")
+                else SentimentAnalysis.parse_raw(parsed)
+            )
+            print(f"\nSentiment: {sentiment.sentiment} (confidence={sentiment.confidence})")
+        except Exception:
+            print("\nModel did not return valid JSON for typed parsing; skipping strict validation.")
     except ImportError:
         print("Pydantic not installed. Skipping typed response examples.")
 

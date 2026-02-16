@@ -83,6 +83,7 @@ class Tool(Executable):
         self,
         name: str,
         description: str,
+        label: str | None = None,
         func: Callable[..., Any] | None = None,
         function_code: str | None = None,
         tags: list[str] | None = None,
@@ -115,6 +116,7 @@ class Tool(Executable):
 
         Args:
             name: Tool name
+            label: UI-friendly display label (defaults to name)
             description: Tool description
             func: Function to wrap (sync or async)
             function_code: Source code for secure execution (optional)
@@ -154,6 +156,7 @@ class Tool(Executable):
         # Tool-specific attributes
         self.func = func
         self.function_code = function_code
+        self.label = label
         self.tags = tags or []
         self.group = group
         self.icon_color = icon_color
@@ -198,9 +201,13 @@ class Tool(Executable):
         # Cache signature/param info once to avoid repeated inspect.signature calls.
         self._has_params = False
         self._param_names: list[str] = []
+        self._accepts_var_kwargs = False
         if self.func:
             try:
                 sig = inspect.signature(self.func)
+                self._accepts_var_kwargs = any(
+                    p.kind == p.VAR_KEYWORD for p in sig.parameters.values()
+                )
                 params = [
                     p
                     for p in sig.parameters.values()
@@ -397,12 +404,26 @@ class Tool(Executable):
     def _openai_parameters_schema(self) -> dict[str, Any]:
         """Single source of truth for OpenAI parameter schema (cached)."""
         if not self.args_schema:
-            return {"type": "object", "properties": {}, "required": []}
-        try:
-            return get_parameter_schema_clean(self.args_schema)
-        except Exception as e:
-            logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
-            return {"type": "object", "properties": {}, "required": []}
+            base_schema: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
+        else:
+            try:
+                base_schema = get_parameter_schema_clean(self.args_schema)
+            except Exception as e:
+                logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
+                base_schema = {"type": "object", "properties": {}, "required": []}
+        # Global execution-control flag for async delegation.
+        # This is orchestrator-handled and stripped before tool validation/execution.
+        properties = base_schema.setdefault("properties", {})
+        if isinstance(properties, dict) and "blocking" not in properties:
+            properties["blocking"] = {
+                "type": "boolean",
+                "description": "Whether to wait for this tool result in the current turn. Set false to run in background.",
+                "default": True,
+            }
+        required = base_schema.get("required")
+        if isinstance(required, list):
+            base_schema["required"] = [r for r in required if r != "blocking"]
+        return base_schema
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return the tool definition in OpenAI function calling format."""
@@ -455,6 +476,7 @@ class Tool(Executable):
             metadata = EventMetadata(
                 icon=self.icon,
                 display_name=self.name,
+                label=self.label or self.name,
                 description=self.description,
                 content_type=self.inferred_content_type,
                 icon_color=self.icon_color,
@@ -498,7 +520,12 @@ class Tool(Executable):
         """
         return self.callable_type or ExecutionType.TOOL
 
-    async def _execute_with_retry(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
+    async def _execute_with_retry(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime_kwargs: dict[str, Any] | None = None,
+    ) -> Any:
         """Execute the function with retry logic and security."""
 
         async def execute_function():
@@ -506,7 +533,11 @@ class Tool(Executable):
             if self.secure_execution and self.function_code and self._secure_executor:
                 return await self._execute_securely(validated_args, context)
             elif self.func:
-                return await self._execute_function_directly(validated_args, context)
+                return await self._execute_function_directly(
+                    validated_args,
+                    context,
+                    runtime_kwargs=runtime_kwargs,
+                )
             else:
                 raise ValueError("No function or function code available for execution")
 
@@ -641,10 +672,17 @@ class Tool(Executable):
         except asyncio.CancelledError:
             raise
 
-    async def _execute_function_directly(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
+    async def _execute_function_directly(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime_kwargs: dict[str, Any] | None = None,
+    ) -> Any:
         """Execute function directly (non-secure)."""
         if not self.func:
             raise ValueError("No function available for direct execution")
+
+        runtime_kwargs = runtime_kwargs or {}
 
         # For sub-agent wrappers, pass context parameters so the sub-agent has
         # the necessary information for execution and DB persistence.
@@ -658,6 +696,28 @@ class Tool(Executable):
                 "message_id": context.message_id,
                 "verbose": context.verbose,
             }
+        else:
+            # Framework-injected context for tools that opt into hidden kwargs.
+            framework_kwargs: dict[str, Any] = {
+                "conversation_id": context.conversation_id,
+                "message_id": context.message_id,
+                "conversation_history": context.conversation_history,
+                "call_id": context.call_id,
+                "parent_call_id": context.parent_call_id,
+                "root_call_id": context.root_call_id,
+                "verbose": context.verbose,
+            }
+
+            if self._accepts_var_kwargs:
+                validated_args = {
+                    **runtime_kwargs,
+                    **framework_kwargs,
+                    **validated_args,
+                }
+            else:
+                for key, value in {**runtime_kwargs, **framework_kwargs}.items():
+                    if key in self._param_names and key not in validated_args:
+                        validated_args[key] = value
 
         # Execute function
         if self._is_async:
@@ -753,6 +813,9 @@ class Tool(Executable):
             raw_input=input,
             args_model=self.args_schema,
         )
+        # `blocking` is an execution control flag handled by the orchestrator.
+        # Never pass it into tool business-argument validation/execution.
+        args.pop("blocking", None)
 
         if self._has_params:
             validated_args = self.validate_parameters(args)
@@ -814,6 +877,7 @@ class Tool(Executable):
             metadata=EventMetadata(
                 icon=self.icon or getattr(self, "_default_icon", None),
                 display_name=f"{self.name}",
+                label=self.label or self.name,
                 description="Waiting for approval…",
                 content_type="approval",
             ),
@@ -857,6 +921,7 @@ class Tool(Executable):
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
                         display_name=f"{self.name}",
+                        label=self.label or self.name,
                         description="Approval denied",
                         content_type="approval",
                     ),
@@ -902,6 +967,7 @@ class Tool(Executable):
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
                         display_name=f"{self.name}",
+                        label=self.label or self.name,
                         description="Approval granted",
                         content_type="approval",
                     ),
@@ -984,7 +1050,11 @@ class Tool(Executable):
 
         # 3. Execute with retry
         try:
-            result = await self._execute_with_retry(validated_args, context)
+            result = await self._execute_with_retry(
+                validated_args,
+                context,
+                runtime_kwargs=kwargs,
+            )
         except Exception as e:
             logger.error(f"Tool '{self.name}' execution failed: {e}")
             raise
@@ -1012,6 +1082,7 @@ class Tool(Executable):
         return {
             **base_dict,
             "id": self.id,
+            "label": getattr(self, "label", None),
             "parameters": self._openai_parameters_schema,
             "group": getattr(self, "group", None),
             "tags": getattr(self, "tags", []),

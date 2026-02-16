@@ -17,6 +17,8 @@ class ConversationService:
     """Service for managing conversations and messages.
     """
 
+    DEFAULT_SEQ_BLOCK_SIZE = 65536
+
     @staticmethod
     async def create_conversation(user_id: str | None = None, conversation_id: str | None = None,
                                   title: str | None = None, agent_id: str | None = None,
@@ -96,6 +98,13 @@ class ConversationService:
         if all_parts:
             return max(p.seq for p in all_parts) + 1
         return 0
+
+    @staticmethod
+    async def reserve_seq_block(conversation_id: str, block_size: int | None = None) -> int:
+        """Atomically reserve a contiguous seq block and return its starting seq."""
+        db = await get_database()
+        size = block_size or ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+        return await db.reserve_conversation_seq_block(conversation_id, size)
 
     # ── conversation_parts read/write methods ──
 

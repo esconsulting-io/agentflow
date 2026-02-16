@@ -34,6 +34,7 @@ class ToolManager:
         result: dict[str, Any] = {
             "id": tool.id,
             "name": tool.name,
+            "label": getattr(tool, "label", None),
             "description": tool.description or "",
             "parameters": tool.input_schema_openai or {},
             "group": tool.group,
@@ -87,6 +88,7 @@ class ToolManager:
                 {
                     "id": tool.id,
                     "name": tool.name,
+                    "label": getattr(tool, "label", None),
                     "description": tool.description,
                     "input_schema_openai": tool.input_schema_openai,
                     "callable_type": tool.role,
@@ -213,6 +215,7 @@ class ToolManager:
                 {
                     "id": tool.id,
                     "name": tool.name,
+                    "label": getattr(tool, "label", None),
                     "description": tool.description,
                     "input_schema_openai": tool.input_schema_openai,
                     "callable_type": tool.role,

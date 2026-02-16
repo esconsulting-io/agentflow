@@ -22,11 +22,13 @@ class JobMetadata:
 
     operation: str | None = None
     config: dict[str, Any] | None = None
+    tenant_id: str | None = None
 
     def to_json(self) -> str:
         payload = {
             "operation": self.operation,
             "config": self.config or {},
+            "tenant_id": self.tenant_id,
         }
         return json.dumps(payload)
 
@@ -106,47 +108,51 @@ async def create_job(
             raise
 
 
-async def mark_processing(job_id: str) -> None:
-    """Set job status to processing."""
+async def mark_processing(job_id: str) -> bool:
+    """Set job status to processing when still queued."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(
+        result = await session.execute(
             sa.text(
                 """
                 UPDATE batch_jobs
                 SET status = 'processing',
                     started_at = :now
                 WHERE job_id = :job_id
+                  AND status = 'queued'
                 """
             ),
             {"job_id": job_id, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
+        return (result.rowcount or 0) > 0
 
 
-async def mark_completed(job_id: str) -> None:
-    """Mark job as completed."""
+async def mark_completed(job_id: str) -> bool:
+    """Mark job as completed when still processing."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(
+        result = await session.execute(
             sa.text(
                 """
                 UPDATE batch_jobs
                 SET status = 'completed',
                     completed_at = :now
                 WHERE job_id = :job_id
+                  AND status = 'processing'
                 """
             ),
             {"job_id": job_id, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
+        return (result.rowcount or 0) > 0
 
 
-async def mark_failed(job_id: str, error: str) -> None:
-    """Mark job as failed."""
+async def mark_failed(job_id: str, error: str) -> bool:
+    """Mark job as failed when still processing."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(
+        result = await session.execute(
             sa.text(
                 """
                 UPDATE batch_jobs
@@ -154,11 +160,83 @@ async def mark_failed(job_id: str, error: str) -> None:
                     error = :error,
                     completed_at = :now
                 WHERE job_id = :job_id
+                  AND status = 'processing'
                 """
             ),
             {"job_id": job_id, "error": error, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
+    """Mark job cancelled and cancel any pending items."""
+    db = await get_database()
+    now = datetime.now(timezone.utc)
+    cancel_reason = reason or "Operation cancelled by user request"
+    async with db.async_session_factory() as session:
+        try:
+            status_result = await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET status = 'cancelled',
+                        error = :error,
+                        completed_at = :now
+                    WHERE job_id = :job_id
+                      AND status IN ('queued', 'processing')
+                    """
+                ),
+                {"job_id": job_id, "error": cancel_reason, "now": now},
+            )
+
+            if (status_result.rowcount or 0) == 0:
+                await session.commit()
+                return False
+
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_job_items
+                    SET status = 'cancelled',
+                        error = :error,
+                        processed_at = :now
+                    WHERE job_id = :job_id
+                      AND status = 'pending'
+                    """
+                ),
+                {"job_id": job_id, "error": cancel_reason, "now": now},
+            )
+
+            processed_result = await session.execute(
+                sa.text(
+                    """
+                    SELECT COUNT(*) AS processed_count
+                    FROM batch_job_items
+                    WHERE job_id = :job_id
+                      AND status <> 'pending'
+                    """
+                ),
+                {"job_id": job_id},
+            )
+            processed_count = int(processed_result.scalar() or 0)
+
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET processed_items = :processed
+                    WHERE job_id = :job_id
+                    """
+                ),
+                {"job_id": job_id, "processed": processed_count},
+            )
+
+            await session.commit()
+            return True
+        except Exception:
+            await session.rollback()
+            raise
 
 
 async def save_results(
@@ -178,7 +256,6 @@ async def save_results(
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
-            processed = 0
             for record in results:
                 payload = {
                     "job_id": job_id,
@@ -197,7 +274,9 @@ async def save_results(
                             SET status = 'completed',
                                 result = CAST(:result AS jsonb),
                                 processed_at = :now
-                            WHERE job_id = :job_id AND item_index = :index
+                            WHERE job_id = :job_id
+                              AND item_index = :index
+                              AND status IN ('pending', 'processing')
                             """
                         ),
                         {"job_id": job_id, "index": record["index"], "result": result_json, "now": payload["now"]},
@@ -211,13 +290,26 @@ async def save_results(
                             SET status = 'failed',
                                 error = :error,
                                 processed_at = :now
-                            WHERE job_id = :job_id AND item_index = :index
+                            WHERE job_id = :job_id
+                              AND item_index = :index
+                              AND status IN ('pending', 'processing')
                             """
                         ),
                         payload,
                     )
 
-                processed += 1
+            processed_result = await session.execute(
+                sa.text(
+                    """
+                    SELECT COUNT(*) AS processed_count
+                    FROM batch_job_items
+                    WHERE job_id = :job_id
+                      AND status <> 'pending'
+                    """
+                ),
+                {"job_id": job_id},
+            )
+            processed = int(processed_result.scalar() or 0)
 
             await session.execute(
                 sa.text(
@@ -343,12 +435,14 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
 
 
 async def get_pending_jobs(
+    tenant_id: str | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     """
     Get pending (queued) jobs, optionally filtered by tenant.
     
     Args:
+        tenant_id: Optional tenant scope for queued jobs
         limit: Maximum number of jobs to return
         
     Returns:
@@ -380,6 +474,19 @@ async def get_pending_jobs(
             if metadata:
                 if isinstance(metadata, str):
                     metadata = json.loads(metadata)
+            if tenant_id is not None:
+                metadata_tenant_id = metadata.get("tenant_id") if isinstance(metadata, dict) else None
+                if metadata_tenant_id != tenant_id:
+                    logger.warning(
+                        "Skipping queued batch job outside tenant scope",
+                        extra={
+                            "job_id": job.get("job_id"),
+                            "worker_tenant_id": tenant_id,
+                            "job_tenant_id": metadata_tenant_id,
+                        },
+                    )
+                    continue
+            if metadata:
                 job["request_payload"] = metadata.get("config", {})
             jobs.append(job)
         
@@ -392,6 +499,7 @@ __all__ = [
     "mark_processing",
     "mark_completed",
     "mark_failed",
+    "mark_cancelled",
     "save_results",
     "get_status",
     "get_results",

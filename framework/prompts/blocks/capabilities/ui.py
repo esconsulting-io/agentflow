@@ -53,21 +53,21 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 **When to use:**
 - Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
-  Instead use a cite tag + bullet list, for example:
+  Instead use bullets or a cite tag + accompanying list, for example:
   `<cite type="account" id="001..." record_name="Adams Group" name="Adams Group">Adams Group</cite> — Account snapshot`
   `- **Owner:** Andy Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`
   `- **Created:** 2025-02-13`
+- Use inline markdown backticks for short tokens/phrases
+- Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
 - Charts → Trends, comparisons
-- Highlights → Critical/urgent only (never routine)
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
 
 **Syntax:**
 
 Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
-Display: `<highlight>...</highlight>` `<code language="...">...</code>` `<json>{...}</json>`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`

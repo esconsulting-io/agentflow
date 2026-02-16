@@ -45,6 +45,7 @@ class EventMetadata:
     """Metadata for events."""
     icon: str | None = None
     display_name: str | None = None
+    label: str | None = None
     description: str | None = None
     content_type: str | None = None
     icon_color: str | None = None
@@ -411,6 +412,8 @@ class Executable(ABC):
         start_time = time.perf_counter()
         success = True
         final_result = None
+        terminal_error_type: str | None = None
+        terminal_error_message: str | None = None
 
         try:
             full_result = []
@@ -468,6 +471,32 @@ class Executable(ABC):
             success = False
             final_result = None
             self.error_count += 1
+            terminal_error_type = "OperationCancelled"
+            terminal_error_message = "Operation cancelled by user request"
+
+            # Persist a root-level cancelled assistant segment so timeline reconstruction
+            # preserves the assistant turn across page refreshes.
+            if (
+                context.conversation_id
+                and self.role == ExecutionType.AGENT
+                and parent_call_id is None
+            ):
+                try:
+                    from framework.services.execution_service import ExecutionService
+
+                    await ExecutionService.record_text_segment(
+                        conversation_id=context.conversation_id,
+                        call_id=call_id,
+                        parent_call_id=None,
+                        root_call_id=context.root_call_id,
+                        content="",
+                        seq=context.next_seq(),
+                        extra_metadata={"cancelled": True},
+                        status="cancelled",
+                    )
+                except Exception:
+                    # Never block cancellation event streaming on persistence failures.
+                    pass
 
             yield Event.error(
                 call_id=call_id,
@@ -488,6 +517,8 @@ class Executable(ABC):
             success = False
             final_result = None
             self.error_count += 1
+            terminal_error_type = type(e).__name__
+            terminal_error_message = str(e)
 
             error_info = None
             if isinstance(e, FrameworkError):
@@ -554,6 +585,74 @@ class Executable(ABC):
             duration = time.perf_counter() - start_time
             self.request_count += 1
             self.total_duration += duration
+
+            # Root agent executions must always persist a metric row, including cancelled/failed runs.
+            # Timeline reconstruction depends on this invariant for assistant metadata.
+            if (
+                not success
+                and self.role == ExecutionType.AGENT
+                and parent_call_id is None
+                and context.conversation_id
+            ):
+                try:
+                    from framework.services.execution_service import ExecutionService
+
+                    llm_metrics = context.get_llm_metrics()
+                    custom_metrics = dict(context.get_custom_metrics() or {})
+                    models_used = llm_metrics.get("models_used") or []
+                    primary_model = custom_metrics.get("primary_model") or (
+                        models_used[0] if models_used else "unknown"
+                    )
+                    primary_total_tokens = custom_metrics.get("primary_total_tokens")
+                    if primary_total_tokens is None:
+                        primary_total_tokens = llm_metrics.get("total_tokens", 0)
+                    primary_context_window_size = custom_metrics.get("primary_context_window_size")
+                    if primary_context_window_size is None:
+                        primary_context_window_size = llm_metrics.get("context_window_size")
+                    if primary_context_window_size is None:
+                        primary_context_window_size = 0
+                    primary_context_usage_percentage = custom_metrics.get(
+                        "primary_context_usage_percentage"
+                    )
+                    if primary_context_usage_percentage is None:
+                        primary_context_usage_percentage = llm_metrics.get(
+                            "context_usage_percentage"
+                        )
+                    if primary_context_usage_percentage is None:
+                        primary_context_usage_percentage = 0.0
+
+                    custom_metrics["primary_model"] = primary_model
+                    custom_metrics["primary_total_tokens"] = primary_total_tokens
+                    custom_metrics["primary_context_window_size"] = primary_context_window_size
+                    custom_metrics["primary_context_usage_percentage"] = (
+                        primary_context_usage_percentage
+                    )
+
+                    await ExecutionService.log_execution_metrics(
+                        call_id=call_id,
+                        conversation_id=context.conversation_id,
+                        execution_type=ExecutionType.AGENT,
+                        metrics=ExecutionMetrics(
+                            duration=duration,
+                            success=False,
+                            error_type=terminal_error_type or "ExecutionError",
+                            error_message=terminal_error_message,
+                            total_tokens=llm_metrics.get("total_tokens", 0),
+                            input_tokens=llm_metrics.get("input_tokens", 0),
+                            output_tokens=llm_metrics.get("output_tokens", 0),
+                            total_cost=llm_metrics.get("total_cost", 0.0),
+                            llm_calls=llm_metrics.get("llm_calls", 0),
+                            models_used=models_used,
+                            context_window_size=llm_metrics.get("context_window_size"),
+                            context_usage_percentage=llm_metrics.get(
+                                "context_usage_percentage"
+                            ),
+                            custom_metrics=custom_metrics,
+                        ),
+                    )
+                except Exception:
+                    # Never block terminal stream events on metrics persistence failures.
+                    pass
 
             if success:
                 has_error = isinstance(final_result, dict) and "error_message" in final_result

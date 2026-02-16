@@ -73,7 +73,7 @@ router = APIRouter(
     prefix="/agent",
     tags=["agent-execution"],
 )
-security = HTTPBearer()
+security = HTTPBearer(auto_error=False)
 
 # Initialize title service - will get LLM service from registry when needed
 title_service = ConversationTitleService()
@@ -170,7 +170,7 @@ async def chat_with_agent(
     request: BaseAgentRequest, 
     agent_id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security)
 ):
     """
     Execute an agent with the given message (tenant-scoped with bearer token).
@@ -180,7 +180,7 @@ async def chat_with_agent(
     # Streaming and non-streaming paths share most prep logic
     try:
         set_full_context(
-            bearer_token=credentials.credentials,
+            bearer_token=(credentials.credentials if credentials else None),
             tenant_id=current_user.tenant_name,
             user_id=current_user.auth0_user_id
         )
@@ -443,9 +443,9 @@ async def chat_with_agent(
             ],
         }
 
-        # Get the next seq number for continuing existing conversations
-        # Must be done BEFORE persisting user message so seq values are correct
-        initial_seq = await ConversationService.get_max_seq(conversation_id) if not is_new_conversation else 0
+        # Reserve a unique seq range for this request so concurrent writers
+        # (other chat requests/background completions) cannot collide.
+        initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
         # Persist the raw user message (without any context tags) exactly once.
         # This preserves a clean conversation history for the UI while allowing the LLM
@@ -480,9 +480,9 @@ async def chat_with_agent(
             verbose=request.verbose,
             call_id=runtime_call_id,
             conversation_id=conversation_id,
-            # Persist the raw user message (without context tags) in the endpoint.
-            # We intentionally pass message_id=None so the Agent does not persist the LLM-facing input.
-            message_id=None,
+            # Pass the persisted user message part ID so downstream tools can
+            # attribute artifact writes/updates to the originating request.
+            message_id=message_id,
             conversation_history=conversation_history,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
@@ -518,12 +518,12 @@ async def run_tool_directly(
     agent_id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security)
 ):
     """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
     try:
         set_full_context(
-            bearer_token=credentials.credentials,
+            bearer_token=(credentials.credentials if credentials else None),
             tenant_id=current_user.tenant_name,
             user_id=current_user.auth0_user_id
         )
@@ -582,11 +582,11 @@ async def run_sub_agent_directly(
     agent_id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security)
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     try:
-        bearer_token = credentials.credentials
+        bearer_token = credentials.credentials if credentials else None
         set_full_context(
             bearer_token=bearer_token,
             tenant_id=current_user.tenant_name,
@@ -615,8 +615,8 @@ async def run_sub_agent_directly(
         if getattr(request, "reset_conversation_history", None) is not None:
             kwargs["reset_conversation_history"] = request.reset_conversation_history
 
-        # Get the next seq number for continuing existing conversations
-        initial_seq = await ConversationService.get_max_seq(conversation_id) if conversation_id else 0
+        # Reserve a unique seq range for this request to avoid seq collisions.
+        initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
         # Per-request context for sub-agent system prompt (only enrich SalesforceAgent).
         # Include global personalization for all sub-agents; add Salesforce context as needed.

@@ -10,17 +10,17 @@ Or deployed as an ECS task with TENANT environment override.
 """
 
 import os
+import json
+import contextlib
 from typing import Optional, Any
 
 from framework.workers.base import TenantWorker, PollingWorker
 from framework.batch.job_store import (
     get_pending_jobs,
-    mark_processing,
-    mark_completed,
     mark_failed,
-    save_results,
+    mark_processing,
 )
-from framework.llm.task_executor import execute_operation
+from framework.batch.processor import process_batch_job
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -50,7 +50,7 @@ class BatchJobWorker(PollingWorker):
         """Check for and process pending batch jobs."""
         try:
             # Get pending jobs for this tenant
-            pending_jobs = await get_pending_jobs()
+            pending_jobs = await get_pending_jobs(tenant_id=self.tenant)
             
             if not pending_jobs:
                 logger.debug(f"No pending batch jobs for tenant '{self.tenant}'")
@@ -80,58 +80,34 @@ class BatchJobWorker(PollingWorker):
             return
         
         logger.info(f"Processing batch job {job_id} for tenant '{self.tenant}'")
+
+        metadata = job.get("metadata")
+        if isinstance(metadata, str):
+            with contextlib.suppress(Exception):
+                metadata = json.loads(metadata)
+        operation = metadata.get("operation") if isinstance(metadata, dict) else None
+        if operation in {"sub_agent_async", "tool_async"}:
+            logger.debug(
+                "Skipping async in-process job in generic batch worker",
+                extra={"job_id": job_id, "tenant": self.tenant, "operation": operation},
+            )
+            return
         
         try:
-            # Mark as processing
-            await mark_processing(job_id)
-            
-            # Get the request payload
             request_payload = job.get("request_payload", {})
-            
-            # Import and validate request
-            from app.endpoints.completions import CompletionRequest
-            request = CompletionRequest.model_validate(request_payload)
-            config = request.to_config()
-            
-            # Execute the operation
-            results = await execute_operation(config, tenant_id=self.tenant)
-            
-            # Format results for storage
-            formatted = [
-                {
-                    "index": record["index"],
-                    "success": record["success"],
-                    "result": record["result"],
-                    "error": record["error"],
-                }
-                for record in results
-            ]
-            
-            # Save results and mark complete
-            await save_results(job_id, formatted)
-            await mark_completed(job_id)
-            
-            logger.info(
-                f"Batch job {job_id} completed successfully",
-                extra={
-                    "job_id": job_id,
-                    "tenant": self.tenant,
-                    "total_items": len(formatted),
-                    "successful_items": sum(1 for r in formatted if r["success"]),
-                }
-            )
-            
+            await process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         except Exception as exc:
             logger.error(
-                f"Batch job {job_id} failed: {exc}",
+                f"Batch job {job_id} failed in worker dispatch: {exc}",
                 exc_info=True,
-                extra={
-                    "job_id": job_id,
-                    "tenant": self.tenant,
-                    "error": str(exc),
-                }
+                extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc)},
             )
-            await mark_failed(job_id, str(exc))
+            failed = await mark_failed(job_id, str(exc))
+            if not failed:
+                # Dispatch can fail before processor transitions queued->processing.
+                started = await mark_processing(job_id)
+                if started:
+                    await mark_failed(job_id, str(exc))
 
 
 class SingleBatchJobWorker(TenantWorker):

@@ -68,7 +68,7 @@ async def main():
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0)
+    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=120.0)
 
     async def api_get(path: str, *, params: dict | None = None):
         r = await client.get(path, params=params)
@@ -77,11 +77,6 @@ async def main():
 
     async def api_post(path: str, payload: dict | None = None):
         r = await client.post(path, json=payload)
-        r.raise_for_status()
-        return r.json()
-
-    async def api_put(path: str, payload: dict | None = None):
-        r = await client.put(path, json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -98,15 +93,22 @@ async def main():
         )
 
     agents = await api_get("/agents")
-    master = next((a for a in agents if a.get("name") == "MainAgent"), None)
+    master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
+        (a for a in agents if a.get("id")), None
+    )
     if not master:
-        raise RuntimeError("MainAgent not found. Is the server seeded/started?")
+        raise RuntimeError("No agents found. Is the server seeded/started?")
     parent_agent_id = master["id"]
+
+    run_id = uuid.uuid4().hex[:8]
+    calculator_name = f"calculate_{run_id}"
+    weather_name = f"get_weather_{run_id}"
+    converter_name = f"unit_converter_{run_id}"
 
     created_agent = await api_post(
         f"/agent/{parent_agent_id}/subagents",
         {
-            "name": "ToolDemoAgent",
+            "name": f"ToolDemoAgent-{run_id}",
             "description": "Demo agent for tool registration",
             "system_prompt": "You are an assistant with access to various tools.",
         },
@@ -125,9 +127,13 @@ async def main():
     calculator_register = await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "calculate",
+            "name": calculator_name,
             "description": (calculate.__doc__ or "").strip() or "Performs calculations.",
-            "function_code": inspect.getsource(calculate),
+            "function_code": inspect.getsource(calculate).replace(
+                "async def calculate(",
+                f"async def {calculator_name}(",
+                1,
+            ),
             "tags": ["math", "utility"],
             "group": "Examples",
             "require_approval": False,
@@ -139,9 +145,13 @@ async def main():
     weather_register = await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "get_weather",
+            "name": weather_name,
             "description": (get_weather.__doc__ or "").strip() or "Get current weather.",
-            "function_code": inspect.getsource(get_weather),
+            "function_code": inspect.getsource(get_weather).replace(
+                "async def get_weather(",
+                f"async def {weather_name}(",
+                1,
+            ),
             "tags": ["weather", "api"],
             "group": "External APIs",
             "require_approval": True,
@@ -153,10 +163,10 @@ async def main():
     converter_register = await api_post(
         f"/agent/{agent_id}/tools",
         {
-            "name": "unit_converter",
+            "name": converter_name,
             "description": "Convert between units of measurement",
             "function_code": """
-async def unit_converter(value: float, from_unit: str, to_unit: str) -> float:
+async def __TOOL_NAME__(value: float, from_unit: str, to_unit: str) -> float:
     '''Convert a value from one unit to another.'''
     conversions = {
         ("km", "miles"): 0.621371,
@@ -166,7 +176,7 @@ async def unit_converter(value: float, from_unit: str, to_unit: str) -> float:
     }
     factor = conversions.get((from_unit, to_unit), 1.0)
     return value * factor
-""".strip(),
+""".strip().replace("__TOOL_NAME__", converter_name),
             "tags": ["conversion", "utility"],
             "group": "Examples",
             "require_approval": False,
@@ -183,33 +193,13 @@ async def unit_converter(value: float, from_unit: str, to_unit: str) -> float:
     print("READING TOOLS")
     print("=" * 60)
 
-    tool_info = await api_get(f"/agent/{agent_id}/tools/{calculator_tool_id}")
-    print(f"Fetched tool: {tool_info.get('name')} - {tool_info.get('description')}")
-
     tools = await api_get(f"/agent/{agent_id}/tools")
+    tool_info = next((t for t in tools if t.get("name") == calculator_name), None)
+    if tool_info:
+        print(f"Fetched tool from listing: {tool_info.get('name')} - {tool_info.get('description')}")
     print(f"Agent has {len(tools)} tools:")
     for tool in tools:
         print(f"  - {tool.get('name')}: {tool.get('description')}")
-
-    # =========================================================================
-    # UPDATE TOOLS (approval only)
-    # =========================================================================
-
-    print("\n" + "=" * 60)
-    print("UPDATING TOOLS")
-    print("=" * 60)
-
-    await api_put(
-        f"/agent/{agent_id}/tools/{weather_tool_id}/approval",
-        {"enabled": True, "timeout": 60},
-    )
-    print("Enabled approval for get_weather (60s timeout)")
-
-    await api_put(
-        f"/agent/{agent_id}/tools/{weather_tool_id}/approval",
-        {"enabled": False, "timeout": 60},
-    )
-    print("Disabled approval for get_weather")
 
     # =========================================================================
     # EXECUTE TOOLS (DRY RUN)
@@ -219,14 +209,17 @@ async def unit_converter(value: float, from_unit: str, to_unit: str) -> float:
     print("EXECUTING TOOLS")
     print("=" * 60)
 
-    dry_run = await api_post(
-        f"/agent/{agent_id}/tools/dry-run",
-        {
-            "function_code": inspect.getsource(calculate),
-            "arguments": {"operation": "multiply", "a": 7, "b": 6},
-        },
-    )
-    print(f"Calculator dry-run result: {dry_run}")
+    try:
+        dry_run = await api_post(
+            f"/agent/{agent_id}/tools/dry-run",
+            {
+                "function_code": inspect.getsource(calculate),
+                "arguments": {"operation": "multiply", "a": 7, "b": 6},
+            },
+        )
+        print(f"Calculator dry-run result: {dry_run}")
+    except httpx.HTTPStatusError as exc:
+        print(f"Tool dry-run unavailable in this environment: {exc.response.text}")
 
     # =========================================================================
     # USE TOOLS VIA AGENT CHAT
@@ -255,15 +248,6 @@ async def unit_converter(value: float, from_unit: str, to_unit: str) -> float:
     print("\n" + "=" * 60)
     print("CLEANUP")
     print("=" * 60)
-
-    await api_delete(f"/agent/{agent_id}/tools/{calculator_tool_id}")
-    print("Deleted tool: calculate")
-
-    await api_delete(f"/agent/{agent_id}/tools/{weather_tool_id}")
-    print("Deleted tool: get_weather")
-
-    await api_delete(f"/agent/{agent_id}/tools/{converter_tool_id}")
-    print("Deleted tool: unit_converter")
 
     await api_delete(f"/agent/{agent_id}")
     print("Deleted agent: ToolDemoAgent")

@@ -8,6 +8,7 @@ Verifies that:
 """
 
 import pytest
+import json
 from unittest.mock import AsyncMock, patch
 
 pytestmark = [
@@ -158,3 +159,139 @@ async def test_empty_parts_returns_empty_history():
         history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
     assert history == []
+
+
+@pytest.mark.asyncio
+async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
+    """Pending non-blocking sub-agent calls should reconstruct as pending tool messages."""
+    parts = [
+        _make_part("user", "Fetch my upcoming meetings", 0),
+        _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
+        _make_part(
+            "sub_agent", None, 2,
+            call_id="sa1",
+            parent_call_id="a1",
+            tool_name="MeetingsAgent",
+            status="running",
+            input_data={"message": "Fetch meetings for next 7 days", "blocking": False},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 3
+    assert history[2]["role"].value == "tool"
+    pending_payload = json.loads(history[2]["content"])
+    assert pending_payload["status"] == "running"
+    assert pending_payload["mode"] == "non_blocking"
+    assert pending_payload["tool_call_id"] == "sa1"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
+    """Completed non-blocking background result should be a later assistant turn in history."""
+    parts = [
+        _make_part("user", "Fetch my upcoming meetings", 0),
+        _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
+        _make_part(
+            "sub_agent", None, 2,
+            call_id="sa1",
+            parent_call_id="a1",
+            tool_name="MeetingsAgent",
+            status="completed",
+            input_data={"message": "Fetch meetings for next 7 days", "blocking": False},
+            output_data={"result": "No upcoming meetings found."},
+        ),
+        _make_part(
+            "agent", "No upcoming meetings found.", 3,
+            call_id="a1",
+            extra_metadata={"background": True, "background_task_id": "sub_agent_sa1"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 4
+    assert history[0]["role"].value == "user"
+    assert history[1]["role"].value == "assistant"
+    assert history[2]["role"].value == "tool"
+    assert history[3]["role"].value == "assistant"
+    assert history[3]["content"] == "No upcoming meetings found."
+
+
+@pytest.mark.asyncio
+async def test_rebuild_non_blocking_tool_pending_status_preserved():
+    """Pending non-blocking tool calls should reconstruct as pending tool messages."""
+    parts = [
+        _make_part("user", "Fetch latest CRM activity", 0),
+        _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="fetchActivities",
+            status="processing",
+            input_data={"account_id": "001xx000", "blocking": False},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 3
+    assert history[2]["role"].value == "tool"
+    pending_payload = json.loads(history[2]["content"])
+    assert pending_payload["status"] == "processing"
+    assert pending_payload["mode"] == "non_blocking"
+    assert pending_payload["tool_call_id"] == "t1"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn():
+    """Completed non-blocking tool result should be a later assistant turn in history."""
+    parts = [
+        _make_part("user", "Fetch latest CRM activity", 0),
+        _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="fetchActivities",
+            status="completed",
+            input_data={"account_id": "001xx000", "blocking": False},
+            output_data={"result": "3 activities found"},
+        ),
+        _make_part(
+            "agent", "3 activities found", 3,
+            call_id="a1",
+            extra_metadata={"background": True, "background_task_id": "tool_t1"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 4
+    assert history[0]["role"].value == "user"
+    assert history[1]["role"].value == "assistant"
+    assert history[2]["role"].value == "tool"
+    assert history[3]["role"].value == "assistant"
+    assert history[3]["content"] == "3 activities found"

@@ -14,6 +14,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 # Import endpoint modules to test - using correct imports
 from app.endpoints.shared import BaseAgentRequest, CapabilityRequest, ToolCallRequest
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.utils.sse import safe_json_serialize
 
 
 class TestSharedEndpoints:
@@ -27,14 +28,14 @@ class TestSharedEndpoints:
             conversation_id="conv-123",
             message_id="msg-456",
             stream=False,
-            model_override="openai/gpt-4o",
+            model_override="openai/gpt-5.2",
         )
 
         assert valid_request.message == "Test message"
         assert valid_request.conversation_id == "conv-123"
         assert valid_request.message_id == "msg-456"
         assert valid_request.stream is False
-        assert valid_request.model_override == "openai/gpt-4o"
+        assert valid_request.model_override == "openai/gpt-5.2"
 
     def test_tool_call_request_validation(self):
         """Test ToolCallRequest model validation."""
@@ -67,9 +68,9 @@ class TestSharedEndpoints:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            model_override="openai/gpt-4o",
+            model_override="openai/gpt-5.2",
         )
-        assert valid_request.model_override == "openai/gpt-4o"
+        assert valid_request.model_override == "openai/gpt-5.2"
 
         # Test invalid model should raise validation error
         with pytest.raises(ValueError, match="Unsupported model"):
@@ -125,9 +126,9 @@ class TestSupportedModels:
         """Test that supported model listing has expected values."""
         supported_models = get_supported_model_ids()
 
-        # Should have GPT-4 variants
-        assert "openai/gpt-4o" in supported_models
-        assert "openai/gpt-4o-mini" in supported_models
+        # Should have GPT-5 variants
+        assert "openai/gpt-5" in supported_models
+        assert "openai/gpt-5.2" in supported_models
 
         # Check that we have some models
         assert len(supported_models) > 0
@@ -135,7 +136,7 @@ class TestSupportedModels:
     def test_model_validation_function(self):
         """Test model validation - checks MODEL_REGISTRY for valid models."""
         # Test valid models - these are from MODEL_REGISTRY
-        valid_models = ["openai/gpt-4o", "openai/gpt-4o-mini"]
+        valid_models = ["openai/gpt-5", "openai/gpt-5.2"]
 
         for model in valid_models:
             result = is_supported_model(model)
@@ -193,12 +194,12 @@ class TestRequestModels:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            model_override="openai/gpt-4o",
+            model_override="openai/gpt-5.2",
             temperature_override=0.7,
             max_turns=5,
         )
 
-        assert request.model_override == "openai/gpt-4o"
+        assert request.model_override == "openai/gpt-5.2"
         assert request.temperature_override == 0.7
         assert request.max_turns == 5
 
@@ -365,7 +366,6 @@ class TestUtilityFunctions:
     def test_sse_utilities_available(self):
         """Test that SSE utilities are properly imported."""
         # Test that SSE functions are available
-        from app.endpoints.shared import safe_json_serialize
         from framework.utils.sse import create_sse_response
 
         # These should be callable
@@ -374,8 +374,6 @@ class TestUtilityFunctions:
 
     def test_json_serialization(self):
         """Test JSON serialization utilities."""
-        from app.endpoints.shared import safe_json_serialize
-
         # Test basic serialization
         test_data = {"key": "value", "number": 42}
         result = safe_json_serialize(test_data)

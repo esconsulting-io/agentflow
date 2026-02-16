@@ -79,6 +79,7 @@ async def list_all_tools():
             tool_entry = {
                 "id": tool.id,
                 "name": tool.name,
+                "label": getattr(tool, "label", None),
                 "description": tool.description or "",
                 "parameters": tool.input_schema_openai or {},
                 "group": getattr(tool, "group", None),
@@ -127,6 +128,7 @@ async def list_all_tools():
                     tool_with_agent = {
                         "id": tool_dict.get("id", tool_dict.get("name", "")),
                         "name": tool_dict.get("name", ""),
+                        "label": tool_dict.get("label"),
                         "description": tool_dict.get("description", ""),
                         "parameters": tool_dict.get("input_schema_openai", {}),
                         "group": tool_dict.get("group", None),

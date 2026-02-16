@@ -43,14 +43,11 @@ class TestSupportedModelEnum:
     def test_valid_openai_models(self):
         """Test that all expected OpenAI models are supported."""
         expected_models = [
-            "openai/gpt-4o",
-            "openai/gpt-4o-mini",
-            "openai/o3",
-            "openai/o4-mini",
-            "openai/gpt-4.1",
-            "openai/gpt-4.1-mini",
-            "openai/gpt-4.1-nano",
-            "openai/gpt-4.5-preview",
+            "openai/gpt-5",
+            "openai/gpt-5.1",
+            "openai/gpt-5.2",
+            "openai/gpt-5-mini",
+            "openai/gpt-5-nano",
         ]
 
         supported_models = get_supported_model_ids()
@@ -92,10 +89,10 @@ class TestSupportedModelEnum:
 
     def test_enum_values_access(self):
         """Sanity check the canonical model strings."""
-        assert "openai/gpt-4o" in get_supported_model_ids()
-        assert "openai/gpt-4o-mini" in get_supported_model_ids()
-        assert "openai/o3" in get_supported_model_ids()
-        assert "openai/o4-mini" in get_supported_model_ids()
+        assert "openai/gpt-5" in get_supported_model_ids()
+        assert "openai/gpt-5.1" in get_supported_model_ids()
+        assert "openai/gpt-5.2" in get_supported_model_ids()
+        assert "openai/gpt-5-mini" in get_supported_model_ids()
 
     def test_get_supported_models_returns_list(self):
         """Test that get_supported_models returns proper list."""
@@ -111,10 +108,10 @@ class TestBaseAgentRequestValidation:
     def test_valid_openai_model_accepted(self):
         """Test that valid OpenAI models are accepted in BaseAgentRequest."""
         valid_models = [
-            "openai/gpt-4o",
-            "openai/gpt-4o-mini",
-            "openai/o3",
-            "openai/gpt-4.1",
+            "openai/gpt-5",
+            "openai/gpt-5.2",
+            "openai/gpt-5-mini",
+            "openai/gpt-5-nano",
         ]
 
         for model in valid_models:
@@ -184,7 +181,7 @@ class TestModelValidationErrorMessages:
         # Check error message components
         assert "Unsupported model 'claude-3-5-sonnet-20241022'" in error_message
         assert "Supported models are:" in error_message
-        assert "openai/gpt-4o" in error_message  # Should contain at least one valid model
+        assert "openai/gpt-5.2" in error_message  # Should contain at least one valid model
 
 
 class TestModelValidationEdgeCases:

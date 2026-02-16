@@ -24,6 +24,7 @@ def sub_agent(
     cls: type | None = None,
     *,
     name: str | None = None,
+    label: str | None = None,
     description: str | None = None,
     master_agents: str | list[str] | None = None,
     system_prompt: str | None = None,
@@ -61,6 +62,7 @@ def sub_agent(
     Args:
         cls: Class to decorate (when used without parentheses)
         name: Name of the sub-agent (defaults to class name)
+        label: UI-friendly display label for sub-agent tool usage (defaults to name)
         description: Description of the sub-agent's capabilities (defaults to docstring)
         master_agents: Master agent name(s) - used by seed scripts to create relationships
         system_prompt: System prompt for the sub-agent
@@ -182,6 +184,10 @@ def sub_agent(
         # Stored on the class so it can be surfaced by AgentFactory/tool wrapping later.
         if sub_agent_tool_context_description is not None:
             cls._sub_agent_tool_context_description = sub_agent_tool_context_description
+
+        # Optional: user-facing label for sub-agent when exposed as a tool.
+        if label is not None:
+            cls._sub_agent_tool_label = label
 
         # Optional: planning wrapper can use this to cap planning verbosity.
         # Stored on the class since it's not part of AgentConfig/PlanningConfig.

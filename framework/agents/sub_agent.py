@@ -91,6 +91,13 @@ class SubAgent(Agent):
                     description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
                 ),
             ),
+            "blocking": (
+                bool,
+                Field(
+                    default=True,
+                    description="Whether to wait for the sub-agent result in the current turn. Set false to run in background.",
+                ),
+            ),
         }
         # Hard-break on unknown keys (e.g., legacy 'additional_context')
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
@@ -130,7 +137,7 @@ class SubAgent(Agent):
             }
 
     async def execute_as_tool(self, message: str, conversation_id: str | None = None,
-                              model: str | None = None, temperature: float | None = None, reasoning_effort: str | None = None,
+                              model: str | None = None, temperature: float | None = None, blocking: bool = True, reasoning_effort: str | None = None,
                               parent_call_id: str | None = None, message_id: str | None = None,
                               conversation_history: list[dict[str, Any]] | None = None,
                               reset_conversation_history: bool | None = None,
@@ -150,6 +157,7 @@ class SubAgent(Agent):
                     f"Unsupported model override '{model}'. "
                     f"Supported models: {sorted(supported_models)}"
                 )
+        kwargs["blocking"] = blocking
         # Use provided call_id (from wrapper) or generate one as fallback
         if call_id is None:
             call_id = build_call_id("sub_agent")

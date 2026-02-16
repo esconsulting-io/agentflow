@@ -1,13 +1,70 @@
+import types
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
+from app.endpoints import execution as execution_endpoints
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.models.executable import Event, ExecutionContext
-from main import agent_registry, app
+from framework.agents.tool_executor import ToolExecutor
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from app.asgi import app
+from app.endpoints.shared import set_agent_registry
+
+
+class InMemoryAgentRegistry:
+    def __init__(self) -> None:
+        self._agents: dict[str, Agent] = {}
+        self._counter = 0
+
+    def register(self, agent: Agent) -> str:
+        self._counter += 1
+        agent_id = f"test-agent-{self._counter}"
+        self._agents[agent_id] = agent
+        return agent_id
+
+    async def get_agent_by_id(self, agent_id: str, use_cache: bool = True) -> Agent | None:
+        return self._agents.get(agent_id)
+
+
+@pytest.fixture
+def test_registry(monkeypatch):
+    registry = InMemoryAgentRegistry()
+
+    async def _mock_user():
+        return Auth0User(
+            auth0_user_id="auth0|test-user",
+            email="test@example.com",
+            tenant_name="test-tenant",
+        )
+
+    set_agent_registry(registry)
+    app.dependency_overrides[get_current_user] = _mock_user
+
+    class _MockSettingsService:
+        async def get_settings(self, user_id: str):
+            return {}
+
+    async def _mock_get_settings_service():
+        return _MockSettingsService()
+
+    async def _mock_get_max_seq(conversation_id: str):
+        return 0
+
+    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+        return 0
+
+    monkeypatch.setattr(execution_endpoints, "get_settings_service", _mock_get_settings_service)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    try:
+        yield registry
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        set_agent_registry(None)
 
 
 class MinimalSubAgent(SubAgent):
@@ -24,13 +81,20 @@ class MinimalSubAgent(SubAgent):
         )
 
 
-@pytest.mark.anyio
-async def test_subagent_run_aggregated_events():
+@pytest.mark.asyncio
+async def test_subagent_run_aggregated_events(test_registry):
     # Setup registry with a master agent and sub-agent
     master = Agent(name="MasterAgent", description="test")
     sub = MinimalSubAgent()
     master.register_sub_agent(sub)
-    agent_id = agent_registry.register(master)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -41,7 +105,11 @@ async def test_subagent_run_aggregated_events():
             "stream": False,
             "verbose": True,
         }
-        resp = await ac.post(f"/agent/{agent_id}/subagents/Mini/run", json=payload)
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/Mini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
         assert resp.status_code == 200
         data = resp.json()
         assert "events" in data and isinstance(data["events"], list)
@@ -49,8 +117,8 @@ async def test_subagent_run_aggregated_events():
         assert any(e.get("type") == "end" for e in data["events"])
 
 
-@pytest.mark.anyio
-async def test_tool_run_aggregated_events_returns_events_key():
+@pytest.mark.asyncio
+async def test_tool_run_aggregated_events_returns_events_key(test_registry):
     # Reuse same agent; register a trivial tool that returns a dict
     from framework.tools.tool import Tool
 
@@ -60,7 +128,7 @@ async def test_tool_run_aggregated_events_returns_events_key():
     master = Agent(name="MasterAgent", description="test2")
     t = Tool(name="simple_tool", description="d", func=simple_tool)
     master.register_tool(t)
-    agent_id = agent_registry.register(master)
+    agent_id = test_registry.register(master)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -70,7 +138,11 @@ async def test_tool_run_aggregated_events_returns_events_key():
             "message_id": "m2",
             "stream": False,
         }
-        resp = await ac.post(f"/agent/{agent_id}/tools/simple_tool/run", json=payload)
+        resp = await ac.post(
+            f"/agent/{agent_id}/tools/simple_tool/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
         assert resp.status_code == 200
         data = resp.json()
         assert "events" in data and isinstance(data["events"], list)
@@ -79,3 +151,118 @@ async def test_tool_run_aggregated_events_returns_events_key():
         assert end is not None
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
+
+
+@pytest.mark.asyncio
+async def test_chat_non_stream_includes_background_task_handles(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="chat background task handle test")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_sfdc_context_block():
+        return None
+
+    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+        return None
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
+    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+
+    async def deterministic_run(self, input: str, **kwargs):
+        call_id = kwargs.get("call_id") or "agent_test_call"
+        root_call_id = kwargs.get("root_call_id") or call_id
+        context = ExecutionContext(
+            call_id=call_id,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=root_call_id,
+            stream=kwargs.get("stream", False),
+            verbose=kwargs.get("verbose", False),
+            conversation_id=kwargs.get("conversation_id"),
+            message_id=kwargs.get("message_id"),
+            conversation_history=kwargs.get("conversation_history") or [],
+            initial_seq=kwargs.get("initial_seq"),
+        )
+
+        yield Event.start(
+            call_id=call_id,
+            name=self.name,
+            role=self.role,
+            input=input,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+
+        executor = ToolExecutor(
+            tool_manager=self.tool_manager,
+            sub_agents=self._sub_agents,
+            memory_manager=self.memory_manager,
+            agent_name=self.name,
+        )
+        tool_calls = [
+            {
+                "id": "call_background_handle_test",
+                "type": "function",
+                "function": {
+                    "name": "Mini",
+                    "arguments": '{"message":"run in background","blocking":false}',
+                },
+            }
+        ]
+        async for _ in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            accumulated_content="",
+            accumulated_tool_calls=[],
+        ):
+            pass
+
+        metrics = ExecutionMetrics(duration=0.0, success=True, custom_metrics=context.get_custom_metrics())
+        yield Event.end(
+            call_id=call_id,
+            result={"ok": True},
+            metrics=metrics,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+
+    master.run = types.MethodType(deterministic_run, master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "kick off background sub-agent",
+            "conversation_id": "chat_c1",
+            "message_id": "chat_m1",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/chat",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        end = next((e for e in data.get("events", []) if e.get("type") == "end"), None)
+        assert end is not None
+        custom_metrics = (end.get("content") or {}).get("custom_metrics") or {}
+        background_tasks = custom_metrics.get("background_tasks") or []
+        assert len(background_tasks) >= 1
+        first_task = background_tasks[0]
+        assert first_task.get("mode") == "non_blocking"
+        assert isinstance(first_task.get("task_id"), str) and first_task.get("task_id").startswith("sub_agent_")
+        assert isinstance(first_task.get("tool_call_id"), str) and first_task.get("tool_call_id")

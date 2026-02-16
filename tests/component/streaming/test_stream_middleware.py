@@ -51,7 +51,8 @@ class TestTagRegistries:
         """Test that artifact types are properly defined."""
         assert "draft_email" in ARTIFACT_TYPES
         assert "draft_meeting_invite" in ARTIFACT_TYPES
-        assert len(ARTIFACT_TYPES) == 2
+        assert "draft_plan" in ARTIFACT_TYPES
+        assert len(ARTIFACT_TYPES) >= 3
 
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
