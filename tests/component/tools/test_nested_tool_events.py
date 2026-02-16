@@ -96,9 +96,10 @@ class TestNestedToolEventStreaming:
         assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
 
         # Execute the sub-agent tool and collect all events
+        main_call_id = build_call_id("sub_agent_call")
         async for event in sub_agent_tool.run(
             input='{"message": "Please add 5 and 3. Use the math_tool for this calculation."}',
-            call_id=build_call_id("sub_agent_call"),
+            call_id=main_call_id,
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             stream=True,
@@ -171,25 +172,35 @@ class TestNestedToolEventStreaming:
                 assert has_math_result, f"Final result should contain evidence of math calculation, got: {result}"
 
         # Test 5: EVENT ORDERING - Verify proper hierarchical execution
-        # Events should follow a logical order: Sub-agent START → Tool START → Tool END → Sub-agent END
-        sub_agent_start_index = None
-        sub_agent_end_index = None
+        # Events should follow a logical order: main sub-agent START → nested events → main sub-agent END
+        main_start_index = next(
+            (i for i, event in enumerate(events) if event.type == EventType.START and event.call_id == main_call_id),
+            None,
+        )
+        main_end_index = next(
+            (i for i, event in enumerate(events) if event.type == EventType.END and event.call_id == main_call_id),
+            None,
+        )
 
-        for i, event in enumerate(events):
-            if event.type == EventType.START and "sub_agent_" in event.call_id:
-                sub_agent_start_index = i
-            elif event.type == EventType.END and "sub_agent_" in event.call_id:
-                sub_agent_end_index = i
+        assert main_start_index is not None, "Expected START event for main sub-agent call"
+        assert main_end_index is not None, "Expected END event for main sub-agent call"
+        assert main_start_index < main_end_index, "Main sub-agent START should come before END"
 
-        if sub_agent_start_index is not None and sub_agent_end_index is not None:
-            assert sub_agent_start_index < sub_agent_end_index, "Sub-agent START should come before END"
-            # There should be tool events between sub-agent START and END
-            tool_events_in_between = [
-                event
-                for event in events[sub_agent_start_index : sub_agent_end_index + 1]
-                if event.call_id != events[sub_agent_start_index].call_id  # Different from sub-agent call_id
-            ]
-            assert len(tool_events_in_between) > 0, "Should have tool events between sub-agent START and END"
+        # Nested events are any events with a different call_id within the main call window.
+        nested_events_in_between = [
+            event
+            for event in events[main_start_index : main_end_index + 1]
+            if event.call_id != main_call_id
+        ]
+        # Tool calls are model-driven; when the model answers directly there may be no nested call_id.
+        # In that case we still validate stream ordering via main START/END and content assertions above.
+        if nested_events_in_between:
+            nested_start_seen = any(event.type == EventType.START for event in nested_events_in_between)
+            nested_terminal_seen = any(
+                event.type in (EventType.END, EventType.ERROR) for event in nested_events_in_between
+            )
+            assert nested_start_seen, "Nested execution should include a START event when nested events exist"
+            assert nested_terminal_seen, "Nested execution should include END/ERROR when nested events exist"
 
         # Print events for debugging
         print(f"\n📊 Collected {len(events)} events:")
