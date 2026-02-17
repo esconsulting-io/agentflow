@@ -19,6 +19,7 @@ EMAILS_PROMPT = _prompt_result.prompt
     description="""Specialized agent for email operations including reading, drafting, and sending emails.""",
     custom_instructions=(
         "Use `emails` as the primary retrieval tool with filters (rep_ids/account_ids/account_id/linked_only/sender_email/recipient_email/date range/direction). "
+        "Use `email_threads(record_id=...)` for record-scoped threaded conversations and `account_email_threads(account_id=...)` for account-scoped threaded views when the user asks for threads/conversations (not flat lists). "
         "Use `rep_ids=['self']` for the current user's book, explicit rep IDs for specific books, or `rep_ids=['all']` for managed-team books. "
         "Use `linked_only=True` for account-linked email only. "
         "Use account_id to scope to one account. "

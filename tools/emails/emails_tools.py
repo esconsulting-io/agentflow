@@ -288,8 +288,10 @@ async def emails(
     Args:
         rep_ids: Optional rep scope (`["self"]`, explicit rep IDs, or `["all"]` for managed team).
         account_ids: Optional list of account UUIDs for direct scope.
+        account_id: Optional single-account convenience filter.
+            When both `account_ids` and `account_id` are provided, both are passed and the API
+            resolves the combined account scope.
         linked_only: When true, only return account-linked emails.
-        account_id: Account/record UUID to scope emails.
         sender_email: Exact sender email filter.
         recipient_email: Exact recipient email filter (to/cc).
         direction: Optional direction filter (`INBOUND` or `OUTBOUND`).
@@ -303,25 +305,25 @@ async def emails(
         dict: GraphQL result payload
     """
     input_payload: dict[str, Any] = {}
-    if rep_ids:
+    if rep_ids is not None:
         input_payload["repIds"] = rep_ids
-    if account_ids:
+    if account_ids is not None:
         input_payload["accountIds"] = account_ids
     if linked_only is not None:
         input_payload["linkedOnly"] = linked_only
-    if account_id:
+    if account_id is not None:
         input_payload["accountId"] = account_id
-    if sender_email:
+    if sender_email is not None:
         input_payload["senderEmail"] = sender_email
-    if recipient_email:
+    if recipient_email is not None:
         input_payload["recipientEmail"] = recipient_email
-    if direction:
+    if direction is not None:
         input_payload["direction"] = direction
     if days is not None:
         input_payload["days"] = days
-    if start_date_time:
+    if start_date_time is not None:
         input_payload["startDateTime"] = start_date_time
-    if end_date_time:
+    if end_date_time is not None:
         input_payload["endDateTime"] = end_date_time
     if limit is not None:
         input_payload["limit"] = limit
