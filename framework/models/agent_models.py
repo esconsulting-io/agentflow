@@ -356,6 +356,7 @@ class AgentInfo(BaseModel):
 
     id: str
     name: str
+    label: str | None = None
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None  # heroicon, custom, provider, emoji, url
@@ -381,6 +382,7 @@ class AgentInfoResponse(BaseModel):
 
     id: str
     name: str
+    label: str | None = None
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None  # heroicon, custom, provider, emoji, url

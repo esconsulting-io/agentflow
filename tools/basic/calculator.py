@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 @tool(
     agent=MASTER_AGENT_NAME,
     name="calculator",
+    label="Calculator",
     description="Performs basic calculations with two numbers using standard mathematical operators",
     tags=["math", "arithmetic", "calculation"],
     group="Calculator",

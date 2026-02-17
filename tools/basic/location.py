@@ -22,6 +22,7 @@ logger = get_logger()
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Get User Location",
     icon="map_pin",
     icon_color="green",
     tags=["location", "geolocation", "utility"],

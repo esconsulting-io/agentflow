@@ -193,6 +193,7 @@ class Agent(Executable):
         super().__init__(
             name=self.config.name,
             description=self.config.description,
+            label=getattr(self.__class__, "_agent_label", None),
             icon=self.config.icon,
         )
 

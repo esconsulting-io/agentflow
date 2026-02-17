@@ -235,6 +235,7 @@ mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="get_email",
+    label="Get Email",
     description="Get a specific email by messageId with full details including body, recipients, and metadata.",
     tags=["emails", "read", "graphql"],
     group="Emails",
@@ -261,7 +262,11 @@ async def get_email(message_id: str) -> dict[str, Any]:
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="emails",
-    description="Fetch recent emails",
+    label="List Emails",
+    description=(
+        "List recent emails or, when record_id is provided, return record-linked "
+        "email threads for CRM context."
+    ),
     tags=["emails", "search", "filter", "graphql"],
     group="Emails", 
     icon="gmail",
@@ -300,7 +305,7 @@ async def emails(
         end_date_time: Optional ISO range end.
         limit: Optional result limit (default 100).
         offset: Optional pagination offset (default 0).
-    
+
     Returns:
         dict: GraphQL result payload
     """
@@ -342,6 +347,7 @@ async def emails(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="email_threads",
+    label="List Email Threads",
     description="Get email threads for a specific record, similar to how meetings are tracked per account. Useful for CRM integration.",
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
@@ -381,6 +387,7 @@ async def email_threads(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="account_email_threads",
+    label="List Account Email Threads",
     description="Get email threads linked to a specific account (by account UUID), with pagination.",
     tags=["emails", "threads", "accounts", "graphql"],
     group="Emails",
@@ -417,6 +424,7 @@ async def account_email_threads(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="email_volume_analytics",
+    label="Email Volume Analytics",
     description="Fetch email volume analytics for a set of records and/or reps.",
     tags=["emails", "analytics", "graphql"],
     group="Emails",
@@ -473,6 +481,7 @@ async def email_volume_analytics(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="email_recipient_roles_analytics",
+    label="Recipient Role Analytics",
     description="Fetch analytics breaking down recipient roles (e.g., internal vs external) for emails.",
     tags=["emails", "analytics", "graphql"],
     group="Emails",
@@ -521,6 +530,7 @@ async def email_recipient_roles_analytics(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="draft_email",
+    label="Draft Email",
     description="Create an email draft in your inbox (Gmail or Outlook) that you can review and send later.",
     tags=["emails", "draft", "compose", "graphql"],
     group="Emails",
@@ -638,6 +648,7 @@ async def draft_email(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="send_email",
+    label="Send Email",
     description="Send an email via your connected provider (Gmail or Outlook).",
     tags=["emails", "send", "graphql"],
     group="Emails",

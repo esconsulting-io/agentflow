@@ -89,6 +89,7 @@ mutation CancelReminder($uuid: ID!) {
 @depends_on_client("graphql")
 @tool(
     name="list_reminders",
+    label="List Reminders",
     description="List user's reminders, optionally filtered by status (pending, sent, cancelled).",
     tags=["reminders", "list", "graphql"],
     group="Reminders",
@@ -132,6 +133,7 @@ async def list_reminders(
 @depends_on_client("graphql")
 @tool(
     name="get_reminder",
+    label="Get Reminder",
     description="Get details of a specific reminder by UUID.",
     tags=["reminders", "get", "graphql"],
     group="Reminders",
@@ -176,6 +178,7 @@ async def get_reminder(uuid: str) -> dict[str, Any]:
 @depends_on_client("graphql")
 @tool(
     name="create_reminder",
+    label="Create Reminder",
     description="Create a reminder for the user. Specify title, scheduled time, and optionally link to a meeting or task.",
     tags=["reminders", "create", "graphql"],
     group="Reminders",
@@ -251,6 +254,7 @@ async def create_reminder(
 @depends_on_client("graphql")
 @tool(
     name="cancel_reminder",
+    label="Cancel Reminder",
     description="Cancel a pending reminder. Only pending reminders can be cancelled.",
     tags=["reminders", "cancel", "graphql"],
     group="Reminders",

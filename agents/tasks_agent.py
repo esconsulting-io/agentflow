@@ -35,6 +35,9 @@ TASKS_PROMPT = _prompt_result.prompt
     system_prompt=TASKS_PROMPT,
     icon="clipboard-document-check",
     icon_type="heroicon",
+    label="Tasks",
 )
 class TasksAgent(SubAgent):
+    """Handles task creation, tracking, updates, and completion workflows."""
+
     pass

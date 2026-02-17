@@ -25,6 +25,7 @@ NEWSAPI_BASE_URL = "https://newsapi.org/v2"
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Fetch Company News",
     tags=["research", "news", "newsapi", "company", "articles"],
     group="Account Research",
     icon="newspaper",

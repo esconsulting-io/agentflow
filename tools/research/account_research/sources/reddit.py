@@ -30,6 +30,7 @@ REDDIT_AUTH_URL = "https://www.reddit.com/api/v1/access_token"
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Search Reddit Mentions",
     tags=["research", "reddit", "social", "sentiment", "discussion"],
     group="Account Research",
     icon="chat_bubble_left_right",

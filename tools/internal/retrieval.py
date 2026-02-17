@@ -81,6 +81,7 @@ async def _get_available_kbs(
 
 @tool(
     agent="MainAgent",
+    label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
     icon="circle_stack",
@@ -252,6 +253,7 @@ async def retrieval(
 
 @tool(
     agent="MainAgent",
+    label="List Knowledge Bases",
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",
     icon="circle_stack",

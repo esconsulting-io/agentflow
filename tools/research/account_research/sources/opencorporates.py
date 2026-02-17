@@ -30,6 +30,7 @@ OPENCORPORATES_BASE_URL = "https://api.opencorporates.com/v0.4"
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Search OpenCorporates",
     tags=["research", "opencorporates", "company", "registry", "incorporation"],
     group="Account Research",
     icon="building_office",

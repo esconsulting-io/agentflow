@@ -60,6 +60,7 @@ mutation SendSlackMessage($input: SendSlackMessageInput!) {
 @depends_on_client("graphql")
 @tool(
     name="list_slack_channels",
+    label="List Slack Channels",
     description="List Slack conversations the user is a member of, including channels and optional DMs.",
     tags=["slack", "channels", "list", "graphql"],
     group="Slack",
@@ -98,6 +99,7 @@ async def list_slack_channels(
 @depends_on_client("graphql")
 @tool(
     name="post_meeting_notes_to_slack",
+    label="Post Meeting Notes",
     description="Post meeting notes to a Slack channel. Requires a note UUID and channel name.",
     tags=["slack", "notes", "meeting", "post", "graphql"],
     group="Slack",
@@ -179,6 +181,7 @@ async def post_meeting_notes_to_slack(
 @depends_on_client("graphql")
 @tool(
     name="send_slack_message",
+    label="Send Slack Message",
     description="Send a message to a Slack channel, conversation ID, or user ID for DM.",
     tags=["slack", "message", "send", "graphql"],
     group="Slack",

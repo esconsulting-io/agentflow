@@ -228,16 +228,26 @@ class DatabaseBackedRegistry:
 
         try:
             db = await get_database()
-            all_agents = await db.list_agents(active_only=True)
+            all_agents = await db.list_agents(limit=None, active_only=True)
 
             if include_system_agents:
+                has_main_agent = any(getattr(agent, "name", None) == "MainAgent" for agent in all_agents)
+                if not has_main_agent:
+                    main_agent = await db.get_agent_by_name("MainAgent")
+                    if main_agent and getattr(main_agent, "is_active", False):
+                        all_agents.append(main_agent)
+                    else:
+                        raise RuntimeError(
+                            "Invariant violation: required system agent 'MainAgent' is missing or inactive for current tenant."
+                        )
+
                 return all_agents
 
             # Filter out system agents if not wanted
             return [agent for agent in all_agents if getattr(agent, 'implementation_type', 'system') != 'system']
         except Exception as e:
             logger.error(f"Error listing active agents: {e}")
-            return []
+            raise
 
     async def agent_exists(self, agent_id: str) -> bool:
         """

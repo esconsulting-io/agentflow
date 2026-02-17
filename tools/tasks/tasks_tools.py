@@ -35,7 +35,7 @@ class RecordInput(BaseModel):
 class CreateTaskInput(BaseModel):
     name: str = Field(..., description="Task name")
     order: int = Field(0, description="Position/order for the task")
-    source: str = Field("syncly", description="Source identifier")
+    source: Literal["syncly"] = Field("syncly", description="Source identifier")
     description: str | None = None
     dueAt: str | None = Field(None, description="ISO datetime for due date")
     assignees: list[AssigneeInput] | None = None
@@ -237,6 +237,7 @@ query TasksQuery($query: QueryPayload) {
 @tool(
     agent="TasksAgent",
     name="create_task",
+    label="Create Task",
     description="Create a new task in Syncly with optional details like description, due date, and assignees.",
     tags=["tasks", "create", "graphql"],
     group="Tasks",
@@ -245,11 +246,11 @@ query TasksQuery($query: QueryPayload) {
 async def create_task(
     name: str,
     order: int = 0,
-    source: str = "syncly",
+    source: Literal["syncly"] = "syncly",
     description: str | None = None,
     dueAt: str | None = None,
     assignee_user_ids: list[str] | None = None,
-    record_type: Literal["Account", "Opportunity", "Lead", "Contact"] | None = None,
+    record_type: Literal["Account", "Opportunity", "Contact"] | None = None,
     record_uuid: str | None = None,
     meeting_uuid: str | None = None,
     is_agenda: bool | None = None,
@@ -265,7 +266,7 @@ async def create_task(
         description: Task description
         dueAt: ISO datetime for due date
         assignee_user_ids: Array of user IDs to assign the task to
-        record_type: CRM record type. Valid values: Account, Opportunity, Lead, Contact.
+        record_type: CRM record type. Valid values: Account, Opportunity, Contact.
         record_uuid: CRM record UUID
         meeting_uuid: Meeting UUID if task is associated with a meeting
         is_agenda: Whether this is an agenda item
@@ -301,12 +302,19 @@ async def create_task(
 @tool(
     agent="TasksAgent",
     name="get_task",
+    label="Get Task",
     description="Get detailed information about a specific task by its UUID.",
     tags=["tasks", "read", "graphql"],
     group="Tasks",
     icon="document_text",
 )
 async def get_task(uuid: str) -> dict[str, Any]:
+    """
+    Fetch a single task by UUID.
+
+    Use this when the user references one specific task and you need the latest
+    canonical task state (name, completion status, due date, assignees, and links).
+    """
     return await execute_graphql(
         "Task",
         GET_TASK_QUERY,
@@ -319,6 +327,7 @@ async def get_task(uuid: str) -> dict[str, Any]:
 @tool(
     agent="TasksAgent",
     name="update_task",
+    label="Update Task",
     description="Update task details such as name, description, due date, or assignees.",
     tags=["tasks", "update", "graphql"],
     group="Tasks",
@@ -397,12 +406,19 @@ async def update_task(
 @tool(
     agent="TasksAgent",
     name="delete_task",
+    label="Delete Task",
     description="Permanently delete a task. Use when the user wants to remove a task.",
     tags=["tasks", "delete", "graphql"],
     group="Tasks",
     icon="trash",
 )
 async def delete_task(uuid: str) -> dict[str, Any]:
+    """
+    Permanently delete a task by UUID.
+
+    Use this only when the user explicitly asks to remove a task. This operation
+    is destructive and cannot be undone.
+    """
     return await execute_graphql(
         "DeleteTask",
         DELETE_TASK_MUTATION,
@@ -415,12 +431,19 @@ async def delete_task(uuid: str) -> dict[str, Any]:
 @tool(
     agent="TasksAgent",
     name="toggle_task",
+    label="Toggle Task Complete",
     description="Toggle task completion status between completed and incomplete.",
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="check_circle",
 )
 async def toggle_task(uuid: str) -> dict[str, Any]:
+    """
+    Toggle task completion state.
+
+    If the task is incomplete it becomes completed; if completed it becomes
+    incomplete. Use when the user asks to mark done/undone.
+    """
     return await execute_graphql(
         "ToggleTask",
         TOGGLE_TASK_MUTATION,
@@ -433,6 +456,7 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
 @tool(
     agent="TasksAgent",
     name="list_tasks",
+    label="List Tasks",
     description=(
         "Retrieve tasks from Syncly. Call without parameters to get all tasks. "
         "Use completed=false to filter for outstanding/incomplete tasks only."

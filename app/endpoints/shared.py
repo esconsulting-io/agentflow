@@ -28,6 +28,7 @@ class ToolInfo(BaseModel):
 
     id: str
     name: str
+    label: str | None = None
     description: str | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
     group: str | None = None
@@ -244,6 +245,7 @@ class ToolInfoResponse(BaseModel):
 
     id: str
     name: str
+    label: str | None = None
     description: str | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
     group: str | None = None

@@ -31,6 +31,7 @@ def agent(
         presence_penalty: float | None = None,
         icon: str | None = None,
         icon_type: str | None = None,
+        label: str | None = None,
     enable_planning: bool = False,
     planning_llm_config: dict[str, Any] | None = None,
     planning_prompt_template: str | None = None,
@@ -63,6 +64,7 @@ def agent(
         presence_penalty: Topic diversity penalty (-2.0 to 2.0)
         icon: Optional UI icon identifier
         icon_type: Icon type (heroicon, custom, provider, emoji, url)
+        label: Optional human-readable UI label for display metadata
         enable_planning: Enable pre-run planning phase
         planning_llm_config: LLM config for planning phase
         planning_prompt_template: Custom prompt for planning
@@ -164,6 +166,7 @@ def agent(
 
         # Create AgentConfig instance (validates at decoration time)
         cls._agent_config = AgentConfig(**config_kwargs)
+        cls._agent_label = label
         return cls
 
     if cls is None:

@@ -26,6 +26,7 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
 
 @tool(
     agent="MainAgent",
+    label="Create Plan",
     tags=["planning", "capability"],
     group="Agent Capabilities",
     icon="queue_list",

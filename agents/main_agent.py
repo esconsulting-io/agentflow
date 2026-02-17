@@ -18,6 +18,7 @@ MAIN_AGENT_PROMPT = _prompt_result.prompt
     system_prompt=MAIN_AGENT_PROMPT,
     icon="command-line",
     icon_type="heroicon",
+    label="Success Agent",
     llm_config={
         "model": "gpt-5.2",
         "temperature": 0.7,

@@ -33,6 +33,9 @@ EMAILS_PROMPT = _prompt_result.prompt
     system_prompt=EMAILS_PROMPT,
     icon="gmail",
     icon_type="custom",
+    label="Email",
 )
 class EmailsAgent(SubAgent):
+    """Handles email retrieval, analytics, drafting, and sending workflows."""
+
     pass

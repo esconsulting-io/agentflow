@@ -49,6 +49,9 @@ MEETINGS_PROMPT = _prompt_result.prompt
     system_prompt=MEETINGS_PROMPT,
     icon="google_calendar",
     icon_type="custom",
+    label="Calendar and Meetings",
 )
 class MeetingsAgent(SubAgent):
+    """Handles calendar scheduling, meeting lookup, and transcript workflows."""
+
     pass

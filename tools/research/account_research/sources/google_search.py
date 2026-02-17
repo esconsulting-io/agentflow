@@ -27,6 +27,7 @@ GOOGLE_SEARCH_BASE_URL = "https://www.googleapis.com/customsearch/v1"
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Search Company Web Results",
     tags=["research", "google", "search", "web", "company"],
     group="Account Research",
     icon="google",

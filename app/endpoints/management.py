@@ -146,6 +146,7 @@ async def get_agent_info(
         return AgentInfo(
             id=agent_id,  # Use the agent_id from the URL path
             name=agent.name,
+            label=getattr(agent, "label", None),
             description=getattr(agent, "description", None),
             icon=icon_metadata.get("icon"),
             icon_type=icon_metadata.get("type"),
@@ -185,6 +186,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
                 AgentInfo(
                     id=cfg.agent_id,
                     name=agent.name,
+                    label=getattr(agent, "label", None),
                     description=getattr(agent, "description", None),
                     icon=getattr(agent, "icon", None),
                     tool_count=tool_count,
@@ -236,6 +238,13 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
         if not agent:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
         
+        # Prevent deletion of MainAgent even if IDs drift across environments.
+        if getattr(agent, "name", None) == "MainAgent":
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot delete required system agent 'MainAgent'.",
+            )
+
         # Delete from database
         success = await db.delete_agent(agent_id)
         
@@ -378,6 +387,7 @@ async def get_tool_info(
         return ToolInfoResponse(
             id=getattr(tool, "id", tool.name),  # Use ID if available, fallback to name
             name=tool.name,
+            label=getattr(tool, "label", None),
             description=tool.description or "",
             parameters=parameters,
             group=getattr(tool, "group", None),

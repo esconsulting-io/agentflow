@@ -24,6 +24,9 @@ SECRET_PROMPT = _prompt_result.prompt
     system_prompt=SECRET_PROMPT,
     icon="book-open",
     icon_type="heroicon",
+    label="Word of the Day",
 )
 class SecretAgent(SubAgent):
+    """Demo sub-agent for the Word of the Day interaction flow."""
+
     pass

@@ -188,6 +188,7 @@ def sub_agent(
         # Optional: user-facing label for sub-agent when exposed as a tool.
         if label is not None:
             cls._sub_agent_tool_label = label
+            cls._agent_label = label
 
         # Optional: planning wrapper can use this to cap planning verbosity.
         # Stored on the class since it's not part of AgentConfig/PlanningConfig.

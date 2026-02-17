@@ -23,6 +23,7 @@ class WeatherInput(BaseModel):
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Get Current Weather",
     icon="cloud",
     icon_color="blue",
     tags=["weather", "current", "temperature", "conditions"],
@@ -107,6 +108,7 @@ async def get_current_weather(
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Get Weather Forecast",
     icon="cloud",
     tags=["weather", "forecast", "future", "temperature"],
     group="Weather & Environment",

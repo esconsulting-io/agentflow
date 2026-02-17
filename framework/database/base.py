@@ -340,7 +340,7 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def list_agents(self, limit: int = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
+    async def list_agents(self, limit: int | None = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
         """List agents with pagination."""
         pass
 

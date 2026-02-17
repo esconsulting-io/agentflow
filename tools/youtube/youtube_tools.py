@@ -10,6 +10,7 @@ from tools.youtube.client_singleton import get_youtube_client
 
 @tool(
     name="search_youtube_videos",
+    label="Search YouTube",
     agent=MASTER_AGENT_NAME,
     description="Search YouTube videos and return videoId/title/description/thumbnail metadata.",
     icon="youtube",
@@ -41,6 +42,7 @@ async def search_youtube_videos(
 
 @tool(
     name="list_youtube_videos",
+    label="Get Video Details",
     agent=MASTER_AGENT_NAME,
     description="Fetch detailed info for given video IDs (snippet, contentDetails, statistics).",
     icon="youtube",

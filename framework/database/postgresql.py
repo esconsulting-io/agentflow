@@ -975,7 +975,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"SQLAlchemy error updating agent {agent_id}: {e}", exc_info=True)
             raise
 
-    async def list_agents(self, limit: int = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
+    async def list_agents(self, limit: int | None = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
         """List agents with pagination."""
         try:
             async with self.async_session_factory() as session:
@@ -984,7 +984,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if active_only:
                     stmt = stmt.where(Agent.is_active == True)
 
-                stmt = stmt.order_by(desc(Agent.updated_at)).limit(limit).offset(offset)
+                stmt = stmt.order_by(desc(Agent.updated_at))
+                if limit is not None:
+                    stmt = stmt.limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 agents = result.scalars().all()
 

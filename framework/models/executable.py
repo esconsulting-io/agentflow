@@ -287,6 +287,7 @@ class Executable(ABC):
         self,
         name: str | None = None,
         description: str | None = None,
+        label: str | None = None,
         icon: str | None = None,
         icon_type: str | None = None,
         verbose: bool = False,
@@ -296,6 +297,7 @@ class Executable(ABC):
         """Initialize an Executable with core functionality."""
         self.name = name or getattr(self, "name", self.__class__.__name__)
         self.description = description or getattr(self, "description", f"Executable: {self.name}")
+        self.label = label or getattr(self, "label", None)
         self.icon = icon or getattr(self.__class__, "_default_icon", None)
         self.icon_type = icon_type or getattr(self, "icon_type", "heroicon")
         self.verbose = verbose
@@ -380,7 +382,13 @@ class Executable(ABC):
             root_call_id=root_call_id,
             stream=stream,
             verbose=verbose,
-            metadata=metadata or EventMetadata(icon=self.icon, display_name=self.name, description=self.description),
+            metadata=metadata
+            or EventMetadata(
+                icon=self.icon,
+                display_name=self.name,
+                label=self.label,
+                description=self.description,
+            ),
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
@@ -710,6 +718,7 @@ class Executable(ABC):
         
         return {
             "name": self.name,
+            "label": self.label,
             "description": self.description,
             "icon": icon_metadata.get("icon"),
             "icon_type": icon_metadata.get("type"),

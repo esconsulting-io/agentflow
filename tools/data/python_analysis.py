@@ -35,6 +35,7 @@ ALLOWED_IMPORTS = [
 @tool(
     agent=MASTER_AGENT_NAME,
     name="python_analysis",
+    label="Python Analysis",
     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
     tags=["data", "python", "analysis", "sandbox"],
     group="data_analysis",
@@ -353,6 +354,7 @@ print(json.dumps(result))
 @tool(
     agent=MASTER_AGENT_NAME,
     name="python_stats",
+    label="Python Statistics",
     description="Generate comprehensive statistical analysis of a dataset using Python.",
     tags=["data", "statistics", "python", "analysis"],
     group="data_analysis",

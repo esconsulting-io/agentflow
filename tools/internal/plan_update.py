@@ -21,6 +21,7 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Update Plan",
     tags=["planning", "update"],
     group="Plan Management",
     icon="pencil_square",
@@ -28,7 +29,7 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
 )
 async def update_plan(
     plan_uuid: str,
-    operation: Literal["add_step", "update_step", "remove_step", "start_step", "complete_step"],
+    operation: PlanOperation | Literal["start_step"],
     step_id: str | None = None,
     step_content: str | None = None,
     **kwargs,  # Framework-injected context

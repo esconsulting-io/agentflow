@@ -26,6 +26,7 @@ QUERY_RESULTS_DIR = "uploads/query_results"
 @tool(
     agent=MASTER_AGENT_NAME,
     name="read_file",
+    label="Read File",
     description="Read file contents using UUID or file path. IMPORTANT: For uploaded attachments, use the UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. Also supports SQL query result UUIDs.",
     tags=["file", "filesystem", "read", "uuid", "attachment"],
     group="File Operations",
@@ -175,6 +176,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
 @tool(
     agent=MASTER_AGENT_NAME,
     name="list_directory",
+    label="List Directory",
     description="List files and directories in a filesystem path with detailed metadata (size, date, type). For uploaded attachments, use search_attachments instead.",
     tags=["file", "filesystem", "list", "directory", "browse"],
     group="File Operations",
@@ -310,6 +312,7 @@ async def list_directory(
 @tool(
     agent=MASTER_AGENT_NAME,
     name="write_file",
+    label="Write File",
     description="Write or edit files with support for creating new files and targeted edits",
     tags=["file", "filesystem", "write", "edit"],
     group="File Operations",
@@ -350,6 +353,7 @@ async def write_file(path: str, operation: FileOperation, content: str = "", old
 @tool(
     agent=MASTER_AGENT_NAME,
     name="search_attachments",
+    label="Search Attachments",
     description="Search uploaded file attachments by name, type, or conversation. Shows rich metadata including file IDs, sizes, and summaries.",
     tags=["file", "attachment", "search", "upload"],
     group="File Operations",

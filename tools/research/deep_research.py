@@ -165,6 +165,7 @@ class ResearchState:
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Run Deep Research",
     tags=["research", "web", "analysis"],
     group="Research & Analysis",
     icon="document_magnifying_glass",

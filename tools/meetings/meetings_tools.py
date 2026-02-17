@@ -594,6 +594,7 @@ mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
 @tool(
     agent="MeetingsAgent",
     name="get_meeting",
+    label="Get Meeting",
     description="Get a specific meeting by UUID with full details including attendees, agenda, and follow-up tasks.",
     tags=["meetings", "read", "graphql"],
     group="Meetings",
@@ -620,6 +621,7 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
 @tool(
     agent="MeetingsAgent",
     name="meeting_purposes",
+    label="List Meeting Purposes",
     description="List meeting purpose types (meeting categories) available in the tenant. Use this to map human purpose names to purpose UUIDs before filtering meetings by purposeUuid/purposeUuids.",
     tags=["meetings", "purpose", "lookup", "graphql"],
     group="Meetings",
@@ -641,6 +643,7 @@ async def meeting_purposes() -> dict[str, Any]:
 @tool(
     agent="MeetingsAgent",
     name="search_integration_records",
+    label="Search Integration Records",
     description="Search for CRM/integration records (Accounts, Opportunities, Leads, Contacts) by name so you can get the record UUID (id) to use for meetings recordId/recordIds filters (closestRecordUuid).",
     tags=["meetings", "records", "lookup", "graphql"],
     group="Meetings",
@@ -671,6 +674,7 @@ async def search_integration_records(query: str, limit: int = 10) -> dict[str, A
 @tool(
     agent="MeetingsAgent",
     name="meetings",
+    label="Search Meetings",
     description="Query meetings with flexible filtering options including dates, attendees, purposes, and ratings. Returns simplified, LLM-friendly meeting data.",
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
@@ -780,6 +784,7 @@ async def meetings(
 @tool(
     agent="MeetingsAgent",
     name="link_meeting_to_record",
+    label="Link Meeting to Record",
     description="Link a meeting to a CRM record (Account, Opportunity, Lead, etc.).",
     tags=["meetings", "link", "crm", "graphql"],
     group="Meetings",
@@ -834,6 +839,7 @@ async def link_meeting_to_record(
 @tool(
     agent="MeetingsAgent",
     name="unlink_meeting_to_record",
+    label="Unlink Meeting from Record",
     description="Unlink a meeting from its associated CRM record.",
     tags=["meetings", "unlink", "crm", "graphql"],
     group="Meetings",
@@ -854,6 +860,7 @@ async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
 @tool(
     agent="MeetingsAgent",
     name="edit_meeting_purpose",
+    label="Edit Meeting Purpose",
     description="Update the purpose/category of a meeting.",
     tags=["meetings", "purpose", "category", "graphql"],
     group="Meetings",
@@ -880,6 +887,7 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
 @tool(
     agent="MeetingsAgent",
     name="calendar_search",
+    label="Search Calendar",
     description="Search meetings using the calendar search index (fast) for a time range and optional filters.",
     tags=["meetings", "calendar", "search", "graphql"],
     group="Meetings",
@@ -946,6 +954,7 @@ async def calendar_search(
 @tool(
     agent="MeetingsAgent",
     name="create_meeting",
+    label="Create Meeting",
     description="Create (schedule) a meeting in the user's calendar. Changes sync to Syncly automatically. Pass attendees via attendeeEmails.",
     tags=["meetings", "calendar", "create", "graphql"],
     group="Meetings",
@@ -1033,6 +1042,7 @@ async def create_meeting(
 @tool(
     agent="MeetingsAgent",
     name="update_meeting",
+    label="Update Meeting",
     description="Update a meeting in the user's calendar (time, name, description, attendees). Changes sync to Syncly automatically.",
     tags=["meetings", "calendar", "update", "graphql"],
     group="Meetings",
@@ -1052,9 +1062,24 @@ async def update_meeting(
     attendeeEmails: list[str] | None = None,
 ) -> dict[str, Any]:
     """
+    Update an existing calendar meeting.
+
+    Use this after identifying the target meeting UUID. You can update title,
+    time, timezone, description, and attendees. For recurring events, `scope`
+    controls whether the update applies to only one instance or the full series.
+
     Args:
-        meetingUuid: UUID of the meeting to update
-        scope: For recurring events: INSTANCE (this instance only) or SERIES (all instances)
+        meetingUuid: UUID of the meeting to update.
+        calendarId: Optional calendar override.
+        scope: For recurring events, `INSTANCE` updates one occurrence and
+            `SERIES` updates all occurrences.
+        sendUpdates: Email notification behavior (`all`, `externalOnly`, `none`).
+        name: Optional new meeting title.
+        description: Optional new meeting description/body.
+        timezone: Optional IANA timezone.
+        startDateTime: Optional new start datetime in ISO 8601.
+        endDateTime: Optional new end datetime in ISO 8601.
+        attendeeEmails: Optional replacement attendee email list.
     """
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if calendarId is not None:
@@ -1088,6 +1113,7 @@ async def update_meeting(
 @tool(
     agent="MeetingsAgent",
     name="delete_meeting",
+    label="Delete Meeting",
     description="Delete (cancel) a meeting from the user's calendar. Changes sync to Syncly automatically.",
     tags=["meetings", "calendar", "delete", "graphql"],
     group="Meetings",
@@ -1101,9 +1127,17 @@ async def delete_meeting(
     sendUpdates: SendUpdates | None = None,
 ) -> dict[str, Any]:
     """
+    Delete (cancel) a calendar meeting by UUID.
+
+    Use when the user explicitly asks to cancel/remove a meeting. For recurring
+    events, `scope` determines whether one instance or the entire series is
+    deleted.
+
     Args:
-        meetingUuid: UUID of the meeting to delete
-        scope: For recurring events: INSTANCE (this instance only) or SERIES (all instances)
+        meetingUuid: UUID of the meeting to delete.
+        calendarId: Optional calendar override.
+        scope: Recurrence scope (`INSTANCE` or `SERIES`).
+        sendUpdates: Email notification behavior (`all`, `externalOnly`, `none`).
     """
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if calendarId is not None:
@@ -1125,6 +1159,7 @@ async def delete_meeting(
 @tool(
     agent="MeetingsAgent",
     name="schedule_bot_for_meeting",
+    label="Schedule Meeting Bot",
     description="Schedule (or immediately create) a Recall recording bot for a meeting.",
     tags=["meetings", "recall", "bot", "create", "graphql"],
     group="Meetings",
@@ -1135,6 +1170,12 @@ async def schedule_bot_for_meeting(
     meetingUuid: str,
     forAllFutureInstances: bool = False,
 ) -> dict[str, Any]:
+    """
+    Schedule a Recall recording bot for a meeting.
+
+    Use this when call recording is required. If `forAllFutureInstances` is
+    true, recurring-meeting behavior is applied to future instances too.
+    """
     return await execute_graphql(
         "ScheduleBotForMeeting",
         SCHEDULE_BOT_FOR_MEETING_MUTATION,
@@ -1147,6 +1188,7 @@ async def schedule_bot_for_meeting(
 @tool(
     agent="MeetingsAgent",
     name="delete_bot_for_meeting",
+    label="Remove Meeting Bot",
     description="Remove/cancel a Recall recording bot for a meeting.",
     tags=["meetings", "recall", "bot", "delete", "graphql"],
     group="Meetings",
@@ -1157,6 +1199,13 @@ async def delete_bot_for_meeting(
     meetingUuid: str,
     forAllFutureInstances: bool = False,
 ) -> dict[str, Any]:
+    """
+    Remove a Recall recording bot from a meeting.
+
+    Use this when recording should be disabled for a meeting. If
+    `forAllFutureInstances` is true, the removal applies to future recurring
+    instances as well.
+    """
     return await execute_graphql(
         "DeleteBotForMeeting",
         DELETE_BOT_FOR_MEETING_MUTATION,
@@ -1169,6 +1218,7 @@ async def delete_bot_for_meeting(
 @tool(
     agent="MeetingsAgent",
     name="get_transcripts",
+    label="List Meeting Transcripts",
     description="List available transcripts for a meeting or an account (summary list).",
     tags=["meetings", "recall", "transcript", "list", "graphql"],
     group="Meetings",
@@ -1210,6 +1260,7 @@ async def get_transcripts(
 @tool(
     agent="MeetingsAgent",
     name="get_transcript",
+    label="Get Meeting Transcript",
     description="Get a single transcript by botId (optionally include transcript text for summarization).",
     tags=["meetings", "recall", "transcript", "read", "graphql"],
     group="Meetings",
@@ -1241,6 +1292,7 @@ async def get_transcript(
 @tool(
     agent="MeetingsAgent",
     name="tenant_meeting_recording_settings",
+    label="Get Recording Settings",
     description="Check whether meeting recording is enabled for the tenant.",
     tags=["meetings", "recall", "settings", "graphql"],
     group="Meetings",
@@ -1248,6 +1300,12 @@ async def get_transcript(
     icon_type="custom",
 )
 async def tenant_meeting_recording_settings() -> dict[str, Any]:
+    """
+    Return tenant-level recording availability.
+
+    Use this to explain whether recording/bot scheduling is generally enabled
+    for the workspace before attempting bot operations.
+    """
     return await execute_graphql(
         "TenantMeetingRecordingSettings",
         TENANT_MEETING_RECORDING_SETTINGS_QUERY,
@@ -1259,6 +1317,7 @@ async def tenant_meeting_recording_settings() -> dict[str, Any]:
 @tool(
     agent="MeetingsAgent",
     name="my_recall_bot_settings",
+    label="Get Recall Bot Settings",
     description="Read the current user's Recall bot settings (enabled/name/layout/image).",
     tags=["meetings", "recall", "settings", "graphql"],
     group="Meetings",
@@ -1266,6 +1325,12 @@ async def tenant_meeting_recording_settings() -> dict[str, Any]:
     icon_type="custom",
 )
 async def my_recall_bot_settings() -> dict[str, Any]:
+    """
+    Return the current user's Recall bot settings.
+
+    Includes whether bots are enabled plus user-specific defaults (name, layout,
+    display image asset) that affect scheduled bot behavior.
+    """
     return await execute_graphql(
         "MyRecallBotSettings",
         MY_RECALL_BOT_SETTINGS_QUERY,

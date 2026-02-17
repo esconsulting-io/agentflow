@@ -70,6 +70,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Get URL Context",
     tags=["web", "search", "url"],
     group="Web & Search",
     icon="globe_alt",
@@ -89,7 +90,10 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
         {'https://en.wikipedia.org/wiki/OpenAI': 'OpenAI is an American artificial intelligence (AI) research organization...'}
     """
     if not urls:
-        raise ToolError(tool_name="get_url_context", message="The 'urls' parameter cannot be empty.")
+        raise ToolError(
+            message="The 'urls' parameter cannot be empty.",
+            tool_name="get_url_context",
+        )
 
     async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)"}) as client:
         tasks: list[Coroutine[Any, Any, tuple[str, str]]] = []

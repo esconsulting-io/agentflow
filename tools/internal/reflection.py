@@ -23,10 +23,14 @@ logger = get_logger()
 
 @tool(
     agent="MainAgent",
+    label="Evaluate Response",
     tags=["reflection", "evaluation"],
     group="Agent Capabilities",
     icon="magnifying_glass",
-    description="Assess response adequacy and provide critique if needed",
+    description=(
+        "Evaluate whether a draft response is adequate for the user query and "
+        "return critique when revision is needed."
+    ),
 )
 async def reflection(
     response: str,
@@ -35,11 +39,15 @@ async def reflection(
     **kwargs,
 ) -> AsyncGenerator[ReflectionResult, None]:
     """
-    Single LLM call to assess response adequacy and provide critique if inadequate.
+    Evaluate response quality for the current turn.
+
+    Use this after drafting an answer to decide whether the response is ready
+    to return or should be revised. The tool returns a structured
+    `ReflectionResult` payload.
 
     Returns:
-    - adequate: boolean indicating if response is good enough
-    - critique: string with specific issues (empty if adequate)
+        - adequate: whether the response is acceptable as-is
+        - critique: concise feedback for revision (empty when adequate)
     """
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LLMService)

@@ -23,6 +23,7 @@ SEC_BASE_URL = "https://data.sec.gov"
 
 @tool(
     agent=MASTER_AGENT_NAME,
+    label="Fetch SEC Filings",
     tags=["research", "sec", "edgar", "filings", "financials", "10-k", "10-q"],
     group="Account Research",
     icon="sec_seal",

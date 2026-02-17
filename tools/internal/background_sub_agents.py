@@ -32,17 +32,24 @@ def _validate_background_job(job: dict[str, Any], current_user_id: str | None) -
 
 @tool(
     agent="MainAgent",
+    label="Background Task Status",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="clock",
-    description="Get status/output for a background async task by task_id.",
+    description=(
+        "Check status for a non-blocking background task and optionally return "
+        "its terminal output."
+    ),
 )
 async def get_background_sub_agent_result(
     task_id: str,
     include_output: bool = True,
 ) -> dict[str, Any]:
     """
-    Retrieve current status and optional output for a background async task.
+    Retrieve status and optional output for a background async task.
+
+    Use this to poll non-blocking sub-agent/tool runs after receiving a
+    `task_id` from an async/background invocation.
 
     Args:
         task_id: Background task identifier returned by non-blocking tool/sub-agent calls.

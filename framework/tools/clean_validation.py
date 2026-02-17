@@ -10,7 +10,7 @@ This module provides simple, robust validation:
 
 import inspect
 import json
-from typing import Any, get_type_hints
+from typing import Any, Literal, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from pydantic.fields import FieldInfo
@@ -28,6 +28,39 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
     "object": dict[str, Any],
     "array": list[Any],
 }
+
+
+def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> Any:
+    """
+    Map a limited JSON-schema property definition to a Python type.
+
+    Supports:
+    - primitive `type`
+    - `enum` for constrained values (mapped to Literal)
+    - array item typing for simple primitives/enums
+    """
+    enum_values = prop_schema.get("enum")
+    if isinstance(enum_values, list) and enum_values:
+        try:
+            # Build Literal[value1, value2, ...] dynamically.
+            return Literal.__getitem__(tuple(enum_values))
+        except Exception:
+            logger.warning(
+                f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping."
+            )
+
+    json_type = prop_schema.get("type")
+    if json_type == "array":
+        item_schema = prop_schema.get("items")
+        if isinstance(item_schema, dict):
+            item_type = _json_schema_to_python_type(f"{prop_name}[]", item_schema)
+            try:
+                return list[item_type]
+            except Exception:
+                return list[Any]
+        return list[Any]
+
+    return _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
 
 
 def create_model_from_openai_schema(
@@ -57,8 +90,7 @@ def create_model_from_openai_schema(
         if not isinstance(prop_schema, dict):
             prop_schema = {}
 
-        json_type = prop_schema.get("type")
-        py_type = _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
+        py_type = _json_schema_to_python_type(prop_name, prop_schema)
         description = prop_schema.get("description") or f"Parameter {prop_name}"
 
         if prop_name in required:
