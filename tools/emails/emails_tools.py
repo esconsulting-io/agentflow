@@ -28,8 +28,8 @@ AnalyticsTimeframe = Literal["past_week", "past_month", "past_quarter", "past_ye
 
 # GraphQL Queries
 FETCH_EMAILS_QUERY = """
-query FetchEmails {
-  fetchEmails {
+query FetchEmails($input: FetchEmailsInput) {
+  fetchEmails(input: $input) {
     id
     threadId
     from {
@@ -269,39 +269,71 @@ async def get_email(message_id: str) -> dict[str, Any]:
     source_type="emails",
 )
 async def emails(
-    record_id: str | None = None,
+    rep_ids: list[str] | None = None,
+    account_ids: list[str] | None = None,
+    linked_only: bool | None = None,
+    account_id: str | None = None,
+    sender_email: str | None = None,
+    recipient_email: str | None = None,
+    direction: MessageDirection | None = None,
+    days: int | None = None,
+    start_date_time: str | None = None,
+    end_date_time: str | None = None,
+    limit: int | None = 100,
+    offset: int | None = 0,
 ) -> dict[str, Any]:
     """
-    Fetch recent emails.
-
-    - If `record_id` is provided, calls `fetchRecordThreads(input: {recordId, days})`.
-    - Otherwise, calls `fetchEmails`.
+    Fetch emails with flexible DB-backed filters.
 
     Args:
-        record_id: Record UUID to fetch record-linked email threads for (optional)
+        rep_ids: Optional rep scope (`["self"]`, explicit rep IDs, or `["all"]` for managed team).
+        account_ids: Optional list of account UUIDs for direct scope.
+        account_id: Optional single-account convenience filter.
+            When both `account_ids` and `account_id` are provided, both are passed and the API
+            resolves the combined account scope.
+        linked_only: When true, only return account-linked emails.
+        sender_email: Exact sender email filter.
+        recipient_email: Exact recipient email filter (to/cc).
+        direction: Optional direction filter (`INBOUND` or `OUTBOUND`).
+        days: Optional lookback window in days.
+        start_date_time: Optional ISO range start.
+        end_date_time: Optional ISO range end.
+        limit: Optional result limit (default 100).
+        offset: Optional pagination offset (default 0).
     
     Returns:
         dict: GraphQL result payload
     """
-    # If querying for a specific record, use the threads endpoint
-    if record_id:
-        variables = {
-            "input": {
-                "recordId": record_id,
-                "days": 30
-            }
-        }
-        logger.info(f"Fetching email threads for record {record_id}")
-        return await execute_graphql(
-            "FetchRecordThreads",
-            FETCH_RECORD_THREADS_QUERY,
-            variables,
-            tool_name="emails",
-        )
+    input_payload: dict[str, Any] = {}
+    if rep_ids is not None:
+        input_payload["repIds"] = rep_ids
+    if account_ids is not None:
+        input_payload["accountIds"] = account_ids
+    if linked_only is not None:
+        input_payload["linkedOnly"] = linked_only
+    if account_id is not None:
+        input_payload["accountId"] = account_id
+    if sender_email is not None:
+        input_payload["senderEmail"] = sender_email
+    if recipient_email is not None:
+        input_payload["recipientEmail"] = recipient_email
+    if direction is not None:
+        input_payload["direction"] = direction
+    if days is not None:
+        input_payload["days"] = days
+    if start_date_time is not None:
+        input_payload["startDateTime"] = start_date_time
+    if end_date_time is not None:
+        input_payload["endDateTime"] = end_date_time
+    if limit is not None:
+        input_payload["limit"] = limit
+    if offset is not None:
+        input_payload["offset"] = offset
 
     return await execute_graphql(
         "FetchEmails",
         FETCH_EMAILS_QUERY,
+        {"input": input_payload},
         tool_name="emails",
     )
 
