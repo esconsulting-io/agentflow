@@ -20,7 +20,7 @@ EMAILS_PROMPT = _prompt_result.prompt
     custom_instructions=(
         "Use `emails` as the primary retrieval tool with filters (rep_ids/account_ids/account_id/linked_only/sender_email/recipient_email/date range/direction). "
         "Use `rep_ids=['self']` for the current user's book, explicit rep IDs for specific books, or `rep_ids=['all']` for managed-team books. "
-        "Use `linked_only=true` for account-linked email only. "
+        "Use `linked_only=True` for account-linked email only. "
         "Use account_id to scope to one account. "
         "Use provider `messageId` values when calling `get_email(message_id=...)` (not numeric `id`). "
         "For analytics tools, prefer valid interval enums and common timeframe values (past_week, past_month, past_quarter, past_year). "
