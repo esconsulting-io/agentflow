@@ -13,13 +13,15 @@ SUB_AGENT_CONTEXT = """You are a stateless sub-agent receiving isolated calls fr
 - Include all relevant IDs and metadata from tool results
 
 **Output Syntax:**
-Citations: `<cite type="TYPE" id="STABLE_ID" ...attrs>LABEL</cite>`
+Citations: `<cite type="TYPE" id="STABLE_ID" ...attrs></cite>`
+Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
-- `web`: `url`, `source_name`, `title`, `description`, `favicon`
-- `email`: `subject`, `from`, `snippet` (use `messageId` as id, not numeric id)
-- `meeting`: `name`, `summary`, `start_time`
-- `kb`/`file`: `file` (source_file path), `chunk_index`
-- `account`|`opportunity`|`contact`: `record_name`, `name`
+- `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
+- `email`: required `id` (`messageId`), `subject`; optional `from`, `snippet`
+- `meeting`: required `id`, `name`, `start_time`; do not include `summary`/`description`
+- `kb`: required `id`, `file` (KB/source label); optional `chunk_index`
+- `file`: required `id`, `file` (source_file path), `chunk_index`
+- `account`|`opportunity`|`contact`: required `id`, `name`
 Wrap attribute values in double quotes; never wrap XML tags in markdown code fences.
 `id` in citations MUST come from tool output (never fabricate).
 UI components (`<meetings>`, `<calendar>`, `<table>`) are self-contained — do not restate their content as text or citations."""

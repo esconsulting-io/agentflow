@@ -258,7 +258,15 @@ class KnowledgeBase:
         # Multi-vector configuration
         self.multi_vector_fields: list[str] = list(cfg.multi_vector_fields) if cfg.multi_vector_fields else []
         self.default_title_alpha: float = cfg.default_title_alpha if cfg.default_title_alpha is not None else 0.1
-        self.default_field_alphas: dict[str, float] = dict(cfg.default_field_alphas) if cfg.default_field_alphas else {"summary": 0.05, "description": 0.05}
+        self.default_field_alphas: dict[str, float] = (
+            dict(cfg.default_field_alphas) if cfg.default_field_alphas else {}
+        )
+        if self.default_field_alphas:
+            self.default_field_alphas = {
+                field: float(alpha)
+                for field, alpha in self.default_field_alphas.items()
+                if field in self.multi_vector_fields and isinstance(alpha, int | float)
+            }
 
         # If contextual mode is "field", ensure context is in multi-vector fields
         if self.contextual_model and self.contextual_mode == "field":

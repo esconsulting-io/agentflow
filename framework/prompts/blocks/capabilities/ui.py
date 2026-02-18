@@ -54,7 +54,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 **When to use:**
 - Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
-  `<cite type="account" id="001..." record_name="Adams Group" name="Adams Group">Adams Group</cite> — Account snapshot`
+  `<cite type="account" id="001..." name="Adams Group">Adams Group</cite> — Account snapshot`
   `- **Owner:** Andy Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`
@@ -76,14 +76,16 @@ Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means i
 """ + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
-`<cite type="TYPE" id="ID" ...attrs>LABEL</cite>`
+`<cite type="TYPE" id="ID" ...attrs></cite>`
 ID must come from tool output. Cite facts referenced in prose.
+Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
-- `web`: `url`, `source_name`, `title`, `description`, `favicon`
-- `email`: `subject`, `from`, `snippet` (use `messageId` as id, not numeric id)
-- `meeting`: `name`, `summary`, `start_time`
-- `kb`/`file`: `file` (source_file path), `chunk_index`
-- `account`|`opportunity`|`contact`: `record_name`, `name`
+- `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
+- `email`: required `id` (`messageId`), `subject`; optional `from`, `snippet`
+- `meeting`: required `id`, `name`, `start_time`; do not include `summary`/`description`
+- `kb`: required `id`, `file` (KB/source label); optional `chunk_index`
+- `file`: required `id`, `file` (source_file path), `chunk_index`
+- `account`|`opportunity`|`contact`: required `id`, `name`
 Wrap attribute values in double quotes. UI components are self-contained — do not restate their content as text or citations.
 
 Never wrap XML in code fences.

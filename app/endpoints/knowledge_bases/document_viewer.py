@@ -104,6 +104,8 @@ async def get_document(
             "encoding": "utf-8",
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error fetching document: {e}", exc_info=True)
         raise HTTPException(

@@ -114,7 +114,19 @@ class KBConfig:
         if self.default_title_alpha is None:
             self.default_title_alpha = 0.1
         if self.default_field_alphas is None:
-            self.default_field_alphas = {"summary": 0.05, "description": 0.05}
+            # Only enable default field weighting for fields that are actually configured.
+            self.default_field_alphas = {
+                field: 0.05
+                for field in ("summary", "description")
+                if field in self.multi_vector_fields
+            }
+        else:
+            # Keep only valid numeric alphas for configured multi-vector fields.
+            self.default_field_alphas = {
+                str(field): float(alpha)
+                for field, alpha in self.default_field_alphas.items()
+                if field in self.multi_vector_fields and isinstance(alpha, int | float)
+            }
         
         # Enable query processors by default
         if self.enable_query_processors is None:

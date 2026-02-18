@@ -8,6 +8,7 @@ import asyncio
 import time
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
+import uuid
 
 from framework import tool
 
@@ -77,6 +78,48 @@ async def _get_available_kbs(
         ]
     
     return all_kbs
+
+
+async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str, int]]:
+    """Return authoritative file/chunk counts per KB from kb_documents."""
+    if not kb_ids:
+        return {}
+
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KBDocumentModel
+    import sqlalchemy as sa
+
+    kb_uuid_ids: list[uuid.UUID] = []
+    for kb_id in kb_ids:
+        try:
+            kb_uuid_ids.append(uuid.UUID(str(kb_id)))
+        except ValueError:
+            logger.warning(f"Skipping KB with invalid UUID format while counting documents: {kb_id}")
+
+    if not kb_uuid_ids:
+        return {}
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.select(
+                KBDocumentModel.kb_id,
+                sa.func.count().label("chunk_count"),
+                sa.func.count(sa.distinct(KBDocumentModel.source_file)).label("file_count"),
+            )
+            .where(KBDocumentModel.kb_id.in_(kb_uuid_ids))
+            .group_by(KBDocumentModel.kb_id)
+        )
+        rows = result.all()
+
+    counts_by_kb: dict[str, dict[str, int]] = {}
+    for kb_uuid, chunk_count, file_count in rows:
+        counts_by_kb[str(kb_uuid)] = {
+            "chunk_count": int(chunk_count or 0),
+            "file_count": int(file_count or 0),
+        }
+
+    return counts_by_kb
 
 
 @tool(
@@ -275,19 +318,20 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
     
     try:
         all_kbs = await _get_available_kbs(agent_id=agent_id)
+        kb_counts = await _get_kb_counts_from_database([kb.id for kb in all_kbs])
 
         kb_list = []
         for kb in all_kbs:
             try:
-                kb_stats = await kb.get_stats() if kb._initialized else {}
+                counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
                 
                 kb_list.append({
                     "id": kb.id,
                     "name": kb.name,
                     "description": kb.description,
-                    "file_count": len(kb.source_paths),
-                    "chunk_count": kb_stats.get("total_chunks", 0),
-                    "updated_at": kb_stats.get("updated_at", ""),
+                    "file_count": counts["file_count"],
+                    "chunk_count": counts["chunk_count"],
+                    "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
                     "vector_db_type": kb.vector_db_type,
                     "enable_reranking": bool(kb.reranker_model),
                     "enable_contextual_retrieval": bool(kb.contextual_model),
