@@ -13,7 +13,9 @@ artifact instructions via build_prompt(blocks=[...]).
 ARTIFACT_DRAFT_EMAIL = """**Email Draft:**
 `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
 Required: to, subject, body. Optional: cc, bcc, attachments.
-Sign off with user's name. To revise: add `id="art_xxx"` attribute."""
+When attachments are relevant, include attachment filenames from user-uploaded conversation files.
+Preferred attachments format: `<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: comma-separated names.
+To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_DRAFT_MEETING_INVITE = """**Meeting Scheduler:**
 `<draft_meeting_invite><name>...</name><startDateTime>ISO</startDateTime><endDateTime>ISO</endDateTime><attendees>email1,email2</attendees><description>...</description></draft_meeting_invite>`

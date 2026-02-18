@@ -7,11 +7,16 @@ These tools interact with the email endpoints defined in your API's GraphQL sche
 
 from typing import Any, Literal
 import logging
+import base64
+import mimetypes
 from datetime import datetime
 
 from framework.decorators import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
+from framework.attachments import get_attachment_metadata
+from framework.services.s3_service import get_s3_service
+from framework.context.tool_context import get_tenant_id
 from tools.internal.graphql_helper import execute_graphql
 
 # Use dynamic agent name for consistency
@@ -230,6 +235,63 @@ mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
   }
 }
 """
+
+
+async def _resolve_tool_attachments(
+    attachments: list[str] | None,
+) -> list[dict[str, str]]:
+    """Resolve attachment file IDs into GraphQL EmailAttachmentInput payloads."""
+    if not attachments:
+        return []
+
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        raise ToolError(
+            "Tenant context is required to resolve email attachments",
+            tool_name="emails",
+        )
+
+    s3_service = get_s3_service(tenant_id)
+    resolved: list[dict[str, str]] = []
+
+    for attachment_ref in attachments:
+        file_id = str(attachment_ref or "").strip()
+        if not file_id:
+            continue
+
+        metadata = await get_attachment_metadata(file_id)
+        if not metadata:
+            raise ToolError(
+                f"Attachment {file_id} not found",
+                tool_name="emails",
+            )
+
+        s3_key = metadata.get("s3_key")
+        if not s3_key:
+            raise ToolError(
+                f"Attachment {file_id} is missing storage key",
+                tool_name="emails",
+            )
+
+        content_bytes = await s3_service.download_file(s3_key, return_content=True)
+        if not isinstance(content_bytes, (bytes, bytearray)):
+            raise ToolError(
+                f"Attachment {file_id} content could not be loaded",
+                tool_name="emails",
+            )
+
+        filename = str(metadata.get("original_name") or file_id)
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        resolved.append(
+            {
+                "fileId": file_id,
+                "name": filename,
+                "contentType": content_type,
+                "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
+            }
+        )
+
+    return resolved
 
 @depends_on_client("graphql")
 @tool(
@@ -543,6 +605,7 @@ async def draft_email(
     body: str,
     cc: str | None = None,
     bcc: str | None = None,
+    attachments: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Create an email draft that appears in your connected email provider's drafts.
@@ -553,6 +616,7 @@ async def draft_email(
         body: Email body content (required)
         cc: CC recipients (optional, comma-separated)
         bcc: BCC recipients (optional, comma-separated)
+        attachments: Optional attachment identifiers (file IDs or names)
     
     Returns:
         dict: Draft creation result with draft ID
@@ -586,6 +650,9 @@ async def draft_email(
         variables["input"]["cc"] = cc.strip()
     if bcc and bcc.strip():
         variables["input"]["bcc"] = bcc.strip()
+    cleaned_attachments = await _resolve_tool_attachments(attachments)
+    if cleaned_attachments:
+        variables["input"]["attachments"] = cleaned_attachments
     
     logger.info(f"Creating email draft for {to} with subject: {subject}")
     
@@ -661,6 +728,7 @@ async def send_email(
     body: str,
     cc: str | None = None,
     bcc: str | None = None,
+    attachments: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Send an email using the connected email integration (Google or Microsoft).
@@ -671,6 +739,7 @@ async def send_email(
         body: Email body content (required)
         cc: Optional CC recipients (comma-separated email addresses)
         bcc: Optional BCC recipients (comma-separated email addresses)
+        attachments: Optional attachment identifiers (file IDs or names)
     
     Returns:
         dict: Send result with provider response
@@ -701,6 +770,9 @@ async def send_email(
         variables["input"]["cc"] = cc.strip()
     if bcc and bcc.strip():
         variables["input"]["bcc"] = bcc.strip()
+    cleaned_attachments = await _resolve_tool_attachments(attachments)
+    if cleaned_attachments:
+        variables["input"]["attachments"] = cleaned_attachments
     
     logger.info(f"Sending email to {to} with subject: {subject}")
     
@@ -729,6 +801,7 @@ async def send_email(
                     "subject": subject.strip(),
                     "cc": cc.strip() if cc else None,
                     "bcc": bcc.strip() if bcc else None,
+                    "attachments": cleaned_attachments or None,
                     "sent_at": datetime.now().isoformat()
                 }
             }
