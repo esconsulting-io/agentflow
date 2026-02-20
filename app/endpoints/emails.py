@@ -20,6 +20,12 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user, s
 from framework.attachments import get_attachment_metadata
 from framework.services.s3_service import get_s3_service
 from tools.graphql.client_singleton import get_graphql_client
+from app.endpoints.email_query_shared import (
+    FETCH_RELATED_EMAILS_QUERY,
+    RelatedEmailRecipient,
+    normalize_emails,
+    normalize_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,26 +54,6 @@ mutation SendEmail($input: SendEmailInput!) {
   }
 }
 """
-
-FETCH_RELATED_EMAILS_QUERY = """
-query FetchEmails($input: FetchEmailsInput) {
-  fetchEmails(input: $input) {
-    id
-    messageId
-    subject
-    snippet
-    messageTimestamp
-    direction
-    from {
-      email
-    }
-    to {
-      email
-    }
-  }
-}
-"""
-
 
 class CreateDraftRequest(BaseModel):
     """Request to create an email draft"""
@@ -132,7 +118,7 @@ async def _resolve_attachments_for_graphql(
         if not file_id:
             raise HTTPException(status_code=400, detail="Attachment file_id is required")
 
-        metadata = await get_attachment_metadata(file_id)
+        metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
         if not metadata:
             raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
 
@@ -166,10 +152,6 @@ async def _resolve_attachments_for_graphql(
     return resolved
 
 
-class RelatedEmailRecipient(BaseModel):
-    email: str | None = None
-
-
 class RelatedEmail(BaseModel):
     id: str
     message_id: str
@@ -192,22 +174,6 @@ class EmailQueryRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
     direction: str | None = None
     offset: int = Field(default=0, ge=0)
-
-
-def _normalize_ids(values: list[str] | None) -> list[str]:
-    if not values:
-        return []
-    return [value.strip() for value in values if isinstance(value, str) and value.strip()]
-
-
-def _normalize_emails(values: list[str] | None) -> list[str]:
-    if not values:
-        return []
-    return [
-        value.strip().lower()
-        for value in values
-        if isinstance(value, str) and value.strip()
-    ]
 
 
 def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
@@ -446,17 +412,17 @@ async def query_emails(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Fetch emails using flexible filters backed by GraphQL fetchEmails."""
-    account_ids = _normalize_ids(request.account_ids)
+    account_ids = normalize_ids(request.account_ids)
     if request.account_id and request.account_id.strip():
         account_ids.append(request.account_id.strip())
     account_ids = list(dict.fromkeys(account_ids))
 
-    recipient_emails = _normalize_emails(request.recipient_emails)
+    recipient_emails = normalize_emails(request.recipient_emails)
     if request.recipient_email and request.recipient_email.strip():
         recipient_emails.append(request.recipient_email.strip().lower())
     recipient_emails = list(dict.fromkeys(recipient_emails))
 
-    sender_emails = _normalize_emails(request.sender_emails)
+    sender_emails = normalize_emails(request.sender_emails)
     if request.sender_email and request.sender_email.strip():
         sender_emails.append(request.sender_email.strip().lower())
     sender_emails = list(dict.fromkeys(sender_emails))

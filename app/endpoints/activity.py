@@ -14,6 +14,12 @@ from pydantic import BaseModel, Field
 
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from tools.graphql.client_singleton import get_graphql_client
+from app.endpoints.email_query_shared import (
+    FETCH_RELATED_EMAILS_TIMELINE_QUERY,
+    RelatedEmailRecipient,
+    normalize_emails,
+    normalize_ids,
+)
 import logging
 
 logger = logging.getLogger(__name__)
@@ -22,24 +28,6 @@ router = APIRouter(
     prefix="/api/activity",
     tags=["activity"],
 )
-
-FETCH_RELATED_EMAILS_QUERY = """
-query FetchEmails($input: FetchEmailsInput) {
-  fetchEmails(input: $input) {
-    id
-    messageId
-    subject
-    messageTimestamp
-    direction
-    from {
-      email
-    }
-    to {
-      email
-    }
-  }
-}
-"""
 
 FETCH_RELATED_MEETINGS_QUERY = """
 query CalendarSearch($query: CalendarSearchInput) {
@@ -57,16 +45,11 @@ query CalendarSearch($query: CalendarSearchInput) {
 """
 
 
-class RelatedEmailRecipient(BaseModel):
-    email: str | None = None
-
-
 class ActivityTimelineItem(BaseModel):
     type: str
     id: str
     timestamp: str | None = None
     title: str | None = None
-    snippet: str | None = None
 
     # Email fields
     message_id: str | None = None
@@ -95,22 +78,6 @@ class ActivityQueryRequest(BaseModel):
     types: list[str] | None = None
 
 
-def _normalize_ids(values: list[str] | None) -> list[str]:
-    if not values:
-        return []
-    return [value.strip() for value in values if isinstance(value, str) and value.strip()]
-
-
-def _normalize_emails(values: list[str] | None) -> list[str]:
-    if not values:
-        return []
-    return [
-        value.strip().lower()
-        for value in values
-        if isinstance(value, str) and value.strip()
-    ]
-
-
 def _parse_dt(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -132,17 +99,17 @@ async def query_activity_timeline(
         "Activity timeline request: account_ids=%s recipient_emails=%s sender_emails=%s types=%s days=%s",
         request.account_ids, request.recipient_emails, request.sender_emails, request.types, request.days,
     )
-    account_ids = _normalize_ids(request.account_ids)
+    account_ids = normalize_ids(request.account_ids)
     if request.account_id and request.account_id.strip():
         account_ids.append(request.account_id.strip())
     account_ids = list(dict.fromkeys(account_ids))
 
-    recipient_emails = _normalize_emails(request.recipient_emails)
+    recipient_emails = normalize_emails(request.recipient_emails)
     if request.recipient_email and request.recipient_email.strip():
         recipient_emails.append(request.recipient_email.strip().lower())
     recipient_emails = list(dict.fromkeys(recipient_emails))
 
-    sender_emails = _normalize_emails(request.sender_emails)
+    sender_emails = normalize_emails(request.sender_emails)
     if request.sender_email and request.sender_email.strip():
         sender_emails.append(request.sender_email.strip().lower())
     sender_emails = list(dict.fromkeys(sender_emails))
@@ -151,10 +118,10 @@ async def query_activity_timeline(
     if not account_ids and not recipient_emails and not sender_emails and current_user_email:
         sender_emails = [current_user_email]
 
-    if not recipient_emails and not sender_emails:
+    if not account_ids and not recipient_emails and not sender_emails:
         raise HTTPException(
             status_code=400,
-            detail="At least one recipient_email(s) or sender_email(s) is required",
+            detail="At least one of account_id(s), recipient_email(s), or sender_email(s) is required",
         )
 
     requested_types = {str(t).strip().lower() for t in (request.types or []) if str(t).strip()}
@@ -180,13 +147,15 @@ async def query_activity_timeline(
                     "limit": request.limit * 5,
                     "offset": 0,
                 }
+                if account_ids:
+                    fetch_input["accountIds"] = account_ids
                 if request.direction and request.direction.strip():
                     fetch_input["direction"] = request.direction.strip().upper()
 
                 logger.warning("Activity email query input: %s", fetch_input)
                 result = await client.execute(
                     "FetchEmails",
-                    FETCH_RELATED_EMAILS_QUERY,
+                    FETCH_RELATED_EMAILS_TIMELINE_QUERY,
                     variables={"input": fetch_input},
                     profile="default",
                     bearer_token_override=credentials.credentials if credentials else None,

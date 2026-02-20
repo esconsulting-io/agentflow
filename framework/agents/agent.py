@@ -874,7 +874,7 @@ class Agent(Executable):
                 for child in children_by_parent.get(call_id, []):
                     if child.part_type in ("tool", "sub_agent"):
                         scoped_parts.append(child)
-            scoped_parts.sort(key=lambda p: p.seq)
+            scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
         else:
             # Sub-agent scope: only parts under the given parent
             scoped_parts = children_by_parent.get(parent_call_id, [])

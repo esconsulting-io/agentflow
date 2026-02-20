@@ -511,14 +511,13 @@ async def upload_universal_attachment(
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
 ):
-    conversation_id = _require_conversation_id(conversation_id)
-
     """
     Upload and process file attachment universally (not tied to specific agent).
 
     The file will be parsed and prepared for inclusion in chat context.
     Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
     """
+    conversation_id = _require_conversation_id(conversation_id)
 
     # Validate file type
     if not file.filename:
