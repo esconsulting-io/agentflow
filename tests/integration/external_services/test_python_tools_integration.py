@@ -35,11 +35,9 @@ pytestmark = [
     pytest.mark.mock_only,
     pytest.mark.slow,
 ]
-from agentflow.tools.data.load_data import load_data
-from agentflow.tools.data.python_analysis import python_analysis, python_stats
-
-# Import the tools we're testing
-from agentflow.tools.data.python_runner import python_runner
+from tools.data.load_data import load_data
+from tools.data.python_analysis import python_analysis, python_stats
+from tools.data.python_runner import python_runner
 
 
 def validate_python_execution_accuracy(

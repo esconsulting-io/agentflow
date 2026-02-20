@@ -48,7 +48,7 @@ def test_update_artifact_content_returns_404_when_artifact_missing():
 
     with patch.object(
         artifacts.ArtifactService,
-        "update_artifact_content",
+        "update_artifact_content_for_user",
         new=AsyncMock(return_value=None),
     ) as update_mock:
         response = client.patch(
@@ -62,6 +62,7 @@ def test_update_artifact_content_returns_404_when_artifact_missing():
         artifact_id="art_missing",
         content={"subject": "Updated subject"},
         updated_by_part_id="auth0|user_123",
+        user_id="auth0|user_123",
     )
 
 
@@ -75,7 +76,7 @@ def test_update_artifact_content_replaces_content_successfully():
     )
     with patch.object(
         artifacts.ArtifactService,
-        "update_artifact_content",
+        "update_artifact_content_for_user",
         new=AsyncMock(return_value=updated),
     ) as update_mock:
         response = client.patch(
@@ -92,6 +93,7 @@ def test_update_artifact_content_replaces_content_successfully():
         artifact_id="art_abc123",
         content={"subject": "New Subject", "body": "New Body"},
         updated_by_part_id="auth0|user_123",
+        user_id="auth0|user_123",
     )
 
 
@@ -104,7 +106,7 @@ def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_a
 
     with patch.object(
         artifacts.ArtifactService,
-        "update_artifact_content",
+        "update_artifact_content_for_user",
         new=AsyncMock(),
     ) as unauthorized_update_mock:
         unauthorized_response = unauthorized_client.patch(
@@ -121,7 +123,7 @@ def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_a
 
     with patch.object(
         artifacts.ArtifactService,
-        "update_artifact_content",
+        "update_artifact_content_for_user",
         new=AsyncMock(return_value=updated),
     ) as authorized_update_mock:
         authorized_response = authorized_client.patch(
@@ -132,3 +134,4 @@ def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_a
     assert authorized_response.status_code == 200
     authorized_update_mock.assert_awaited_once()
     assert authorized_update_mock.await_args.kwargs["updated_by_part_id"] == "auth0|user_123"
+    assert authorized_update_mock.await_args.kwargs["user_id"] == "auth0|user_123"

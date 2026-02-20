@@ -214,6 +214,11 @@ async def create_sub_agent(
             created_at=created.created_at.isoformat(),
             updated_at=created.updated_at.isoformat(),
         )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
     except Exception as e:
         logger.error(f"Error creating sub-agent: {e}", exc_info=True)
         raise HTTPException(

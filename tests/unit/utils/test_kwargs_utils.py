@@ -11,7 +11,7 @@ from pydantic import BaseModel
 # Mark all tests in this module
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
-from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides
+from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides, extract_client_ids
 
 
 class MockRequest(BaseModel):
@@ -131,6 +131,30 @@ class TestBuildExecutionKwargs:
         assert result["verbose"] is True
         assert result["conversation_id"] == "test-conv-1"
         assert result["message_id"] == "test-msg-1"
+
+
+class TestExtractClientIds:
+    """Test client ID extraction and normalization invariants."""
+
+    def test_extract_client_ids_trims_whitespace(self):
+        request = MockRequest(conversation_id="  test-conv-1  ", message_id="  test-msg-1  ")
+        conversation_id, message_id = extract_client_ids(request)
+
+        assert conversation_id == "test-conv-1"
+        assert message_id == "test-msg-1"
+
+    def test_extract_client_ids_rejects_blank_ids(self):
+        request = MockRequest(conversation_id="   ", message_id="test-msg-1")
+        with pytest.raises(ValueError, match="conversation_id is required"):
+            extract_client_ids(request)
+
+    def test_extract_client_ids_rejects_non_string_ids(self):
+        class BadRequest(BaseModel):
+            conversation_id: int = 123
+            message_id: str = "test-msg-1"
+
+        with pytest.raises(ValueError, match="conversation_id must be a string"):
+            extract_client_ids(BadRequest())
 
 
 def run_tests():

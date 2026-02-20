@@ -17,6 +17,29 @@ current_user_id: ContextVar[str | None] = ContextVar('current_user_id', default=
 current_agent_id: ContextVar[str | None] = ContextVar('current_agent_id', default=None)
 
 
+def _normalize_optional_context_value(value: str | None, field_name: str) -> str | None:
+    """Normalize optional context string values and reject invalid types."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string when provided")
+
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} cannot be empty when provided")
+    return normalized
+
+
+def _normalize_required_context_value(value: str | None, field_name: str) -> str:
+    """Normalize required context values and reject missing/blank entries."""
+    if value is None:
+        raise ValueError(f"{field_name} is required")
+    normalized = _normalize_optional_context_value(value, field_name)
+    if normalized is None:
+        raise ValueError(f"{field_name} is required")
+    return normalized
+
+
 def set_bearer_token(token: str | None) -> None:
     """
     Set bearer token for current execution context.
@@ -24,7 +47,7 @@ def set_bearer_token(token: str | None) -> None:
     Args:
         token: Auth0 access token to use for tool authentication
     """
-    current_bearer_token.set(token)
+    current_bearer_token.set(_normalize_optional_context_value(token, "bearer_token"))
 
 
 def get_bearer_token() -> str | None:
@@ -53,8 +76,14 @@ def set_tenant_context(tenant_id: str, user_id: str | None) -> None:
         tenant_id: Tenant UUID
         user_id: User UUID or None
     """
-    current_tenant_id.set(tenant_id)
-    current_user_id.set(user_id)
+    if not isinstance(tenant_id, str):
+        raise ValueError("tenant_id must be a string")
+    normalized_tenant_id = tenant_id.strip()
+    if not normalized_tenant_id:
+        raise ValueError("tenant_id cannot be empty")
+
+    current_tenant_id.set(normalized_tenant_id)
+    current_user_id.set(_normalize_optional_context_value(user_id, "user_id"))
 
 
 def get_tenant_context() -> Tuple[str | None, str | None]:
@@ -90,7 +119,7 @@ def set_agent_id(agent_id: str | None) -> None:
     Args:
         agent_id: Agent UUID for KB access filtering
     """
-    current_agent_id.set(agent_id)
+    current_agent_id.set(_normalize_optional_context_value(agent_id, "agent_id"))
 
 
 def get_agent_id() -> str | None:
@@ -138,8 +167,11 @@ def set_full_context(
         user_id: User UUID
         agent_id: Agent UUID (optional, for KB access filtering)
     """
-    # Preserve None values (avoid empty-string tenant IDs which can look "present" downstream).
+    normalized_tenant_id = _normalize_required_context_value(tenant_id, "tenant_id")
+    normalized_user_id = _normalize_required_context_value(user_id, "user_id")
+    normalized_agent_id = _normalize_optional_context_value(agent_id, "agent_id")
+
     set_bearer_token(bearer_token)
-    current_tenant_id.set(tenant_id)
-    current_user_id.set(user_id)
-    current_agent_id.set(agent_id)
+    current_tenant_id.set(normalized_tenant_id)
+    current_user_id.set(normalized_user_id)
+    current_agent_id.set(normalized_agent_id)

@@ -33,7 +33,6 @@ def _sanitize_identifier(name: str) -> str:
     return sanitized or "table"
 
 # Global DuckDB connection (in-memory) with thread safety
-import contextlib
 import threading
 
 _duckdb_connection = None
@@ -50,8 +49,7 @@ def get_duckdb_connection():
 
     # Determine persistent DB path
     db_path = os.getenv("DUCKDB_PATH") or os.path.join("uploads", ".cache", "duckdb", "agent_analysis.duckdb")
-    with contextlib.suppress(Exception):
-        Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
+    Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
 
     # Double-checked locking pattern for thread safety
     if _duckdb_connection is None:
@@ -92,25 +90,42 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
         }
     """
     try:
+        if not isinstance(file_ids, list) or not file_ids:
+            raise ValueError("file_ids must be a non-empty list")
+
+        normalized_file_ids: list[str] = []
+        for raw_file_id in file_ids:
+            if not isinstance(raw_file_id, str):
+                raise ValueError("file_ids entries must be strings")
+            file_id = raw_file_id.strip()
+            if not file_id:
+                raise ValueError("file_ids cannot contain empty values")
+            normalized_file_ids.append(file_id)
+
         conn = get_duckdb_connection()
         loaded_tables = []
         total_rows = 0
         table_info = {}
+        safe_prefix = _sanitize_identifier(table_prefix)
 
-        for i, file_id in enumerate(file_ids):
+        for i, file_id in enumerate(normalized_file_ids):
             # Get file content and metadata
             attachment = await get_attachment_content(file_id)
             if not attachment:
-                logger.warning(f"File not found: {file_id}")
-                continue
+                raise ValueError(f"Attachment not found: {file_id}")
 
             metadata = attachment["metadata"]
-            file_name = metadata["original_name"]
-            file_type = metadata["file_type"]
-            file_path = metadata["file_path"]
+            file_name = metadata.get("original_name")
+            file_type = metadata.get("file_type")
+            file_path = metadata.get("file_path")
+            if not isinstance(file_name, str) or not file_name:
+                raise ValueError(f"Attachment metadata missing original_name: {file_id}")
+            if not isinstance(file_type, str) or not file_type:
+                raise ValueError(f"Attachment metadata missing file_type: {file_id}")
+            if not isinstance(file_path, str) or not file_path:
+                raise ValueError(f"Attachment metadata missing file_path: {file_id}")
 
             # Generate table name with sanitized prefix
-            safe_prefix = _sanitize_identifier(table_prefix)
             table_name = f"{safe_prefix}_{i+1}"
 
             logger.info(f"Loading {file_name} ({file_type}) into table '{table_name}'")
@@ -137,8 +152,7 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
                     conn.register(table_name, df)
 
                 else:
-                    logger.warning(f"Unsupported file type for data loading: {file_type}")
-                    continue
+                    raise ValueError(f"Unsupported file type for data loading: {file_type}")
 
                 # Get table information
                 row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
@@ -158,8 +172,7 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
                 logger.info(f"Successfully loaded '{table_name}': {row_count:,} rows, {len(columns)} columns")
 
             except Exception as e:
-                logger.error(f"Failed to load {file_name}: {e}")
-                continue
+                raise RuntimeError(f"Failed to load {file_name}: {e}") from e
 
         result = {
             "status": "success",
@@ -170,14 +183,10 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
             "message": f"Successfully loaded {len(loaded_tables)} table(s) with {total_rows:,} total rows",
         }
 
-        if len(loaded_tables) == 0:
-            result["status"] = "warning"
-            result["message"] = "No tables were loaded. Check file IDs and file types."
-
         return result
 
     except Exception as e:
-        logger.error(f"Error in load_data: {e}")
+        logger.error(f"Error in load_data: {e}", exc_info=True)
         return {
             "status": "error",
             "message": f"Failed to load data: {str(e)}",

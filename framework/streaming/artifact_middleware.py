@@ -242,6 +242,7 @@ class ArtifactMiddleware:
         # Create lookup by filename for size and type
         metadata_lookup = {
             att["original_name"]: {
+                "file_id": att.get("file_id"),
                 "size": att.get("file_size", 0),
                 "type": att.get("file_type", ""),
             }
@@ -255,6 +256,7 @@ class ArtifactMiddleware:
                 # Convert string to object with metadata lookup
                 meta = metadata_lookup.get(att, {})
                 enriched.append({
+                    "file_id": meta.get("file_id"),
                     "name": att,
                     "size": meta.get("size", 0),
                     "type": meta.get("type", ""),
@@ -263,6 +265,8 @@ class ArtifactMiddleware:
                 # Already an object, ensure it has size and type
                 if "name" in att:
                     meta = metadata_lookup.get(att["name"], {})
+                    if "file_id" not in att:
+                        att["file_id"] = meta.get("file_id")
                     if "size" not in att:
                         att["size"] = meta.get("size", 0)
                     if "type" not in att:

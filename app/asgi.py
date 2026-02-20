@@ -3,12 +3,13 @@ import os
 from datetime import datetime
 import asyncio
 import psutil
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.endpoints import (
+    activity_router,
     attachments_router,
     batches_router,
     cancellation_router,
@@ -17,6 +18,7 @@ from app.endpoints import (
     emails_router,
     execution_router,
     files_router,
+    journey_webhook_router,
     kb_router as agent_kb_router,
     llm_router,
     management_router,
@@ -99,8 +101,13 @@ except Exception as e:
     logger.error(f"Failed to mount assets directory: {e}", exc_info=True)
 
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.exception_handler(Exception)
-async def global_exception_handler(request, exc: Exception):
+async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(status_code=500, content={"detail": str(exc)})
 
@@ -115,6 +122,7 @@ app.include_router(agent_kb_router)
 app.include_router(cancellation_router)
 app.include_router(attachments_router)
 app.include_router(universal_attachments_router)
+app.include_router(activity_router)
 app.include_router(emails_router)
 app.include_router(prompts_router)
 app.include_router(s3_management_router)
@@ -123,6 +131,7 @@ app.include_router(llm_router)
 app.include_router(completions_router)
 app.include_router(batches_router)
 app.include_router(files_router)
+app.include_router(journey_webhook_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
 app.include_router(artifacts_router)

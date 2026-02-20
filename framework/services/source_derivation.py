@@ -169,7 +169,7 @@ def derive_sources_from_tool_calls(tool_calls_for_message: list[dict[str, Any]])
     }
 
     EMAIL_TOOLS = {"emails", "email_threads"}
-    MEETING_TOOLS = {"meetings", "get_meeting"}
+    MEETING_TOOLS = {"meetings", "search_meetings"}
     WEB_TOOLS = {"search_web"}
 
     for tc in tool_calls_for_message:

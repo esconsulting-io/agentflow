@@ -98,6 +98,33 @@ class BaseAgentRequest(BaseModel):
     # Client context
     client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
 
+    @field_validator("message", "conversation_id", "message_id")
+    @classmethod
+    def validate_required_non_empty_strings(cls, v: str, info):
+        """Reject empty/whitespace-only required string fields."""
+        if not isinstance(v, str):
+            raise ValueError(f"'{info.field_name}' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError(f"'{info.field_name}' cannot be empty")
+        return normalized
+
+    @field_validator("attachment_ids", "knowledge_base_ids", "selected_tools")
+    @classmethod
+    def validate_optional_id_lists(cls, v: list[str] | None, info):
+        """Validate optional ID lists to avoid blank values crossing boundaries."""
+        if v is None:
+            return None
+        normalized: list[str] = []
+        for raw in v:
+            if not isinstance(raw, str):
+                raise ValueError(f"'{info.field_name}' entries must be strings")
+            item = raw.strip()
+            if not item:
+                raise ValueError(f"'{info.field_name}' cannot contain empty values")
+            normalized.append(item)
+        return normalized
+
     @field_validator("model_override")
     @classmethod
     def validate_model_override(cls, v):
@@ -124,6 +151,17 @@ class ToolCallRequest(BaseModel):
     message_id: str
     conversation_history: list[dict[str, Any]] | None = None
     stream: bool = True
+
+    @field_validator("conversation_id", "message_id")
+    @classmethod
+    def validate_required_ids(cls, v: str, info):
+        """Reject empty/whitespace-only IDs for direct tool execution."""
+        if not isinstance(v, str):
+            raise ValueError(f"'{info.field_name}' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError(f"'{info.field_name}' cannot be empty")
+        return normalized
 
 
 class SubAgentCallRequest(BaseAgentRequest):
@@ -389,11 +427,15 @@ def get_agent_registry():
 
 async def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise HTTPException(status_code=400, detail="Agent ID is required")
+
     registry = get_agent_registry()
-    
-    agent = await registry.get_agent_by_id(agent_id)
+
+    normalized_agent_id = agent_id.strip()
+    agent = await registry.get_agent_by_id(normalized_agent_id)
     if not agent:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{normalized_agent_id}' not found")
     return agent
 
 
@@ -410,7 +452,10 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     Returns:
         Sub-agent instance or None if not found
     """
+    if not isinstance(subagent_id, str) or not subagent_id.strip():
+        raise HTTPException(status_code=400, detail="Sub-agent ID is required")
+
     # Database-driven architecture: use async lazy loading
-    return await agent.get_sub_agent(subagent_id)
+    return await agent.get_sub_agent(subagent_id.strip())
 
 

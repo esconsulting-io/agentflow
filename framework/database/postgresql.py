@@ -875,14 +875,36 @@ class PostgreSQLDatabase(DatabaseInterface):
             updated_at=db_artifact.updated_at,
         )
 
+    async def _assert_agent_name_available(
+        self,
+        session: AsyncSession,
+        *,
+        name: str,
+        exclude_agent_id: str | None = None,
+    ) -> None:
+        """Enforce unique agent names (case-insensitive) within a tenant DB."""
+        normalized_name = (name or "").strip()
+        if not normalized_name:
+            raise ValueError("Agent name is required")
+
+        stmt = select(Agent.agent_id).where(func.lower(Agent.name) == normalized_name.lower())
+        if exclude_agent_id:
+            stmt = stmt.where(Agent.agent_id != exclude_agent_id)
+        stmt = stmt.limit(1)
+
+        existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
+        if existing_agent_id:
+            raise ValueError(f"Agent name '{normalized_name}' is already in use")
+
     # Agent operations
     async def create_agent(self, agent: "AgentConfig") -> "AgentConfig":
         """Create a new agent."""
         try:
             async with self.async_session_factory() as session:
+                await self._assert_agent_name_available(session, name=agent.name)
                 db_agent = Agent(
                     agent_id=agent.agent_id,
-                    name=agent.name,
+                    name=(agent.name or "").strip(),
                     description=agent.description,
                     icon=agent.icon,
                     created_by_user_id=getattr(agent, 'created_by_user_id', None),  # Auth0 user ID string
@@ -931,7 +953,13 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get an agent by name."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Agent).where(Agent.name == name, Agent.is_active == True)
+                normalized_name = (name or "").strip()
+                if not normalized_name:
+                    return None
+                stmt = select(Agent).where(
+                    func.lower(Agent.name) == normalized_name.lower(),
+                    Agent.is_active == True,
+                )
                 result = await session.execute(stmt)
                 db_agent = result.scalar_one_or_none()
                 return self._agent_to_data(db_agent) if db_agent else None
@@ -954,6 +982,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return None
 
                 logger.info(f"Found agent {agent_id} in database")
+
+                requested_name = updates.get("name")
+                if isinstance(requested_name, str):
+                    normalized_name = requested_name.strip()
+                    if normalized_name and normalized_name.lower() != (db_agent.name or "").lower():
+                        await self._assert_agent_name_available(
+                            session,
+                            name=normalized_name,
+                            exclude_agent_id=agent_id,
+                        )
+                        updates["name"] = normalized_name
 
                 self._apply_updates(db_agent, updates)
 
@@ -1035,13 +1074,25 @@ class PostgreSQLDatabase(DatabaseInterface):
                     db_agent = await session.get(Agent, agent_data["agent_id"])
                 
                 if not db_agent and agent_data.get("name"):
-                    stmt = select(Agent).where(Agent.name == agent_data["name"])
+                    normalized_name = str(agent_data["name"]).strip()
+                    stmt = select(Agent).where(func.lower(Agent.name) == normalized_name.lower())
                     result = await session.execute(stmt)
                     db_agent = result.scalar_one_or_none()
                 
                 now = utc_now_naive()
                 
                 if db_agent:
+                    requested_name = agent_data.get("name")
+                    if isinstance(requested_name, str):
+                        normalized_name = requested_name.strip()
+                        if normalized_name and normalized_name.lower() != (db_agent.name or "").lower():
+                            await self._assert_agent_name_available(
+                                session,
+                                name=normalized_name,
+                                exclude_agent_id=str(db_agent.agent_id),
+                            )
+                            agent_data["name"] = normalized_name
+
                     # Update existing agent
                     self._apply_updates(
                         db_agent, agent_data,
@@ -1054,10 +1105,12 @@ class PostgreSQLDatabase(DatabaseInterface):
                     # Create new agent
                     import uuid
                     agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
+                    normalized_name = str(agent_data.get("name") or "").strip()
+                    await self._assert_agent_name_available(session, name=normalized_name)
                     
                     db_agent = Agent(
                         agent_id=agent_id,
-                        name=agent_data.get("name"),
+                        name=normalized_name,
                         description=agent_data.get("description"),
                         icon=agent_data.get("icon"),
                         icon_type=agent_data.get("icon_type", "heroicon"),
@@ -1710,8 +1763,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to verify conversation access: {e}")
-            return False
+            logger.error(
+                "Failed to verify conversation access conversation_id=%s user_id=%s error=%s",
+                conversation_id,
+                user_id,
+                e,
+            )
+            raise
 
     # Helper methods to convert SQLAlchemy models to data classes
     def _conversation_to_data(self, db_conversation: Conversation) -> ConversationData:

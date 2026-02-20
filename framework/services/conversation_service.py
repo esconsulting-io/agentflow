@@ -2,7 +2,6 @@
 Conversation service for managing conversations, messages, and chat history.
 """
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.base import ConversationData, ConversationPartData
@@ -90,14 +89,12 @@ class ConversationService:
 
     @staticmethod
     async def get_max_seq(conversation_id: str) -> int:
-        """Get the maximum sequence number for a conversation (for continuing existing conversations)."""
-        db = await get_database()
-        # get_conversation_parts orders by seq ASC; we need the max.
-        # Query all parts and take the max seq value.
-        all_parts = await db.get_conversation_parts(conversation_id, limit=10000)
-        if all_parts:
-            return max(p.seq for p in all_parts) + 1
-        return 0
+        """Reserve and return the next sequence number for a conversation.
+
+        This delegates to the same atomic sequence counter used by live execution,
+        avoiding non-deterministic scans of historical parts.
+        """
+        return await ConversationService.reserve_seq_block(conversation_id, block_size=1)
 
     @staticmethod
     async def reserve_seq_block(conversation_id: str, block_size: int | None = None) -> int:

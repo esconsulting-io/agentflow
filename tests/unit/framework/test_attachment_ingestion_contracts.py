@@ -1,0 +1,124 @@
+"""Contract tests for strict attachment ingestion/retrieval behavior."""
+
+import pytest
+
+from framework.attachments import ingestion as ingestion_module
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_requires_tenant():
+    with pytest.raises(ValueError, match="tenant is required for attachment ingestion"):
+        await ingestion_module.ingest_file(
+            file_path="/tmp/does-not-matter.txt",
+            original_filename="a.txt",
+            agent_id="agent-a",
+            conversation_id="conv-a",
+            tenant=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_content_requires_tenant_context(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: None)
+
+    with pytest.raises(ValueError, match="tenant is required to fetch attachment"):
+        await ingestion_module.get_attachment_content("file-1")
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_content_requires_s3_key(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):
+        return {"file_id": file_id, "original_name": "a.txt", "file_type": ".txt"}
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+
+    with pytest.raises(ValueError, match="has no S3 key"):
+        await ingestion_module.get_attachment_content("file-1")
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_content_raises_on_s3_read_failure(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):
+        return {"file_id": file_id, "s3_key": "attachments/key"}
+
+    class _FakeS3Service:
+        async def download_file(self, _s3_key: str):
+            raise RuntimeError("s3 down")
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
+
+    with pytest.raises(RuntimeError, match="Failed to read attachment content for file-1"):
+        await ingestion_module.get_attachment_content("file-1")
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):
+        return {"file_id": file_id, "s3_key": "attachments/key", "original_name": "a.txt"}
+
+    class _FakeS3Service:
+        async def download_file(self, _s3_key: str):
+            return "/tmp/file-1.txt"
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "hello", "summary": "ok"}
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _file_path: _FakeParser())
+    monkeypatch.setattr(ingestion_module.os, "remove", lambda _path: (_ for _ in ()).throw(OSError("nope")))
+
+    payload = await ingestion_module.get_attachment_content("file-1")
+    assert payload is not None
+    assert payload["content"]["text"] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_delete_attachment_requires_tenant_context(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: None)
+
+    with pytest.raises(ValueError, match="tenant is required to delete attachment"):
+        await ingestion_module.delete_attachment("file-1")
+
+
+@pytest.mark.asyncio
+async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):
+        return {"file_id": file_id, "s3_key": "attachments/key", "file_path": None}
+
+    class _FakeS3Service:
+        async def delete_file(self, _s3_key: str):
+            raise RuntimeError("s3 delete failed")
+
+    class _FakeDb:
+        async def delete_attachment(self, _file_id: str):
+            return True
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
+    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+
+    with pytest.raises(RuntimeError, match="Failed to delete S3 object for attachment file-1"):
+        await ingestion_module.delete_attachment("file-1")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_old_attachments_requires_positive_days():
+    with pytest.raises(ValueError, match="days must be a positive integer"):
+        await ingestion_module.cleanup_old_attachments(days=0, tenant="tenant-a")

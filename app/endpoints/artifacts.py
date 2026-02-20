@@ -12,6 +12,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.context.tool_context import set_full_context
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.artifact_service import ArtifactService
+from framework.services.access_control_service import require_conversation_access
 from framework.database.base import ArtifactData
 from tools.internal.graphql_helper import execute_graphql
 
@@ -112,9 +113,13 @@ async def get_artifact(
     Returns the artifact data including content and current state.
     """
     artifact = await ArtifactService.get_artifact(artifact_id)
-    
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+    )
     
     return _artifact_to_response(artifact)
 
@@ -135,7 +140,11 @@ async def update_artifact_state(
     - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z", "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
-    artifact = await ArtifactService.update_artifact_state(artifact_id, body.state)
+    artifact = await ArtifactService.update_artifact_state_for_user(
+        artifact_id=artifact_id,
+        state=body.state,
+        user_id=current_user.auth0_user_id,
+    )
     
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -153,10 +162,11 @@ async def update_artifact_content(
 
     This endpoint supports inline editing for artifact-backed UI components.
     """
-    updated = await ArtifactService.update_artifact_content(
+    updated = await ArtifactService.update_artifact_content_for_user(
         artifact_id=artifact_id,
         content=body.content,
         updated_by_part_id=current_user.auth0_user_id,
+        user_id=current_user.auth0_user_id,
     )
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -172,6 +182,10 @@ async def get_conversation_artifacts(
     
     Returns artifacts ordered by creation time.
     """
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     
     return [_artifact_to_response(a) for a in artifacts]
@@ -190,9 +204,13 @@ async def schedule_meeting_from_artifact(
     """
     # Get the artifact
     artifact = await ArtifactService.get_artifact(artifact_id)
-    
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+    )
     
     if artifact.artifact_type != "draft_meeting_invite":
         raise HTTPException(
@@ -245,6 +263,11 @@ async def schedule_meeting_from_artifact(
         )
         
         mutation_result = result.get("createMeetingInGoogleCalendar", {})
+        if not isinstance(mutation_result, dict):
+            raise HTTPException(
+                status_code=502,
+                detail="Invalid response from meeting scheduler",
+            )
         
         if mutation_result.get("success"):
             meeting = mutation_result.get("meeting", {})
@@ -274,9 +297,13 @@ async def schedule_meeting_from_artifact(
                 error=error_msg,
             )
     
-    except Exception as e:
-        logger.error(f"Failed to schedule meeting from artifact {artifact_id}: {e}")
-        return ScheduleMeetingResponse(
-            success=False,
-            error=str(e),
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error(
+            "Failed to schedule meeting from artifact artifact_id=%s user_id=%s",
+            artifact_id,
+            current_user.auth0_user_id,
+            exc_info=True,
         )
+        raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact")

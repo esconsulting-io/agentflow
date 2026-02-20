@@ -2,7 +2,6 @@
 Access control service for resource authorization.
 """
 import asyncio
-from typing import Any
 from fastapi import HTTPException, status
 
 from framework.database.connection import get_database
@@ -15,22 +14,25 @@ class AccessControlService:
     """Service for verifying user access to resources within a tenant's database."""
 
     @staticmethod
-    async def verify_conversation_access(conversation_id: str, user_id: str | None = None, raise_on_deny: bool = False) -> bool:
+    async def verify_conversation_access(
+        conversation_id: str,
+        user_id: str | None = None,
+    ) -> bool:
         """Verify user has access to conversation.
         
         Args:
             conversation_id: Conversation ID to check
             user_id: Optional Auth0 user ID for user-level filtering
-            raise_on_deny: If True, raise HTTPException on access denied
             
         Returns:
             True if access is allowed
         """
+        normalized_conversation_id = conversation_id.strip()
+        if not normalized_conversation_id:
+            raise ValueError("conversation_id is required")
+
         db = await get_database()
-        has_access = await db.verify_conversation_access(conversation_id, user_id)
-        if not has_access and raise_on_deny:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-        return has_access
+        return await db.verify_conversation_access(normalized_conversation_id, user_id)
 
     @staticmethod
     async def require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
@@ -43,9 +45,9 @@ class AccessControlService:
         Raises:
             HTTPException: If access is denied
         """
-        await AccessControlService.verify_conversation_access(
-            conversation_id, user_id, raise_on_deny=True
-        )
+        has_access = await AccessControlService.verify_conversation_access(conversation_id, user_id)
+        if not has_access:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
     @staticmethod
     async def filter_accessible_conversations(

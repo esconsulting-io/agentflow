@@ -35,6 +35,7 @@ class GraphQLClient:
     def __init__(self) -> None:
         load_dotenv(override=True)
         self._profiles: dict[str, GraphQLProfile] = {}
+        self._http_client = httpx.AsyncClient()
         self._load_default_profile()
         self._load_named_profiles()
 
@@ -123,8 +124,9 @@ class GraphQLClient:
         )
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client_http:
-                response = await client_http.post(prof.base_url, json=payload, headers=headers)
+            response = await self._http_client.post(
+                prof.base_url, json=payload, headers=headers, timeout=timeout
+            )
         except httpx.HTTPError as e:
             logger.error(f"HTTP error during GraphQL request: {e}")
             raise ToolError(

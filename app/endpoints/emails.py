@@ -4,15 +4,28 @@ Email Management Endpoints
 This module provides REST API endpoints for email operations:
 - POST /emails/draft - Create an email draft (Gmail/Outlook); may return a Gmail open URL
 - POST /emails/send - Send an email (Gmail/Outlook)
+- POST /emails/query - Query emails using fetchEmails filters
 """
 
 import logging
+import base64
+import mimetypes
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
+from framework.attachments import get_attachment_metadata
+from framework.services.s3_service import get_s3_service
 from tools.graphql.client_singleton import get_graphql_client
+from app.endpoints.email_query_shared import (
+    FETCH_RELATED_EMAILS_QUERY,
+    RelatedEmailRecipient,
+    normalize_emails,
+    normalize_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +55,6 @@ mutation SendEmail($input: SendEmailInput!) {
 }
 """
 
-
 class CreateDraftRequest(BaseModel):
     """Request to create an email draft"""
     to: str = Field(..., description="Recipient email address")
@@ -50,6 +62,10 @@ class CreateDraftRequest(BaseModel):
     body: str = Field(..., description="Email body content (can be HTML)")
     cc: str | None = Field(None, description="CC recipients (comma-separated)")
     bcc: str | None = Field(None, description="BCC recipients (comma-separated)")
+    attachments: list[str | dict[str, Any]] | None = Field(
+        default=None,
+        description="Attachment refs as file_id strings or objects with file_id/name",
+    )
 
 
 class CreateDraftResponse(BaseModel):
@@ -67,6 +83,10 @@ class SendEmailRequest(BaseModel):
     body: str = Field(..., description="Email body content (can be HTML)")
     cc: str | None = Field(None, description="CC recipients (comma-separated)")
     bcc: str | None = Field(None, description="BCC recipients (comma-separated)")
+    attachments: list[str | dict[str, Any]] | None = Field(
+        default=None,
+        description="Attachment refs as file_id strings or objects with file_id/name",
+    )
 
 
 class SendEmailResponse(BaseModel):
@@ -76,10 +96,116 @@ class SendEmailResponse(BaseModel):
     message: str = Field(..., description="Status message")
 
 
+async def _resolve_attachments_for_graphql(
+    attachments: list[str | dict[str, Any]] | None,
+    tenant_name: str,
+) -> list[dict[str, str]]:
+    if not attachments:
+        return []
+
+    resolved: list[dict[str, str]] = []
+    s3_service = get_s3_service(tenant_name)
+
+    for attachment in attachments:
+        file_id = ""
+        declared_name = ""
+        if isinstance(attachment, str):
+            file_id = attachment.strip()
+        elif isinstance(attachment, dict):
+            file_id = str(attachment.get("file_id") or "").strip()
+            declared_name = str(attachment.get("name") or "").strip()
+
+        if not file_id:
+            raise HTTPException(status_code=400, detail="Attachment file_id is required")
+
+        metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
+        if not metadata:
+            raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
+
+        s3_key = metadata.get("s3_key")
+        if not s3_key:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Attachment {file_id} is missing storage key",
+            )
+
+        content_bytes = await s3_service.download_file(s3_key, return_content=True)
+        if not isinstance(content_bytes, (bytes, bytearray)):
+            raise HTTPException(
+                status_code=500,
+                detail=f"Attachment {file_id} content could not be loaded",
+            )
+
+        name = declared_name or str(metadata.get("original_name") or file_id)
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        content_base64 = base64.b64encode(content_bytes).decode("utf-8")
+
+        resolved.append(
+            {
+                "fileId": file_id,
+                "name": name,
+                "contentType": content_type,
+                "contentBase64": content_base64,
+            }
+        )
+
+    return resolved
+
+
+class RelatedEmail(BaseModel):
+    id: str
+    message_id: str
+    subject: str | None = None
+    snippet: str | None = None
+    message_timestamp: str | None = None
+    direction: str | None = None
+    from_recipients: list[RelatedEmailRecipient] = Field(default_factory=list)
+    to_recipients: list[RelatedEmailRecipient] = Field(default_factory=list)
+
+
+class EmailQueryRequest(BaseModel):
+    account_id: str | None = None
+    account_ids: list[str] | None = None
+    sender_email: str | None = None
+    sender_emails: list[str] | None = None
+    recipient_email: str | None = None
+    recipient_emails: list[str] | None = None
+    days: int = Field(default=60, ge=1, le=365)
+    limit: int = Field(default=20, ge=1, le=100)
+    direction: str | None = None
+    offset: int = Field(default=0, ge=0)
+
+
+def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
+    message_id = str(item.get("messageId") or "").strip()
+    if not message_id:
+        raise ValueError(f"fetchEmails row missing messageId (id={item.get('id')})")
+
+    return RelatedEmail(
+        id=str(item.get("id") or ""),
+        message_id=message_id,
+        subject=item.get("subject"),
+        snippet=item.get("snippet"),
+        message_timestamp=item.get("messageTimestamp"),
+        direction=item.get("direction"),
+        from_recipients=[
+            RelatedEmailRecipient(email=recipient.get("email"))
+            for recipient in (item.get("from") or [])
+            if isinstance(recipient, dict)
+        ],
+        to_recipients=[
+            RelatedEmailRecipient(email=recipient.get("email"))
+            for recipient in (item.get("to") or [])
+            if isinstance(recipient, dict)
+        ],
+    )
+
+
 @router.post("/draft", response_model=CreateDraftResponse)
 async def create_email_draft(
     request: CreateDraftRequest,
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """
     Create an email draft via the user's connected email provider.
@@ -122,6 +248,12 @@ async def create_email_draft(
             variables["input"]["cc"] = request.cc.strip()
         if request.bcc and request.bcc.strip():
             variables["input"]["bcc"] = request.bcc.strip()
+        resolved_attachments = await _resolve_attachments_for_graphql(
+            request.attachments,
+            current_user.tenant_name,
+        )
+        if resolved_attachments:
+            variables["input"]["attachments"] = resolved_attachments
         
         logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
         
@@ -130,7 +262,8 @@ async def create_email_draft(
             "CreateEmailDraft",
             CREATE_EMAIL_DRAFT_MUTATION,
             variables=variables,
-            profile="default"
+            profile="default",
+            bearer_token_override=credentials.credentials if credentials else None,
         )
         
         # Parse response
@@ -165,15 +298,23 @@ async def create_email_draft(
                 message=f"Failed to create draft: {error_msg}"
             )
     
-    except Exception as e:
-        logger.error(f"Error creating draft: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to create draft: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error(
+            "Error creating draft for recipient=%s subject=%s",
+            request.to,
+            request.subject,
+            exc_info=True,
+        )
+        raise HTTPException(status_code=500, detail="Failed to create email draft")
 
 
 @router.post("/send", response_model=SendEmailResponse)
 async def send_email(
     request: SendEmailRequest,
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """
     Send an email immediately via the connected provider.
@@ -211,6 +352,12 @@ async def send_email(
             variables["input"]["cc"] = request.cc.strip()
         if request.bcc and request.bcc.strip():
             variables["input"]["bcc"] = request.bcc.strip()
+        resolved_attachments = await _resolve_attachments_for_graphql(
+            request.attachments,
+            current_user.tenant_name,
+        )
+        if resolved_attachments:
+            variables["input"]["attachments"] = resolved_attachments
         
         logger.info(f"Sending email to {request.to} with subject: {request.subject}")
         
@@ -219,7 +366,8 @@ async def send_email(
             "SendEmail",
             SEND_EMAIL_MUTATION,
             variables=variables,
-            profile="default"
+            profile="default",
+            bearer_token_override=credentials.credentials if credentials else None,
         )
         
         # Parse response
@@ -247,7 +395,114 @@ async def send_email(
                 message=message or "Failed to send email"
             )
     
-    except Exception as e:
-        logger.error(f"Error sending email: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error(
+            "Error sending email to recipient=%s subject=%s",
+            request.to,
+            request.subject,
+            exc_info=True,
+        )
+        raise HTTPException(status_code=500, detail="Failed to send email")
+
+
+@router.post("/query", response_model=list[RelatedEmail])
+async def query_emails(
+    request: EmailQueryRequest,
+    _current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    """Fetch emails using flexible filters backed by GraphQL fetchEmails."""
+    account_ids = normalize_ids(request.account_ids)
+    if request.account_id and request.account_id.strip():
+        account_ids.append(request.account_id.strip())
+    account_ids = list(dict.fromkeys(account_ids))
+
+    recipient_emails = normalize_emails(request.recipient_emails)
+    if request.recipient_email and request.recipient_email.strip():
+        recipient_emails.append(request.recipient_email.strip().lower())
+    recipient_emails = list(dict.fromkeys(recipient_emails))
+
+    sender_emails = normalize_emails(request.sender_emails)
+    if request.sender_email and request.sender_email.strip():
+        sender_emails.append(request.sender_email.strip().lower())
+    sender_emails = list(dict.fromkeys(sender_emails))
+
+    if not account_ids and not recipient_emails and not sender_emails:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one of account_id(s), recipient_email(s), or sender_email(s) is required",
+        )
+
+    client = await get_graphql_client()
+    if client is None:
+        raise HTTPException(status_code=503, detail="Email service not available")
+
+    try:
+        base_input: dict[str, object] = {
+            "days": request.days,
+            "limit": request.limit,
+            "offset": request.offset,
+        }
+        if request.direction and request.direction.strip():
+            base_input["direction"] = request.direction.strip().upper()
+
+        if account_ids:
+            base_input["accountIds"] = account_ids
+
+        merged: dict[str, RelatedEmail] = {}
+
+        async def execute_and_merge(fetch_input: dict[str, object]) -> None:
+            result = await client.execute(
+                "FetchEmails",
+                FETCH_RELATED_EMAILS_QUERY,
+                variables={"input": fetch_input},
+                profile="default",
+                bearer_token_override=credentials.credentials if credentials else None,
+            )
+            payload = result.get("fetchEmails")
+            if payload is None and isinstance(result.get("data"), dict):
+                payload = result["data"].get("fetchEmails")
+            if not isinstance(payload, list):
+                return
+
+            for item in payload:
+                mapped = _map_fetch_email_row(item)
+                if mapped.message_id:
+                    merged[mapped.message_id] = mapped
+
+        # Account-scoped emails
+        if account_ids:
+            await execute_and_merge(dict(base_input))
+
+        # Recipient-scoped emails
+        for recipient_email in recipient_emails:
+            scoped_input = dict(base_input)
+            scoped_input["recipientEmail"] = recipient_email
+            await execute_and_merge(scoped_input)
+
+        # Sender-scoped emails
+        for sender_email in sender_emails:
+            scoped_input = dict(base_input)
+            scoped_input["senderEmail"] = sender_email
+            await execute_and_merge(scoped_input)
+
+        results = list(merged.values())
+        results.sort(
+            key=lambda email: email.message_timestamp or "",
+            reverse=True,
+        )
+        return results[: request.limit]
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error(
+            "Error fetching related emails account_ids=%s recipient_emails=%s sender_emails=%s",
+            account_ids,
+            recipient_emails,
+            sender_emails,
+            exc_info=True,
+        )
+        raise HTTPException(status_code=500, detail="Failed to fetch related emails")
 

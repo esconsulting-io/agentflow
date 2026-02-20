@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
@@ -33,20 +33,6 @@ class SubAgent(Agent):
         self._id = str(uuid.uuid4())
         self.master_agent_name = master_agent_name
         self._registration_metadata: dict[str, Any] | None = None
-        self._prompt_context_loaded = False
-
-    async def _load_prompt_context(self) -> None:
-        """Load prompt context (user, salesforce, etc.) for system prompts."""
-        if not self._prompt_context_loaded:
-            try:
-                from framework.context import context
-                await context.load_async()
-            except ImportError:
-                # Optional dependency in some deployments.
-                logger.debug("framework.context not available; skipping prompt context load")
-            except Exception as e:
-                logger.debug(f"Failed to load prompt context: {e}")
-            self._prompt_context_loaded = True
 
     @property
     def id(self) -> str:
@@ -197,8 +183,6 @@ class SubAgent(Agent):
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to handle JSON input."""
-        await self._load_prompt_context()
-
         message = input
         if isinstance(input, str):
             args = safe_json_loads(input, fallback=None, context="sub_agent_input")

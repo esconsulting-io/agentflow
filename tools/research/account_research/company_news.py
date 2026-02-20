@@ -89,7 +89,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 
 @depends_on_client("graphql")
 @tool(
-    agent="SalesforceAgent",
+    agent="MainAgent",
     label="Get Company News",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",

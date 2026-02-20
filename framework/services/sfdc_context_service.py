@@ -5,6 +5,7 @@ Fetches and formats SFDC record context for inclusion in agent prompts.
 """
 
 from typing import Any
+import asyncio
 
 from framework.logging.enhanced_logger import get_logger
 from tools.salesforce.client_singleton import get_salesforce_client
@@ -134,11 +135,17 @@ async def build_sfdc_user_context_block() -> str:
 
         is_manager = bool(direct_report_ids)
 
-        fiscal = await gql.execute(
+        from tools.salesforce.opportunities import fetch_rep_overview
+
+        fiscal_task = gql.execute(
             "GetAllFiscalQuarters",
             fiscal_quarters_query,
             bearer_token_override=bearer,
         )
+        overview_task = fetch_rep_overview(user_id)
+
+        fiscal, rep_overview = await asyncio.gather(fiscal_task, overview_task)
+
         q_list = (
             (fiscal or {}).get("getAllFiscalQuarters")
             if isinstance(fiscal, dict)
@@ -147,7 +154,8 @@ async def build_sfdc_user_context_block() -> str:
 
         lines: list[str] = ["<salesforce_context>"]
 
-        # SFDC user info (avoid duplicating/conflicting Auth0 identity).
+        lines.append(f"  sfdc_user_id: {user_id}")
+
         title = _safe_str(me.get("title")).strip()
         dept = _safe_str(me.get("department")).strip()
         if title or dept:
@@ -158,7 +166,23 @@ async def build_sfdc_user_context_block() -> str:
                 lines.append(f"    department: {dept}")
             lines.append("  </user>")
 
-        if account_count is not None:
+        if isinstance(rep_overview, dict):
+            lines.append(f"  total_accounts: {rep_overview.get('total_accounts', 0)}")
+            by_type = rep_overview.get("accounts_by_type")
+            if isinstance(by_type, dict) and by_type:
+                lines.append("  accounts_by_type:")
+                for acct_type, count in by_type.items():
+                    lines.append(f"    {acct_type}: {count}")
+            lines.append(f"  open_opportunities: {rep_overview.get('open_opportunities', 0)}")
+            by_stage = rep_overview.get("open_opportunities_by_stage")
+            if isinstance(by_stage, dict) and by_stage:
+                lines.append("  opportunities_by_stage:")
+                for stage, info in by_stage.items():
+                    cnt = info.get("count", 0) if isinstance(info, dict) else 0
+                    amt = info.get("total_amount") if isinstance(info, dict) else None
+                    suffix = f" (${amt:,.0f})" if amt is not None else ""
+                    lines.append(f"    {stage}: {cnt}{suffix}")
+        elif account_count is not None:
             lines.append(f"  accounts_managed: {_safe_str(account_count)}")
 
         # Hierarchy (IC vs manager + direct reports)
@@ -218,22 +242,22 @@ async def build_salesforce_defaults_block() -> str:
     Best-effort: returns "" if GraphQL/mappings not available.
     """
     try:
-        from tools.salesforce.context_tools import get_salesforce_default_field_locators
+        from tools.salesforce.context_tools import get_salesforce_field_mappings
 
-        defaults = await get_salesforce_default_field_locators()
-        accounts = defaults.get("accounts") if isinstance(defaults, dict) else None
-        if not isinstance(accounts, dict) or not accounts:
+        result = await get_salesforce_field_mappings()
+        all_mappings = result.get("mappings") if isinstance(result, dict) else None
+        if not isinstance(all_mappings, dict) or not all_mappings:
             return ""
 
-        lines: list[str] = ["<salesforce_defaults>"]
-        for key in ["accountHealthKey", "renewalDateKey", "revenueKey", "customerStartDateKey"]:
-            locator = accounts.get(key)
-            if isinstance(locator, str) and locator.strip():
-                lines.append(f"accounts.{key}: {locator.strip()}")
-        lines.append(
-            "rep_owned_accounts: use Syncly GraphQL integrationAccounts(input={repIds:['self'],limit:10000,offset:0,fields:[]})"
-        )
-        lines.append("</salesforce_defaults>")
+        lines: list[str] = ["<salesforce_field_mappings>"]
+        for obj_name, field_map in all_mappings.items():
+            if not isinstance(field_map, dict) or not field_map:
+                continue
+            lines.append(f"  {obj_name}:")
+            for field_name, locator in field_map.items():
+                if isinstance(locator, str) and locator.strip():
+                    lines.append(f"    {field_name}: {locator.strip()}")
+        lines.append("</salesforce_field_mappings>")
         return "\n".join(lines).strip()
     except Exception:
         return ""
@@ -262,31 +286,29 @@ async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
         logger.warning("Failed to ensure valid Salesforce token for context")
         return ""
     
-    context_parts = []
-    
-    for item in context_ids:
+    async def _fetch_single(item: dict[str, str]) -> str | None:
         record_type = item.get("type", "").lower()
         record_id = item.get("id", "")
-        
         if not record_type or not record_id:
-            continue
-        
+            return None
         try:
             if record_type == "account":
-                context = await _fetch_account_context(sf_client, record_id)
-            elif record_type == "opportunity":
-                context = await _fetch_opportunity_context(sf_client, record_id)
-            elif record_type == "contact":
-                context = await _fetch_contact_context(sf_client, record_id)
-            else:
-                logger.warning(f"Unknown SFDC context type: {record_type}")
-                continue
-            
-            if context:
-                context_parts.append(context)
+                return await _fetch_account_context(sf_client, record_id)
+            if record_type == "opportunity":
+                return await _fetch_opportunity_context(sf_client, record_id)
+            if record_type == "contact":
+                return await _fetch_contact_context(sf_client, record_id)
+            logger.warning(f"Unknown SFDC context type: {record_type}")
+            return None
         except Exception as e:
             logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
-            continue
+            return None
+
+    context_parts = [
+        part
+        for part in await asyncio.gather(*(_fetch_single(item) for item in context_ids))
+        if isinstance(part, str) and part
+    ]
     
     if not context_parts:
         return ""
@@ -317,15 +339,12 @@ async def get_sfdc_entity_contexts(
         logger.warning("Failed to ensure valid Salesforce token for context")
         return []
 
-    entities: list[dict[str, Any]] = []
-    for item in context_ids:
+    async def _fetch_single_entity(item: dict[str, str]) -> dict[str, Any] | None:
         record_type = item.get("type", "").lower()
         record_id = item.get("id", "")
         record_name = item.get("name", "") or ""
-
         if not record_type or not record_id:
-            continue
-
+            return None
         try:
             if record_type == "account":
                 content = await _fetch_account_context(sf_client, record_id)
@@ -335,23 +354,27 @@ async def get_sfdc_entity_contexts(
                 content = await _fetch_contact_context(sf_client, record_id)
             else:
                 logger.warning(f"Unknown SFDC context type: {record_type}")
-                continue
+                return None
 
             if not content:
-                continue
+                return None
 
-            entities.append(
-                {
-                    "system": "salesforce",
-                    "type": record_type,
-                    "id": record_id,
-                    "name": record_name,
-                    "content": content,
-                }
-            )
+            return {
+                "system": "salesforce",
+                "type": record_type,
+                "id": record_id,
+                "name": record_name,
+                "content": content,
+            }
         except Exception as e:
             logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
-            continue
+            return None
+
+    entities: list[dict[str, Any]] = [
+        entity
+        for entity in await asyncio.gather(*(_fetch_single_entity(item) for item in context_ids))
+        if isinstance(entity, dict)
+    ]
 
     return entities
 

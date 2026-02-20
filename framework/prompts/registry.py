@@ -30,11 +30,8 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "salesforce_operations",
-        "tool_guidance",
         "error_handling",
         "datetime",
-        "salesforce_mappings",
-        "salesforce_user_summary",
     ],
     "MeetingsAgent": [
         "role",

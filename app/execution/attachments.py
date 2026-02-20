@@ -3,19 +3,39 @@ from __future__ import annotations
 from typing import Any
 
 from framework.attachments import get_attachment_content
+from framework.context.tool_context import get_tenant_id
 from framework.vision import create_vision_message, supports_vision_model
 
 
 async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[dict[str, Any]]:
-    """Fetch attachment payloads for the provided IDs, skipping missing attachments."""
+    """Fetch attachment payloads for the provided IDs with strict validation."""
     if not attachment_ids:
         return []
 
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        raise ValueError("Tenant context is required to resolve attachments")
+
     file_contents: list[dict[str, Any]] = []
-    for file_id in attachment_ids:
-        content = await get_attachment_content(file_id)
-        if content:
-            file_contents.append(content)
+    for raw_file_id in attachment_ids:
+        if not isinstance(raw_file_id, str):
+            raise ValueError("Attachment IDs must be strings")
+
+        file_id = raw_file_id.strip()
+        if not file_id:
+            raise ValueError("Attachment IDs cannot be empty")
+
+        content = await get_attachment_content(file_id, tenant=tenant_id)
+        if content is None:
+            raise ValueError(f"Attachment not found or unavailable: {file_id}")
+        if not isinstance(content, dict):
+            raise ValueError(f"Attachment payload must be an object: {file_id}")
+        if not isinstance(content.get("metadata"), dict):
+            raise ValueError(f"Attachment payload missing metadata: {file_id}")
+        if "content" not in content:
+            raise ValueError(f"Attachment payload missing content: {file_id}")
+
+        file_contents.append(content)
     return file_contents
 
 
