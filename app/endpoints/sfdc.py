@@ -99,7 +99,7 @@ async def search_sfdc_records(
                 detail=f"Unsupported Salesforce types: {', '.join(invalid_types)}",
             )
     else:
-        type_filter = ALLOWED_SFDC_TYPES
+        type_filter = set(ALLOWED_SFDC_TYPES)
     
     # Escape query for SOQL
     safe_query = normalized_query.replace("'", "\\'").replace("\\", "\\\\")

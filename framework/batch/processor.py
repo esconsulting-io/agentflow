@@ -179,7 +179,14 @@ async def _trigger_main_agent_background_followup(
     )
     history.append({"role": MessageRole.USER, "content": followup_prompt})
 
-    initial_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    initial_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
+    await ConversationService.add_user_message_part(
+        conversation_id=conversation_id,
+        content=followup_prompt,
+        seq=initial_seq,
+        part_id=f"msg_bg_{job_id}",
+    )
+    initial_seq += 1
     call_id = build_call_id("agent_bg_followup")
     event_stream = agent.run(
         input=followup_prompt,

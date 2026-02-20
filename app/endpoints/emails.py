@@ -2,9 +2,9 @@
 Email Management Endpoints
 
 This module provides REST API endpoints for email operations:
-- POST /api/emails/draft - Create an email draft (Gmail/Outlook); may return a Gmail open URL
-- POST /api/emails/send - Send an email (Gmail/Outlook)
-- POST /api/emails/query - Query emails using fetchEmails filters
+- POST /emails/draft - Create an email draft (Gmail/Outlook); may return a Gmail open URL
+- POST /emails/send - Send an email (Gmail/Outlook)
+- POST /emails/query - Query emails using fetchEmails filters
 """
 
 import logging
@@ -30,7 +30,7 @@ from app.endpoints.email_query_shared import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
-    prefix="/api/emails",
+    prefix="/emails",
     tags=["emails"],
 )
 
@@ -191,10 +191,12 @@ def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
         from_recipients=[
             RelatedEmailRecipient(email=recipient.get("email"))
             for recipient in (item.get("from") or [])
+            if isinstance(recipient, dict)
         ],
         to_recipients=[
             RelatedEmailRecipient(email=recipient.get("email"))
             for recipient in (item.get("to") or [])
+            if isinstance(recipient, dict)
         ],
     )
 

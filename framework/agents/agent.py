@@ -952,6 +952,14 @@ class Agent(Executable):
                             result_content = serialize_tool_result(tp.output_data, tp.tool_name)
                         elif tp.error_info:
                             result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
+                        elif tp.status in {"running", "queued", "processing"}:
+                            result_content = json.dumps(
+                                {
+                                    "status": tp.status,
+                                    "mode": "non_blocking",
+                                    "tool_call_id": tp.call_id,
+                                }
+                            )
                         elif tp.status == "failed":
                             result_content = "Tool call failed"
                         history.append({
@@ -996,6 +1004,14 @@ class Agent(Executable):
                         result_content = serialize_tool_result(tp.output_data, tp.tool_name)
                     elif tp.error_info:
                         result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
+                    elif tp.status in {"running", "queued", "processing"}:
+                        result_content = json.dumps(
+                            {
+                                "status": tp.status,
+                                "mode": "non_blocking",
+                                "tool_call_id": tp.call_id,
+                            }
+                        )
                     elif tp.status == "failed":
                         result_content = "Tool call failed"
                     history.append({
