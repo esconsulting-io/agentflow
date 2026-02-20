@@ -3,7 +3,7 @@ import os
 from datetime import datetime
 import asyncio
 import psutil
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -101,8 +101,13 @@ except Exception as e:
     logger.error(f"Failed to mount assets directory: {e}", exc_info=True)
 
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.exception_handler(Exception)
-async def global_exception_handler(request, exc: Exception):
+async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(status_code=500, content={"detail": str(exc)})
 
