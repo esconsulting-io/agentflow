@@ -190,9 +190,11 @@ class Agent(Executable):
         self.config = AgentConfig.merge(class_config, config, **kwargs_config)
         
         # Initialize Executable with resolved config values
+        resolved_label = self.config.label or getattr(self.__class__, "_agent_label", None)
         super().__init__(
             name=self.config.name,
             description=self.config.description,
+            label=resolved_label,
             icon=self.config.icon,
         )
 
@@ -589,6 +591,7 @@ class Agent(Executable):
                 func=sub_agent_tool_wrapper,
                 name=agent.name,
                 description=agent.description or f"Sub-agent: {agent.name}",
+                label=getattr(agent, "label", None) or getattr(agent.__class__, "_agent_label", None),
                 callable_type=ExecutionType.SUB_AGENT,
                 args_schema=tool_schema,
                 icon=getattr(agent, "icon", None),

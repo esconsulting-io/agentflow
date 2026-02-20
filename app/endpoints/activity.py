@@ -95,7 +95,7 @@ async def query_activity_timeline(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Fetch interleaved email + meeting activity timeline items."""
-    logger.warning(
+    logger.debug(
         "Activity timeline request: account_ids=%s recipient_emails=%s sender_emails=%s types=%s days=%s",
         request.account_ids, request.recipient_emails, request.sender_emails, request.types, request.days,
     )
@@ -152,7 +152,7 @@ async def query_activity_timeline(
                 if request.direction and request.direction.strip():
                     fetch_input["direction"] = request.direction.strip().upper()
 
-                logger.warning("Activity email query input: %s", fetch_input)
+                logger.debug("Activity email query input: %s", fetch_input)
                 result = await client.execute(
                     "FetchEmails",
                     FETCH_RELATED_EMAILS_TIMELINE_QUERY,
@@ -163,7 +163,7 @@ async def query_activity_timeline(
                 payload = result.get("fetchEmails")
                 if payload is None and isinstance(result.get("data"), dict):
                     payload = result["data"].get("fetchEmails")
-                logger.warning("Activity email query payload type=%s count=%s",
+                logger.debug("Activity email query payload type=%s count=%s",
                                type(payload).__name__, len(payload) if isinstance(payload, list) else "N/A")
 
                 if isinstance(payload, list):
@@ -219,7 +219,7 @@ async def query_activity_timeline(
                     if isinstance(email, str) and email.strip()
                 }
                 if not attendee_filters:
-                    logger.warning("Activity meeting query skipped due to empty attendee filters")
+                    logger.debug("Activity meeting query skipped due to empty attendee filters")
                     raise HTTPException(
                         status_code=400,
                         detail="Meeting timeline requires recipient_email(s) or sender_email(s)",
@@ -285,6 +285,8 @@ async def query_activity_timeline(
                             attendee_emails=attendee_emails,
                         )
                     )
+            except HTTPException:
+                raise
             except Exception as exc:
                 domain_errors["meeting"] = str(exc)
                 logger.error("Activity timeline meeting query failed", exc_info=True)
@@ -292,7 +294,7 @@ async def query_activity_timeline(
         if domain_errors:
             logger.warning("Activity timeline partial failure", extra={"domain_errors": domain_errors})
 
-        logger.warning("Activity timeline total items before sort: emails=%d meetings=%d",
+        logger.debug("Activity timeline total items before sort: emails=%d meetings=%d",
                     sum(1 for i in timeline if i.type == "email"),
                     sum(1 for i in timeline if i.type == "meeting"))
         timeline.sort(
