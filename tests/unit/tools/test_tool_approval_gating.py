@@ -26,13 +26,20 @@ async def test_tool_emits_approval_required_and_waits():
     t: Tool = _approval_calc.get()
     ExecutionContext(call_id="t-approval", stream=False, verbose=False)
 
-    # Start tool execution and capture first event
+    # Start tool execution and find the APPROVAL_REQUIRED event.
+    # Executable.run() emits START first, then _do() yields APPROVAL_REQUIRED.
     agen = t.run(input=json.dumps({"a": 2, "b": 3}))
 
-    # The first yielded event must be APPROVAL_REQUIRED
-    first = await agen.__anext__()
-    assert first.type == EventType.APPROVAL_REQUIRED
-    # Events may include either 'id' or be missing id in legacy path.
+    approval_event = None
+    pre_events = []
+    async for ev in agen:
+        if ev.type == EventType.APPROVAL_REQUIRED:
+            approval_event = ev
+            break
+        pre_events.append(ev)
+
+    assert approval_event is not None, f"Expected APPROVAL_REQUIRED, got only: {[e.type for e in pre_events]}"
+    first = approval_event
     req_id = first.content.get("id") or first.content.get("request_id")
     if not req_id:
         # Find the pending request id from manager since event lacked one

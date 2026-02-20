@@ -9,6 +9,7 @@ from typing import Literal
 
 from config.settings import MASTER_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
+from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
 from framework.utils.timeout_utils import run_with_timeout
 
@@ -58,43 +59,8 @@ async def read_file(path: str, max_lines: int = 0) -> str:
     try:
         # Check if path looks like a UUID
         if UUID_PATTERN.match(path):
-            # This is a UUID - check for uploaded attachments first
-            try:
-                file_content = await get_attachment_content(path)
-                if file_content:
-                    # Found attachment - return formatted content
-                    metadata = file_content["metadata"]
-                    content = file_content["content"]
-
-                    result_parts = [
-                        f"**Uploaded File:** {metadata['original_name']} ({metadata['file_type']})",
-                        f"**Size:** {metadata['file_size']:,} bytes",
-                        f"**Uploaded:** {metadata['uploaded_at'][:19].replace('T', ' ')}",
-                        f"**Summary:** {content['summary']}",
-                        "",
-                        "**Content:**",
-                        content["text"],
-                    ]
-
-                    full_content = "\n".join(result_parts)
-
-                    # Apply max_lines limit if specified
-                    if max_lines > 0:
-                        lines = full_content.split("\n")
-                        if len(lines) > max_lines:
-                            limited_lines = lines[:max_lines]
-                            limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
-                            full_content = "\n".join(limited_lines)
-
-                    logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
-                    return full_content
-            except Exception as e:
-                logger.debug(f"Not an attachment UUID or error reading attachment {path}: {e}")
-
-            # Not an attachment - try SQL query results
+            # First resolve query result UUIDs deterministically.
             query_results_path = Path(QUERY_RESULTS_DIR)
-
-            # Try both JSON and CSV formats
             json_file = query_results_path / f"{path}.json"
             csv_file = query_results_path / f"{path}.csv"
 
@@ -105,7 +71,40 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                 file_path = csv_file
                 file_type = "CSV query result"
             else:
-                return f"Error: No file found for UUID '{path}'. Checked both uploaded attachments and query results."
+                # If not a query result UUID, treat as attachment UUID.
+                tenant_id = get_tenant_id()
+                if not tenant_id:
+                    return f"Error: Tenant context is required to read attachment UUID '{path}'"
+
+                file_content = await get_attachment_content(path)
+                if not file_content:
+                    return f"Error: Attachment not found for UUID '{path}'"
+
+                metadata = file_content["metadata"]
+                content = file_content["content"]
+
+                result_parts = [
+                    f"**Uploaded File:** {metadata['original_name']} ({metadata['file_type']})",
+                    f"**Size:** {metadata['file_size']:,} bytes",
+                    f"**Uploaded:** {metadata['uploaded_at'][:19].replace('T', ' ')}",
+                    f"**Summary:** {content['summary']}",
+                    "",
+                    "**Content:**",
+                    content["text"],
+                ]
+
+                full_content = "\n".join(result_parts)
+
+                # Apply max_lines limit if specified
+                if max_lines > 0:
+                    lines = full_content.split("\n")
+                    if len(lines) > max_lines:
+                        limited_lines = lines[:max_lines]
+                        limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
+                        full_content = "\n".join(limited_lines)
+
+                logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
+                return full_content
 
             logger.info(f"Reading query result file: {file_path} ({file_type})")
         else:
@@ -212,23 +211,23 @@ async def list_directory(
     try:
         # Check if directory parameter is a UUID (attachment ID)
         if UUID_PATTERN.match(directory):
-            try:
-                file_content = await get_attachment_content(directory)
-                if file_content:
-                    # Found attachment - get its file path and list that directory
-                    metadata = file_content["metadata"]
-                    attachment_file_path = metadata.get("file_path", "")
-                    if attachment_file_path:
-                        # Get the directory containing the attachment
-                        directory = str(Path(attachment_file_path).parent)
-                        logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
-                    else:
-                        return f"Error: No file path found for attachment {directory}"
-                else:
-                    return f"Error: Attachment not found for UUID '{directory}'"
-            except Exception as e:
-                logger.debug(f"Not an attachment UUID or error reading attachment {directory}: {e}")
-                return f"Error: Invalid UUID or attachment not found: {directory}"
+            tenant_id = get_tenant_id()
+            if not tenant_id:
+                return f"Error: Tenant context is required to resolve attachment UUID '{directory}'"
+
+            file_content = await get_attachment_content(directory)
+            if not file_content:
+                return f"Error: Attachment not found for UUID '{directory}'"
+
+            # Found attachment - get its file path and list that directory
+            metadata = file_content["metadata"]
+            attachment_file_path = metadata.get("file_path", "")
+            if attachment_file_path:
+                # Get the directory containing the attachment
+                directory = str(Path(attachment_file_path).parent)
+                logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
+            else:
+                return f"Error: No file path found for attachment {directory}"
 
         dir_path = Path(directory)
 
@@ -385,6 +384,10 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
         search_attachments(conversation_id="conv-123")
     """
     try:
+        tenant_id = get_tenant_id()
+        if not tenant_id:
+            return "Error searching attachments: tenant context is required"
+
         # Extract agent_id from context if available (will be passed by framework)
         # For now, we'll search across all agents
         results = await search_attachment_files(
@@ -393,6 +396,7 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
             conversation_id=conversation_id,
             agent_id="",  # Empty means search all agents
             limit=limit,
+            tenant=tenant_id,
         )
 
         if not results:

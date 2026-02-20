@@ -60,6 +60,42 @@ class AttachmentUpdateRequest(BaseModel):
     conversation_id: str | None = None
 
 
+def _require_conversation_id(value: str, field_name: str = "conversation_id") -> str:
+    """Normalize and validate required conversation IDs."""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a string")
+    normalized = value.strip()
+    if not normalized:
+        raise HTTPException(status_code=400, detail=f"{field_name} cannot be empty")
+    return normalized
+
+
+def _to_attachment_response(att: dict) -> AttachmentResponse:
+    """Build AttachmentResponse with explicit metadata invariants."""
+    required_fields = [
+        "file_id",
+        "original_name",
+        "file_type",
+        "file_size",
+        "estimated_tokens",
+        "summary",
+        "uploaded_at",
+    ]
+    missing = [field for field in required_fields if field not in att]
+    if missing:
+        raise ValueError(f"Attachment metadata missing required fields: {', '.join(missing)}")
+
+    return AttachmentResponse(
+        file_id=str(att["file_id"]),
+        original_name=str(att["original_name"]),
+        file_type=str(att["file_type"]),
+        file_size=int(att["file_size"]),
+        estimated_tokens=int(att["estimated_tokens"]),
+        summary=str(att["summary"]),
+        uploaded_at=str(att["uploaded_at"]),
+    )
+
+
 @router.post("/{agent_id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
     current_user: Auth0User = Depends(get_current_user),
@@ -74,10 +110,14 @@ async def upload_attachment(
     Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
     """
 
+    conversation_id = _require_conversation_id(conversation_id)
+
     # Validate agent exists
     try:
         agent = await get_agent_by_id(agent_id)
         logger.debug(f"Upload for agent: {agent.name}")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -180,6 +220,8 @@ async def list_attachments(
     # Validate agent exists
     try:
         await get_agent_by_id(agent_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
@@ -191,21 +233,11 @@ async def list_attachments(
             conversation_id=conversation_id if conversation_id is not None else "",
             agent_id=agent_id,
             limit=limit,
+            tenant=current_user.tenant_name,
         )
 
         # Convert to response format
-        attachments = [
-            AttachmentResponse(
-                file_id=str(att.get("file_id") or ""),
-                original_name=str(att.get("original_name") or ""),
-                file_type=str(att.get("file_type") or ""),
-                file_size=int(att.get("file_size") or 0),
-                estimated_tokens=int(att.get("estimated_tokens") or 0),
-                summary=str(att.get("summary") or ""),
-                uploaded_at=str(att.get("uploaded_at") or ""),
-            )
-            for att in results
-        ]
+        attachments = [_to_attachment_response(att) for att in results]
 
         return AttachmentListResponse(
             attachments=attachments,
@@ -219,9 +251,12 @@ async def list_attachments(
             },
         )
 
+    except ValueError:
+        logger.error("Attachment metadata contract violation in list_attachments", exc_info=True)
+        raise HTTPException(status_code=500, detail="Invalid attachment metadata in storage")
     except Exception as e:
-        logger.error(f"Error listing attachments: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.error(f"Error listing attachments: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list attachments") from e
 
 
 @router.get("/{agent_id}/attachments/{file_id}")
@@ -235,12 +270,14 @@ async def get_attachment_details(
     # Validate agent exists
     try:
         await get_agent_by_id(agent_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment content
-        file_content = await get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -307,12 +344,14 @@ async def delete_attachment_endpoint(
     # Validate agent exists
     try:
         await get_agent_by_id(agent_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment metadata to verify ownership
-        file_content = await get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -324,7 +363,7 @@ async def delete_attachment_endpoint(
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         # Delete the attachment
-        success = await delete_attachment(file_id)
+        success = await delete_attachment(file_id, tenant=current_user.tenant_name)
 
         if not success:
             raise HTTPException(status_code=500, detail="Failed to delete attachment")
@@ -351,12 +390,14 @@ async def get_attachment_content_endpoint(
     # Validate agent exists
     try:
         await get_agent_by_id(agent_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment content
-        file_content = await get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -399,12 +440,14 @@ async def download_attachment(
     # Validate agent exists
     try:
         await get_agent_by_id(agent_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
-        file_content = await get_attachment_metadata(file_id)
+        file_content = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -468,6 +511,8 @@ async def upload_universal_attachment(
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
 ):
+    conversation_id = _require_conversation_id(conversation_id)
+
     """
     Upload and process file attachment universally (not tied to specific agent).
 
@@ -520,19 +565,11 @@ async def upload_universal_attachment(
 
         # Process file through ingestion system with universal agent_id
         try:
-            # Handle placeholder conversation_ids - treat non-UUID values as null
-            actual_conversation_id = conversation_id
-            try:
-                import uuid as uuid_module
-                uuid_module.UUID(conversation_id)  # Validate it's a real UUID
-            except (ValueError, AttributeError):
-                actual_conversation_id = None  # Not a valid UUID, store as null
-            
             result = await ingest_file(
                 file_path=file_path,
                 original_filename=file.filename,
                 agent_id="universal",  # Use universal agent_id
-                conversation_id=actual_conversation_id,
+                conversation_id=conversation_id,
                 tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
             )
 
@@ -586,19 +623,12 @@ async def list_universal_attachments(
             conversation_id=conversation_id if conversation_id is not None else "",
             agent_id="",  # Empty agent_id means search all
             limit=limit,
+            tenant=current_user.tenant_name,
         )
 
         # Convert to response format
         attachments = [
-            AttachmentResponse(
-                file_id=str(att.get("file_id") or ""),
-                original_name=str(att.get("original_name") or ""),
-                file_type=str(att.get("file_type") or ""),
-                file_size=int(att.get("file_size") or 0),
-                estimated_tokens=int(att.get("estimated_tokens") or 0),
-                summary=str(att.get("summary") or ""),
-                uploaded_at=str(att.get("uploaded_at") or ""),
-            )
+            _to_attachment_response(att)
             for att in results
         ]
 
@@ -631,7 +661,7 @@ async def get_universal_attachment_details(
 
     try:
         # Get attachment content (universal - no agent validation)
-        file_content = await get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -674,7 +704,7 @@ async def get_universal_attachment_content(
 
     try:
         # Get attachment content (universal - no agent validation)
-        file_content = await get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -711,13 +741,13 @@ async def delete_universal_attachment(
 
     try:
         # Get attachment metadata first to verify it exists
-        file_content = await get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
 
         # Delete the attachment (universal - no agent validation)
-        success = await delete_attachment(file_id)
+        success = await delete_attachment(file_id, tenant=current_user.tenant_name)
 
         if not success:
             raise HTTPException(status_code=500, detail="Failed to delete attachment")
@@ -744,7 +774,7 @@ async def download_universal_attachment(
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
-        file_content = await get_attachment_metadata(file_id)
+        file_content = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
 
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")

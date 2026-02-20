@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.batch.processor import (
-    _build_background_completion_content,
     _is_cancelled_result,
     process_sub_agent_job,
     process_tool_job,
@@ -87,13 +86,3 @@ def test_is_cancelled_result_detects_operation_cancelled_payload():
     assert _is_cancelled_result({"error_type": "OtherError"}) is False
     assert _is_cancelled_result({"error_type": None}) is False
     assert _is_cancelled_result("not-a-dict") is False
-
-
-def test_background_completion_content_for_cancelled_result():
-    content = _build_background_completion_content(
-        tool_name="sendEmail",
-        success=False,
-        result={"error_type": "OperationCancelled"},
-        role="tool",
-    )
-    assert content == "Background tool 'sendEmail' cancelled by user."

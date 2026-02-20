@@ -226,7 +226,10 @@ async def chat_with_agent(
         vision_message_parts = None
 
         # Process attachments
-        file_contents = await gather_attachment_contents(request.attachment_ids)
+        try:
+            file_contents = await gather_attachment_contents(request.attachment_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
 
@@ -468,10 +471,21 @@ async def chat_with_agent(
                     for file_id in request.attachment_ids:
                         try:
                             await link_attachment_to_part(file_id, message_id)
-                        except Exception as e:
-                            logger.warning(f"Failed to link attachment {file_id} to part: {e}")
+                        except Exception:
+                            logger.error(
+                                "Failed to link attachment to user message conversation_id=%s message_id=%s file_id=%s",
+                                conversation_id,
+                                message_id,
+                                file_id,
+                                exc_info=True,
+                            )
             except Exception:
-                pass
+                logger.error(
+                    "Failed to persist user message before execution conversation_id=%s message_id=%s",
+                    conversation_id,
+                    message_id,
+                    exc_info=True,
+                )
 
         runtime_call_id = build_call_id("agent")
         event_generator = agent.run(
@@ -501,6 +515,8 @@ async def chat_with_agent(
                 await _generate_title_background(conversation_id, request.message)
             return {"events": events}
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error chatting with agent")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -570,6 +586,8 @@ async def run_tool_directly(
         events = await collect_events_to_json(event_generator)
         return {"events": events}
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -663,6 +681,8 @@ async def run_sub_agent_directly(
         else:
             events = await collect_events_to_json(event_generator)
             return {"events": events}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error running sub-agent")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -687,6 +707,8 @@ async def get_conversation_title(
                 detail=f"Conversation title not found for {conversation_id}. Title may still be generating or generation failed.",
             )
         return {"conversation_id": conversation_id, "title": title}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error getting conversation title for %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -706,6 +728,8 @@ async def get_all_conversation_titles(current_user: Auth0User = Depends(get_curr
         # Return as dict keyed by conversation_id
         titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
         return {"titles": titles}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error getting conversation titles")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -746,6 +770,8 @@ async def list_conversations(
             limit=limit,
             offset=offset,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error listing conversations")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -794,6 +820,8 @@ async def get_full_conversation(
             conversation=conversation_summary,
             messages=message_summaries,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error getting conversation %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -821,6 +849,8 @@ async def update_conversation_title(
         await title_service.set_title(conversation_id, new_title)
         
         return {"conversation_id": conversation_id, "title": new_title}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error updating conversation title")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -859,6 +889,8 @@ async def generate_conversation_title(
         
         logger.info(f"Generated title for {conversation_id}: '{title}'")
         return {"conversation_id": conversation_id, "title": title}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error generating conversation title for %s", conversation_id)
         raise HTTPException(status_code=500, detail="Internal error") from e

@@ -67,6 +67,7 @@ def _build_timeline_from_parts(
     parts: list[ConversationPartData],
     metrics: list[Any],
     attachments: list[Any] | None = None,
+    conversation_metadata: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
@@ -90,16 +91,16 @@ def _build_timeline_from_parts(
             if callable(ts_getter):
                 try:
                     ts = float(ts_getter())
-                except Exception:
+                except (TypeError, ValueError):
                     continue
                 if ts > 0:
                     return int(ts * 1000)
         return 0
 
-    # Group attachments by part_id (or message_id for backward compat)
+    # Group attachments by part_id
     attachments_by_id: dict[str, list[dict[str, Any]]] = {}
     for att in (attachments or []):
-        att_key = getattr(att, "part_id", None) or att.message_id
+        att_key = getattr(att, "part_id", None)
         if att_key:
             if att_key not in attachments_by_id:
                 attachments_by_id[att_key] = []
@@ -126,6 +127,8 @@ def _build_timeline_from_parts(
         else:
             children_by_parent.setdefault(p.parent_call_id, []).append(p)
 
+    system_generated_conversation = bool((conversation_metadata or {}).get("system_generated"))
+
     def _is_background_agent_part(part: ConversationPartData) -> bool:
         if part.part_type != "agent":
             return False
@@ -138,6 +141,11 @@ def _build_timeline_from_parts(
             int(p.started_at.timestamp() * 1000) if p.started_at else 0,
             str(getattr(p, "part_id", "")),
         )
+
+    first_user_part_id = next(
+        (p.part_id for p in sorted(root_parts, key=_part_sort_key) if p.part_type == "user"),
+        None,
+    )
 
     # Group root-level parts into "turns".
     # A turn starts with a user part and collects subsequent non-user parts until
@@ -344,18 +352,27 @@ def _build_timeline_from_parts(
 
         # Emit user message
         if user_part:
-            ts_ms = _to_timestamp_ms(user_part.started_at, user_part.completed_at)
-            user_msg: dict[str, Any] = {
-                "id": user_part.part_id,
-                "role": "user",
-                "content": user_part.content or "",
-                "timestamp": ts_ms,
-                "seq": user_part.seq,
-                "metadata": {},
-            }
-            if user_part.part_id in attachments_by_id:
-                user_msg["attachments"] = attachments_by_id[user_part.part_id]
-            ui_messages.append(user_msg)
+            user_extra = getattr(user_part, "extra_metadata", None) or {}
+            hide_system_seed = (
+                system_generated_conversation
+                and user_part.part_id == first_user_part_id
+                and bool(user_extra.get("hidden"))
+            )
+            if hide_system_seed:
+                user_part = None
+            else:
+                ts_ms = _to_timestamp_ms(user_part.started_at, user_part.completed_at)
+                user_msg: dict[str, Any] = {
+                    "id": user_part.part_id,
+                    "role": "user",
+                    "content": user_part.content or "",
+                    "timestamp": ts_ms,
+                    "seq": user_part.seq,
+                    "metadata": {},
+                }
+                if user_part.part_id in attachments_by_id:
+                    user_msg["attachments"] = attachments_by_id[user_part.part_id]
+                ui_messages.append(user_msg)
 
         # Build assistant message with unifiedEvents
         if not agent_parts:
@@ -550,9 +567,11 @@ async def list_all_conversations(
             "limit": limit,
             "offset": offset,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing conversations: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to list conversations")
 
 
 @router.get("/{conversation_id}/timeline")
@@ -586,6 +605,7 @@ async def get_conversation_timeline(
             parts=conv_parts,
             metrics=metrics,
             attachments=attachments,
+            conversation_metadata=conversation.metadata,
         )
 
         return {
@@ -600,9 +620,11 @@ async def get_conversation_timeline(
             },
             "messages": ui_messages,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error retrieving UI view for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to retrieve conversation timeline")
 
 
 @router.get("/{conversation_id}/llm-format")
@@ -674,9 +696,11 @@ async def get_conversation_llm_format(
             },
             "raw_parts": raw_parts,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to retrieve conversation LLM format")
 
 
 @router.delete("/{conversation_id}")
@@ -707,9 +731,11 @@ async def delete_conversation(
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
         
         return {"success": True, "conversation_id": conversation_id, "message": "Conversation deleted successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to delete conversation")
 
 
 @router.put("/{conversation_id}")
@@ -756,7 +782,9 @@ async def update_conversation(
                 "updated_at": updated_conv.updated_at.isoformat(),
             }
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error updating conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to update conversation")
 

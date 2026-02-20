@@ -5,7 +5,6 @@ Handles background processing of batch jobs submitted via the API.
 """
 from __future__ import annotations
 import contextlib
-import json
 from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import (
@@ -17,11 +16,13 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.kwargs_utils import build_call_id
 
 if TYPE_CHECKING:
     from app.endpoints.completions import CompletionRequest
@@ -136,25 +137,66 @@ def _is_cancelled_result(result: Any) -> bool:
     )
 
 
-def _build_background_completion_content(tool_name: str, success: bool, result: Any, role: str) -> str:
-    """Build user-facing follow-up content after background async completion."""
-    if _is_cancelled_result(result):
-        return f"Background {role} '{tool_name}' cancelled by user."
+async def _trigger_main_agent_background_followup(
+    *,
+    job_id: str,
+    conversation_id: str,
+    role: str,
+    tool_name: str,
+    tool_call_id: str,
+    success: bool,
+    result: Any,
+) -> None:
+    """
+    Trigger a root-level main-agent turn when a background task finishes.
 
-    if not success:
-        if isinstance(result, dict):
-            err = result.get("error_message") or result.get("error") or str(result)
-        else:
-            err = str(result)
-        return f"Background {role} '{tool_name}' failed: {err}"
+    The completion payload is already persisted on the tool/sub-agent execution part.
+    This follow-up asks the main agent to produce the user-facing update, avoiding
+    direct raw-output injection into the timeline.
+    """
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation or not conversation.agent_id:
+        raise ValueError(
+            f"Conversation '{conversation_id}' is missing an agent_id required for background follow-up."
+        )
 
-    if isinstance(result, str) and result.strip():
-        return result
+    from framework.agents.agent import Agent
+    from framework.agents.agent_factory import AgentFactory
 
-    if isinstance(result, (dict, list)):
-        return json.dumps(result, ensure_ascii=False)
+    agent = await AgentFactory.create_from_db(conversation.agent_id)
+    history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
 
-    return f"Background {role} '{tool_name}' completed."
+    status = "completed" if success else ("cancelled" if _is_cancelled_result(result) else "failed")
+    followup_prompt = (
+        f"A non-blocking {role} call you initiated has finished.\n"
+        f"- name: {tool_name}\n"
+        f"- call_id: {tool_call_id}\n"
+        f"- task_id: {job_id}\n"
+        f"- status: {status}\n\n"
+        "The tool/sub-agent output is already in conversation history. "
+        "Respond to the user with a concise, helpful update and any clear next step. "
+        "Do not dump raw JSON."
+    )
+    history.append({"role": MessageRole.USER, "content": followup_prompt})
+
+    initial_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    call_id = build_call_id("agent_bg_followup")
+    event_stream = agent.run(
+        input=followup_prompt,
+        stream=False,
+        verbose=False,
+        call_id=call_id,
+        conversation_id=conversation_id,
+        message_id=f"msg_bg_{job_id}",
+        conversation_history=history,
+        initial_seq=initial_seq,
+        selected_tools=[],
+        enable_retrieval=False,
+        enable_planning=False,
+        enable_reflection=False,
+    )
+    async for _event in event_stream:
+        pass
 
 
 async def _persist_background_approval_event(
@@ -295,34 +337,18 @@ async def process_sub_agent_job(
             )
         if conversation_id:
             try:
-                notification_seq = await ConversationService.reserve_seq_block(
-                    conversation_id,
-                    block_size=1,
-                )
-                notification_content = _build_background_completion_content(
+                await _trigger_main_agent_background_followup(
+                    job_id=job_id,
+                    conversation_id=conversation_id,
+                    role="sub-agent",
                     tool_name=tool_name,
+                    tool_call_id=tool_call_id,
                     success=success,
                     result=background_result,
-                    role="sub-agent",
-                )
-                await ExecutionService.record_text_segment(
-                    conversation_id=conversation_id,
-                    call_id=root_call_id or parent_call_id,
-                    parent_call_id=None,
-                    root_call_id=root_call_id,
-                    content=notification_content,
-                    seq=notification_seq,
-                    extra_metadata={
-                        "background_task_id": job_id,
-                        "background": True,
-                        "tool_name": tool_name,
-                        "background_success": success,
-                    },
-                    part_id=f"bg_{job_id}",
                 )
             except Exception as exc:
                 logger.error(
-                    "Failed to record background sub-agent completion segment",
+                    "Failed to trigger background sub-agent follow-up",
                     extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
                 )
 
@@ -433,39 +459,18 @@ async def process_tool_job(
             )
         if conversation_id:
             try:
-                notification_seq = await ConversationService.reserve_seq_block(
-                    conversation_id,
-                    block_size=1,
-                )
-                notification_content = _build_background_completion_content(
+                await _trigger_main_agent_background_followup(
+                    job_id=job_id,
+                    conversation_id=conversation_id,
+                    role="tool",
                     tool_name=tool_name,
+                    tool_call_id=tool_call_id,
                     success=success,
                     result=background_result,
-                    role="tool",
-                )
-                await ExecutionService.record_text_segment(
-                    conversation_id=conversation_id,
-                    call_id=root_call_id or parent_call_id,
-                    parent_call_id=None,
-                    root_call_id=root_call_id,
-                    content=notification_content,
-                    seq=notification_seq,
-                    extra_metadata={
-                        "background_task_id": job_id,
-                        "background": True,
-                        "tool_name": tool_name,
-                        "background_success": success,
-                    },
-                    part_id=f"bg_{job_id}",
                 )
             except Exception as exc:
                 logger.error(
-                    "Failed to record background tool completion segment",
-                    extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
-                )
-            except Exception as exc:
-                logger.error(
-                    "Failed to record background sub-agent completion segment",
+                    "Failed to trigger background tool follow-up",
                     extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
                 )
 

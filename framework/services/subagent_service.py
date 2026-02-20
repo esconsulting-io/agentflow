@@ -27,6 +27,10 @@ class SubAgentService:
                                knowledge_bases: list[str] | None = None) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         db = await get_database()
+        normalized_name = (name or "").strip()
+        if not normalized_name:
+            raise ValueError("Sub-agent name is required")
+
         agent_id = str(uuid.uuid4())
         metadata = {
             'tool_assignments': tool_assignments or [],
@@ -37,7 +41,7 @@ class SubAgentService:
         }
         agent_config = AgentConfig(
             agent_id=agent_id,
-            name=name,
+            name=normalized_name,
             description=description,
             icon=icon or 'users',
             icon_type=icon_type or 'heroicon',

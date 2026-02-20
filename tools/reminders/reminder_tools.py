@@ -203,7 +203,7 @@ async def create_reminder(
         scheduled_at: When to remind (ISO 8601 datetime, e.g. 2026-02-13T14:00:00Z or 2026-02-13T14:00:00-05:00).
         body: Optional longer description
         delivery_method: How to deliver (in_app, slack, email). Default: in_app
-        meeting_uuid: Optional related meeting UUID (from meetings/get_meeting).
+        meeting_uuid: Optional related meeting UUID (from search_meetings).
         task_uuid: Optional related task UUID (from tasks tool results).
         record_id: Optional CRM integration record ID/UUID.
 

@@ -296,8 +296,13 @@ class AgentFactory:
             logger.info(f"Loading {len(child_ids)} sub-agents for master agent '{master_agent.name}'")
 
             # Now load each sub-agent outside the session context
+            seen_child_ids: set[str] = set()
             for child_id in child_ids:
                 try:
+                    if child_id in seen_child_ids:
+                        continue
+                    seen_child_ids.add(child_id)
+
                     # Load the full sub-agent instance and register as tool
                     # This ensures the master agent can call it via tool calling
                     sub_agent = await cls.create_from_db(child_id, llm_service=master_agent._llm_service)
@@ -316,13 +321,16 @@ class AgentFactory:
                     else:
                         logger.warning("Master agent missing register_sub_agent method")
 
+                except ValueError as e:
+                    logger.error(f"Invariant violation loading sub-agent {child_id}: {e}")
+                    raise
                 except Exception as e:
                     logger.error(f"Failed to load and register sub-agent {child_id}: {e}")
-                    continue
+                    raise
 
         except Exception as e:
-            # Table might not exist yet (before migration)
-            logger.debug(f"Could not load sub-agents for agent {master_id}: {e}")
+            logger.error(f"Could not load sub-agents for agent {master_id}: {e}")
+            raise
 
     @classmethod
     def list_implementations(cls) -> dict[str, type[Agent]]:

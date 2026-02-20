@@ -25,6 +25,7 @@ router = APIRouter(
     tags=["salesforce"],
 )
 security = HTTPBearer()
+ALLOWED_SFDC_TYPES = {"account", "opportunity", "contact"}
 
 
 class SfdcRecord(BaseModel):
@@ -59,6 +60,10 @@ async def search_sfdc_records(
     Returns matching Accounts, Opportunities, and Contacts for use
     in the @ mention context feature.
     """
+    normalized_query = q.strip()
+    if not normalized_query:
+        raise HTTPException(status_code=400, detail="Search query cannot be empty")
+
     # Set context for SFDC tools
     set_full_context(
         bearer_token=credentials.credentials,
@@ -81,17 +86,23 @@ async def search_sfdc_records(
         )
     
     # Get instance URL for building record URLs
-    instance_url = sf_client.instance_url or ""
+    instance_url = sf_client.instance_url
     
     # Parse types filter
-    type_filter = set()
+    type_filter: set[str] = set()
     if types:
-        type_filter = {t.strip().lower() for t in types.split(",")}
+        type_filter = {t.strip().lower() for t in types.split(",") if t.strip()}
+        invalid_types = sorted(type_filter - ALLOWED_SFDC_TYPES)
+        if invalid_types:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported Salesforce types: {', '.join(invalid_types)}",
+            )
     else:
-        type_filter = {"account", "opportunity", "contact"}
+        type_filter = ALLOWED_SFDC_TYPES
     
     # Escape query for SOQL
-    safe_query = q.replace("'", "\\'").replace("\\", "\\\\")
+    safe_query = normalized_query.replace("'", "\\'").replace("\\", "\\\\")
     
     accounts: list[SfdcRecord] = []
     opportunities: list[SfdcRecord] = []
@@ -116,12 +127,15 @@ async def search_sfdc_records(
                     subtitle_parts.append(rec["Website"])
                 
                 # Build record URL
-                rec_url = None
-                if instance_url and rec.get("Id"):
-                    try:
-                        rec_url = build_salesforce_record_url(instance_url, rec["Id"])
-                    except Exception:
-                        rec_url = None
+                rec_id = rec.get("Id")
+                rec_url = (
+                    build_salesforce_record_url(instance_url, rec_id)
+                    if isinstance(instance_url, str)
+                    and instance_url
+                    and isinstance(rec_id, str)
+                    and len(rec_id.strip()) in (15, 18)
+                    else None
+                )
                 
                 accounts.append(SfdcRecord(
                     id=rec["Id"],
@@ -157,12 +171,15 @@ async def search_sfdc_records(
                     subtitle_parts.append(f"${rec['Amount']:,.0f}")
                 
                 # Build record URL
-                rec_url = None
-                if instance_url and rec.get("Id"):
-                    try:
-                        rec_url = build_salesforce_record_url(instance_url, rec["Id"])
-                    except Exception:
-                        rec_url = None
+                rec_id = rec.get("Id")
+                rec_url = (
+                    build_salesforce_record_url(instance_url, rec_id)
+                    if isinstance(instance_url, str)
+                    and instance_url
+                    and isinstance(rec_id, str)
+                    and len(rec_id.strip()) in (15, 18)
+                    else None
+                )
                 
                 opportunities.append(SfdcRecord(
                     id=rec["Id"],
@@ -197,12 +214,15 @@ async def search_sfdc_records(
                     subtitle_parts.append(rec["Account"]["Name"])
                 
                 # Build record URL
-                rec_url = None
-                if instance_url and rec.get("Id"):
-                    try:
-                        rec_url = build_salesforce_record_url(instance_url, rec["Id"])
-                    except Exception:
-                        rec_url = None
+                rec_id = rec.get("Id")
+                rec_url = (
+                    build_salesforce_record_url(instance_url, rec_id)
+                    if isinstance(instance_url, str)
+                    and instance_url
+                    and isinstance(rec_id, str)
+                    and len(rec_id.strip()) in (15, 18)
+                    else None
+                )
                 
                 contacts.append(SfdcRecord(
                     id=rec["Id"],
@@ -218,11 +238,13 @@ async def search_sfdc_records(
                     }
                 ))
     
-    except Exception as e:
-        logger.error(f"Error searching Salesforce: {e}")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error("Error searching Salesforce query=%s types=%s limit=%s", normalized_query, types, limit, exc_info=True)
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to search Salesforce: {str(e)}"
+            detail="Failed to search Salesforce"
         )
     
     return SfdcSearchResponse(

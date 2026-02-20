@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.endpoints import (
+    activity_router,
     attachments_router,
     batches_router,
     cancellation_router,
@@ -17,6 +18,7 @@ from app.endpoints import (
     emails_router,
     execution_router,
     files_router,
+    journey_webhook_router,
     kb_router as agent_kb_router,
     llm_router,
     management_router,
@@ -115,6 +117,7 @@ app.include_router(agent_kb_router)
 app.include_router(cancellation_router)
 app.include_router(attachments_router)
 app.include_router(universal_attachments_router)
+app.include_router(activity_router)
 app.include_router(emails_router)
 app.include_router(prompts_router)
 app.include_router(s3_management_router)
@@ -123,6 +126,7 @@ app.include_router(llm_router)
 app.include_router(completions_router)
 app.include_router(batches_router)
 app.include_router(files_router)
+app.include_router(journey_webhook_router)
 app.include_router(tool_cache_router)
 app.include_router(conversations_router)
 app.include_router(artifacts_router)

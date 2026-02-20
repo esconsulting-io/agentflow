@@ -309,6 +309,8 @@ class TestToolFilteringInterfaces:
         request.verbose = False
         request.conversation_history = []
         request.max_turns = 5
+        request.conversation_id = "conv_test_123"
+        request.message_id = "msg_test_456"
         # Simulate old request without selected_tools
         if hasattr(request, 'selected_tools'):
             delattr(request, 'selected_tools')

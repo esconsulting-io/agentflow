@@ -264,9 +264,10 @@ async def preview_system_prompt(
         # 1. Handle file attachments
         if request.attachment_ids:
             for file_id in request.attachment_ids:
-                file_content = await get_attachment_content(file_id)
-                if file_content:
-                    file_contents.append(file_content)
+                file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
+                if file_content is None:
+                    raise HTTPException(status_code=400, detail=f"Attachment not found: {file_id}")
+                file_contents.append(file_content)
 
             if file_contents:
                 enhanced_content = create_vision_message(request.message, file_contents, False, "auto")
@@ -332,9 +333,11 @@ async def preview_system_prompt(
 
         return SystemPromptPreviewResponse(system_prompt=final_prompt, tokens_estimated=estimated_tokens)
 
-    except Exception as e:
-        logger.error(f"Error previewing system prompt for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error("Error previewing system prompt for agent %s", agent_id, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to preview system prompt")
 
 
 @router.post("/{agent_id}/prompts/validate")

@@ -65,6 +65,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 - Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
+- Activity timeline UI → Use `<activity_timeline>` (or `<email_timeline>` for backward compatibility) to show interactive email/meeting timelines
 
 **Syntax:**
 
@@ -72,6 +73,7 @@ Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
+Activity Timeline: `<activity_timeline>{"account_ids":["..."],"recipient_emails":["..."],"types":["email","meeting"],"days":60,"limit":12}</activity_timeline>` or `<activity_timeline>{"items":[...]}</activity_timeline>`
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 

@@ -14,6 +14,7 @@ from typing import Any
 from framework.attachments.parsers import get_parser
 import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
@@ -62,6 +63,11 @@ async def ingest_file(
         ValueError: If file is invalid or too large
     """
 
+    if not tenant or not str(tenant).strip():
+        raise ValueError("tenant is required for attachment ingestion")
+
+    normalized_tenant = str(tenant).strip()
+
     # Validate file exists
     if not os.path.exists(file_path):
         raise ValueError(f"File not found: {file_path}")
@@ -91,47 +97,42 @@ async def ingest_file(
         # Generate unique file ID
         file_id = str(uuid.uuid4())
 
-        # Upload to S3 if tenant is provided
-        s3_key = None
-        if tenant:
-            try:
-                s3_service = get_s3_service(tenant)
-                
-                # Use "unassigned" for S3 path when no conversation_id
-                s3_conv_id = conversation_id or "unassigned"
+        # Upload to S3 (required for attachment retrieval)
+        s3_service = get_s3_service(normalized_tenant)
 
-                # Determine S3 path structure
-                if agent_id == "universal":
-                    s3_key = await s3_service.upload_file(
-                        file_path,
-                        "attachments",
-                        "universal",
-                        s3_conv_id,
-                        f"{file_id}_{original_filename}",
-                        metadata={
-                            "file_id": file_id,
-                            "agent_id": agent_id,
-                            "conversation_id": conversation_id or "",
-                            "original_name": original_filename,
-                        },
-                    )
-                else:
-                    s3_key = await s3_service.upload_file(
-                        file_path,
-                        "attachments",
-                        f"{agent_id}_{s3_conv_id}",
-                        f"{file_id}_{original_filename}",
-                        metadata={
-                            "file_id": file_id,
-                            "agent_id": agent_id,
-                            "conversation_id": conversation_id or "",
-                            "original_name": original_filename,
-                        },
-                    )
+        # Use "unassigned" for S3 path when no conversation_id
+        s3_conv_id = conversation_id or "unassigned"
 
-                logger.info(f"Uploaded file to S3: {s3_key}")
-            except Exception as e:
-                logger.warning(f"Failed to upload to S3, keeping local file: {e}")
+        # Determine S3 path structure
+        if agent_id == "universal":
+            s3_key = await s3_service.upload_file(
+                file_path,
+                "attachments",
+                "universal",
+                s3_conv_id,
+                f"{file_id}_{original_filename}",
+                metadata={
+                    "file_id": file_id,
+                    "agent_id": agent_id,
+                    "conversation_id": conversation_id or "",
+                    "original_name": original_filename,
+                },
+            )
+        else:
+            s3_key = await s3_service.upload_file(
+                file_path,
+                "attachments",
+                f"{agent_id}_{s3_conv_id}",
+                f"{file_id}_{original_filename}",
+                metadata={
+                    "file_id": file_id,
+                    "agent_id": agent_id,
+                    "conversation_id": conversation_id or "",
+                    "original_name": original_filename,
+                },
+            )
+
+        logger.info(f"Uploaded file to S3: {s3_key}")
 
         # Create file metadata
         metadata = {
@@ -149,7 +150,7 @@ async def ingest_file(
         }
 
         # Store metadata in database
-        await save_attachment_metadata(metadata, tenant=tenant)
+        await save_attachment_metadata(metadata, tenant=normalized_tenant)
 
         logger.info(
             f"Ingested file: {original_filename} ({file_type.value}) "
@@ -252,11 +253,18 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
     """
     from framework.database.connection import set_current_tenant
     
-    # Set tenant context if provided
-    if tenant:
-        set_current_tenant(tenant)
-    
-    metadata = await get_attachment_metadata(file_id, tenant=tenant)
+    normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
+    if not normalized_file_id:
+        raise ValueError("file_id is required")
+
+    resolved_tenant = tenant if tenant is not None else get_tenant_id()
+    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
+    if not normalized_tenant:
+        raise ValueError(f"tenant is required to fetch attachment {normalized_file_id} from S3")
+
+    set_current_tenant(normalized_tenant)
+
+    metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
     if not metadata:
         return None
 
@@ -264,15 +272,10 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
 
     # Get file from S3 (no local fallback)
     if not s3_key:
-        logger.warning(f"Attachment {file_id} has no S3 key")
-        return None
-
-    if not tenant:
-        logger.warning(f"Tenant required to fetch attachment {file_id} from S3")
-        return None
+        raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
 
     try:
-        s3_service = get_s3_service(tenant)
+        s3_service = get_s3_service(normalized_tenant)
 
         # Download file from S3 to temp location
         temp_file_path = await s3_service.download_file(s3_key)
@@ -281,18 +284,24 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
         parser = get_parser(temp_file_path)
         content = await parser.parse(temp_file_path)
 
-        logger.info(f"Successfully retrieved attachment {file_id} from S3")
+        logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
 
         # Clean up temp file
         try:
             os.remove(temp_file_path)
-        except Exception:
-            pass  # Don't fail if cleanup fails
+        except OSError:
+            logger.warning("Failed to cleanup temp attachment file %s", temp_file_path, exc_info=True)
 
         return {"metadata": metadata, "content": content}
     except Exception as e:
-        logger.error(f"Error reading attachment from S3 {file_id}: {e}")
-        return None
+        logger.error(
+            "Error reading attachment from S3 file_id=%s s3_key=%s tenant=%s",
+            normalized_file_id,
+            s3_key,
+            normalized_tenant,
+            exc_info=True,
+        )
+        raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
 
 
 async def search_attachment_files(
@@ -370,42 +379,48 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     """
     from framework.database.connection import get_database, set_current_tenant
     
-    # Set tenant context if provided
-    if tenant:
-        set_current_tenant(tenant)
-    
-    metadata = await get_attachment_metadata(file_id, tenant=tenant)
+    normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
+    if not normalized_file_id:
+        raise ValueError("file_id is required")
+
+    resolved_tenant = tenant if tenant is not None else get_tenant_id()
+    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
+    if not normalized_tenant:
+        raise ValueError(f"tenant is required to delete attachment {normalized_file_id}")
+
+    set_current_tenant(normalized_tenant)
+
+    metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
     if not metadata:
         return False
 
-    try:
-        # Delete local file if it exists
-        file_path = metadata.get("file_path")
-        if file_path and os.path.exists(file_path):
+    # Delete local file if it exists
+    file_path = metadata.get("file_path")
+    if file_path and os.path.exists(file_path):
+        try:
             os.remove(file_path)
             logger.debug(f"Deleted local file: {file_path}")
+        except OSError as e:
+            raise RuntimeError(f"Failed to delete local attachment file for {normalized_file_id}") from e
 
-        # Delete from S3 if S3 key exists and tenant provided
-        s3_key = metadata.get("s3_key")
-        if s3_key and tenant:
-            try:
-                s3_service = get_s3_service(tenant)
-                await s3_service.delete_file(s3_key)
-                logger.debug(f"Deleted S3 file: {s3_key}")
-            except Exception as e:
-                logger.warning(f"Failed to delete from S3: {e}")
+    # Delete from S3 when key exists
+    s3_key = metadata.get("s3_key")
+    if s3_key:
+        try:
+            s3_service = get_s3_service(normalized_tenant)
+            await s3_service.delete_file(s3_key)
+            logger.debug(f"Deleted S3 file: {s3_key}")
+        except Exception as e:
+            raise RuntimeError(f"Failed to delete S3 object for attachment {normalized_file_id}") from e
 
-        # Delete from database
-        db = await get_database()
-        deleted = await db.delete_attachment(file_id)
-        if deleted:
-            logger.info(f"Deleted attachment: {file_id}")
-            return True
+    # Delete from database
+    db = await get_database()
+    deleted = await db.delete_attachment(normalized_file_id)
+    if not deleted:
+        raise RuntimeError(f"Attachment deletion failed after metadata lookup: {normalized_file_id}")
 
-    except Exception as e:
-        logger.error(f"Error deleting attachment {file_id}: {e}")
-
-    return False
+    logger.info(f"Deleted attachment: {normalized_file_id}")
+    return True
 
 
 async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> int:
@@ -422,9 +437,15 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     from datetime import timedelta
     from framework.database.connection import get_database, set_current_tenant
     
-    # Set tenant context if provided
-    if tenant:
-        set_current_tenant(tenant)
+    if not isinstance(days, int) or days <= 0:
+        raise ValueError("days must be a positive integer")
+
+    resolved_tenant = tenant if tenant is not None else get_tenant_id()
+    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
+    if not normalized_tenant:
+        raise ValueError("tenant is required to cleanup attachments")
+
+    set_current_tenant(normalized_tenant)
     
     db = await get_database()
     # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
@@ -436,16 +457,16 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     
     to_delete = []
     for att in all_attachments:
-        try:
-            if att.uploaded_at and att.uploaded_at < cutoff_date:
-                to_delete.append(att.attachment_id)
-        except (ValueError, AttributeError):
-            # Invalid date format, consider for deletion
+        if not hasattr(att, "attachment_id"):
+            raise ValueError("Invalid attachment row: missing attachment_id")
+        if not hasattr(att, "uploaded_at"):
+            raise ValueError(f"Invalid attachment row: missing uploaded_at for {att.attachment_id}")
+        if att.uploaded_at and att.uploaded_at < cutoff_date:
             to_delete.append(att.attachment_id)
 
     deleted_count = 0
     for file_id in to_delete:
-        if await delete_attachment(file_id, tenant=tenant):
+        if await delete_attachment(file_id, tenant=normalized_tenant):
             deleted_count += 1
 
     if deleted_count > 0:

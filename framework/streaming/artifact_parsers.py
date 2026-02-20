@@ -30,6 +30,8 @@ UI_COMPONENT_TAGS: set[str] = {
     "meetings",
     "table",
     "timeline",
+    "email_timeline",
+    "activity_timeline",
     "kpi",
     # Charts
     "line_chart",

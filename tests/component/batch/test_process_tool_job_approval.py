@@ -48,6 +48,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.record_text_segment", new=AsyncMock()) as record_text_segment,
         patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(side_effect=_reserve_seq_block)),
+        patch("framework.batch.processor._trigger_main_agent_background_followup", new=AsyncMock()) as trigger_followup,
     ):
         await process_tool_job(
             job_id="tool_t1",
@@ -68,11 +69,6 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         (kwargs.get("extra_metadata") or {}).get("approval_event_type") == "approval_required"
         for _, kwargs in calls
     )
-    has_completion_segment = any(
-        (kwargs.get("extra_metadata") or {}).get("background") is True
-        and "approval_event_type" not in (kwargs.get("extra_metadata") or {})
-        for _, kwargs in calls
-    )
     assert has_approval_segment, "Expected persisted approval_required segment for background tool"
-    assert has_completion_segment, "Expected persisted background completion segment for background tool"
+    trigger_followup.assert_awaited_once()
 

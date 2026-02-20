@@ -16,6 +16,18 @@ from ..logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
+def _normalize_required_id(value: Any, field_name: str) -> str:
+    """Validate and normalize required client-provided ID fields."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string provided by client")
+
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} is required but was not provided by client")
+
+    return normalized
+
+
 def extract_client_ids(request: BaseModel) -> tuple[str, str]:
     """
     Extract conversation and message IDs from a client request.
@@ -35,11 +47,8 @@ def extract_client_ids(request: BaseModel) -> tuple[str, str]:
     conversation_id = getattr(request, "conversation_id", None)
     message_id = getattr(request, "message_id", None)
 
-    # Fail gracefully if IDs are missing - this indicates a client problem
-    if not conversation_id:
-        raise ValueError("conversation_id is required but was not provided by client")
-    if not message_id:
-        raise ValueError("message_id is required but was not provided by client")
+    conversation_id = _normalize_required_id(conversation_id, "conversation_id")
+    message_id = _normalize_required_id(message_id, "message_id")
 
     return conversation_id, message_id
 

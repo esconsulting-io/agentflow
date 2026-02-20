@@ -88,6 +88,27 @@ class ArtifactService:
         return await db.update_artifact_state(artifact_id, state)
 
     @staticmethod
+    async def update_artifact_state_for_user(
+        artifact_id: str,
+        state: dict[str, Any],
+        user_id: str,
+    ) -> ArtifactData | None:
+        """Update artifact state only when artifact is accessible to user.
+
+        Returns None when the artifact does not exist or is not accessible.
+        """
+        db = await get_database()
+        artifact = await db.get_artifact(artifact_id)
+        if not artifact:
+            return None
+
+        has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
+        if not has_access:
+            return None
+
+        return await db.update_artifact_state(artifact_id, state)
+
+    @staticmethod
     async def update_artifact_content(
         artifact_id: str,
         content: dict[str, Any],
@@ -107,6 +128,30 @@ class ArtifactService:
             Updated ArtifactData or None if artifact not found
         """
         db = await get_database()
+        return await db.update_artifact_content(
+            artifact_id, content, updated_by_part_id
+        )
+
+    @staticmethod
+    async def update_artifact_content_for_user(
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
+        user_id: str,
+    ) -> ArtifactData | None:
+        """Update artifact content only when artifact is accessible to user.
+
+        Returns None when the artifact does not exist or is not accessible.
+        """
+        db = await get_database()
+        artifact = await db.get_artifact(artifact_id)
+        if not artifact:
+            return None
+
+        has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
+        if not has_access:
+            return None
+
         return await db.update_artifact_content(
             artifact_id, content, updated_by_part_id
         )
