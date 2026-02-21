@@ -1061,19 +1061,28 @@ class Agent(Executable):
             conversation_id=context.conversation_id,
             message_id=context.message_id,
             conversation_history=conversation_history or [],
+            initial_seq=context.seq_counter,
             request_context=request_context,
         ):
             yield event
 
     @staticmethod
     def _build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, Any]]:
-        """Convert persisted sub-agent user/agent parts into LLM history messages."""
+        """Convert persisted sub-agent user/agent parts into LLM history messages.
+
+        Consecutive agent segments (e.g. pre-tool and post-tool text from one
+        invocation) are merged into a single assistant message so the LLM sees
+        a clean user/assistant alternation.
+        """
         history: list[dict[str, Any]] = []
         for part in parts or []:
             if part.part_type == "user" and part.content:
                 history.append({"role": "user", "content": part.content})
             elif part.part_type == "agent" and part.content:
-                history.append({"role": "assistant", "content": part.content})
+                if history and history[-1]["role"] == "assistant":
+                    history[-1]["content"] += "\n\n" + part.content
+                else:
+                    history.append({"role": "assistant", "content": part.content})
         return history
 
     def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):

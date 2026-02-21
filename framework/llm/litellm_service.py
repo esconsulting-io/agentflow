@@ -288,6 +288,7 @@ class LiteLLMService:
         model,
         context,
         request_start=None,
+        reasoning_effort: str | None = None,
     ):
         """Wrap streaming response to calculate metrics and provide midstream fallback."""
         first_token_time = None
@@ -462,6 +463,8 @@ class LiteLLMService:
             context.add_custom_metric("primary_model", model)
             context.add_custom_metric("primary_context_window_size", context_window_size)
             context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
+            if reasoning_effort is not None:
+                context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
 
     async def create_chat_completion(
         self,
@@ -646,6 +649,7 @@ class LiteLLMService:
                     target_model,
                     context,
                     request_start,
+                    reasoning_effort=litellm_params.get("reasoning_effort"),
                 )
             else:
                 if context and hasattr(context, "add_llm_metrics"):
@@ -685,6 +689,9 @@ class LiteLLMService:
                         "primary_context_usage_percentage",
                         context_usage_percentage,
                     )
+                    reasoning = litellm_params.get("reasoning_effort")
+                    if reasoning is not None:
+                        context.add_custom_metric("primary_reasoning_effort", reasoning)
 
             # Monitor LiteLLM overhead from headers (conditionally)
             if self.enable_overhead_monitoring:

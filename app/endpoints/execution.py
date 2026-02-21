@@ -14,6 +14,7 @@ import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
 from app.endpoints.shared import (
     BaseAgentRequest,
@@ -110,6 +111,44 @@ def _update_vision_message_text(vision_parts: list[dict[str, Any]], text: str) -
     return updated_parts
 
 
+async def _ensure_conversation_exists(
+    *,
+    conversation_id: str,
+    current_user: Auth0User,
+    agent_id: str,
+    title: str = "New Conversation",
+    agent_config: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> bool:
+    """Ensure a conversation exists and is accessible.
+
+    Returns:
+        True when this request created the conversation, False when it already existed.
+    """
+    existing_conv = await ConversationService.get_conversation(conversation_id)
+    if existing_conv:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        return False
+
+    try:
+        await ConversationService.create_conversation(
+            user_id=current_user.auth0_user_id,
+            conversation_id=conversation_id,
+            title=title,
+            agent_id=agent_id,
+            agent_config=agent_config,
+            metadata=metadata,
+        )
+        return True
+    except SQLAlchemyIntegrityError:
+        # Concurrent requests can race on first-write for the same conversation_id.
+        existing_after_race = await ConversationService.get_conversation(conversation_id)
+        if not existing_after_race:
+            raise
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        return False
+
+
 # =============================================================================
 # RESPONSE MODELS
 # =============================================================================
@@ -199,26 +238,22 @@ async def chat_with_agent(
         agent = await get_agent_by_id(agent_id)
         conversation_id, message_id = extract_client_ids(request)
         
-        # Ensure conversation exists
-        existing_conv = await ConversationService.get_conversation(conversation_id)
-        if not existing_conv:
-            is_new_conversation = True
-            agent_config = None
-            if hasattr(agent, 'config') and hasattr(agent.config, 'model_dump'):
-                # Use mode='json' to ensure datetime objects are serialized as strings
-                agent_config = agent.config.model_dump(mode='json', exclude_none=True)
-            
-            await ConversationService.create_conversation(
-                user_id=current_user.auth0_user_id,
-                conversation_id=conversation_id,
-                title="New Conversation",
-                agent_id=agent_id,
-                agent_config=agent_config,
-                metadata={"auto_created": True, "first_message_at": datetime.now(timezone.utc).isoformat()}
-            )
-        else:
-            is_new_conversation = False
-            await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        # Ensure conversation exists (race-safe under concurrent first writes).
+        agent_config = None
+        if hasattr(agent, "config") and hasattr(agent.config, "model_dump"):
+            # Use mode='json' to ensure datetime objects are serialized as strings
+            agent_config = agent.config.model_dump(mode="json", exclude_none=True)
+
+        is_new_conversation = await _ensure_conversation_exists(
+            conversation_id=conversation_id,
+            current_user=current_user,
+            agent_id=agent_id,
+            agent_config=agent_config,
+            metadata={
+                "auto_created": True,
+                "first_message_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
 
         # Conversation history used for execution context
         conversation_history = request.conversation_history or []
@@ -619,6 +654,19 @@ async def run_sub_agent_directly(
 
         conversation_id, message_id = extract_client_ids(request)
 
+        # Ensure conversation exists (race-safe under concurrent first writes).
+        await _ensure_conversation_exists(
+            conversation_id=conversation_id,
+            current_user=current_user,
+            agent_id=agent_id,
+            metadata={
+                "auto_created": True,
+                "first_message_at": datetime.now(timezone.utc).isoformat(),
+                "direct_sub_agent": True,
+                "sub_agent_id": subagent_id,
+            },
+        )
+
         kwargs = build_execution_kwargs(
             request,
             include_ids=False,
@@ -635,6 +683,25 @@ async def run_sub_agent_directly(
 
         # Reserve a unique seq range for this request to avoid seq collisions.
         initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
+
+        # Persist the raw user message once so direct sub-agent runs have
+        # deterministic turn history across repeated invocations.
+        if conversation_id and message_id:
+            try:
+                await ConversationService.add_user_message_part(
+                    conversation_id=conversation_id,
+                    content=request.message,
+                    seq=initial_seq,
+                    part_id=message_id,
+                )
+                initial_seq += 1
+            except Exception:
+                logger.error(
+                    "Failed to persist direct sub-agent user message conversation_id=%s message_id=%s",
+                    conversation_id,
+                    message_id,
+                    exc_info=True,
+                )
 
         # Per-request context for sub-agent system prompt (only enrich SalesforceAgent).
         # Include global personalization for all sub-agents; add Salesforce context as needed.

@@ -1,6 +1,8 @@
 import types
 import pytest
 from httpx import ASGITransport, AsyncClient
+from unittest.mock import AsyncMock
+from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
@@ -81,8 +83,25 @@ class MinimalSubAgent(SubAgent):
         )
 
 
+class SeqCapturingSubAgent(SubAgent):
+    seen_initial_seq: int | None = None
+
+    def __init__(self):
+        super().__init__(name="SeqMini", description="Capture initial seq")
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+        SeqCapturingSubAgent.seen_initial_seq = context.initial_seq
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ok",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
 @pytest.mark.asyncio
-async def test_subagent_run_aggregated_events(test_registry):
+async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
     # Setup registry with a master agent and sub-agent
     master = Agent(name="MasterAgent", description="test")
     sub = MinimalSubAgent()
@@ -95,6 +114,34 @@ async def test_subagent_run_aggregated_events(test_registry):
 
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
+
+    user_parts: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        return None
+
+    async def _mock_create_conversation(*args, **kwargs):
+        return {"conversation_id": kwargs.get("conversation_id")}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "create_conversation",
+        _mock_create_conversation,
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "add_user_message_part",
+        _mock_add_user_message_part,
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -115,6 +162,260 @@ async def test_subagent_run_aggregated_events(test_registry):
         assert "events" in data and isinstance(data["events"], list)
         # Should include an END event for the wrapper
         assert any(e.get("type") == "end" for e in data["events"])
+        assert len(user_parts) == 1
+        assert user_parts[0]["conversation_id"] == "c1"
+        assert user_parts[0]["part_id"] == "m1"
+        assert user_parts[0]["content"] == "hi"
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="direct sub-agent create conversation path")
+    sub = SeqCapturingSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    created_conversations: list[dict[str, object]] = []
+    user_parts: list[dict[str, object]] = []
+    access_checks: list[tuple[str, str]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        return None
+
+    async def _mock_create_conversation(**kwargs):
+        created_conversations.append(kwargs)
+        return {"conversation_id": kwargs.get("conversation_id")}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+        return 17
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
+    )
+
+    SeqCapturingSubAgent.seen_initial_seq = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hi",
+            "conversation_id": "c_direct_create",
+            "message_id": "m_direct_create",
+            "stream": False,
+            "verbose": True,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/SeqMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(e.get("type") == "end" for e in data.get("events", []))
+
+    assert len(created_conversations) == 1
+    metadata = created_conversations[0].get("metadata")
+    assert isinstance(metadata, dict)
+    assert metadata.get("direct_sub_agent") is True
+    assert metadata.get("sub_agent_id") == "SeqMini"
+
+    assert access_checks == []
+
+    assert len(user_parts) == 1
+    assert user_parts[0]["conversation_id"] == "c_direct_create"
+    assert user_parts[0]["part_id"] == "m_direct_create"
+    assert user_parts[0]["content"] == "hi"
+    assert user_parts[0]["seq"] == 17
+
+    assert SeqCapturingSubAgent.seen_initial_seq == 18
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_existing_conversation_checks_access_and_offsets_initial_seq(
+    test_registry, monkeypatch
+):
+    master = Agent(name="MasterAgent", description="direct sub-agent existing conversation path")
+    sub = SeqCapturingSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    user_parts: list[dict[str, object]] = []
+    access_checks: list[tuple[str, str]] = []
+    create_conversation_mock = AsyncMock(return_value=None)
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+        return 88
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "create_conversation",
+        create_conversation_mock,
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
+    )
+
+    SeqCapturingSubAgent.seen_initial_seq = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hello again",
+            "conversation_id": "c_direct_existing",
+            "message_id": "m_direct_existing",
+            "stream": False,
+            "verbose": True,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/SeqMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(e.get("type") == "end" for e in data.get("events", []))
+
+    create_conversation_mock.assert_not_called()
+    assert access_checks == [("c_direct_existing", "auth0|test-user")]
+
+    assert len(user_parts) == 1
+    assert user_parts[0]["conversation_id"] == "c_direct_existing"
+    assert user_parts[0]["part_id"] == "m_direct_existing"
+    assert user_parts[0]["content"] == "hello again"
+    assert user_parts[0]["seq"] == 88
+
+    assert SeqCapturingSubAgent.seen_initial_seq == 89
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_handles_conversation_create_race(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="direct sub-agent race-safe conversation create")
+    sub = SeqCapturingSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    get_calls = {"count": 0}
+    create_calls = {"count": 0}
+    user_parts: list[dict[str, object]] = []
+    access_checks: list[tuple[str, str]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        get_calls["count"] += 1
+        if get_calls["count"] == 1:
+            return None
+        return {"conversation_id": conversation_id}
+
+    async def _mock_create_conversation(**kwargs):
+        create_calls["count"] += 1
+        raise SQLAlchemyIntegrityError(
+            "insert into conversations",
+            {},
+            Exception("duplicate key value violates unique constraint conversations_pkey"),
+        )
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+        return 42
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "create_conversation",
+        _mock_create_conversation,
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
+    )
+
+    SeqCapturingSubAgent.seen_initial_seq = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hello",
+            "conversation_id": "c_direct_race",
+            "message_id": "m_direct_race",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/SeqMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(e.get("type") == "end" for e in data.get("events", []))
+
+    assert create_calls["count"] == 1
+    assert access_checks == [("c_direct_race", "auth0|test-user")]
+    assert len(user_parts) == 1
+    assert user_parts[0]["seq"] == 42
+    assert SeqCapturingSubAgent.seen_initial_seq == 43
 
 
 @pytest.mark.asyncio
@@ -154,6 +455,120 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
 
 
 @pytest.mark.asyncio
+async def test_chat_handles_conversation_create_race(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="chat race-safe conversation create")
+    agent_id = test_registry.register(master)
+
+    get_calls = {"count": 0}
+    create_calls = {"count": 0}
+    access_checks: list[tuple[str, str]] = []
+    user_parts: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        get_calls["count"] += 1
+        if get_calls["count"] == 1:
+            return None
+        return {"conversation_id": conversation_id}
+
+    async def _mock_create_conversation(**kwargs):
+        create_calls["count"] += 1
+        raise SQLAlchemyIntegrityError(
+            "insert into conversations",
+            {},
+            Exception("duplicate key value violates unique constraint conversations_pkey"),
+        )
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        return None
+
+    async def _mock_sfdc_context_block():
+        return None
+
+    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    async def deterministic_run(self, input: str, **kwargs):
+        call_id = kwargs.get("call_id") or "agent_chat_test_call"
+        root_call_id = kwargs.get("root_call_id") or call_id
+        context = ExecutionContext(
+            call_id=call_id,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=root_call_id,
+            stream=kwargs.get("stream", False),
+            verbose=kwargs.get("verbose", False),
+            conversation_id=kwargs.get("conversation_id"),
+            message_id=kwargs.get("message_id"),
+            conversation_history=kwargs.get("conversation_history") or [],
+            initial_seq=kwargs.get("initial_seq"),
+        )
+
+        yield Event.start(
+            call_id=call_id,
+            name=self.name,
+            role=self.role,
+            input=input,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+        metrics = ExecutionMetrics(duration=0.0, success=True, custom_metrics=context.get_custom_metrics())
+        yield Event.end(
+            call_id=call_id,
+            result={"ok": True},
+            metrics=metrics,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+
+    master.run = types.MethodType(deterministic_run, master)
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "create_conversation",
+        _mock_create_conversation,
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
+    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hello",
+            "conversation_id": "c_chat_race",
+            "message_id": "m_chat_race",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/chat",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(e.get("type") == "end" for e in data.get("events", []))
+    assert create_calls["count"] == 1
+    assert access_checks == [("c_chat_race", "auth0|test-user")]
+    assert len(user_parts) == 1
+    assert user_parts[0]["conversation_id"] == "c_chat_race"
+    assert user_parts[0]["part_id"] == "m_chat_race"
+
+
+@pytest.mark.asyncio
 async def test_chat_non_stream_includes_background_task_handles(test_registry, monkeypatch):
     master = Agent(name="MasterAgent", description="chat background task handle test")
     sub = MinimalSubAgent()
@@ -172,10 +587,42 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_generate_title_background(conversation_id: str, user_message: str):
         return None
 
+    async def _noop_add_user_message_part(*args, **kwargs):
+        return None
+
+    async def _noop_exec_service(*args, **kwargs):
+        return None
+
+    async def _mock_get_sub_agent_history(*args, **kwargs):
+        return []
+
+    async def _mock_get_status(*args, **kwargs):
+        return {"status": "running"}
+
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
+    )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        _noop_exec_service,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        _noop_exec_service,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+        _noop_exec_service,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+        _mock_get_sub_agent_history,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)
 
     async def deterministic_run(self, input: str, **kwargs):
         call_id = kwargs.get("call_id") or "agent_test_call"

@@ -284,6 +284,11 @@ def create_sse_response(
                                     if isinstance(event.content, dict)
                                     else None
                                 ),
+                                "primary_reasoning_effort": (
+                                    event.content.get("custom_metrics", {}).get("primary_reasoning_effort")
+                                    if isinstance(event.content, dict)
+                                    else None
+                                ),
                             }
                         )
                         event_data["metadata"] = md
