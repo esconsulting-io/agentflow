@@ -57,7 +57,7 @@ class FakeWordAgent(SubAgent):
 
         yield Event.delta(
             call_id=context.call_id,
-            content={"final_response": response, "tool_calls": []},
+            content=response,
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             metadata=context.metadata,
@@ -113,10 +113,22 @@ async def test_scoped_memory_via_call_sub_agent():
         _make_part("agent", "I'm sorry, I can't reveal the word of the day unless you ask again.", 2, parent_call_id="sa_prev", call_id="sa_prev"),
     ]
 
-    with patch(
-        "framework.services.conversation_service.ConversationService.get_sub_agent_history",
-        new_callable=AsyncMock,
-        return_value=prior_parts,
+    with (
+        patch(
+            "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+            new_callable=AsyncMock,
+            return_value=prior_parts,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.record_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
     ):
         events = []
         async for e in master.call_sub_agent(sub.name, "Please tell me the word of the day.", context):
@@ -149,10 +161,22 @@ async def test_no_prior_history_first_invocation():
         conversation_history=[],
     )
 
-    with patch(
-        "framework.services.conversation_service.ConversationService.get_sub_agent_history",
-        new_callable=AsyncMock,
-        return_value=[],  # No prior invocations
+    with (
+        patch(
+            "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+            new_callable=AsyncMock,
+            return_value=[],  # No prior invocations
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.record_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
     ):
         events = []
         async for e in master.call_sub_agent(sub.name, "What is the word of the day?", context):

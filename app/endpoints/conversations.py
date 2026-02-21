@@ -52,7 +52,7 @@ def _build_assistant_metadata(
             f"conversation_id={getattr(metric, 'conversation_id', None)})"
         )
 
-    return {
+    result = {
         "model": cm.get("primary_model"),
         "tokens": cm.get("primary_total_tokens"),
         "cost": getattr(metric, "total_cost", None),
@@ -60,6 +60,10 @@ def _build_assistant_metadata(
         "context_window_size": cm.get("primary_context_window_size"),
         "context_usage_percentage": cm.get("primary_context_usage_percentage"),
     }
+    reasoning = cm.get("primary_reasoning_effort")
+    if reasoning is not None:
+        result["reasoning_effort"] = reasoning
+    return result
 
 
 def _build_timeline_from_parts(

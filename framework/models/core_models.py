@@ -19,6 +19,7 @@ class BaseAgentInfo(BaseModel):
     """Base model for agent information."""
 
     name: str
+    label: str | None = None
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None

@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.endpoints import conversations
+from framework.database.base import ConversationPartData
+from framework.middleware.auth0_middleware import Auth0User
+
+
+def _build_test_app(current_user_dependency):
+    app = FastAPI()
+    app.include_router(conversations.router)
+    app.dependency_overrides[conversations.get_current_user] = current_user_dependency
+    return app
+
+
+def _test_user() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|user_123",
+        email="user@example.com",
+        tenant_name="tenant-a",
+        name="Test User",
+    )
+
+
+def _part(
+    *,
+    part_type: str,
+    seq: int,
+    started_at: datetime,
+    part_id: str,
+    content: str | None = None,
+    call_id: str | None = None,
+    parent_call_id: str | None = None,
+    root_call_id: str | None = None,
+    tool_name: str | None = None,
+    status: str | None = None,
+    input_data: dict | None = None,
+    output_data: dict | None = None,
+    completed_at: datetime | None = None,
+) -> ConversationPartData:
+    return ConversationPartData(
+        part_id=part_id,
+        conversation_id="conv_consistency",
+        part_type=part_type,
+        seq=seq,
+        content=content,
+        call_id=call_id,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        tool_name=tool_name,
+        status=status,
+        input_data=input_data,
+        output_data=output_data,
+        started_at=started_at,
+        completed_at=completed_at,
+    )
+
+
+def _metric(call_id: str):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return SimpleNamespace(
+        metric_id=f"m_{call_id}",
+        call_id=call_id,
+        conversation_id="conv_consistency",
+        total_cost=0.1,
+        duration_ms=1200,
+        timestamp=now,
+        custom_metrics={
+            "primary_model": "openai/gpt-5.2",
+            "primary_total_tokens": 123,
+            "primary_context_window_size": 128000,
+            "primary_context_usage_percentage": 0.7,
+        },
+    )
+
+
+@pytest.mark.core
+def test_timeline_and_llm_format_preserve_same_turn_causality():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="Please list files",
+            started_at=base_ts + timedelta(milliseconds=0),
+        ),
+        _part(
+            part_type="agent",
+            seq=2,
+            part_id="a1_pre",
+            content="I will list files.",
+            call_id="a1",
+            started_at=base_ts + timedelta(milliseconds=2),
+        ),
+        _part(
+            part_type="tool",
+            seq=25,
+            part_id="t1",
+            call_id="t1",
+            parent_call_id="a1",
+            root_call_id="a1",
+            tool_name="list_directory",
+            status="completed",
+            input_data={"directory": "/tmp"},
+            output_data={"result": "README.md"},
+            started_at=base_ts + timedelta(milliseconds=25),
+            completed_at=base_ts + timedelta(milliseconds=26),
+        ),
+        _part(
+            part_type="agent",
+            seq=28,
+            part_id="a1_post",
+            content="Done listing.",
+            call_id="a1",
+            started_at=base_ts + timedelta(milliseconds=28),
+        ),
+        _part(
+            part_type="user",
+            seq=65536,
+            part_id="u2",
+            content="What did you find?",
+            started_at=base_ts + timedelta(milliseconds=65536),
+        ),
+        _part(
+            part_type="agent",
+            seq=65538,
+            part_id="a2",
+            content="Found README.md.",
+            call_id="a2",
+            started_at=base_ts + timedelta(milliseconds=65538),
+        ),
+    ]
+
+    conv = SimpleNamespace(
+        conversation_id="conv_consistency",
+        title="Consistency Test",
+        agent_id="agent_test",
+        created_at=base_ts,
+        updated_at=base_ts,
+        is_active=True,
+        metadata={},
+    )
+
+    class _FakeDB:
+        async def get_conversation_metrics(self, conversation_id: str):
+            return [_metric("a1"), _metric("a2")]
+
+        async def get_conversation_attachments(self, conversation_id: str):
+            return []
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=conv),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=parts),
+        ),
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations,
+            "get_database",
+            new=AsyncMock(return_value=_FakeDB()),
+        ),
+    ):
+        timeline_resp = client.get("/api/conversations/conv_consistency/timeline")
+        llm_resp = client.get("/api/conversations/conv_consistency/llm-format")
+
+    assert timeline_resp.status_code == 200
+    assert llm_resp.status_code == 200
+
+    timeline_messages = timeline_resp.json()["messages"]
+    llm_messages = llm_resp.json()["final_state"]["messages"]
+
+    # Invariant 1: user turns are identical across both views.
+    timeline_user_texts = [m["content"] for m in timeline_messages if m["role"] == "user"]
+    llm_user_texts = [m["content"] for m in llm_messages if m["role"] == "user"]
+    assert timeline_user_texts == llm_user_texts == [
+        "Please list files",
+        "What did you find?",
+    ]
+
+    # Invariant 2: llm-format preserves assistant->tool->assistant causality.
+    llm_roles = [m["role"] for m in llm_messages]
+    assert llm_roles == ["user", "assistant", "tool", "assistant", "user", "assistant"]
+    tool_index = llm_roles.index("tool")
+    assert llm_roles[tool_index - 1] == "assistant"
+    assert llm_roles[tool_index + 1] == "assistant"
+
+    # Invariant 3: timeline combines same-turn assistant text around tool output.
+    timeline_assistants = [m for m in timeline_messages if m["role"] == "assistant"]
+    assert len(timeline_assistants) == 2
+    assert "I will list files." in timeline_assistants[0]["content"]
+    assert "Done listing." in timeline_assistants[0]["content"]
+    assert timeline_assistants[1]["content"] == llm_messages[-1]["content"]
+
+    # Invariant 4: timeline unifiedEvents keep tool start/end ordering.
+    first_turn_events = timeline_assistants[0].get("unifiedEvents") or []
+    tool_start_idx = next(
+        i
+        for i, e in enumerate(first_turn_events)
+        if e.get("type") == "start" and e.get("call_type") == "tool"
+    )
+    tool_end_idx = next(
+        i
+        for i, e in enumerate(first_turn_events)
+        if e.get("type") == "end" and e.get("call_type") == "tool"
+    )
+    assert tool_start_idx < tool_end_idx
+
