@@ -18,6 +18,7 @@ logger = get_logger()
 
 SFDC_USER_CONTEXT_TTL_SECONDS = 60 * 60
 SFDC_DEFAULTS_TTL_SECONDS = 24 * 60 * 60
+_EMPTY_RESULT_TTL_SECONDS = 60
 
 _runtime_context_cache: dict[str, tuple[float, str]] = {}
 _runtime_context_inflight: dict[str, asyncio.Task[str]] = {}
@@ -59,7 +60,8 @@ async def _get_cached_runtime_block(
             _runtime_context_inflight.pop(cache_key, None)
 
     normalized = value if isinstance(value, str) else ""
-    _runtime_context_cache[cache_key] = (time.monotonic() + ttl_seconds, normalized)
+    effective_ttl = ttl_seconds if normalized else _EMPTY_RESULT_TTL_SECONDS
+    _runtime_context_cache[cache_key] = (time.monotonic() + effective_ttl, normalized)
     return normalized
 
 
