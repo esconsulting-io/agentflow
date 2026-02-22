@@ -5,8 +5,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 """
 import asyncio
 import json
-from html.parser import HTMLParser
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from functools import cached_property
 from types import SimpleNamespace
@@ -46,7 +45,7 @@ from ..services import ServiceRegistry
 from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
-from framework.prompts import build_prompt
+from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services.conversation_service import ConversationService
@@ -65,6 +64,8 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
+RuntimePromptBlockBuilder = Callable[[], Awaitable[str]]
+
 
 class Agent(Executable):
     """
@@ -78,6 +79,7 @@ class Agent(Executable):
 
     # Class-level config from decorator (set by @agent decorator)
     _agent_config: ClassVar[AgentConfig | None] = None
+    runtime_prompt_block_builders: ClassVar[dict[str, RuntimePromptBlockBuilder]] = {}
 
     def _validate_llm_config(self, llm_config: dict[str, Any]) -> None:
         """Validate required LLM configuration."""
@@ -331,6 +333,66 @@ class Agent(Executable):
         )
         return result.prompt
 
+    def _get_runtime_prompt_configuration(
+        self, request_context: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Resolve per-request prompt configuration by canonical agent ID key."""
+        if not isinstance(request_context, dict):
+            return None
+
+        prompt_configurations = request_context.get("prompt_configurations")
+        if not isinstance(prompt_configurations, dict):
+            return None
+
+        if not isinstance(self._db_agent_id, str) or not self._db_agent_id:
+            return None
+
+        config = prompt_configurations.get(self._db_agent_id)
+        return config if isinstance(config, dict) else None
+
+    def _build_configured_system_prompt(
+        self, prompt_config: dict[str, Any]
+    ) -> str | None:
+        """Build a runtime prompt from stored prompt configuration."""
+        selected_blocks = prompt_config.get("selected_blocks")
+        if not isinstance(selected_blocks, list) or not selected_blocks:
+            return None
+
+        try:
+            builder = PromptBuilder(self.name)
+            selected_block_ids = {b for b in selected_blocks if isinstance(b, str)}
+            for block_id in builder.blocks:
+                builder.blocks[block_id].enabled = block_id in selected_block_ids
+
+            # Datetime is injected per-request in _build_system_messages.
+            builder.set_datetime(False)
+
+            block_overrides = prompt_config.get("block_overrides")
+            if isinstance(block_overrides, dict):
+                builder.set_block_overrides(block_overrides)
+
+            custom_blocks = prompt_config.get("custom_blocks")
+            if isinstance(custom_blocks, list):
+                builder.set_custom_blocks(custom_blocks)
+
+            block_order = prompt_config.get("block_order")
+            if isinstance(block_order, list):
+                builder.set_block_order([b for b in block_order if isinstance(b, str)])
+
+            custom_instructions = prompt_config.get("custom_instructions")
+            if isinstance(custom_instructions, str):
+                builder.set_custom_instructions(custom_instructions)
+            elif isinstance(self.config.custom_instructions, str):
+                builder.set_custom_instructions(self.config.custom_instructions)
+
+            result = builder.build(additional_context=self.config.additional_context)
+            return result.prompt
+        except Exception as e:
+            logger.warning(
+                f"Failed to build configured system prompt for '{self.name}': {e}"
+            )
+            return None
+
     def _build_system_messages(
         self, *, request_context: dict[str, Any] | None
     ) -> list[dict[str, Any]]:
@@ -341,7 +403,13 @@ class Agent(Executable):
         so LiteLLM prompt caching can remain effective even when we add per-user or
         per-request context in a second system message.
         """
-        base_prompt = self.system_prompt
+        prompt_config = self._get_runtime_prompt_configuration(request_context)
+        configured_prompt = (
+            self._build_configured_system_prompt(prompt_config)
+            if prompt_config
+            else None
+        )
+        base_prompt = configured_prompt or self.system_prompt
         messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
 
         extra_blocks: list[str] = []
@@ -378,6 +446,12 @@ class Agent(Executable):
             override = request_context.get("include_datetime")
             if isinstance(override, bool):
                 return override
+
+        prompt_config = self._get_runtime_prompt_configuration(request_context)
+        if isinstance(prompt_config, dict):
+            config_include_datetime = prompt_config.get("include_datetime")
+            if isinstance(config_include_datetime, bool):
+                return config_include_datetime
 
         if isinstance(self._include_datetime, bool):
             return self._include_datetime
@@ -432,6 +506,54 @@ class Agent(Executable):
         lines.append("</user_editable_context>")
         return "\n".join(lines).strip()
 
+    async def _prepare_request_context(
+        self, request_context: dict[str, Any] | None, _context: ExecutionContext
+    ) -> dict[str, Any]:
+        """
+        Prepare per-request prompt context before LLM execution.
+        """
+        ctx = dict(request_context) if isinstance(request_context, dict) else {}
+        block_builders = (
+            self.runtime_prompt_block_builders
+            if isinstance(self.runtime_prompt_block_builders, dict)
+            else {}
+        )
+        if not block_builders:
+            return ctx
+
+        raw_blocks = ctx.get("runtime_prompt_blocks")
+        blocks = (
+            {
+                key: value.strip()
+                for key, value in raw_blocks.items()
+                if isinstance(key, str) and isinstance(value, str) and value.strip()
+            }
+            if isinstance(raw_blocks, dict)
+            else {}
+        )
+        ctx["runtime_prompt_blocks"] = blocks
+
+        missing_keys = [key for key in block_builders if key not in blocks]
+        if not missing_keys:
+            return ctx
+
+        results = await asyncio.gather(
+            *(block_builders[key]() for key in missing_keys),
+            return_exceptions=True,
+        )
+        for key, result in zip(missing_keys, results):
+            if isinstance(result, Exception):
+                logger.warning(
+                    "Runtime prompt block '%s' failed for agent '%s': %s",
+                    key,
+                    self.name,
+                    result,
+                )
+                continue
+            if isinstance(result, str) and result.strip():
+                blocks[key] = result.strip()
+        return ctx
+
     def _build_request_context_block(self, request_context: dict[str, Any] | None) -> str | None:
         if not isinstance(request_context, dict):
             return None
@@ -448,14 +570,11 @@ class Agent(Executable):
         if context_lines:
             parts.append("<request_context>\n" + "\n".join(context_lines) + "\n</request_context>")
 
-        # Optional: pre-formatted Salesforce context block (already XML-ish).
-        sfdc_block = request_context.get("salesforce_context")
-        if isinstance(sfdc_block, str) and sfdc_block.strip():
-            parts.append(sfdc_block.strip())
-
-        defaults_block = request_context.get("salesforce_defaults")
-        if isinstance(defaults_block, str) and defaults_block.strip():
-            parts.append(defaults_block.strip())
+        runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
+        if isinstance(runtime_prompt_blocks, dict):
+            for block in runtime_prompt_blocks.values():
+                if isinstance(block, str) and block.strip():
+                    parts.append(block.strip())
 
         if not parts:
             return None
@@ -488,9 +607,9 @@ class Agent(Executable):
                 lines.append(f"  user_date: {now_local.strftime('%Y-%m-%d')}")
                 lines.append(f"  user_time: {now_local.strftime('%H:%M:%S')}")
                 lines.append(f"  user_day_of_week: {now_local.strftime('%A')}")
-            except Exception:
+            except Exception as e:
                 # If timezone parsing fails, omit local fields (UTC is still present).
-                pass
+                logger.debug(f"Skipping invalid user timezone '{user_tz}': {e}")
 
         lines.append("</datetime>")
         return "\n".join(lines).strip()
@@ -610,7 +729,8 @@ class Agent(Executable):
         try:
             self._ensure_initialized()
             return self.tool_manager.list_tools(format="names")
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Failed to list tools for '{self.name}': {e}")
             return []
 
     def list_sub_agents(self) -> list[str]:
@@ -1048,7 +1168,11 @@ class Agent(Executable):
                 )
                 if prior_parts:
                     conversation_history = self._build_sub_agent_scoped_history(prior_parts)
-            except Exception:
+            except Exception as e:
+                logger.warning(
+                    f"Failed to load scoped sub-agent history for conversation "
+                    f"'{context.conversation_id}' and sub-agent '{agent_name}': {e}"
+                )
                 conversation_history = []
 
         async for event in sub_agent.run(
@@ -1091,55 +1215,46 @@ class Agent(Executable):
 
         No functional change: this centralizes the existing selection logic from `chat`.
         """
-        if selected_tools is not None and len(selected_tools) > 0:
-            if selected_tools == ["all"] or "all" in selected_tools:
+        if selected_tools is not None:
+            if not selected_tools:
+                return []
+            if "all" in selected_tools:
                 return self.get_tool_definitions
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
-        if selected_tools is not None and len(selected_tools) == 0:
-            return []
         return self.get_tool_definitions
 
-    def _build_llm_params_snapshot(
+    async def _record_text_segment_safe(
         self,
         *,
         context: ExecutionContext,
-        tool_choice: str,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        max_tokens_override: int | None = None,
-        top_p_override: float | None = None,
-        frequency_penalty_override: float | None = None,
-        presence_penalty_override: float | None = None,
-        reasoning_effort: str | None = None,
-        effective_capabilities: dict[str, bool] | None = None,
-        messages_sent_to_llm: list[dict[str, Any]] | None = None,
-    ) -> dict[str, Any]:
-        """
-        Build the LLM params snapshot attached to persisted conversation messages.
-
-        No functional change: this centralizes the existing dict construction.
-        """
-        snapshot: dict[str, Any] = {
-            "model": model_override or self.config.llm_config.get("model", "unknown"),
-            "temperature": temperature_override or self.config.llm_config.get("temperature", 0.7),
-            "max_tokens": max_tokens_override or self.config.max_tokens,
-            "top_p": top_p_override or self.config.top_p,
-            "frequency_penalty": frequency_penalty_override or self.config.frequency_penalty,
-            "presence_penalty": presence_penalty_override or self.config.presence_penalty,
-            "reasoning_effort": reasoning_effort or self.config.reasoning_effort,
-            "capabilities": effective_capabilities
-            or {
-                "enable_retrieval": self.config.enable_retrieval,
-                "enable_planning": False,
-                "enable_reflection": self.config.enable_reflection,
-            },
-            "tool_choice": tool_choice,
-            "context_window_size": context.metrics_collector.get("context_window_size"),
-            "knowledge_bases": self.config.knowledge_bases,
-        }
-        if messages_sent_to_llm is not None:
-            snapshot["messages_sent_to_llm"] = messages_sent_to_llm
-        return snapshot
+        parent_call_id: str | None,
+        content: str,
+        seq: int | None,
+        phase: str,
+    ) -> None:
+        """Persist assistant text segment and continue on persistence failure."""
+        if not context.conversation_id:
+            return
+        try:
+            await ExecutionService.record_text_segment(
+                conversation_id=context.conversation_id,
+                call_id=context.call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                content=content,
+                seq=seq,
+            )
+        except Exception as e:
+            logger.error(
+                "record_text_segment (%s) failed: %s | conv=%s call=%s seq=%s len=%d",
+                phase,
+                e,
+                context.conversation_id,
+                context.call_id,
+                seq,
+                len(content),
+                exc_info=True,
+            )
 
     async def chat(
         self,
@@ -1152,7 +1267,6 @@ class Agent(Executable):
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
         reasoning_effort: str | None = None,
-        effective_capabilities: dict[str, bool] | None = None,
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
@@ -1329,7 +1443,6 @@ class Agent(Executable):
                   enable_retrieval: bool | None = None, enable_planning: bool | None = None,
                   enable_reflection: bool | None = None, selected_tools: list[str] | None = None,
                   request_context: dict[str, Any] | None = None,
-                  sources: dict[str, Any] | None = None,
                   **kwargs) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
@@ -1353,6 +1466,16 @@ class Agent(Executable):
             )
             return
 
+        try:
+            request_context = await self._prepare_request_context(request_context, context)
+        except Exception as e:
+            logger.warning(
+                "Runtime request context preparation failed for agent '%s': %s",
+                self.name,
+                e,
+            )
+            request_context = dict(request_context) if isinstance(request_context, dict) else {}
+
         if context.conversation_history is None:
             context.conversation_history = []
         # Reconstruct history from conversation_parts if we have a conversation_id
@@ -1365,8 +1488,11 @@ class Agent(Executable):
                 context.conversation_history = await self._rebuild_llm_history_from_parts(
                     context.conversation_id, parent_call_id=None
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(
+                    f"Failed to rebuild LLM history from parts for conversation "
+                    f"'{context.conversation_id}': {e}"
+                )
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
 
@@ -1437,12 +1563,6 @@ class Agent(Executable):
                 )
                 return
 
-        # Accumulate tool calls across multi-turn loops for the messages table
-        # backward-compat write. Text segments are now persisted individually
-        # to conversation_parts via record_text_segment().
-        all_tool_calls: list[dict[str, Any]] = []
-        all_content_segments: list[str] = []  # plain text for building full_content
-
         while turn < max_turns:
             turn += 1
 
@@ -1454,7 +1574,6 @@ class Agent(Executable):
                 context=context,
                 model_override=model_override,
                 temperature_override=temperature_override,
-                effective_capabilities=effective_capabilities,
                 max_tokens_override=max_tokens_override,
                 top_p_override=top_p_override,
                 frequency_penalty_override=frequency_penalty_override,
@@ -1529,25 +1648,13 @@ class Agent(Executable):
                 # For the root agent, parent_call_id is None (root-level).
                 text_parent = context.call_id if context.parent_call_id else None
                 if content_buffer:
-                    all_content_segments.append(content_buffer)
-                    if context.conversation_id:
-                        try:
-                            await ExecutionService.record_text_segment(
-                                conversation_id=context.conversation_id,
-                                call_id=context.call_id,
-                                parent_call_id=text_parent,
-                                root_call_id=context.root_call_id,
-                                content=content_buffer,
-                                seq=content_segment_start_seq,
-                            )
-                        except Exception as e:
-                            logger.error(
-                                "record_text_segment (pre-tool) failed: %s | conv=%s call=%s seq=%s len=%d",
-                                e, context.conversation_id, context.call_id,
-                                content_segment_start_seq, len(content_buffer),
-                                exc_info=True,
-                            )
-                all_tool_calls.extend(tool_calls)
+                    await self._record_text_segment_safe(
+                        context=context,
+                        parent_call_id=text_parent,
+                        content=content_buffer,
+                        seq=content_segment_start_seq,
+                        phase="pre-tool",
+                    )
 
                 # Use ToolExecutor for concurrent tool execution
                 executor = ToolExecutor(
@@ -1560,8 +1667,6 @@ class Agent(Executable):
                     tool_calls=tool_calls,
                     context=context,
                     content=content_buffer,
-                    accumulated_content="\n\n".join(all_content_segments) if all_content_segments else content_buffer,
-                    accumulated_tool_calls=list(all_tool_calls),
                     model_override=model_override,
                     temperature_override=temperature_override,
                     max_tokens_override=max_tokens_override,
@@ -1569,8 +1674,6 @@ class Agent(Executable):
                     frequency_penalty_override=frequency_penalty_override,
                     presence_penalty_override=presence_penalty_override,
                     reasoning_effort=reasoning_effort,
-                    effective_capabilities=effective_capabilities,
-                    sources=sources,
                     request_context=request_context,
                 ):
                     yield tool_event
@@ -1627,24 +1730,13 @@ class Agent(Executable):
                 # Persist this final text segment to conversation_parts
                 text_parent = context.call_id if context.parent_call_id else None
                 if content_buffer:
-                    all_content_segments.append(content_buffer)
-                    if context.conversation_id:
-                        try:
-                            await ExecutionService.record_text_segment(
-                                conversation_id=context.conversation_id,
-                                call_id=context.call_id,
-                                parent_call_id=text_parent,
-                                root_call_id=context.root_call_id,
-                                content=content_buffer,
-                                seq=content_segment_start_seq,
-                            )
-                        except Exception as e:
-                            logger.error(
-                                "record_text_segment (final) failed: %s | conv=%s call=%s seq=%s len=%d",
-                                e, context.conversation_id, context.call_id,
-                                content_segment_start_seq, len(content_buffer),
-                                exc_info=True,
-                            )
+                    await self._record_text_segment_safe(
+                        context=context,
+                        parent_call_id=text_parent,
+                        content=content_buffer,
+                        seq=content_segment_start_seq,
+                        phase="final",
+                    )
 
                 # Commit the assistant response to in-memory conversation history only after
                 # it passes reflection (or reflection is disabled).
@@ -1698,78 +1790,6 @@ class Agent(Executable):
                     context.conversation_id,
                     exc_info=True,
                 )
-
-    @staticmethod
-    def _extract_citations(content: str | None) -> list[dict[str, Any]]:
-        """
-        Extract inline <cite ...>[n]</cite> tags from assistant content into a structured list.
-
-        This supports top-level message payload promotion (citations) without requiring the
-        frontend to re-parse raw HTML/markdown for indexing.
-        """
-        if not content or not isinstance(content, str):
-            return []
-
-        class _CiteHTMLParser(HTMLParser):
-            def __init__(self) -> None:
-                # convert_charrefs keeps entities consistent; strict=False tolerates imperfect markup.
-                super().__init__(convert_charrefs=True)
-                self._in_cite = False
-                self._current_attrs: dict[str, str] = {}
-                self._current_text_parts: list[str] = []
-                self.citations: list[dict[str, Any]] = []
-
-            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                if tag.lower() != "cite":
-                    return
-                self._in_cite = True
-                self._current_text_parts = []
-                self._current_attrs = {k: (v or "") for k, v in attrs}
-
-            def handle_endtag(self, tag: str) -> None:
-                if tag.lower() != "cite" or not self._in_cite:
-                    return
-                label = "".join(self._current_text_parts).strip()
-                attrs = dict(self._current_attrs)
-
-                n: int | None = None
-                if label.startswith("[") and label.endswith("]"):
-                    inner = label[1:-1]
-                    if inner.isdigit():
-                        try:
-                            n = int(inner)
-                        except Exception:
-                            n = None
-
-                ctype = (attrs.get("type") or attrs.get("kind") or "").strip().lower() or None
-                cid = (attrs.get("id") or "").strip() or None
-
-                self.citations.append(
-                    {
-                        "n": n,
-                        "label": label,
-                        "type": ctype,
-                        "id": cid,
-                        "attributes": attrs,
-                    }
-                )
-
-                self._in_cite = False
-                self._current_text_parts = []
-                self._current_attrs = {}
-
-            def handle_data(self, data: str) -> None:
-                if self._in_cite:
-                    self._current_text_parts.append(data)
-
-        parser = _CiteHTMLParser()
-        try:
-            parser.feed(content)
-            parser.close()
-        except Exception:
-            # If parsing fails, fail closed (no citations) rather than risking bad extraction.
-            return []
-        return parser.citations
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""

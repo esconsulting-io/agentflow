@@ -67,8 +67,6 @@ class ToolExecutor:
         context: ExecutionContext,
         *,
         content: str = "",
-        accumulated_content: str | None = None,
-        accumulated_tool_calls: list[dict[str, Any]] | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
         max_tokens_override: int | None = None,
@@ -76,8 +74,6 @@ class ToolExecutor:
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
         reasoning_effort: str | None = None,
-        effective_capabilities: dict[str, bool] | None = None,
-        sources: dict[str, Any] | None = None,
         request_context: dict[str, Any] | None = None,
     ) -> "AsyncIterator[Event]":
         """
@@ -87,17 +83,13 @@ class ToolExecutor:
             tool_calls: List of tool calls to execute.
             context: Execution context with conversation state.
             content: Assistant message content that preceded tool calls (current turn only).
-            accumulated_content: Full content across all turns for DB persistence.
-            accumulated_tool_calls: All tool calls across turns for DB persistence.
             model_override: Optional model override for tool execution.
             temperature_override: Optional temperature override.
-            max_tokens_override: Optional max tokens override.
+            max_tokens_override: Optional max_tokens override.
             top_p_override: Optional top_p override.
-            frequency_penalty_override: Optional frequency penalty override.
-            presence_penalty_override: Optional presence penalty override.
-            reasoning_effort: Optional reasoning effort override.
-            effective_capabilities: Effective capability flags.
-            sources: Source metadata for UI.
+            frequency_penalty_override: Optional frequency_penalty override.
+            presence_penalty_override: Optional presence_penalty override.
+            reasoning_effort: Optional reasoning_effort override.
             request_context: Request context for personalization.
         
         Yields:
@@ -132,6 +124,50 @@ class ToolExecutor:
             }
             tasks.append(task_entry)
             context.add_custom_metric("background_tasks", tasks)
+
+        def _build_non_blocking_result(
+            *, status: str, job_id: str, tool_call_id: str
+        ) -> dict[str, str]:
+            return {
+                "status": status,
+                "task_id": job_id,
+                "tool_call_id": tool_call_id,
+                "mode": "non_blocking",
+            }
+
+        async def _emit_non_blocking_start(
+            *,
+            role: str,
+            tool_call_id: str,
+            tool_name: str,
+            tool_args: dict[str, Any],
+            display_metadata: dict[str, Any] | None,
+            execution_status: str,
+        ) -> None:
+            await event_queue.put(
+                Event.start(
+                    call_id=tool_call_id,
+                    name=tool_name,
+                    role=role,
+                    input=tool_args,
+                    parent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=EventMetadata(
+                        icon=(display_metadata or {}).get("icon"),
+                        icon_color=(display_metadata or {}).get("icon_color"),
+                        animation_type=(display_metadata or {}).get("animation_type"),
+                        display_name=(display_metadata or {}).get("display_name") or tool_name,
+                        label=(display_metadata or {}).get("label"),
+                        description=(display_metadata or {}).get("description"),
+                        content_type=(display_metadata or {}).get("content_type") or "json",
+                        additional_data={
+                            "non_blocking": True,
+                            "execution_status": execution_status,
+                        },
+                    ),
+                    seq=context.next_seq(),
+                )
+            )
         
         # Ensure conversation history exists
         if context.conversation_history is None:
@@ -143,11 +179,6 @@ class ToolExecutor:
             "content": content,
             "tool_calls": tool_calls,
         })
-
-        # Snapshot conversation history for concurrent tool/sub-agent calls.
-        # This prevents concurrent mutation hazards when multiple tools/sub-agents
-        # read from the same list while other tasks are running.
-        base_conversation_history = list(context.conversation_history)
         
         # Set up concurrent execution infrastructure
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
@@ -220,7 +251,6 @@ class ToolExecutor:
                 # duplicate lifecycle emission from wrapper-tool + sub-agent run.
                 if is_sub_agent:
                     sub_agent = self.sub_agents[tool_name]
-                    blocking = tool_blocking
                     # Write the delegated query as a user part inside the sub-agent scope
                     delegated_query = (
                         tool_args.get("query")
@@ -258,44 +288,24 @@ class ToolExecutor:
                         except Exception as e:
                             _record_context_error("ConversationService.get_sub_agent_history", e)
 
-                    if not blocking:
+                    if not tool_blocking:
                         # Non-blocking start events are always emitted regardless of
                         # context.verbose so the UI can show the container immediately.
                         job_id = f"sub_agent_{tool_call_id}"
                         existing_job = await get_status(job_id)
                         if existing_job:
                             existing_status = str(existing_job.get("status") or "running")
-                            if event_queue is not None:
-                                await event_queue.put(
-                                    Event.start(
-                                        call_id=tool_call_id,
-                                        name=tool_name,
-                                        role="sub_agent",
-                                        input=tool_args,
-                                        parent_call_id=context.call_id,
-                                        root_call_id=context.root_call_id,
-                                        metadata=EventMetadata(
-                                            icon=(display_metadata or {}).get("icon"),
-                                            icon_color=(display_metadata or {}).get("icon_color"),
-                                            animation_type=(display_metadata or {}).get("animation_type"),
-                                            display_name=(display_metadata or {}).get("display_name") or tool_name,
-                                            label=(display_metadata or {}).get("label"),
-                                            description=(display_metadata or {}).get("description"),
-                                            content_type=(display_metadata or {}).get("content_type") or "json",
-                                            additional_data={
-                                                "non_blocking": True,
-                                                "execution_status": existing_status,
-                                            },
-                                        ),
-                                        seq=context.next_seq(),
-                                    )
-                                )
-                            final_result = {
-                                "status": existing_status,
-                                "task_id": job_id,
-                                "tool_call_id": tool_call_id,
-                                "mode": "non_blocking",
-                            }
+                            await _emit_non_blocking_start(
+                                role="sub_agent",
+                                tool_call_id=tool_call_id,
+                                tool_name=tool_name,
+                                tool_args=tool_args,
+                                display_metadata=display_metadata,
+                                execution_status=existing_status,
+                            )
+                            final_result = _build_non_blocking_result(
+                                status=existing_status, job_id=job_id, tool_call_id=tool_call_id
+                            )
                             tool_results[tool_call_id] = {
                                 "tool_name": tool_name,
                                 "result": final_result,
@@ -322,31 +332,14 @@ class ToolExecutor:
                             items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": tool_args}],
                             metadata=metadata,
                         )
-                        if event_queue is not None:
-                            await event_queue.put(
-                                Event.start(
-                                    call_id=tool_call_id,
-                                    name=tool_name,
-                                    role="sub_agent",
-                                    input=tool_args,
-                                    parent_call_id=context.call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=EventMetadata(
-                                        icon=(display_metadata or {}).get("icon"),
-                                        icon_color=(display_metadata or {}).get("icon_color"),
-                                        animation_type=(display_metadata or {}).get("animation_type"),
-                                        display_name=(display_metadata or {}).get("display_name") or tool_name,
-                                        label=(display_metadata or {}).get("label"),
-                                        description=(display_metadata or {}).get("description"),
-                                        content_type=(display_metadata or {}).get("content_type") or "json",
-                                        additional_data={
-                                            "non_blocking": True,
-                                            "execution_status": "running",
-                                        },
-                                    ),
-                                    seq=context.next_seq(),
-                                )
-                            )
+                        await _emit_non_blocking_start(
+                            role="sub_agent",
+                            tool_call_id=tool_call_id,
+                            tool_name=tool_name,
+                            tool_args=tool_args,
+                            display_metadata=display_metadata,
+                            execution_status="running",
+                        )
                         background_task = asyncio.create_task(
                             process_sub_agent_job(
                                 job_id=job_id,
@@ -362,17 +355,19 @@ class ToolExecutor:
                                 initial_seq=context.seq_counter,
                                 model_override=model_override,
                                 temperature_override=temperature_override,
+                                max_tokens_override=max_tokens_override,
+                                top_p_override=top_p_override,
+                                frequency_penalty_override=frequency_penalty_override,
+                                presence_penalty_override=presence_penalty_override,
+                                reasoning_effort=reasoning_effort,
                                 request_context=request_context,
                             )
                         )
                         _background_sub_agent_tasks.add(background_task)
                         background_task.add_done_callback(_background_sub_agent_tasks.discard)
-                        final_result = {
-                            "status": "running",
-                            "task_id": job_id,
-                            "tool_call_id": tool_call_id,
-                            "mode": "non_blocking",
-                        }
+                        final_result = _build_non_blocking_result(
+                            status="running", job_id=job_id, tool_call_id=tool_call_id
+                        )
                         _record_background_task(final_result, tool_name)
                     else:
                         runner = sub_agent.run(
@@ -388,6 +383,11 @@ class ToolExecutor:
                             initial_seq=context.seq_counter,
                             model_override=model_override,
                             temperature_override=temperature_override,
+                            max_tokens_override=max_tokens_override,
+                            top_p_override=top_p_override,
+                            frequency_penalty_override=frequency_penalty_override,
+                            presence_penalty_override=presence_penalty_override,
+                            reasoning_effort=reasoning_effort,
                             request_context=request_context,
                             cancellation_token=context.cancellation_token,
                         )
@@ -397,37 +397,17 @@ class ToolExecutor:
                         existing_job = await get_status(job_id)
                         if existing_job:
                             existing_status = str(existing_job.get("status") or "running")
-                            if event_queue is not None:
-                                await event_queue.put(
-                                    Event.start(
-                                        call_id=tool_call_id,
-                                        name=tool_name,
-                                        role="tool",
-                                        input=tool_args,
-                                        parent_call_id=context.call_id,
-                                        root_call_id=context.root_call_id,
-                                        metadata=EventMetadata(
-                                            icon=(display_metadata or {}).get("icon"),
-                                            icon_color=(display_metadata or {}).get("icon_color"),
-                                            animation_type=(display_metadata or {}).get("animation_type"),
-                                            display_name=(display_metadata or {}).get("display_name") or tool_name,
-                                            label=(display_metadata or {}).get("label"),
-                                            description=(display_metadata or {}).get("description"),
-                                            content_type=(display_metadata or {}).get("content_type") or "json",
-                                            additional_data={
-                                                "non_blocking": True,
-                                                "execution_status": existing_status,
-                                            },
-                                        ),
-                                        seq=context.next_seq(),
-                                    )
-                                )
-                            final_result = {
-                                "status": existing_status,
-                                "task_id": job_id,
-                                "tool_call_id": tool_call_id,
-                                "mode": "non_blocking",
-                            }
+                            await _emit_non_blocking_start(
+                                role="tool",
+                                tool_call_id=tool_call_id,
+                                tool_name=tool_name,
+                                tool_args=tool_args,
+                                display_metadata=display_metadata,
+                                execution_status=existing_status,
+                            )
+                            final_result = _build_non_blocking_result(
+                                status=existing_status, job_id=job_id, tool_call_id=tool_call_id
+                            )
                             tool_results[tool_call_id] = {
                                 "tool_name": tool_name,
                                 "result": final_result,
@@ -454,31 +434,14 @@ class ToolExecutor:
                             items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": tool_args}],
                             metadata=metadata,
                         )
-                        if event_queue is not None:
-                            await event_queue.put(
-                                Event.start(
-                                    call_id=tool_call_id,
-                                    name=tool_name,
-                                    role="tool",
-                                    input=tool_args,
-                                    parent_call_id=context.call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=EventMetadata(
-                                        icon=(display_metadata or {}).get("icon"),
-                                        icon_color=(display_metadata or {}).get("icon_color"),
-                                        animation_type=(display_metadata or {}).get("animation_type"),
-                                        display_name=(display_metadata or {}).get("display_name") or tool_name,
-                                        label=(display_metadata or {}).get("label"),
-                                        description=(display_metadata or {}).get("description"),
-                                        content_type=(display_metadata or {}).get("content_type") or "json",
-                                        additional_data={
-                                            "non_blocking": True,
-                                            "execution_status": "running",
-                                        },
-                                    ),
-                                    seq=context.next_seq(),
-                                )
-                            )
+                        await _emit_non_blocking_start(
+                            role="tool",
+                            tool_call_id=tool_call_id,
+                            tool_name=tool_name,
+                            tool_args=tool_args,
+                            display_metadata=display_metadata,
+                            execution_status="running",
+                        )
                         background_task = asyncio.create_task(
                             process_tool_job(
                                 job_id=job_id,
@@ -495,12 +458,9 @@ class ToolExecutor:
                         )
                         _background_sub_agent_tasks.add(background_task)
                         background_task.add_done_callback(_background_sub_agent_tasks.discard)
-                        final_result = {
-                            "status": "running",
-                            "task_id": job_id,
-                            "tool_call_id": tool_call_id,
-                            "mode": "non_blocking",
-                        }
+                        final_result = _build_non_blocking_result(
+                            status="running", job_id=job_id, tool_call_id=tool_call_id
+                        )
                         _record_background_task(final_result, tool_name)
                     else:
                         runner = tool_obj.run(
@@ -549,7 +509,7 @@ class ToolExecutor:
                                 parent_call_id=context.parent_call_id,
                                 root_call_id=context.root_call_id,
                             )
-                        if event_queue is not None and (context.verbose or is_approval_event):
+                        if context.verbose or is_approval_event:
                             await event_queue.put(event_with_seq)
 
                         if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):

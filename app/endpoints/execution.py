@@ -40,7 +40,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_ids,
 )
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.models.enums import FileType
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.prompts.context_aggregation import add_prompt_context
@@ -48,11 +48,9 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.sfdc_context_service import (
-    build_salesforce_defaults_block,
     build_sfdc_user_context_block,
     get_sfdc_entity_contexts,
 )
-from framework.services.salesforce_integration_service import get_salesforce_instance_url
 from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
@@ -62,7 +60,6 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
-from framework.utils.salesforce_links import build_salesforce_record_url
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from app.execution.attachments import (
     format_message_with_attachments,
@@ -109,6 +106,141 @@ def _update_vision_message_text(vision_parts: list[dict[str, Any]], text: str) -
     if not text_part_updated:
         updated_parts.insert(0, {"type": "text", "text": text})
     return updated_parts
+
+
+async def _load_user_settings(user_id: str) -> dict[str, Any]:
+    """Load merged user settings as a dictionary."""
+    settings_service = await get_settings_service()
+    settings = await settings_service.get_settings(user_id=user_id)
+    return settings if isinstance(settings, dict) else {}
+
+
+def _build_request_context(
+    *,
+    current_user: Auth0User,
+    user_settings: dict[str, Any],
+    client_timezone: str | None,
+) -> dict[str, Any]:
+    """Build per-request context used for system prompt injection."""
+    request_context: dict[str, Any] = {
+        "user_name": current_user.name,
+        "user_email": current_user.email,
+        "user_timezone": client_timezone,
+    }
+
+    personalization = user_settings.get("personalization")
+    if isinstance(personalization, dict):
+        request_context["personalization"] = {
+            "baseStyleTone": personalization.get("baseStyleTone", "default"),
+            "customInstructions": personalization.get("customInstructions", ""),
+            "aboutUser": personalization.get("aboutUser", ""),
+        }
+
+    prompt_configurations = user_settings.get("prompt_configurations")
+    if isinstance(prompt_configurations, dict):
+        request_context["prompt_configurations"] = prompt_configurations
+
+    return request_context
+
+
+async def _reserve_seq_and_persist_user_message(
+    *,
+    conversation_id: str | None,
+    message_id: str | None,
+    content: str,
+    log_label: str,
+    enrichment_data: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
+) -> int:
+    """Reserve sequence range and persist the raw user message once."""
+    initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
+
+    if not (conversation_id and message_id):
+        return initial_seq
+
+    try:
+        add_message_kwargs: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "content": content,
+            "seq": initial_seq,
+            "part_id": message_id,
+        }
+        if enrichment_data is not None:
+            add_message_kwargs["enrichment_data"] = enrichment_data
+
+        await ConversationService.add_user_message_part(**add_message_kwargs)
+        initial_seq += 1
+
+        if attachment_ids:
+            from framework.attachments import link_attachment_to_part
+
+            for file_id in attachment_ids:
+                try:
+                    await link_attachment_to_part(file_id, message_id)
+                except Exception as e:
+                    logger.error(
+                        "Failed to link attachment to user message conversation_id=%s message_id=%s file_id=%s error=%s",
+                        conversation_id,
+                        message_id,
+                        file_id,
+                        e,
+                        exc_info=True,
+                    )
+    except Exception as e:
+        logger.error(
+            "Failed to persist %s user message conversation_id=%s message_id=%s error=%s",
+            log_label,
+            conversation_id,
+            message_id,
+            e,
+            exc_info=True,
+        )
+
+    return initial_seq
+
+
+def _build_runtime_kwargs(
+    request: Any,
+    *,
+    additional_overrides: list[str],
+    include_capability_overrides: bool = False,
+    include_llm_overrides: bool = False,
+) -> dict[str, Any]:
+    """Build execution kwargs with normalized per-endpoint overrides."""
+    kwargs = build_execution_kwargs(
+        request,
+        include_ids=False,
+        include_capabilities=False,
+        include_llm_overrides=include_llm_overrides,
+        additional_overrides=additional_overrides,
+    )
+    kwargs.pop("stream", None)
+    kwargs.pop("verbose", None)
+    kwargs.pop("conversation_history", None)
+
+    if include_capability_overrides:
+        kwargs.update(build_capability_overrides(request))
+
+    if include_llm_overrides:
+        if value := getattr(request, "reasoning_effort_override", None):
+            kwargs["reasoning_effort_override"] = value
+        elif value := getattr(request, "reasoning_effort", None):
+            kwargs["reasoning_effort"] = value
+
+    return kwargs
+
+
+def _set_request_tool_context(
+    *,
+    current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> None:
+    """Set bearer/tenant/user context for downstream tools and services."""
+    set_full_context(
+        bearer_token=(credentials.credentials if credentials else None),
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
 
 async def _ensure_conversation_exists(
@@ -218,17 +350,13 @@ async def chat_with_agent(
     """
     # Streaming and non-streaming paths share most prep logic
     try:
-        set_full_context(
-            bearer_token=(credentials.credentials if credentials else None),
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id
+        _set_request_tool_context(
+            current_user=current_user,
+            credentials=credentials,
         )
 
         # Load merged user settings once (used for model default + personalization)
-        settings_service = await get_settings_service()
-        user_settings = await settings_service.get_settings(
-            user_id=current_user.auth0_user_id,
-        )
+        user_settings = await _load_user_settings(current_user.auth0_user_id)
 
         # Apply user's default model from DB settings (only if not overridden)
         if not request.model_override:
@@ -347,7 +475,8 @@ async def chat_with_agent(
                 total_tokens = token_counter_fn(
                     model=token_count_model, messages=messages_for_count
                 )
-            except Exception:
+            except Exception as e:
+                logger.debug(f"Token counting failed for model '{token_count_model}': {e}")
                 total_tokens = None
         
         if total_tokens is not None and total_tokens > max_context_tokens:
@@ -363,164 +492,43 @@ async def chat_with_agent(
                 f"Consider reducing {' and '.join(context_details)}.",
             )
 
-        # Build execution kwargs
-        kwargs = build_execution_kwargs(
+        kwargs = _build_runtime_kwargs(
             request,
-            include_ids=False,
-            include_capabilities=False,
             additional_overrides=["max_turns", "max_reflection_attempts", "selected_tools"],
+            include_capability_overrides=True,
+            include_llm_overrides=True,
         )
 
-        kwargs.pop("stream", None)
-        kwargs.pop("verbose", None)
-        kwargs.pop("conversation_history", None)
-
-        capability_overrides = build_capability_overrides(request)
-        kwargs.update(capability_overrides)
-        
-        # Add LLM parameter overrides
-        for param in [
-            "max_tokens",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "reasoning_effort",
-        ]:
-            value = getattr(request, f"{param}_override", None)
-            if value is not None:
-                kwargs[f"{param}_override"] = value
-            # Also check direct field (without _override suffix) for reasoning params
-            elif param == "reasoning_effort":
-                if value := getattr(request, "reasoning_effort", None):
-                    kwargs["reasoning_effort"] = value
-
         # Prepare input
+        agent_input = llm_input
         if vision_message_parts:
             # For vision messages, merge llm_input with image parts
             updated_vision_parts = _update_vision_message_text(vision_message_parts, llm_input)
             conversation_history.append({"role": "user", "content": updated_vision_parts})
-            agent_input = llm_input
-        else:
-            agent_input = llm_input
 
         # Build per-request context (Auth0 identity + SFDC org/user context) for system prompt injection.
-        request_context: dict[str, Any] = {
-            "user_name": current_user.name,
-            "user_email": current_user.email,
-            "user_timezone": getattr(request, "client_timezone", None),
-        }
-        personalization = user_settings.get("personalization", {})
-        if isinstance(personalization, dict):
-            request_context["personalization"] = {
-                "baseStyleTone": personalization.get("baseStyleTone", "default"),
-                "customInstructions": personalization.get("customInstructions", ""),
-                "aboutUser": personalization.get("aboutUser", ""),
-            }
+        request_context = _build_request_context(
+            current_user=current_user,
+            user_settings=user_settings,
+            client_timezone=getattr(request, "client_timezone", None),
+        )
         sfdc_block = await build_sfdc_user_context_block()
         if sfdc_block:
-            request_context["salesforce_context"] = sfdc_block
+            runtime_blocks = request_context.get("runtime_prompt_blocks")
+            if not isinstance(runtime_blocks, dict):
+                runtime_blocks = {}
+                request_context["runtime_prompt_blocks"] = runtime_blocks
+            runtime_blocks["salesforce_context"] = sfdc_block
 
-        # Build per-message sources payload for UI citations/sidebar (compact; DB-backed).
-        sf_instance_url = None
-        if request.sfdc_context_ids:
-            try:
-                sf_instance_url = await get_salesforce_instance_url()
-            except Exception:
-                sf_instance_url = None
-
-        sources: dict[str, Any] = {
-            "knowledge": (
-                {
-                    "results": (kb_results or {}).get("results", []) if kb_results else [],
-                    "search_metadata": (kb_results or {}).get("search_metadata", {}) if kb_results else {},
-                    "knowledge_bases_searched": (
-                        (kb_results or {}).get("search_metadata", {}).get("knowledge_bases_searched", [])
-                        if kb_results
-                        else []
-                    ),
-                }
-                if kb_results
-                else None
-            ),
-            "web": [],
-            "emails": [],
-            "meetings": [],
-            "files": [
-                {
-                    "file_id": (fc.get("metadata", {}) or {}).get("file_id"),
-                    "original_name": (fc.get("metadata", {}) or {}).get("original_name"),
-                    "file_type": (fc.get("metadata", {}) or {}).get("file_type"),
-                    "file_size": (fc.get("metadata", {}) or {}).get("file_size"),
-                }
-                for fc in (file_contents or [])
-                if isinstance(fc, dict) and isinstance(fc.get("metadata", {}), dict)
-            ],
-            "salesforce": [
-                {
-                    "type": (record_type or "").strip().lower(),
-                    "id": record_id,
-                    "name": m.get("name"),
-                    # Include both record_url (canonical) and url (backward-compat alias)
-                    "record_url": (
-                        build_salesforce_record_url(sf_instance_url, record_id)
-                        if sf_instance_url and record_id and len(str(record_id).strip()) in (15, 18)
-                        else None
-                    ),
-                    "url": (
-                        build_salesforce_record_url(sf_instance_url, record_id)
-                        if sf_instance_url and record_id and len(str(record_id).strip()) in (15, 18)
-                        else None
-                    ),
-                }
-                for m in (request.sfdc_context_ids or [])
-                if isinstance(m, dict)
-                and isinstance((record_type := m.get("type")), str)
-                and record_type
-                and isinstance((record_id := m.get("id")), str)
-                and record_id
-            ],
-        }
-
-        # Reserve a unique seq range for this request so concurrent writers
-        # (other chat requests/background completions) cannot collide.
-        initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
-
-        # Persist the raw user message (without any context tags) exactly once.
-        # This preserves a clean conversation history for the UI while allowing the LLM
-        # to receive `agent_input` (which may include <DOCUMENT>/<KB>/<ENTITY> tags).
-        if conversation_id and message_id:
-            try:
-                user_seq = initial_seq
-                await ConversationService.add_user_message_part(
-                    conversation_id=conversation_id,
-                    content=request.message,
-                    seq=user_seq,
-                    enrichment_data=enrichment_data,
-                    part_id=message_id,
-                )
-                initial_seq += 1
-                
-                # Link attachments to this message (relational - single source of truth)
-                if request.attachment_ids:
-                    from framework.attachments import link_attachment_to_part
-                    for file_id in request.attachment_ids:
-                        try:
-                            await link_attachment_to_part(file_id, message_id)
-                        except Exception:
-                            logger.error(
-                                "Failed to link attachment to user message conversation_id=%s message_id=%s file_id=%s",
-                                conversation_id,
-                                message_id,
-                                file_id,
-                                exc_info=True,
-                            )
-            except Exception:
-                logger.error(
-                    "Failed to persist user message before execution conversation_id=%s message_id=%s",
-                    conversation_id,
-                    message_id,
-                    exc_info=True,
-                )
+        # Reserve a unique seq range and persist the raw user message once.
+        initial_seq = await _reserve_seq_and_persist_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=request.message,
+            log_label="agent",
+            enrichment_data=enrichment_data,
+            attachment_ids=request.attachment_ids,
+        )
 
         runtime_call_id = build_call_id("agent")
         event_generator = agent.run(
@@ -535,7 +543,6 @@ async def chat_with_agent(
             conversation_history=conversation_history,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
-            sources=sources,
             **kwargs,
         )
 
@@ -563,7 +570,6 @@ async def chat_with_agent(
 
 
 @router.post("/{agent_id}/tools/{tool_id}/run", name="run_tool")
-@router.post("/{agent_id}/call_tool/{tool_id}", name="call_tool")
 async def run_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
@@ -573,10 +579,9 @@ async def run_tool_directly(
 ):
     """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
     try:
-        set_full_context(
-            bearer_token=(credentials.credentials if credentials else None),
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id
+        _set_request_tool_context(
+            current_user=current_user,
+            credentials=credentials,
         )
         
         agent = await get_agent_by_id(agent_id)
@@ -629,7 +634,6 @@ async def run_tool_directly(
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/run", name="run_sub_agent")
-@router.post("/{agent_id}/call_subagent/{subagent_id}", name="call_sub_agent")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
@@ -639,11 +643,9 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     try:
-        bearer_token = credentials.credentials if credentials else None
-        set_full_context(
-            bearer_token=bearer_token,
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id
+        _set_request_tool_context(
+            current_user=current_user,
+            credentials=credentials,
         )
         
         agent = await get_agent_by_id(agent_id)
@@ -667,68 +669,30 @@ async def run_sub_agent_directly(
             },
         )
 
-        kwargs = build_execution_kwargs(
+        kwargs = _build_runtime_kwargs(
             request,
-            include_ids=False,
-            include_capabilities=False,
             additional_overrides=["max_turns", "max_reflection_attempts"],
+            include_llm_overrides=True,
         )
-
-        kwargs.pop("stream", None)
-        kwargs.pop("verbose", None)
-        kwargs.pop("conversation_history", None)
 
         if getattr(request, "reset_conversation_history", None) is not None:
             kwargs["reset_conversation_history"] = request.reset_conversation_history
 
-        # Reserve a unique seq range for this request to avoid seq collisions.
-        initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
-
-        # Persist the raw user message once so direct sub-agent runs have
-        # deterministic turn history across repeated invocations.
-        if conversation_id and message_id:
-            try:
-                await ConversationService.add_user_message_part(
-                    conversation_id=conversation_id,
-                    content=request.message,
-                    seq=initial_seq,
-                    part_id=message_id,
-                )
-                initial_seq += 1
-            except Exception:
-                logger.error(
-                    "Failed to persist direct sub-agent user message conversation_id=%s message_id=%s",
-                    conversation_id,
-                    message_id,
-                    exc_info=True,
-                )
-
-        # Per-request context for sub-agent system prompt (only enrich SalesforceAgent).
-        # Include global personalization for all sub-agents; add Salesforce context as needed.
-        settings_service = await get_settings_service()
-        user_settings = await settings_service.get_settings(
-            user_id=current_user.auth0_user_id,
+        # Reserve a unique seq range and persist raw user message.
+        initial_seq = await _reserve_seq_and_persist_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=request.message,
+            log_label="direct sub-agent",
         )
-        request_context: dict[str, Any] = {
-            "user_name": current_user.name,
-            "user_email": current_user.email,
-            "user_timezone": getattr(request, "client_timezone", None),
-        }
-        personalization = user_settings.get("personalization", {})
-        if isinstance(personalization, dict):
-            request_context["personalization"] = {
-                "baseStyleTone": personalization.get("baseStyleTone", "default"),
-                "customInstructions": personalization.get("customInstructions", ""),
-                "aboutUser": personalization.get("aboutUser", ""),
-            }
 
-        if getattr(sub_agent, "name", None) == "SalesforceAgent":
-            sfdc_block = await build_sfdc_user_context_block()
-            if sfdc_block:
-                request_context["salesforce_context"] = sfdc_block
-            defaults_block = await build_salesforce_defaults_block()
-            if defaults_block:
-                request_context["salesforce_defaults"] = defaults_block
+        # Per-request context for sub-agent system prompt.
+        user_settings = await _load_user_settings(current_user.auth0_user_id)
+        request_context = _build_request_context(
+            current_user=current_user,
+            user_settings=user_settings,
+            client_timezone=getattr(request, "client_timezone", None),
+        )
 
         event_generator = sub_agent.run(
             input=request.message,

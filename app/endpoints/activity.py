@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from tools.graphql.client_singleton import get_graphql_client
-from app.endpoints.email_query_shared import (
+from app.endpoints.emails import (
     FETCH_RELATED_EMAILS_TIMELINE_QUERY,
     RelatedEmailRecipient,
     normalize_emails,

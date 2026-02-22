@@ -21,7 +21,29 @@ FileOperation = Literal["write", "edit"]
 
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
-QUERY_RESULTS_DIR = "uploads/query_results"
+QUERY_RESULTS_DIR = Path("uploads/query_results")
+TOOL_WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_workspace_path(path: str, *, allow_missing: bool = False) -> Path:
+    """Resolve a path and ensure it stays inside the tool workspace root."""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Path is required")
+
+    candidate = Path(path.strip()).expanduser()
+    resolved = (TOOL_WORKSPACE_ROOT / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+
+    try:
+        resolved.relative_to(TOOL_WORKSPACE_ROOT)
+    except ValueError as exc:
+        raise ValueError(
+            f"Path '{path}' is outside the allowed workspace root '{TOOL_WORKSPACE_ROOT}'"
+        ) from exc
+
+    if not allow_missing and not resolved.exists():
+        raise FileNotFoundError(f"Path not found: {resolved}")
+
+    return resolved
 
 
 @tool(
@@ -60,7 +82,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         # Check if path looks like a UUID
         if UUID_PATTERN.match(path):
             # First resolve query result UUIDs deterministically.
-            query_results_path = Path(QUERY_RESULTS_DIR)
+            query_results_path = TOOL_WORKSPACE_ROOT / QUERY_RESULTS_DIR
             json_file = query_results_path / f"{path}.json"
             csv_file = query_results_path / f"{path}.csv"
 
@@ -109,7 +131,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
             logger.info(f"Reading query result file: {file_path} ({file_type})")
         else:
             # Regular file path
-            file_path = Path(path)
+            file_path = _resolve_workspace_path(path)
             file_type = "regular file"
 
         if not file_path.exists():
@@ -224,12 +246,12 @@ async def list_directory(
             attachment_file_path = metadata.get("file_path", "")
             if attachment_file_path:
                 # Get the directory containing the attachment
-                directory = str(Path(attachment_file_path).parent)
+                directory = str(_resolve_workspace_path(str(Path(attachment_file_path).parent)))
                 logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
             else:
                 return f"Error: No file path found for attachment {directory}"
 
-        dir_path = Path(directory)
+        dir_path = _resolve_workspace_path(directory)
 
         if not dir_path.exists():
             return f"Error: Directory not found at {directory}"
@@ -237,16 +259,20 @@ async def list_directory(
             return f"Error: {directory} is not a directory"
 
         def list_sync():
-            search_pattern = os.path.join(directory, pattern)
+            search_pattern = os.path.join(str(dir_path), pattern)
             files = glob.glob(search_pattern)
 
             if not files:
-                return f"No files found matching {directory}/{pattern}"
+                return f"No files found matching {dir_path}/{pattern}"
 
             file_list = []
             for file_path in sorted(files):
                 path_obj = Path(file_path)
-                rel_path = os.path.relpath(file_path, directory)
+                try:
+                    path_obj.resolve().relative_to(TOOL_WORKSPACE_ROOT)
+                except ValueError:
+                    continue
+                rel_path = os.path.relpath(file_path, str(dir_path))
 
                 if path_obj.is_dir():
                     if show_details:
@@ -301,7 +327,7 @@ async def list_directory(
             timeout_type="file_operations",
             wrap_errors=False,
         )
-        logger.info(f"List files: Successfully listed files in {directory} with pattern {pattern}")
+        logger.info(f"List files: Successfully listed files in {dir_path} with pattern {pattern}")
         return result
     except Exception as e:
         logger.error(f"Error listing files in {directory}: {e}")
@@ -443,7 +469,7 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
 async def _write_file(path: str, content: str) -> str:
     """Write content to a file."""
     try:
-        file_path = Path(path)
+        file_path = _resolve_workspace_path(path, allow_missing=True)
         os.makedirs(file_path.parent, exist_ok=True)
 
         def write_sync():
@@ -466,7 +492,7 @@ async def _write_file(path: str, content: str) -> str:
 async def _edit_file(path: str, old_text: str, new_text: str) -> str:
     """Make targeted changes to a file."""
     try:
-        file_path = Path(path)
+        file_path = _resolve_workspace_path(path, allow_missing=True)
 
         if not file_path.exists():
             return f"Error: File not found at {path}"

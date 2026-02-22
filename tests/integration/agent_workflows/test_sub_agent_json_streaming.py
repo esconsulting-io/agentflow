@@ -136,7 +136,11 @@ class TestSubAgentJSONStreaming:
             agent_name="MockSalesforceAgent",
             message="Get the first account",
             context=context,
-            request_context={"salesforce_defaults": "<salesforce_defaults>\naccounts.revenueKey: AnnualRevenue\n</salesforce_defaults>"},
+            request_context={
+                "runtime_prompt_blocks": {
+                    "salesforce_defaults": "<salesforce_defaults>\naccounts.revenueKey: AnnualRevenue\n</salesforce_defaults>"
+                }
+            },
         ):
             events.append(event)
 
@@ -346,8 +350,6 @@ class TestSubAgentJSONStreaming:
             tool_calls=tool_calls,
             context=context,
             content="",
-            accumulated_content="",
-            accumulated_tool_calls=[],
         ):
             events.append(event)
 

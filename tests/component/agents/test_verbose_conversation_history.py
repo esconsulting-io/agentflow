@@ -70,8 +70,6 @@ async def test_verbose_false_hides_events_but_updates_history():
         tool_calls=tool_calls,
         context=context,
         content="",
-        accumulated_content="",
-        accumulated_tool_calls=[],
     ):
         events.append(ev)
 
