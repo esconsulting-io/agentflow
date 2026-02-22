@@ -211,6 +211,7 @@ def _build_runtime_kwargs(
         request,
         include_ids=False,
         include_capabilities=False,
+        include_llm_overrides=include_llm_overrides,
         additional_overrides=additional_overrides,
     )
     kwargs.pop("stream", None)
@@ -221,19 +222,10 @@ def _build_runtime_kwargs(
         kwargs.update(build_capability_overrides(request))
 
     if include_llm_overrides:
-        for param in [
-            "max_tokens",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "reasoning_effort",
-        ]:
-            value = getattr(request, f"{param}_override", None)
-            if value is not None:
-                kwargs[f"{param}_override"] = value
-            elif param == "reasoning_effort":
-                if value := getattr(request, "reasoning_effort", None):
-                    kwargs["reasoning_effort"] = value
+        if value := getattr(request, "reasoning_effort_override", None):
+            kwargs["reasoning_effort_override"] = value
+        elif value := getattr(request, "reasoning_effort", None):
+            kwargs["reasoning_effort"] = value
 
     return kwargs
 

@@ -449,7 +449,7 @@ async def get_subagent_prompt_configuration(
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    return await _load_config(subagent_id, sub_agent.name, current_user)
+    return await _load_config(f"{agent_id}:{subagent_id}", sub_agent.name, current_user)
 
 
 @router.post(
@@ -468,7 +468,7 @@ async def save_subagent_prompt_configuration(
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    config_key = subagent_id
+    config_key = f"{agent_id}:{subagent_id}"
     return await _save_and_persist(config_key, sub_agent.name, request, current_user)
 
 
@@ -501,7 +501,7 @@ async def reset_subagent_prompt_configuration(
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
-    await _reset_config(subagent_id, current_user)
+    await _reset_config(f"{agent_id}:{subagent_id}", current_user)
     return _get_default_config(sub_agent.name)
 
 
