@@ -20,13 +20,6 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user, s
 from framework.attachments import get_attachment_metadata
 from framework.services.s3_service import get_s3_service
 from tools.graphql.client_singleton import get_graphql_client
-from app.endpoints.email_query_shared import (
-    FETCH_RELATED_EMAILS_QUERY,
-    RelatedEmailRecipient,
-    normalize_emails,
-    normalize_ids,
-)
-
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
@@ -34,7 +27,34 @@ router = APIRouter(
     tags=["emails"],
 )
 
-# GraphQL Mutations
+
+# ---------------------------------------------------------------------------
+# GraphQL queries & mutations
+# ---------------------------------------------------------------------------
+
+def _build_fetch_emails_query(*, include_snippet: bool) -> str:
+    snippet_field = "\n    snippet" if include_snippet else ""
+    return f"""
+query FetchEmails($input: FetchEmailsInput) {{
+  fetchEmails(input: $input) {{
+    id
+    messageId
+    subject{snippet_field}
+    messageTimestamp
+    direction
+    from {{
+      email
+    }}
+    to {{
+      email
+    }}
+  }}
+}}
+"""
+
+FETCH_RELATED_EMAILS_QUERY = _build_fetch_emails_query(include_snippet=True)
+FETCH_RELATED_EMAILS_TIMELINE_QUERY = _build_fetch_emails_query(include_snippet=False)
+
 CREATE_EMAIL_DRAFT_MUTATION = """
 mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
   createEmailDraft(input: $input) {
@@ -54,6 +74,26 @@ mutation SendEmail($input: SendEmailInput!) {
   }
 }
 """
+
+class RelatedEmailRecipient(BaseModel):
+    email: str | None = None
+
+
+def normalize_ids(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    return [value.strip() for value in values if isinstance(value, str) and value.strip()]
+
+
+def normalize_emails(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    return [
+        value.strip().lower()
+        for value in values
+        if isinstance(value, str) and value.strip()
+    ]
+
 
 class CreateDraftRequest(BaseModel):
     """Request to create an email draft"""

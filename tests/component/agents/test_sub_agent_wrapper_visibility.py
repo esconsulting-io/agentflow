@@ -81,8 +81,6 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
         tool_calls=tool_calls,
         context=context,
         content="",
-        accumulated_content="",
-        accumulated_tool_calls=[],
     ):
         events.append(ev)
 
@@ -137,8 +135,6 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
         tool_calls=tool_calls,
         context=context,
         content="",
-        accumulated_content="",
-        accumulated_tool_calls=[],
     ):
         events.append(ev)
 

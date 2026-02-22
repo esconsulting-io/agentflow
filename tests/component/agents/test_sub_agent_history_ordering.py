@@ -198,9 +198,11 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_kwargs: dict[str, object] = {}
 
             async def _do(self, input, context, **kwargs):
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
+                SeqCapturingSub.captured_kwargs = kwargs
                 yield Event.delta(
                     call_id=context.call_id,
                     content={"final_response": "ok", "tool_calls": []},
@@ -268,18 +270,33 @@ class TestInitialSeqPropagation:
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                accumulated_content="",
-                accumulated_tool_calls=[],
+                max_tokens_override=321,
+                top_p_override=0.55,
+                frequency_penalty_override=-0.25,
+                presence_penalty_override=0.75,
+                reasoning_effort="high",
             ):
                 pass
 
         expected_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
         assert SeqCapturingSub.captured_initial_seq == expected_initial_seq
+        assert SeqCapturingSub.captured_kwargs.get("max_tokens_override") == 321
+        assert SeqCapturingSub.captured_kwargs.get("top_p_override") == 0.55
+        assert SeqCapturingSub.captured_kwargs.get("frequency_penalty_override") == -0.25
+        assert SeqCapturingSub.captured_kwargs.get("presence_penalty_override") == 0.75
+        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") == "high"
 
     @pytest.mark.asyncio
     async def test_tool_executor_non_blocking_passes_initial_seq_to_batch_job(self):
         """ToolExecutor non-blocking path must pass initial_seq to process_sub_agent_job."""
         captured_initial_seq: dict[str, int | None] = {"value": None}
+        captured_overrides: dict[str, object | None] = {
+            "max_tokens_override": None,
+            "top_p_override": None,
+            "frequency_penalty_override": None,
+            "presence_penalty_override": None,
+            "reasoning_effort": None,
+        }
 
         class NoopSub(SubAgent):
             async def _do(self, input, context, **kwargs):
@@ -309,6 +326,8 @@ class TestInitialSeqPropagation:
 
         async def _fake_process_sub_agent_job(job_id: str, **kwargs):
             captured_initial_seq["value"] = kwargs.get("initial_seq")
+            for key in captured_overrides:
+                captured_overrides[key] = kwargs.get(key)
 
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
@@ -367,8 +386,11 @@ class TestInitialSeqPropagation:
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                accumulated_content="",
-                accumulated_tool_calls=[],
+                max_tokens_override=222,
+                top_p_override=0.42,
+                frequency_penalty_override=0.1,
+                presence_penalty_override=-0.4,
+                reasoning_effort="medium",
             ):
                 pass
 
@@ -378,6 +400,11 @@ class TestInitialSeqPropagation:
         expected_min_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
         assert captured_initial_seq["value"] is not None
         assert captured_initial_seq["value"] >= expected_min_initial_seq
+        assert captured_overrides["max_tokens_override"] == 222
+        assert captured_overrides["top_p_override"] == 0.42
+        assert captured_overrides["frequency_penalty_override"] == 0.1
+        assert captured_overrides["presence_penalty_override"] == -0.4
+        assert captured_overrides["reasoning_effort"] == "medium"
 
     @pytest.mark.asyncio
     async def test_process_sub_agent_job_forwards_initial_seq_to_sub_agent_run(self):
@@ -385,9 +412,11 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingBatchSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_kwargs: dict[str, object] = {}
 
             async def _do(self, input, context, **kwargs):
                 SeqCapturingBatchSub.captured_initial_seq = context.initial_seq
+                SeqCapturingBatchSub.captured_kwargs = kwargs
                 yield Event.delta(
                     call_id=context.call_id,
                     content={"final_response": "ok", "tool_calls": []},
@@ -422,6 +451,16 @@ class TestInitialSeqPropagation:
                 root_call_id="root_call",
                 scoped_history=[],
                 initial_seq=777,
+                max_tokens_override=444,
+                top_p_override=0.9,
+                frequency_penalty_override=0.2,
+                presence_penalty_override=-0.2,
+                reasoning_effort="low",
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777
+        assert SeqCapturingBatchSub.captured_kwargs.get("max_tokens_override") == 444
+        assert SeqCapturingBatchSub.captured_kwargs.get("top_p_override") == 0.9
+        assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty_override") == 0.2
+        assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty_override") == -0.2
+        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning_effort") == "low"

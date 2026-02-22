@@ -4,14 +4,63 @@ Salesforce Context Service.
 Fetches and formats SFDC record context for inclusion in agent prompts.
 """
 
-from typing import Any
 import asyncio
+import hashlib
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from tools.salesforce.client_singleton import get_salesforce_client
 from tools.salesforce.salesforce_client import run_in_threadpool
 
 logger = get_logger()
+
+SFDC_USER_CONTEXT_TTL_SECONDS = 60 * 60
+SFDC_DEFAULTS_TTL_SECONDS = 24 * 60 * 60
+
+_runtime_context_cache: dict[str, tuple[float, str]] = {}
+_runtime_context_inflight: dict[str, asyncio.Task[str]] = {}
+
+
+def _cache_identity() -> str:
+    """Best-effort per-user cache identity derived from bearer token."""
+    try:
+        from framework.context.tool_context import get_bearer_token
+
+        bearer = get_bearer_token()
+        if isinstance(bearer, str) and bearer.strip():
+            return hashlib.sha256(bearer.strip().encode("utf-8")).hexdigest()
+    except Exception:
+        pass
+    return "anonymous"
+
+
+async def _get_cached_runtime_block(
+    *, cache_key: str, ttl_seconds: int, fetcher: Callable[[], Awaitable[str]]
+) -> str:
+    now = time.monotonic()
+    cached = _runtime_context_cache.get(cache_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    task = _runtime_context_inflight.get(cache_key)
+    if task is None:
+        task = asyncio.create_task(fetcher())
+        _runtime_context_inflight[cache_key] = task
+
+    try:
+        value = await task
+    except Exception as e:
+        logger.warning("Runtime context fetch failed for key '%s': %s", cache_key, e)
+        value = ""
+    finally:
+        if _runtime_context_inflight.get(cache_key) is task:
+            _runtime_context_inflight.pop(cache_key, None)
+
+    normalized = value if isinstance(value, str) else ""
+    _runtime_context_cache[cache_key] = (time.monotonic() + ttl_seconds, normalized)
+    return normalized
 
 
 # Field definitions for each object type
@@ -38,7 +87,7 @@ def _safe_str(value: Any) -> str:
         return ""
 
 
-async def build_sfdc_user_context_block() -> str:
+async def _build_sfdc_user_context_block() -> str:
     """
     Build a compact SFDC user/org context block for inclusion in system prompts.
 
@@ -195,7 +244,8 @@ async def build_sfdc_user_context_block() -> str:
             if isinstance(reps, dict) and sample_ids:
                 lines.append("    direct_report_sample:")
                 for rid in sample_ids:
-                    rep = reps.get(rid) if isinstance(reps.get(rid), dict) else None
+                    rep = reps.get(rid)
+                    rep = rep if isinstance(rep, dict) else None
                     rep_email = _safe_str(rep.get("email")).strip() if rep else ""
                     rep_title = _safe_str(rep.get("title")).strip() if rep else ""
                     if rep_email or rep_title:
@@ -234,7 +284,16 @@ async def build_sfdc_user_context_block() -> str:
         return ""
 
 
-async def build_salesforce_defaults_block() -> str:
+async def build_sfdc_user_context_block() -> str:
+    cache_key = f"sfdc_user_context:{_cache_identity()}"
+    return await _get_cached_runtime_block(
+        cache_key=cache_key,
+        ttl_seconds=SFDC_USER_CONTEXT_TTL_SECONDS,
+        fetcher=_build_sfdc_user_context_block,
+    )
+
+
+async def _build_salesforce_defaults_block_uncached() -> str:
     """
     Build a compact block describing tenant-specific SFDC field locators.
 
@@ -263,6 +322,37 @@ async def build_salesforce_defaults_block() -> str:
         return ""
 
 
+async def build_salesforce_defaults_block() -> str:
+    cache_key = f"sfdc_defaults:{_cache_identity()}"
+    return await _get_cached_runtime_block(
+        cache_key=cache_key,
+        ttl_seconds=SFDC_DEFAULTS_TTL_SECONDS,
+        fetcher=_build_salesforce_defaults_block_uncached,
+    )
+
+
+async def _get_ready_salesforce_client():
+    sf_client = await get_salesforce_client()
+    if not sf_client or not sf_client.sf:
+        logger.warning("Salesforce client not available for context fetching")
+        return None
+    if not await sf_client.ensure_valid_token():
+        logger.warning("Failed to ensure valid Salesforce token for context")
+        return None
+    return sf_client
+
+
+async def _fetch_context_by_type(sf_client, record_type: str, record_id: str) -> str | None:
+    if record_type == "account":
+        return await _fetch_account_context(sf_client, record_id)
+    if record_type == "opportunity":
+        return await _fetch_opportunity_context(sf_client, record_id)
+    if record_type == "contact":
+        return await _fetch_contact_context(sf_client, record_id)
+    logger.warning(f"Unknown SFDC context type: {record_type}")
+    return None
+
+
 async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     """
     Fetch and format SFDC context for the given record IDs.
@@ -276,30 +366,18 @@ async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     """
     if not context_ids:
         return ""
-    
-    sf_client = await get_salesforce_client()
-    if not sf_client or not sf_client.sf:
-        logger.warning("Salesforce client not available for context fetching")
+
+    sf_client = await _get_ready_salesforce_client()
+    if sf_client is None:
         return ""
-    
-    if not await sf_client.ensure_valid_token():
-        logger.warning("Failed to ensure valid Salesforce token for context")
-        return ""
-    
+
     async def _fetch_single(item: dict[str, str]) -> str | None:
         record_type = item.get("type", "").lower()
         record_id = item.get("id", "")
         if not record_type or not record_id:
             return None
         try:
-            if record_type == "account":
-                return await _fetch_account_context(sf_client, record_id)
-            if record_type == "opportunity":
-                return await _fetch_opportunity_context(sf_client, record_id)
-            if record_type == "contact":
-                return await _fetch_contact_context(sf_client, record_id)
-            logger.warning(f"Unknown SFDC context type: {record_type}")
-            return None
+            return await _fetch_context_by_type(sf_client, record_type, record_id)
         except Exception as e:
             logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
             return None
@@ -313,9 +391,7 @@ async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     if not context_parts:
         return ""
     
-    return f"""<sfdc_context>
-{chr(10).join(context_parts)}
-</sfdc_context>"""
+    return "<sfdc_context>\n" + "\n".join(context_parts) + "\n</sfdc_context>"
 
 
 async def get_sfdc_entity_contexts(
@@ -330,13 +406,8 @@ async def get_sfdc_entity_contexts(
     if not context_ids:
         return []
 
-    sf_client = await get_salesforce_client()
-    if not sf_client or not sf_client.sf:
-        logger.warning("Salesforce client not available for context fetching")
-        return []
-
-    if not await sf_client.ensure_valid_token():
-        logger.warning("Failed to ensure valid Salesforce token for context")
+    sf_client = await _get_ready_salesforce_client()
+    if sf_client is None:
         return []
 
     async def _fetch_single_entity(item: dict[str, str]) -> dict[str, Any] | None:
@@ -346,15 +417,7 @@ async def get_sfdc_entity_contexts(
         if not record_type or not record_id:
             return None
         try:
-            if record_type == "account":
-                content = await _fetch_account_context(sf_client, record_id)
-            elif record_type == "opportunity":
-                content = await _fetch_opportunity_context(sf_client, record_id)
-            elif record_type == "contact":
-                content = await _fetch_contact_context(sf_client, record_id)
-            else:
-                logger.warning(f"Unknown SFDC context type: {record_type}")
-                return None
+            content = await _fetch_context_by_type(sf_client, record_type, record_id)
 
             if not content:
                 return None

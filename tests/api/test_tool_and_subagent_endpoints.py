@@ -100,6 +100,44 @@ class SeqCapturingSubAgent(SubAgent):
         )
 
 
+class OverrideCapturingSubAgent(SubAgent):
+    captured_kwargs: dict[str, object] = {}
+
+    def __init__(self):
+        super().__init__(name="OverrideMini", description="Capture forwarded overrides")
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+        OverrideCapturingSubAgent.captured_kwargs = kwargs
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ok",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
+class NameOnlySalesforceSubAgent(SubAgent):
+    captured_request_context: dict[str, object] | None = None
+
+    def __init__(self):
+        super().__init__(name="SalesforceAgent", description="Name-only Salesforce-like sub-agent")
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+        request_context = kwargs.get("request_context")
+        if isinstance(request_context, dict):
+            NameOnlySalesforceSubAgent.captured_request_context = request_context
+        else:
+            NameOnlySalesforceSubAgent.captured_request_context = None
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ok",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
 @pytest.mark.asyncio
 async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
     # Setup registry with a master agent and sub-agent
@@ -419,6 +457,131 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
 
 
 @pytest.mark.asyncio
+async def test_subagent_run_direct_forwards_reasoning_effort_override(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="direct sub-agent forwards llm overrides")
+    sub = OverrideCapturingSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        return None
+
+    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+        return 11
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
+    )
+
+    OverrideCapturingSubAgent.captured_kwargs = {}
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hi",
+            "conversation_id": "c_override_forward",
+            "message_id": "m_override_forward",
+            "stream": False,
+            "verbose": False,
+            "max_tokens_override": 321,
+            "top_p_override": 0.55,
+            "frequency_penalty_override": 0.1,
+            "presence_penalty_override": -0.2,
+            "reasoning_effort": "medium",
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/OverrideMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert OverrideCapturingSubAgent.captured_kwargs.get("max_tokens_override") == 321
+    assert OverrideCapturingSubAgent.captured_kwargs.get("top_p_override") == 0.55
+    assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty_override") == 0.1
+    assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty_override") == -0.2
+    assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") == "medium"
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="direct sub-agent should not special-case by name")
+    sub = NameOnlySalesforceSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        return None
+
+    async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
+        return 0
+
+    sfdc_context_call = AsyncMock(side_effect=AssertionError("Endpoint must not name-branch Salesforce context"))
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
+    )
+    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", sfdc_context_call)
+
+    NameOnlySalesforceSubAgent.captured_request_context = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hi",
+            "conversation_id": "c_salesforce_name_only",
+            "message_id": "m_salesforce_name_only",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/SalesforceAgent/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert sfdc_context_call.await_count == 0
+    request_context = NameOnlySalesforceSubAgent.captured_request_context or {}
+    assert "salesforce_context" not in request_context
+    assert "salesforce_defaults" not in request_context
+
+
+@pytest.mark.asyncio
 async def test_tool_run_aggregated_events_returns_events_key(test_registry):
     # Reuse same agent; register a trivial tool that returns a dict
     from framework.tools.tool import Tool
@@ -670,8 +833,6 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
             tool_calls=tool_calls,
             context=context,
             content="",
-            accumulated_content="",
-            accumulated_tool_calls=[],
         ):
             pass
 

@@ -94,8 +94,6 @@ async def test_approval_events_visible_when_verbose_false():
         tool_calls=tool_calls,
         context=context,
         content="",
-        accumulated_content="",
-        accumulated_tool_calls=[],
     ):
         events.append(ev)
 
