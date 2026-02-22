@@ -1470,7 +1470,46 @@ class Agent(Executable):
                         # accumulated buffer with an empty final_response.
                         final_response = event.content.get("final_response", "")
                         if isinstance(final_response, str) and final_response:
-                            content_buffer = final_response
+                            # If the provider sent no streamable text deltas and only populated
+                            # final_response in the terminal marker, synthesize a visible delta
+                            # so UI timelines keep assistant text/tool ordering intact.
+                            if not content_buffer:
+                                synthetic_seq = (
+                                    event.seq
+                                    if isinstance(event.seq, int)
+                                    else context.next_seq()
+                                )
+                                content_buffer = final_response
+                                content_segment_start_seq = synthetic_seq
+                                yield Event.delta(
+                                    call_id=context.call_id,
+                                    content=final_response,
+                                    parent_call_id=context.parent_call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                    seq=synthetic_seq,
+                                )
+                            # If we already streamed text, append only the missing suffix.
+                            # This avoids duplicate text when providers also echo final_response.
+                            elif final_response.startswith(content_buffer):
+                                missing_suffix = final_response[len(content_buffer):]
+                                if missing_suffix:
+                                    synthetic_seq = (
+                                        event.seq
+                                        if isinstance(event.seq, int)
+                                        else context.next_seq()
+                                    )
+                                    content_buffer = final_response
+                                    yield Event.delta(
+                                        call_id=context.call_id,
+                                        content=missing_suffix,
+                                        parent_call_id=context.parent_call_id,
+                                        root_call_id=context.root_call_id,
+                                        metadata=context.metadata,
+                                        seq=synthetic_seq,
+                                    )
+                            else:
+                                content_buffer = final_response
                         tool_calls = event.content.get("tool_calls", []) or []
                         break
                     elif isinstance(event.content, str):
