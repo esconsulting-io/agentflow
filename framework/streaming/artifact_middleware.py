@@ -174,15 +174,26 @@ class ArtifactMiddleware:
         # Check for partial tag at end (could be start of a buffered tag)
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
-            # Keep the partial tag in buffer, emit the rest
-            output = self.buffer[:partial_match.start()]
-            self.buffer = self.buffer[partial_match.start():]
-            return output
+            partial_tag = partial_match.group(0)
+            if self._should_buffer_partial_tag(partial_tag):
+                # Keep possible buffered-tag prefix in buffer, emit the rest.
+                output = self.buffer[:partial_match.start()]
+                self.buffer = self.buffer[partial_match.start():]
+                return output
         
         # No tag-related content, emit everything
         output = self.buffer
         self.buffer = ""
         return output
+
+    def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
+        if not partial_tag.startswith("<"):
+            return False
+        partial_name = partial_tag[1:]
+        if not partial_name:
+            # A bare "<" could still be the start of any buffered tag.
+            return True
+        return any(tag.startswith(partial_name) for tag in ALL_BUFFERED_TAGS)
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.

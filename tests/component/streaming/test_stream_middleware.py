@@ -354,10 +354,10 @@ class TestPartialTagHandling:
     @pytest.mark.asyncio
     async def test_partial_tag_that_isnt_buffered_type(self, middleware):
         """Test partial tag that isn't a known type."""
-        # <unknown is not a buffered tag, should eventually emit
+        # <unknown is not a buffered tag, so it should stream through.
         result1 = await middleware.process_chunk("Text <unknown")
-        # Partial tag is kept in buffer until we know what it is
-        assert "Text " in result1 or middleware.buffer == "<unknown"
+        assert result1 == "Text <unknown"
+        assert middleware.buffer == ""
 
     @pytest.mark.asyncio
     async def test_streaming_timeline_character_by_character(self, middleware):
@@ -883,6 +883,17 @@ class TestUnbufferedStreamingTags:
     async def test_partial_table_chunks_pass_through(self, middleware):
         chunk1 = 'Before <table data="[{\\"account\\":\\"Acme\\"}'
         chunk2 = ',{\\"account\\":\\"Syncly\\"}]" columns="[]"/> after'
+
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+
+        assert result1 == chunk1
+        assert result2 == chunk2
+
+    @pytest.mark.asyncio
+    async def test_partial_unbuffered_tag_prefix_passes_through(self, middleware):
+        chunk1 = "Before <tab"
+        chunk2 = 'le data="[]" /> after'
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)
