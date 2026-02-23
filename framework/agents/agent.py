@@ -1288,8 +1288,8 @@ class Agent(Executable):
         processed_buffer = ""  # Processed output with artifact markers
         tool_calls_buffer = {}
         
-        # Create artifact middleware for processing artifact XML during streaming
-        # This ensures clients receive [artifact:type:id] markers instead of raw XML
+        # Create artifact middleware for processing artifact XML during streaming.
+        # Clients receive structured artifact markers instead of raw XML.
         artifact_middleware = None
         if context.conversation_id:
             msg_id_for_artifacts = f"msg_asst_{context.call_id}"
@@ -1699,7 +1699,7 @@ class Agent(Executable):
                         continue
 
                 # Note: Artifact processing (detecting <artifact_type> XML, creating records,
-                # replacing with [artifact:type:id] markers) is now done during streaming
+                # replacing with structured artifact markers) is now done during streaming
                 # in _call_model_streaming. The content_buffer already contains processed content.
 
                 # Persist this final text segment to conversation_parts

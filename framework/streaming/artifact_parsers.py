@@ -3,6 +3,7 @@ Artifact parsers for converting XML content to structured data.
 
 Uses generic XML-to-dict parsing for all artifact types.
 """
+import json
 import xmltodict
 from typing import Any
 
@@ -28,23 +29,17 @@ STREAMING_ARTIFACT_TYPES: set[str] = {
     "draft_email",
     "draft_meeting_invite",
     "draft_slack_message",
+    "draft_plan",
+    "account_summary",
+    "company_news",
 }
 
 # UI component tags that need buffering but NOT database storage
 # These are display-only components parsed by the frontend
 UI_COMPONENT_TAGS: set[str] = {
     # Data display
-    "calendar",
-    "meetings",
     "timeline",
-    "email_timeline",
-    "activity_timeline",
     "kpi",
-    # Charts
-    "line_chart",
-    "bar_chart",
-    "donut_chart",
-    "sparkline",
     # Text formatting
     "highlight",
     "code",
@@ -65,14 +60,18 @@ UI_COMPONENT_TAGS: set[str] = {
 # The frontend parser handles incomplete tags progressively.
 UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "table",
-}
-
-# Tags that use self-closing syntax: <tag attr="..." />
-SELF_CLOSING_TAGS: set[str] = {
     "line_chart",
     "bar_chart",
     "donut_chart",
     "sparkline",
+    "calendar",
+    "meetings",
+    "email_timeline",
+    "activity_timeline",
+}
+
+# Tags that use self-closing syntax: <tag attr="..." />
+SELF_CLOSING_TAGS: set[str] = {
     "badge",
 }
 
@@ -99,9 +98,34 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
         
         # Remove any XML attributes (prefixed with @)
         if isinstance(data, dict):
-            data = {k: v for k, v in data.items() if not k.startswith("@")}
-        
-        return data
+            return {k: v for k, v in data.items() if not k.startswith("@")}
+
+        if isinstance(data, list):
+            return {"items": data}
+
+        if isinstance(data, str):
+            stripped = data.strip()
+            if not stripped:
+                return {}
+
+            parsed_json = json.loads(stripped)
+            if artifact_type in {"account_summary", "company_news"}:
+                if not isinstance(parsed_json, dict):
+                    raise ValueError(
+                        f"{artifact_type} artifact must contain a JSON object payload"
+                    )
+                return parsed_json
+
+            if isinstance(parsed_json, dict):
+                return parsed_json
+            if isinstance(parsed_json, list):
+                return {"items": parsed_json}
+            return {"value": parsed_json}
+
+        if data is None:
+            return {}
+
+        return {"value": data}
         
     except Exception as e:
         logger.error(f"Failed to parse {artifact_type} artifact: {e}")

@@ -44,7 +44,9 @@ Wrap the tool's JSON output in the tag: `<company_news>{"company_name":"...","su
 To refresh: `<company_news id="art_xxx">...updated data...</company_news>`"""
 
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
-When a sub-agent tool result contains an artifact marker like `[artifact:type:id]`, include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it."""
+When a sub-agent tool result contains an artifact marker like
+`[artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]`,
+include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it."""
 
 # ---------------------------------------------------------------------------
 # Composed UI block (used by Main Agent via the "ui" block key)

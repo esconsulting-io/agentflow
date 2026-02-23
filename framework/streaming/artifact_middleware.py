@@ -5,9 +5,15 @@ This middleware buffers streaming output, detects XML tags (both artifacts and U
 and ensures complete tags are emitted atomically to prevent partial rendering on the frontend.
 
 Two categories of tags are handled:
-1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits [artifact:type:id] markers
-2. UI Components (meetings, charts, etc.): Buffers until complete, emits raw XML
+1. Artifacts (draft_email, draft_meeting_invite):
+   Creates DB records, emits
+   [artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]
+   markers
+2. Buffered UI Components (timeline, task_list, etc.): Buffers until complete, emits raw XML
+   Unbuffered UI tags (table/charts/calendar/meetings/activity_timeline/email_timeline)
+   pass through immediately.
 """
+import json
 import re
 from typing import Any
 
@@ -21,11 +27,15 @@ from framework.streaming.artifact_parsers import (
     STREAMING_ARTIFACT_TYPES,
     parse_artifact_xml,
 )
+from framework.streaming.plan_payload import (
+    compute_plan_render_meta,
+    parse_partial_draft_plan_xml,
+)
 
 logger = get_logger()
 
 # Pattern to detect opening tags for all buffered tag types
-# Matches: <meetings>, <draft_email id="...">, <timeline ...>, etc.
+# Matches: <draft_email id="...">, <timeline ...>, <task_list ...>, etc.
 TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(ALL_BUFFERED_TAGS) + r")(?:\s+[^>]*)?>")
 
 # Pattern to detect self-closing tags: <sparkline ... />, <badge ... />
@@ -41,6 +51,14 @@ PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_]*$")
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 ID_ATTR_PATTERN = re.compile(r'id=["\']([^"\']+)["\']')
+VALID_STREAM_STATUSES = {"in_progress", "executing", "complete", "error"}
+ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
+    None: {"in_progress"},
+    "in_progress": {"in_progress", "executing", "complete", "error"},
+    "executing": {"executing", "complete", "error"},
+    "complete": {"complete"},
+    "error": {"error"},
+}
 
 
 class ArtifactMiddleware:
@@ -48,10 +66,10 @@ class ArtifactMiddleware:
     Processes LLM stream, buffers XML tags until complete, and emits them atomically.
     
     Handles two categories:
-    1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits [artifact:type:id]
-    2. UI Components (calendar, meetings, charts, etc.): Emits complete XML for frontend parsing
+    1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits structured artifact markers
+    2. Buffered UI Components (timeline, task_list, etc.): Emits complete XML for frontend parsing
     
-    This prevents the frontend from seeing partial XML tags during streaming.
+    Buffered tags are hidden until complete; unbuffered tags stream through.
     
     Usage:
         middleware = ArtifactMiddleware(conversation_id, message_id)
@@ -78,8 +96,11 @@ class ArtifactMiddleware:
         self.tag_type: str | None = None  # The current tag type being buffered
         self.tag_start: str | None = None  # The opening tag string
         self.active_artifact_id: str | None = None  # Existing/new artifact id for streaming artifacts
-        self.artifact_marker_emitted = False  # Whether marker already emitted for current artifact tag
         self.artifact_execution_marked = False  # Whether "executing" state has been persisted
+        self.last_emitted_artifact_marker: str | None = None
+        self.last_partial_renderable_unit_count = 0
+        self.last_partial_content_signature: str | None = None
+        self.current_artifact_stream_status: str | None = None
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -191,23 +212,10 @@ class ArtifactMiddleware:
         # Look for closing tag
         closing_tag = f"</{self.tag_type}>"
         closing_idx = self.buffer.find(closing_tag)
-
-        # If a streaming artifact has body content but isn't complete yet, mark it as executing.
-        if (
-            self._is_streaming_artifact()
-            and self.active_artifact_id
-            and not self.artifact_execution_marked
-            and self.tag_start
-            and len(self.buffer) > len(self.tag_start)
-        ):
-            try:
-                await ArtifactService.update_artifact_state(
-                    artifact_id=self.active_artifact_id,
-                    state={"stream_status": "executing"},
-                )
-                self.artifact_execution_marked = True
-            except Exception as e:
-                logger.warning(f"Failed to mark streaming artifact as executing: {e}")
+        if closing_idx == -1:
+            progress_marker = await self._emit_streaming_progress_marker_if_needed()
+            if progress_marker:
+                return progress_marker
         
         if closing_idx != -1:
             # Found closing tag - extract complete tag content
@@ -303,6 +311,301 @@ class ArtifactMiddleware:
         content["attachments"] = enriched
         return content
 
+    def _normalize_stream_status(self, stream_status: str) -> str:
+        normalized = stream_status.strip().lower()
+        if normalized not in VALID_STREAM_STATUSES:
+            raise ValueError(
+                f"Invalid stream status '{stream_status}'. "
+                f"Expected one of {sorted(VALID_STREAM_STATUSES)}"
+            )
+        return normalized
+
+    def _assert_stream_status_transition(self, next_status: str) -> str:
+        normalized_next = self._normalize_stream_status(next_status)
+        current_status = self.current_artifact_stream_status
+        allowed_next_statuses = ALLOWED_STREAM_STATUS_TRANSITIONS.get(current_status, set())
+        if normalized_next not in allowed_next_statuses:
+            artifact_label = self.tag_type or "unknown"
+            artifact_id = self.active_artifact_id or "unknown"
+            raise ValueError(
+                f"Invalid stream_status transition for {artifact_label}:{artifact_id}: "
+                f"{current_status or 'unset'} -> {normalized_next}. "
+                f"Allowed: {sorted(allowed_next_statuses)}"
+            )
+        self.current_artifact_stream_status = normalized_next
+        return normalized_next
+
+    def _is_non_empty_value(self, value: Any) -> bool:
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return bool(value.strip())
+        if isinstance(value, dict):
+            return any(self._is_non_empty_value(v) for v in value.values())
+        if isinstance(value, list):
+            return any(self._is_non_empty_value(v) for v in value)
+        return True
+
+    def _compute_generic_render_meta(self, content: dict[str, Any]) -> tuple[bool, int, str]:
+        if not isinstance(content, dict):
+            return (False, 0, "field")
+
+        non_empty_fields = sum(1 for value in content.values() if self._is_non_empty_value(value))
+        return (non_empty_fields > 0, non_empty_fields, "field")
+
+    def _compute_artifact_render_meta(
+        self,
+        artifact_type: str,
+        content: dict[str, Any],
+    ) -> tuple[bool, int, str]:
+        if artifact_type == "draft_plan":
+            return compute_plan_render_meta(content)
+        return self._compute_generic_render_meta(content)
+
+    def _extract_artifact_inner_content(self, artifact_type: str, artifact_xml: str) -> str:
+        opening_end = artifact_xml.find(">")
+        if opening_end == -1:
+            return ""
+        inner_content = artifact_xml[opening_end + 1 :]
+        closing_tag = f"</{artifact_type}>"
+        closing_idx = inner_content.find(closing_tag)
+        if closing_idx != -1:
+            inner_content = inner_content[:closing_idx]
+        return inner_content
+
+    def _append_partial_field(
+        self,
+        fields: dict[str, Any],
+        key: str,
+        value: Any,
+    ) -> None:
+        if key not in fields:
+            fields[key] = value
+            return
+        existing = fields[key]
+        if isinstance(existing, list):
+            existing.append(value)
+            return
+        fields[key] = [existing, value]
+
+    def _parse_partial_xml_fields(self, inner_content: str) -> dict[str, Any]:
+        matches = re.finditer(r"<([a-zA-Z_][a-zA-Z0-9_]*)>([\s\S]*?)</\1>", inner_content)
+        fields: dict[str, Any] = {}
+        for match in matches:
+            key = match.group(1)
+            raw_value = match.group(2).strip()
+            if not raw_value:
+                continue
+            try:
+                parsed_value = json.loads(raw_value)
+                self._append_partial_field(fields, key, parsed_value)
+                continue
+            except Exception:
+                pass
+
+            normalized_value = re.sub(r"<[^>]+>", " ", raw_value)
+            normalized_value = re.sub(r"\s+", " ", normalized_value).strip()
+            if not normalized_value:
+                continue
+            self._append_partial_field(fields, key, normalized_value)
+        return fields
+
+    def _parse_partial_json_object(self, inner_content: str) -> dict[str, Any]:
+        trimmed = inner_content.strip()
+        if not trimmed.startswith("{"):
+            return {}
+
+        candidate_positions: list[tuple[int, bool]] = []
+        depth = 0
+        in_string = False
+        escape_next = False
+
+        for idx, char in enumerate(trimmed):
+            if escape_next:
+                escape_next = False
+                continue
+            if char == "\\":
+                escape_next = True
+                continue
+            if char == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+
+            if char == "{":
+                depth += 1
+                continue
+            if char == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate_positions.append((idx + 1, False))
+                continue
+            if char == "," and depth == 1:
+                candidate_positions.append((idx, True))
+
+        for end_idx, requires_closing_brace in reversed(candidate_positions):
+            if end_idx <= 1:
+                continue
+            candidate = trimmed[:end_idx]
+            if requires_closing_brace:
+                candidate = candidate.rstrip()
+                if candidate.endswith(","):
+                    candidate = candidate[:-1]
+                candidate = f"{candidate}}}"
+            try:
+                parsed = json.loads(candidate)
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+        return {}
+
+    def _parse_partial_streaming_artifact_content(
+        self,
+        artifact_type: str,
+        artifact_xml: str,
+    ) -> dict[str, Any]:
+        if artifact_type == "draft_plan":
+            return parse_partial_draft_plan_xml(artifact_xml)
+
+        inner_content = self._extract_artifact_inner_content(artifact_type, artifact_xml)
+        if not inner_content.strip():
+            return {}
+
+        partial_xml_fields = self._parse_partial_xml_fields(inner_content)
+        if partial_xml_fields:
+            return partial_xml_fields
+
+        return self._parse_partial_json_object(inner_content)
+
+    def _build_artifact_marker(
+        self,
+        *,
+        artifact_type: str,
+        artifact_id: str,
+        stream_status: str,
+        has_renderable_payload: bool,
+        renderable_unit_count: int,
+        renderable_unit_type: str,
+    ) -> str:
+        if not artifact_type or not artifact_id:
+            raise ValueError("artifact_type and artifact_id are required for artifact markers")
+
+        normalized_status = self._normalize_stream_status(stream_status)
+        if renderable_unit_count < 0:
+            raise ValueError(
+                f"renderable_unit_count must be >= 0 for artifact {artifact_type}:{artifact_id}"
+            )
+        normalized_unit_type = renderable_unit_type.strip().lower()
+        if not normalized_unit_type:
+            raise ValueError(
+                f"renderable_unit_type is required for artifact {artifact_type}:{artifact_id}"
+            )
+
+        return (
+            f"[artifact:{artifact_type}:{artifact_id}:{normalized_status}:"
+            f"{str(has_renderable_payload).lower()}:{renderable_unit_count}:{normalized_unit_type}]"
+        )
+
+    def _emit_artifact_marker_if_changed(
+        self,
+        *,
+        artifact_type: str,
+        artifact_id: str,
+        stream_status: str,
+        has_renderable_payload: bool,
+        renderable_unit_count: int,
+        renderable_unit_type: str,
+    ) -> str:
+        marker = self._build_artifact_marker(
+            artifact_type=artifact_type,
+            artifact_id=artifact_id,
+            stream_status=stream_status,
+            has_renderable_payload=has_renderable_payload,
+            renderable_unit_count=renderable_unit_count,
+            renderable_unit_type=renderable_unit_type,
+        )
+        if marker == self.last_emitted_artifact_marker:
+            return ""
+        self.last_emitted_artifact_marker = marker
+        return marker
+
+    async def _emit_streaming_progress_marker_if_needed(self) -> str:
+        if not self._is_streaming_artifact() or not self.active_artifact_id or not self.tag_start:
+            return ""
+
+        if len(self.buffer) <= len(self.tag_start):
+            return ""
+
+        artifact_type = self.tag_type
+        if not artifact_type:
+            return ""
+        if f"</{artifact_type}>" in self.buffer:
+            return ""
+
+        if not self.artifact_execution_marked:
+            try:
+                self._assert_stream_status_transition("executing")
+                await ArtifactService.update_artifact_state(
+                    artifact_id=self.active_artifact_id,
+                    state={"stream_status": "executing"},
+                )
+                self.artifact_execution_marked = True
+            except ValueError:
+                raise
+            except Exception as e:
+                logger.warning(f"Failed to mark streaming artifact as executing: {e}")
+        partial_content = self._parse_partial_streaming_artifact_content(
+            artifact_type,
+            self.buffer,
+        )
+        has_renderable_payload, renderable_unit_count, renderable_unit_type = (
+            self._compute_artifact_render_meta(artifact_type, partial_content)
+        )
+        if not has_renderable_payload:
+            return ""
+
+        if renderable_unit_count < self.last_partial_renderable_unit_count:
+            return ""
+
+        partial_content_signature = json.dumps(
+            partial_content,
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        if (
+            renderable_unit_count == self.last_partial_renderable_unit_count
+            and partial_content_signature == self.last_partial_content_signature
+        ):
+            return ""
+
+        try:
+            artifact = await ArtifactService.update_artifact_content(
+                artifact_id=self.active_artifact_id,
+                content=partial_content,
+                updated_by_part_id=self.message_id,
+            )
+            if not artifact:
+                return ""
+
+            self.last_partial_renderable_unit_count = renderable_unit_count
+            self.last_partial_content_signature = partial_content_signature
+            marker = self._emit_artifact_marker_if_changed(
+                artifact_type=artifact_type,
+                artifact_id=artifact.artifact_id,
+                stream_status="executing",
+                has_renderable_payload=has_renderable_payload,
+                renderable_unit_count=renderable_unit_count,
+                renderable_unit_type=renderable_unit_type,
+            )
+            return marker
+        except Exception as e:
+            logger.warning(
+                f"Failed to persist partial {artifact_type} payload: {e}"
+            )
+            return ""
+
     def _is_streaming_artifact(self) -> bool:
         return bool(self.tag_type and self.tag_type in STREAMING_ARTIFACT_TYPES)
 
@@ -315,11 +618,16 @@ class ArtifactMiddleware:
         self.tag_type = None
         self.tag_start = None
         self.active_artifact_id = None
-        self.artifact_marker_emitted = False
         self.artifact_execution_marked = False
+        self.last_emitted_artifact_marker = None
+        self.last_partial_renderable_unit_count = 0
+        self.last_partial_content_signature = None
+        self.current_artifact_stream_status = None
 
     async def _emit_streaming_artifact_marker_if_needed(self, opening_tag: str) -> str:
         if not self._is_streaming_artifact():
+            return ""
+        if self.active_artifact_id:
             return ""
 
         artifact_type = self.tag_type
@@ -355,16 +663,39 @@ class ArtifactMiddleware:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
             return ""
 
+        self._assert_stream_status_transition("in_progress")
         self.active_artifact_id = artifact.artifact_id
-        self.artifact_marker_emitted = True
-        return f"[artifact:{artifact_type}:{artifact.artifact_id}]"
+        raw_artifact_content = getattr(artifact, "content", {})
+        artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
+        has_renderable_payload, renderable_unit_count, renderable_unit_type = (
+            self._compute_artifact_render_meta(artifact_type, artifact_content)
+        )
+        self.last_partial_renderable_unit_count = renderable_unit_count
+        self.last_partial_content_signature = (
+            json.dumps(artifact_content, sort_keys=True, ensure_ascii=False)
+            if artifact_content
+            else None
+        )
+        return self._emit_artifact_marker_if_changed(
+            artifact_type=artifact_type,
+            artifact_id=artifact.artifact_id,
+            stream_status="in_progress",
+            has_renderable_payload=has_renderable_payload,
+            renderable_unit_count=renderable_unit_count,
+            renderable_unit_type=renderable_unit_type,
+        )
 
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         artifact_type = self.tag_type
         if not artifact_type:
             return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
 
-        content = parse_artifact_xml(artifact_type, artifact_xml)
+        if artifact_type == "draft_plan":
+            content = parse_partial_draft_plan_xml(artifact_xml)
+            if not content:
+                content = parse_artifact_xml(artifact_type, artifact_xml)
+        else:
+            content = parse_artifact_xml(artifact_type, artifact_xml)
         if artifact_type == "draft_email":
             content = self._enrich_email_attachments(content)
 
@@ -376,11 +707,22 @@ class ArtifactMiddleware:
                 updated_by_part_id=self.message_id,
             )
             if artifact:
+                self._assert_stream_status_transition("complete")
                 await ArtifactService.update_artifact_state(
                     artifact_id=artifact.artifact_id,
                     state={"stream_status": "complete"},
                 )
-                return f"[artifact:{artifact_type}:{artifact.artifact_id}]"
+                has_renderable_payload, renderable_unit_count, renderable_unit_type = (
+                    self._compute_artifact_render_meta(artifact_type, content)
+                )
+                return self._emit_artifact_marker_if_changed(
+                    artifact_type=artifact_type,
+                    artifact_id=artifact.artifact_id,
+                    stream_status="complete",
+                    has_renderable_payload=has_renderable_payload,
+                    renderable_unit_count=renderable_unit_count,
+                    renderable_unit_type=renderable_unit_type,
+                )
 
         # Fallback to close-time create/update if the streaming artifact id is unavailable.
         return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
@@ -397,16 +739,27 @@ class ArtifactMiddleware:
         a new artifact is created with a backend-assigned ID.
         
         Returns:
-            The artifact reference string [artifact:type:id]
+            The artifact reference marker string
         """
         if not self.tag_type:
             raise ValueError("Artifact tag type is required before create/update")
+
+        stream_status_to_emit = (
+            self._normalize_stream_status(stream_status) if stream_status else "complete"
+        )
+        if self._is_streaming_artifact():
+            self._assert_stream_status_transition(stream_status_to_emit)
 
         # Check if artifact has an id attribute (agent is updating an existing artifact)
         existing_id = self._extract_artifact_id(artifact_xml)
         
         # Parse the artifact content
-        content = parse_artifact_xml(self.tag_type, artifact_xml)
+        if self.tag_type == "draft_plan":
+            content = parse_partial_draft_plan_xml(artifact_xml)
+            if not content:
+                content = parse_artifact_xml(self.tag_type, artifact_xml)
+        else:
+            content = parse_artifact_xml(self.tag_type, artifact_xml)
         
         # Enrich draft_email attachments with file sizes
         if self.tag_type == "draft_email":
@@ -423,9 +776,19 @@ class ArtifactMiddleware:
                 if stream_status:
                     await ArtifactService.update_artifact_state(
                         artifact_id=artifact.artifact_id,
-                        state={"stream_status": stream_status},
+                        state={"stream_status": stream_status_to_emit},
                     )
-                return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
+                has_renderable_payload, renderable_unit_count, renderable_unit_type = (
+                    self._compute_artifact_render_meta(self.tag_type, content)
+                )
+                return self._emit_artifact_marker_if_changed(
+                    artifact_type=self.tag_type,
+                    artifact_id=artifact.artifact_id,
+                    stream_status=stream_status_to_emit,
+                    has_renderable_payload=has_renderable_payload,
+                    renderable_unit_count=renderable_unit_count,
+                    renderable_unit_type=renderable_unit_type,
+                )
             else:
                 logger.warning(f"Artifact {existing_id} not found for update, creating new")
         
@@ -435,10 +798,20 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             content=content,
             created_by_part_id=self.message_id,
-            state={"stream_status": stream_status} if stream_status else None,
+            state={"stream_status": stream_status_to_emit},
         )
-        
-        return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
+
+        has_renderable_payload, renderable_unit_count, renderable_unit_type = (
+            self._compute_artifact_render_meta(self.tag_type, content)
+        )
+        return self._emit_artifact_marker_if_changed(
+            artifact_type=self.tag_type,
+            artifact_id=artifact.artifact_id,
+            stream_status=stream_status_to_emit,
+            has_renderable_payload=has_renderable_payload,
+            renderable_unit_count=renderable_unit_count,
+            renderable_unit_type=renderable_unit_type,
+        )
 
     async def flush(self) -> str:
         """Flush any remaining buffer content.

@@ -13,6 +13,8 @@ Tests cover:
 """
 
 import os
+import random
+import re
 import sys
 from types import SimpleNamespace
 
@@ -47,6 +49,21 @@ from framework.streaming.artifact_parsers import (
 )
 
 
+def artifact_marker(
+    artifact_type: str,
+    artifact_id: str,
+    stream_status: str,
+    has_renderable_payload: bool,
+    renderable_unit_count: int,
+    renderable_unit_type: str,
+) -> str:
+    return (
+        f"[artifact:{artifact_type}:{artifact_id}:{stream_status}:"
+        f"{str(has_renderable_payload).lower()}:"
+        f"{renderable_unit_count}:{renderable_unit_type}]"
+    )
+
+
 class TestTagRegistries:
     """Test the tag registry configurations."""
 
@@ -60,8 +77,7 @@ class TestTagRegistries:
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
         expected_tags = {
-            "meetings", "highlight", "code", "json",
-            "line_chart", "bar_chart", "donut_chart", "sparkline",
+            "highlight", "code", "json",
             "badge", "timeline", "map", "quiz", "kpi",
             "task_list", "task", "cta", "word_cloud", "cite",
         }
@@ -70,7 +86,7 @@ class TestTagRegistries:
 
     def test_self_closing_tags_defined(self):
         """Test that self-closing tags are properly defined."""
-        expected = {"line_chart", "bar_chart", "donut_chart", "sparkline", "badge"}
+        expected = {"badge"}
         assert SELF_CLOSING_TAGS == expected
 
     def test_all_buffered_tags_is_union(self):
@@ -79,7 +95,17 @@ class TestTagRegistries:
 
     def test_unbuffered_ui_component_tags_defined(self):
         """Test tags that intentionally stream through without middleware buffering."""
-        assert UNBUFFERED_UI_COMPONENT_TAGS == {"table"}
+        assert UNBUFFERED_UI_COMPONENT_TAGS == {
+            "table",
+            "line_chart",
+            "bar_chart",
+            "donut_chart",
+            "sparkline",
+            "calendar",
+            "meetings",
+            "email_timeline",
+            "activity_timeline",
+        }
 
     def test_streaming_artifact_types_defined(self):
         """Test artifact types that are visible before close."""
@@ -87,6 +113,9 @@ class TestTagRegistries:
             "draft_email",
             "draft_meeting_invite",
             "draft_slack_message",
+            "draft_plan",
+            "account_summary",
+            "company_news",
         }
 
     def test_no_overlap_between_artifact_and_ui(self):
@@ -101,7 +130,7 @@ class TestPatternMatching:
     def test_tag_open_pattern_matches_simple_tags(self):
         """Test TAG_OPEN_PATTERN matches simple opening tags."""
         test_cases = [
-            ("<meetings>", "meetings"),
+            ("<timeline>", "timeline"),
             ("<draft_email>", "draft_email"),
             ("<highlight>", "highlight"),
             ("<code>", "code"),
@@ -116,7 +145,7 @@ class TestPatternMatching:
         test_cases = [
             '<draft_email id="art_123">',
             '<code language="python">',
-            "<meetings view='list'>",
+            "<timeline view='list'>",
         ]
         for text in test_cases:
             match = TAG_OPEN_PATTERN.search(text)
@@ -125,8 +154,6 @@ class TestPatternMatching:
     def test_self_closing_pattern(self):
         """Test SELF_CLOSING_PATTERN matches self-closing tags."""
         test_cases = [
-            "<sparkline values='1,2,3' />",
-            '<line_chart x="a,b" y="1,2" />',
             "<badge />",
         ]
         for text in test_cases:
@@ -208,16 +235,16 @@ class TestUIComponentBuffering:
         assert middleware.in_tag is False
 
     @pytest.mark.asyncio
-    async def test_meetings_tag_buffered(self, middleware):
-        """Test that meetings tag is buffered until complete."""
-        result1 = await middleware.process_chunk("<meetings>")
+    async def test_task_list_tag_buffered(self, middleware):
+        """Test that task_list tag is buffered until complete."""
+        result1 = await middleware.process_chunk("<task_list>")
         assert result1 == ""
         
-        result2 = await middleware.process_chunk('[{"uuid": "123"}]')
+        result2 = await middleware.process_chunk('[{"title":"Step 1"}]')
         assert result2 == ""
         
-        result3 = await middleware.process_chunk("</meetings>")
-        assert '<meetings>[{"uuid": "123"}]</meetings>' in result3
+        result3 = await middleware.process_chunk("</task_list>")
+        assert '<task_list>[{"title":"Step 1"}]</task_list>' in result3
 
     @pytest.mark.asyncio
     async def test_highlight_tag_buffered(self, middleware):
@@ -465,6 +492,34 @@ class TestStreamingArtifacts:
             message_id="msg_test_456",
         )
 
+    def test_stream_status_transition_guard_rejects_regression(self, middleware):
+        middleware.tag_type = "draft_plan"
+        middleware.active_artifact_id = "art_guard_123"
+        middleware.current_artifact_stream_status = "complete"
+
+        with pytest.raises(ValueError, match="Invalid stream_status transition"):
+            middleware._assert_stream_status_transition("executing")
+
+    @pytest.mark.asyncio
+    async def test_emit_streaming_artifact_marker_skips_when_active_id_exists(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        middleware.tag_type = "draft_email"
+        middleware.active_artifact_id = "art_existing_123"
+
+        async def fail_create_artifact(**kwargs):
+            raise AssertionError("create_artifact should not be called")
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fail_create_artifact,
+        )
+
+        marker = await middleware._emit_streaming_artifact_marker_if_needed("<draft_email>")
+        assert marker == ""
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "artifact_type, inner_xml",
@@ -472,6 +527,9 @@ class TestStreamingArtifacts:
             ("draft_email", "<subject>Quarterly update</subject>"),
             ("draft_meeting_invite", "<name>Pipeline Review</name>"),
             ("draft_slack_message", "<text>Status update</text>"),
+            ("draft_plan", "<title>Pipeline plan</title>"),
+            ("account_summary", "<summary>Account snapshot</summary>"),
+            ("company_news", "<summary>Company momentum</summary>"),
         ],
     )
     async def test_streaming_artifact_emits_marker_before_close(
@@ -503,7 +561,7 @@ class TestStreamingArtifacts:
                     "state": state or {},
                 }
             )
-            return SimpleNamespace(artifact_id=artifact_id or "art_stream_123")
+            return SimpleNamespace(artifact_id=artifact_id or "art_stream_123", content=content)
 
         async def fake_update_artifact_state(artifact_id: str, state: dict):
             updated_states.append({"artifact_id": artifact_id, "state": state})
@@ -537,13 +595,41 @@ class TestStreamingArtifacts:
         )
 
         result1 = await middleware.process_chunk(f"Before <{artifact_type}>")
-        assert result1 == f"Before [artifact:{artifact_type}:art_stream_123]"
+        expected_unit_type = "item" if artifact_type == "draft_plan" else "field"
+        assert result1 == (
+            "Before "
+            + artifact_marker(
+                artifact_type=artifact_type,
+                artifact_id="art_stream_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type=expected_unit_type,
+            )
+        )
 
         result2 = await middleware.process_chunk(inner_xml)
-        assert result2 == ""
+        assert result2 == artifact_marker(
+            artifact_type=artifact_type,
+            artifact_id="art_stream_123",
+            stream_status="executing",
+            has_renderable_payload=True,
+            renderable_unit_count=1,
+            renderable_unit_type=expected_unit_type,
+        )
 
         result3 = await middleware.process_chunk(f"</{artifact_type}> after")
-        assert result3 == f"[artifact:{artifact_type}:art_stream_123] after"
+        assert result3 == (
+            artifact_marker(
+                artifact_type=artifact_type,
+                artifact_id="art_stream_123",
+                stream_status="complete",
+                has_renderable_payload=True,
+                renderable_unit_count=1,
+                renderable_unit_type=expected_unit_type,
+            )
+            + " after"
+        )
 
         assert created and created[0]["state"].get("stream_status") == "in_progress"
         assert created[0]["artifact_type"] == artifact_type
@@ -552,7 +638,9 @@ class TestStreamingArtifacts:
         assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
 
     @pytest.mark.asyncio
-    async def test_non_streaming_artifact_emits_marker_on_close(self, middleware, monkeypatch):
+    async def test_draft_plan_emits_incremental_executing_markers(self, middleware, monkeypatch):
+        updated_contents = []
+
         async def fake_create_artifact(
             conversation_id: str,
             artifact_type: str,
@@ -561,22 +649,228 @@ class TestStreamingArtifacts:
             artifact_id: str | None = None,
             state: dict | None = None,
         ):
-            return SimpleNamespace(artifact_id=artifact_id or "art_plan_123")
+            return SimpleNamespace(artifact_id=artifact_id or "art_plan_stream_123", content=content)
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        async def fake_update_artifact_content(
+            artifact_id: str,
+            content: dict,
+            updated_by_part_id: str,
+        ):
+            updated_contents.append(content)
+            return SimpleNamespace(artifact_id=artifact_id, content=content)
 
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
             fake_create_artifact,
         )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fake_update_artifact_content,
+        )
 
-        result1 = await middleware.process_chunk("Before <draft_plan>")
-        assert result1 == "Before "
+        start = await middleware.process_chunk("Before <draft_plan>")
+        assert start == (
+            "Before "
+            + artifact_marker(
+                artifact_type="draft_plan",
+                artifact_id="art_plan_stream_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="item",
+            )
+        )
 
-        result2 = await middleware.process_chunk("<title>Plan</title></draft_plan>")
-        assert result2 == "[artifact:draft_plan:art_plan_123]"
+        first_partial = await middleware.process_chunk(
+            "<title>Pipeline plan</title><steps><step><content>Step 1</content></step>"
+        )
+        assert first_partial == artifact_marker(
+            artifact_type="draft_plan",
+            artifact_id="art_plan_stream_123",
+            stream_status="executing",
+            has_renderable_payload=True,
+            renderable_unit_count=2,
+            renderable_unit_type="item",
+        )
+
+        second_partial = await middleware.process_chunk("<step><content>Step 2</content></step>")
+        assert second_partial == artifact_marker(
+            artifact_type="draft_plan",
+            artifact_id="art_plan_stream_123",
+            stream_status="executing",
+            has_renderable_payload=True,
+            renderable_unit_count=3,
+            renderable_unit_type="item",
+        )
+
+        complete = await middleware.process_chunk("</steps></draft_plan>")
+        assert complete == artifact_marker(
+            artifact_type="draft_plan",
+            artifact_id="art_plan_stream_123",
+            stream_status="complete",
+            has_renderable_payload=True,
+            renderable_unit_count=3,
+            renderable_unit_type="item",
+        )
+        assert len(updated_contents) >= 3
+
+    @pytest.mark.asyncio
+    async def test_streaming_artifact_single_chunk_skips_executing_state_update(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        updated_states = []
+
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            return SimpleNamespace(artifact_id=artifact_id or "art_single_chunk_123", content=content)
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            updated_states.append({"artifact_id": artifact_id, "state": state})
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        async def fake_update_artifact_content(
+            artifact_id: str,
+            content: dict,
+            updated_by_part_id: str,
+        ):
+            return SimpleNamespace(artifact_id=artifact_id, content=content)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fake_update_artifact_content,
+        )
+
+        output = await middleware.process_chunk(
+            "Before <draft_email><subject>Quarterly update</subject></draft_email> after"
+        )
+
+        assert output == (
+            "Before "
+            + artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_single_chunk_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+            + artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_single_chunk_123",
+                stream_status="complete",
+                has_renderable_payload=True,
+                renderable_unit_count=1,
+                renderable_unit_type="field",
+            )
+            + " after"
+        )
+        assert all(
+            state_update["state"].get("stream_status") != "executing"
+            for state_update in updated_states
+        )
+
+    @pytest.mark.asyncio
+    async def test_account_summary_streaming_partial_json_updates(self, middleware, monkeypatch):
+        updated_contents = []
+
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            return SimpleNamespace(artifact_id=artifact_id or "art_account_123", content=content)
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        async def fake_update_artifact_content(
+            artifact_id: str,
+            content: dict,
+            updated_by_part_id: str,
+        ):
+            updated_contents.append(content)
+            return SimpleNamespace(artifact_id=artifact_id, content=content)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fake_update_artifact_content,
+        )
+
+        result1 = await middleware.process_chunk("Before <account_summary>")
+        assert result1 == (
+            "Before "
+            + artifact_marker(
+                artifact_type="account_summary",
+                artifact_id="art_account_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+        )
+
+        result2 = await middleware.process_chunk('{"summary":"Account snapshot",')
+        assert result2 == artifact_marker(
+            artifact_type="account_summary",
+            artifact_id="art_account_123",
+            stream_status="executing",
+            has_renderable_payload=True,
+            renderable_unit_count=1,
+            renderable_unit_type="field",
+        )
+
+        result3 = await middleware.process_chunk('"recommendations":["Call back"]')
+        assert result3 == ""
+
+        result4 = await middleware.process_chunk("}</account_summary>")
+        assert result4 == artifact_marker(
+            artifact_type="account_summary",
+            artifact_id="art_account_123",
+            stream_status="complete",
+            has_renderable_payload=True,
+            renderable_unit_count=2,
+            renderable_unit_type="field",
+        )
+        assert updated_contents
+        assert updated_contents[0]["summary"] == "Account snapshot"
 
 
-class TestUnbufferedTableStreaming:
-    """Test that table tags now stream through without middleware buffering."""
+class TestUnbufferedStreamingTags:
+    """Test tags that stream through without middleware buffering."""
 
     @pytest.fixture
     def middleware(self):
@@ -596,6 +890,154 @@ class TestUnbufferedTableStreaming:
         assert result1 == chunk1
         assert result2 == chunk2
 
+    @pytest.mark.asyncio
+    async def test_partial_line_chart_chunks_pass_through(self, middleware):
+        chunk1 = 'Before <line_chart x="Jan,Feb" y="10,20'
+        chunk2 = ',30" theme="modern" /> after'
+
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+
+        assert result1 == chunk1
+        assert result2 == chunk2
+
+    @pytest.mark.asyncio
+    async def test_partial_meetings_chunks_pass_through(self, middleware):
+        chunk1 = 'Before <meetings>[{"uuid":"m_1","name":"Pipeline Review"'
+        chunk2 = ',{"uuid":"m_2"}]</meetings> after'
+
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+
+        assert result1 == chunk1
+        assert result2 == chunk2
+
+    @pytest.mark.asyncio
+    async def test_partial_calendar_chunks_pass_through(self, middleware):
+        chunk1 = 'Before <calendar view="week">[{"uuid":"m_1","name":"Review"'
+        chunk2 = '}]</calendar> after'
+
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+
+        assert result1 == chunk1
+        assert result2 == chunk2
+
+    @pytest.mark.asyncio
+    async def test_partial_activity_timeline_chunks_pass_through(self, middleware):
+        chunk1 = 'Before <activity_timeline>[{"type":"email","id":"e_1"'
+        chunk2 = '}]</activity_timeline> after'
+
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+
+        assert result1 == chunk1
+        assert result2 == chunk2
+
+
+class TestChunkBoundaryInvariants:
+    """Ensure chunk boundaries do not change final stream contract."""
+
+    @staticmethod
+    def _chunks_for_split_points(content: str, split_points: list[int]) -> list[str]:
+        if not split_points:
+            return [content]
+
+        chunks: list[str] = []
+        cursor = 0
+        for split_point in split_points:
+            chunks.append(content[cursor:split_point])
+            cursor = split_point
+        chunks.append(content[cursor:])
+        return [chunk for chunk in chunks if chunk]
+
+    @pytest.mark.asyncio
+    async def test_random_chunk_boundaries_preserve_final_plan_marker(self, monkeypatch):
+        content = (
+            "Before "
+            "<draft_plan><title>Pipeline plan</title><steps>"
+            "<step><content>Step 1</content></step>"
+            "<step><content>Step 2</content></step>"
+            "</steps></draft_plan> "
+            "after <table data='[]' />."
+        )
+
+        async def run_stream(split_points: list[int]) -> str:
+            middleware = ArtifactMiddleware(
+                conversation_id="conv_test_123",
+                message_id="msg_test_456",
+            )
+
+            create_count = {"value": 0}
+
+            async def fake_create_artifact(
+                conversation_id: str,
+                artifact_type: str,
+                content: dict,
+                created_by_part_id: str,
+                artifact_id: str | None = None,
+                state: dict | None = None,
+            ):
+                create_count["value"] += 1
+                resolved_id = artifact_id or f"art_stream_{create_count['value']}"
+                return SimpleNamespace(artifact_id=resolved_id, content=content)
+
+            async def fake_update_artifact_state(artifact_id: str, state: dict):
+                return SimpleNamespace(artifact_id=artifact_id)
+
+            async def fake_update_artifact_content(
+                artifact_id: str,
+                content: dict,
+                updated_by_part_id: str,
+            ):
+                return SimpleNamespace(artifact_id=artifact_id, content=content)
+
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                fake_create_artifact,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+                fake_update_artifact_state,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+                fake_update_artifact_content,
+            )
+
+            output = ""
+            for chunk in self._chunks_for_split_points(content, split_points):
+                output += await middleware.process_chunk(chunk)
+            output += await middleware.flush()
+            return output
+
+        baseline_output = await run_stream([])
+        baseline_without_markers = re.sub(r"\[artifact:[^\]]+\]", "", baseline_output)
+        baseline_complete_markers = re.findall(
+            r"\[artifact:draft_plan:art_stream_1:complete:[^\]]+\]",
+            baseline_output,
+        )
+        assert baseline_complete_markers, "Expected complete marker in baseline output"
+        baseline_complete_marker = baseline_complete_markers[-1]
+
+        rng = random.Random(20260222)
+        for _ in range(30):
+            split_count = rng.randint(1, min(len(content) - 1, 16))
+            split_points = sorted(rng.sample(range(1, len(content)), split_count))
+            candidate_output = await run_stream(split_points)
+
+            candidate_without_markers = re.sub(r"\[artifact:[^\]]+\]", "", candidate_output)
+            assert candidate_without_markers == baseline_without_markers
+
+            candidate_complete_markers = re.findall(
+                r"\[artifact:draft_plan:art_stream_1:complete:[^\]]+\]",
+                candidate_output,
+            )
+            assert candidate_complete_markers, (
+                f"Expected complete marker for split points {split_points}"
+            )
+            assert candidate_complete_markers[-1] == baseline_complete_marker
+
 
 class TestAllUIComponentTags:
     """Test all UI component tags are properly buffered."""
@@ -610,7 +1052,7 @@ class TestAllUIComponentTags:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("tag", [
-        "meetings", "timeline", "kpi",
+        "timeline", "kpi",
         "highlight", "code", "json", "quiz", "map",
         "task_list", "task", "cta", "word_cloud", "cite",
     ])
