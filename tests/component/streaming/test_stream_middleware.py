@@ -793,6 +793,53 @@ class TestStreamingArtifacts:
         )
 
     @pytest.mark.asyncio
+    async def test_streaming_artifact_close_fallback_creates_complete_after_init_failure(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        created_states = []
+
+        async def flaky_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            created_states.append(state or {})
+            if len(created_states) == 1:
+                raise RuntimeError("transient initialization failure")
+            return SimpleNamespace(artifact_id=artifact_id or "art_fallback_123", content=content)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            flaky_create_artifact,
+        )
+
+        open_result = await middleware.process_chunk("Before <draft_email>")
+        assert open_result == "Before "
+
+        close_result = await middleware.process_chunk(
+            "<subject>Quarterly update</subject></draft_email> after"
+        )
+        assert close_result == (
+            artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_fallback_123",
+                stream_status="complete",
+                has_renderable_payload=True,
+                renderable_unit_count=1,
+                renderable_unit_type="field",
+            )
+            + " after"
+        )
+        assert len(created_states) == 2
+        assert created_states[0].get("stream_status") == "in_progress"
+        assert created_states[1].get("stream_status") == "complete"
+
+    @pytest.mark.asyncio
     async def test_account_summary_streaming_partial_json_updates(self, middleware, monkeypatch):
         updated_contents = []
 

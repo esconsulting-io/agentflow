@@ -758,7 +758,10 @@ class ArtifactMiddleware:
         stream_status_to_emit = (
             self._normalize_stream_status(stream_status) if stream_status else "complete"
         )
-        if self._is_streaming_artifact():
+        should_assert_stream_transition = self._is_streaming_artifact() and (
+            stream_status is not None or self.current_artifact_stream_status is not None
+        )
+        if should_assert_stream_transition:
             self._assert_stream_status_transition(stream_status_to_emit)
 
         # Check if artifact has an id attribute (agent is updating an existing artifact)
