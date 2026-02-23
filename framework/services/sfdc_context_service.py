@@ -355,6 +355,36 @@ async def _fetch_context_by_type(sf_client, record_type: str, record_id: str) ->
     return None
 
 
+async def _collect_sfdc_context_entries(
+    sf_client,
+    context_ids: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    async def _fetch_single(item: dict[str, str]) -> dict[str, str] | None:
+        record_type = item.get("type", "").lower()
+        record_id = item.get("id", "")
+        if not record_type or not record_id:
+            return None
+        try:
+            content = await _fetch_context_by_type(sf_client, record_type, record_id)
+        except Exception as e:
+            logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
+            return None
+        if not content:
+            return None
+        return {
+            "type": record_type,
+            "id": record_id,
+            "name": item.get("name", "") or "",
+            "content": content,
+        }
+
+    return [
+        entry
+        for entry in await asyncio.gather(*(_fetch_single(item) for item in context_ids))
+        if isinstance(entry, dict)
+    ]
+
+
 async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     """
     Fetch and format SFDC context for the given record IDs.
@@ -373,26 +403,12 @@ async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     if sf_client is None:
         return ""
 
-    async def _fetch_single(item: dict[str, str]) -> str | None:
-        record_type = item.get("type", "").lower()
-        record_id = item.get("id", "")
-        if not record_type or not record_id:
-            return None
-        try:
-            return await _fetch_context_by_type(sf_client, record_type, record_id)
-        except Exception as e:
-            logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
-            return None
+    entries = await _collect_sfdc_context_entries(sf_client, context_ids)
+    context_parts = [entry["content"] for entry in entries if entry.get("content")]
 
-    context_parts = [
-        part
-        for part in await asyncio.gather(*(_fetch_single(item) for item in context_ids))
-        if isinstance(part, str) and part
-    ]
-    
     if not context_parts:
         return ""
-    
+
     return "<sfdc_context>\n" + "\n".join(context_parts) + "\n</sfdc_context>"
 
 
@@ -412,36 +428,17 @@ async def get_sfdc_entity_contexts(
     if sf_client is None:
         return []
 
-    async def _fetch_single_entity(item: dict[str, str]) -> dict[str, Any] | None:
-        record_type = item.get("type", "").lower()
-        record_id = item.get("id", "")
-        record_name = item.get("name", "") or ""
-        if not record_type or not record_id:
-            return None
-        try:
-            content = await _fetch_context_by_type(sf_client, record_type, record_id)
-
-            if not content:
-                return None
-
-            return {
-                "system": "salesforce",
-                "type": record_type,
-                "id": record_id,
-                "name": record_name,
-                "content": content,
-            }
-        except Exception as e:
-            logger.error(f"Error fetching SFDC context for {record_type} {record_id}: {e}")
-            return None
-
-    entities: list[dict[str, Any]] = [
-        entity
-        for entity in await asyncio.gather(*(_fetch_single_entity(item) for item in context_ids))
-        if isinstance(entity, dict)
+    entries = await _collect_sfdc_context_entries(sf_client, context_ids)
+    return [
+        {
+            "system": "salesforce",
+            "type": entry["type"],
+            "id": entry["id"],
+            "name": entry["name"],
+            "content": entry["content"],
+        }
+        for entry in entries
     ]
-
-    return entities
 
 
 async def _fetch_account_context(sf_client, account_id: str) -> str | None:

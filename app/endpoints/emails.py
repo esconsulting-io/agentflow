@@ -192,6 +192,65 @@ async def _resolve_attachments_for_graphql(
     return resolved
 
 
+def _validate_email_request(request: CreateDraftRequest | SendEmailRequest) -> None:
+    if not request.to or not request.to.strip():
+        raise HTTPException(status_code=400, detail="Recipient email is required")
+    if not request.subject or not request.subject.strip():
+        raise HTTPException(status_code=400, detail="Email subject is required")
+    if not request.body or not request.body.strip():
+        raise HTTPException(status_code=400, detail="Email body is required")
+
+
+async def _build_email_mutation_variables(
+    request: CreateDraftRequest | SendEmailRequest,
+    tenant_name: str,
+) -> dict[str, dict[str, Any]]:
+    payload: dict[str, Any] = {
+        "to": request.to.strip(),
+        "subject": request.subject.strip(),
+        "body": request.body.strip(),
+    }
+    if request.cc and request.cc.strip():
+        payload["cc"] = request.cc.strip()
+    if request.bcc and request.bcc.strip():
+        payload["bcc"] = request.bcc.strip()
+    resolved_attachments = await _resolve_attachments_for_graphql(request.attachments, tenant_name)
+    if resolved_attachments:
+        payload["attachments"] = resolved_attachments
+    return {"input": payload}
+
+
+def _extract_graphql_result(data: Any, key: str) -> Any:
+    if not isinstance(data, dict):
+        return None
+    result = data.get(key)
+    if result is not None:
+        return result
+    nested = data.get("data")
+    return nested.get(key) if isinstance(nested, dict) else None
+
+
+async def _execute_email_mutation(
+    *,
+    operation_name: str,
+    mutation: str,
+    result_key: str,
+    variables: dict[str, dict[str, Any]],
+    credentials: HTTPAuthorizationCredentials | None,
+) -> Any:
+    client = await get_graphql_client()
+    if client is None:
+        raise HTTPException(status_code=503, detail="Email service not available")
+    data = await client.execute(
+        operation_name,
+        mutation,
+        variables=variables,
+        profile="default",
+        bearer_token_override=credentials.credentials if credentials else None,
+    )
+    return _extract_graphql_result(data, result_key)
+
+
 class RelatedEmail(BaseModel):
     id: str
     message_id: str
@@ -247,97 +306,44 @@ async def create_email_draft(
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """
-    Create an email draft via the user's connected email provider.
-    
-    This endpoint:
-    1. Creates a draft in the user's connected email account (Gmail or Outlook)
-    2. Returns the draft ID
-    3. For Gmail, provides a URL to open the draft directly
-    
-    The frontend can then show an "Open Draft" button with the returned URL (Gmail only).
-    """
+    """Create an email draft via the connected provider."""
     try:
-        # Validate inputs
-        if not request.to or not request.to.strip():
-            raise HTTPException(status_code=400, detail="Recipient email is required")
-        
-        if not request.subject or not request.subject.strip():
-            raise HTTPException(status_code=400, detail="Email subject is required")
-        
-        if not request.body or not request.body.strip():
-            raise HTTPException(status_code=400, detail="Email body is required")
-        
-        # Get GraphQL client
-        client = await get_graphql_client()
-        if client is None:
-            raise HTTPException(status_code=503, detail="Email service not available")
-        
-        # Build variables - only include cc/bcc if they have actual values
-        variables = {
-            "input": {
-                "to": request.to.strip(),
-                "subject": request.subject.strip(),
-                "body": request.body.strip()
-            }
-        }
-        
-        # Add optional fields ONLY if they have non-empty values
-        # GraphQL requires omitting fields, not sending empty strings
-        if request.cc and request.cc.strip():
-            variables["input"]["cc"] = request.cc.strip()
-        if request.bcc and request.bcc.strip():
-            variables["input"]["bcc"] = request.bcc.strip()
-        resolved_attachments = await _resolve_attachments_for_graphql(
-            request.attachments,
-            current_user.tenant_name,
-        )
-        if resolved_attachments:
-            variables["input"]["attachments"] = resolved_attachments
-        
+        _validate_email_request(request)
+        variables = await _build_email_mutation_variables(request, current_user.tenant_name)
         logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
-        
-        # Execute GraphQL mutation
-        data = await client.execute(
-            "CreateEmailDraft",
-            CREATE_EMAIL_DRAFT_MUTATION,
+        draft_result = await _execute_email_mutation(
+            operation_name="CreateEmailDraft",
+            mutation=CREATE_EMAIL_DRAFT_MUTATION,
+            result_key="createEmailDraft",
             variables=variables,
-            profile="default",
-            bearer_token_override=credentials.credentials if credentials else None,
+            credentials=credentials,
         )
-        
-        # Parse response
-        draft_result = None
-        if "createEmailDraft" in data:
-            draft_result = data["createEmailDraft"]
-        elif "data" in data and "createEmailDraft" in data["data"]:
-            draft_result = data["data"]["createEmailDraft"]
-        
-        if draft_result and draft_result.get("success"):
-            draft_id = draft_result.get("draft_id")
-            
-            # Construct Gmail URL
-            # Note: Gmail draft URLs use the format:
-            # https://mail.google.com/mail/u/0/#drafts?compose=<draft_id>
-            gmail_url = None
-            if draft_id:
-                gmail_url = f"https://mail.google.com/mail/u/0/#drafts?compose={draft_id}"
-            
+
+        draft_result_dict = draft_result if isinstance(draft_result, dict) else None
+
+        if draft_result_dict and draft_result_dict.get("success"):
+            draft_id = draft_result_dict.get("draft_id")
+            gmail_url = f"https://mail.google.com/mail/u/0/#drafts?compose={draft_id}" if draft_id else None
+
             return CreateDraftResponse(
                 success=True,
                 draft_id=draft_id,
                 gmail_url=gmail_url,
-                message=draft_result.get("message", "Draft created successfully")
+                message=draft_result_dict.get("message", "Draft created successfully")
             )
         else:
-            error_msg = draft_result.get("message", "Unknown error") if draft_result else "No response from server"
+            error_msg = (
+                draft_result_dict.get("message", "Unknown error")
+                if draft_result_dict
+                else "No response from server"
+            )
             return CreateDraftResponse(
                 success=False,
                 draft_id=None,
                 gmail_url=None,
                 message=f"Failed to create draft: {error_msg}"
             )
-    
+
     except HTTPException:
         raise
     except Exception:
@@ -356,66 +362,18 @@ async def send_email(
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """
-    Send an email immediately via the connected provider.
-    
-    This bypasses the draft step and sends the email directly.
-    """
+    """Send an email immediately via the connected provider."""
     try:
-        # Validate inputs
-        if not request.to or not request.to.strip():
-            raise HTTPException(status_code=400, detail="Recipient email is required")
-        
-        if not request.subject or not request.subject.strip():
-            raise HTTPException(status_code=400, detail="Email subject is required")
-        
-        if not request.body or not request.body.strip():
-            raise HTTPException(status_code=400, detail="Email body is required")
-        
-        # Get GraphQL client
-        client = await get_graphql_client()
-        if client is None:
-            raise HTTPException(status_code=503, detail="Email service not available")
-        
-        # Build variables - only include cc/bcc if they have actual values
-        variables = {
-            "input": {
-                "to": request.to.strip(),
-                "subject": request.subject.strip(),
-                "body": request.body.strip()
-            }
-        }
-        
-        # Add optional fields ONLY if they have non-empty values
-        # GraphQL requires omitting fields, not sending empty strings
-        if request.cc and request.cc.strip():
-            variables["input"]["cc"] = request.cc.strip()
-        if request.bcc and request.bcc.strip():
-            variables["input"]["bcc"] = request.bcc.strip()
-        resolved_attachments = await _resolve_attachments_for_graphql(
-            request.attachments,
-            current_user.tenant_name,
-        )
-        if resolved_attachments:
-            variables["input"]["attachments"] = resolved_attachments
-        
+        _validate_email_request(request)
+        variables = await _build_email_mutation_variables(request, current_user.tenant_name)
         logger.info(f"Sending email to {request.to} with subject: {request.subject}")
-        
-        # Execute GraphQL mutation
-        data = await client.execute(
-            "SendEmail",
-            SEND_EMAIL_MUTATION,
+        send_result = await _execute_email_mutation(
+            operation_name="SendEmail",
+            mutation=SEND_EMAIL_MUTATION,
+            result_key="sendEmail",
             variables=variables,
-            profile="default",
-            bearer_token_override=credentials.credentials if credentials else None,
+            credentials=credentials,
         )
-        
-        # Parse response
-        send_result = None
-        if "sendEmail" in data:
-            send_result = data["sendEmail"]
-        elif "data" in data and "sendEmail" in data["data"]:
-            send_result = data["data"]["sendEmail"]
 
         if isinstance(send_result, dict) and send_result.get("success"):
             return SendEmailResponse(
@@ -423,18 +381,14 @@ async def send_email(
                 message_id=send_result.get("message_id"),
                 message=send_result.get("message") or f"Email sent successfully to {request.to}"
             )
-        else:
-            message = None
-            message_id = None
-            if isinstance(send_result, dict):
-                message = send_result.get("message")
-                message_id = send_result.get("message_id")
-            return SendEmailResponse(
-                success=False,
-                message_id=message_id,
-                message=message or "Failed to send email"
-            )
-    
+        message_id = send_result.get("message_id") if isinstance(send_result, dict) else None
+        message = send_result.get("message") if isinstance(send_result, dict) else None
+        return SendEmailResponse(
+            success=False,
+            message_id=message_id,
+            message=message or "Failed to send email"
+        )
+
     except HTTPException:
         raise
     except Exception:
@@ -501,9 +455,7 @@ async def query_emails(
                 profile="default",
                 bearer_token_override=credentials.credentials if credentials else None,
             )
-            payload = result.get("fetchEmails")
-            if payload is None and isinstance(result.get("data"), dict):
-                payload = result["data"].get("fetchEmails")
+            payload = _extract_graphql_result(result, "fetchEmails")
             if not isinstance(payload, list):
                 return
 

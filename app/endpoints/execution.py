@@ -324,6 +324,17 @@ class FullConversationResponse(BaseModel):
     messages: list[MessageSummary]
 
 
+def _to_conversation_summary(conv: Any) -> ConversationSummary:
+    return ConversationSummary(
+        conversation_id=conv.conversation_id,
+        title=conv.title or "New Conversation",
+        agent_id=conv.agent_id,
+        created_at=conv.created_at.isoformat(),
+        updated_at=conv.updated_at.isoformat(),
+        is_active=conv.is_active,
+    )
+
+
 async def _generate_title_background(conversation_id: str, user_message: str):
     """Background task to generate conversation title from first user message."""
     title = await title_service.generate_title(user_message, conversation_id, max_length=60)
@@ -455,15 +466,19 @@ async def chat_with_agent(
             enrichment_data = packed.enrichment_data
 
         # Ensure token validation uses the same vision payload we will send to the LLM.
+        updated_vision_parts = None
         if vision_message_parts:
-            vision_message_parts = _update_vision_message_text(vision_message_parts, llm_input)
+            updated_vision_parts = _update_vision_message_text(
+                vision_message_parts,
+                llm_input,
+            )
 
         # Final token validation for the complete LLM input
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
         max_context_tokens = get_model_context_window(token_count_model) or 100_000
 
-        if vision_message_parts:
-            messages_for_count = [{"role": "user", "content": vision_message_parts}]
+        if updated_vision_parts:
+            messages_for_count = [{"role": "user", "content": updated_vision_parts}]
         else:
             messages_for_count = [{"role": "user", "content": llm_input}]
         token_counter_fn = cast(
@@ -501,9 +516,7 @@ async def chat_with_agent(
 
         # Prepare input
         agent_input = llm_input
-        if vision_message_parts:
-            # For vision messages, merge llm_input with image parts
-            updated_vision_parts = _update_vision_message_text(vision_message_parts, llm_input)
+        if updated_vision_parts:
             conversation_history.append({"role": "user", "content": updated_vision_parts})
 
         # Build per-request context (Auth0 identity + SFDC org/user context) for system prompt injection.
@@ -783,17 +796,7 @@ async def list_conversations(
         )
         
         # Convert to response format
-        conversation_summaries = [
-            ConversationSummary(
-                conversation_id=conv.conversation_id,
-                title=conv.title or "New Conversation",
-                agent_id=conv.agent_id,
-                created_at=conv.created_at.isoformat(),
-                updated_at=conv.updated_at.isoformat(),
-                is_active=conv.is_active,
-            )
-            for conv in conversations
-        ]
+        conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
         
         return ConversationListResponse(
             conversations=conversation_summaries,
@@ -825,14 +828,7 @@ async def get_full_conversation(
         
         parts = await ConversationService.get_conversation_parts(conversation_id)
 
-        conversation_summary = ConversationSummary(
-            conversation_id=conversation.conversation_id,
-            title=conversation.title or "New Conversation",
-            agent_id=conversation.agent_id,
-            created_at=conversation.created_at.isoformat(),
-            updated_at=conversation.updated_at.isoformat(),
-            is_active=conversation.is_active,
-        )
+        conversation_summary = _to_conversation_summary(conversation)
 
         message_summaries = [
             MessageSummary(
