@@ -825,10 +825,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_artifact:
                     return None
 
-                # Merge new state with existing state
-                current_state = db_artifact.state or {}
-                current_state.update(state)
-                db_artifact.state = current_state
+                # Merge into a new dict so SQLAlchemy reliably detects JSON changes.
+                # In-place mutation of JSONB payloads can be missed without mutable wrappers.
+                db_artifact.state = {**(db_artifact.state or {}), **state}
 
                 await session.commit()
                 await session.refresh(db_artifact)

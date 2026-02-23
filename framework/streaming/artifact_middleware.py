@@ -18,16 +18,17 @@ from framework.streaming.artifact_parsers import (
     ALL_BUFFERED_TAGS,
     ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
+    STREAMING_ARTIFACT_TYPES,
     parse_artifact_xml,
 )
 
 logger = get_logger()
 
 # Pattern to detect opening tags for all buffered tag types
-# Matches: <meetings>, <draft_email id="...">, <table data='...'>, etc.
+# Matches: <meetings>, <draft_email id="...">, <timeline ...>, etc.
 TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(ALL_BUFFERED_TAGS) + r")(?:\s+[^>]*)?>")
 
-# Pattern to detect self-closing tags: <table ... />, <sparkline ... />
+# Pattern to detect self-closing tags: <sparkline ... />, <badge ... />
 SELF_CLOSING_PATTERN = re.compile(
     r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>"
 )
@@ -39,6 +40,7 @@ PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_]*$")
 # Buffer size safeguards to prevent memory issues with malformed XML
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
+ID_ATTR_PATTERN = re.compile(r'id=["\']([^"\']+)["\']')
 
 
 class ArtifactMiddleware:
@@ -75,6 +77,9 @@ class ArtifactMiddleware:
         self.in_tag = False  # True when buffering inside a tag
         self.tag_type: str | None = None  # The current tag type being buffered
         self.tag_start: str | None = None  # The opening tag string
+        self.active_artifact_id: str | None = None  # Existing/new artifact id for streaming artifacts
+        self.artifact_marker_emitted = False  # Whether marker already emitted for current artifact tag
+        self.artifact_execution_marked = False  # Whether "executing" state has been persisted
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -135,6 +140,10 @@ class ArtifactMiddleware:
             # Emit everything before the tag
             output = self.buffer[:match.start()]
             self.buffer = self.buffer[match.start():]
+
+            # Streaming artifact tags become visible immediately with an in-progress marker.
+            if self.tag_type in ARTIFACT_TYPES:
+                output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
             
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
@@ -176,14 +185,29 @@ class ArtifactMiddleware:
             )
             output = self.buffer
             self.buffer = ""
-            self.in_tag = False
-            self.tag_type = None
-            self.tag_start = None
+            self._reset_current_tag_state()
             return output
         
         # Look for closing tag
         closing_tag = f"</{self.tag_type}>"
         closing_idx = self.buffer.find(closing_tag)
+
+        # If a streaming artifact has body content but isn't complete yet, mark it as executing.
+        if (
+            self._is_streaming_artifact()
+            and self.active_artifact_id
+            and not self.artifact_execution_marked
+            and self.tag_start
+            and len(self.buffer) > len(self.tag_start)
+        ):
+            try:
+                await ArtifactService.update_artifact_state(
+                    artifact_id=self.active_artifact_id,
+                    state={"stream_status": "executing"},
+                )
+                self.artifact_execution_marked = True
+            except Exception as e:
+                logger.warning(f"Failed to mark streaming artifact as executing: {e}")
         
         if closing_idx != -1:
             # Found closing tag - extract complete tag content
@@ -193,10 +217,13 @@ class ArtifactMiddleware:
             
             # Determine how to handle based on tag type
             if self.tag_type in ARTIFACT_TYPES:
-                # Artifact: Create DB record and emit marker
+                # Artifact: finalize streaming artifact, or create/update on close.
                 try:
-                    artifact_ref = await self._create_or_update_artifact(tag_xml)
-                    output = artifact_ref
+                    if self._is_streaming_artifact() and self.active_artifact_id:
+                        artifact_ref = await self._finalize_streaming_artifact(tag_xml)
+                        output = artifact_ref
+                    else:
+                        output = await self._create_or_update_artifact(tag_xml)
                 except Exception as e:
                     logger.error(f"Failed to create artifact: {e}")
                     # On error, emit the raw XML
@@ -208,9 +235,7 @@ class ArtifactMiddleware:
             
             # Reset state
             self.buffer = remaining
-            self.in_tag = False
-            self.tag_type = None
-            self.tag_start = None
+            self._reset_current_tag_state()
             
             # Return output + any remaining content processed
             return output + await self._process_normal_buffer()
@@ -278,7 +303,93 @@ class ArtifactMiddleware:
         content["attachments"] = enriched
         return content
 
-    async def _create_or_update_artifact(self, artifact_xml: str) -> str:
+    def _is_streaming_artifact(self) -> bool:
+        return bool(self.tag_type and self.tag_type in STREAMING_ARTIFACT_TYPES)
+
+    def _extract_artifact_id(self, xml_fragment: str) -> str | None:
+        id_match = ID_ATTR_PATTERN.search(xml_fragment)
+        return id_match.group(1) if id_match else None
+
+    def _reset_current_tag_state(self) -> None:
+        self.in_tag = False
+        self.tag_type = None
+        self.tag_start = None
+        self.active_artifact_id = None
+        self.artifact_marker_emitted = False
+        self.artifact_execution_marked = False
+
+    async def _emit_streaming_artifact_marker_if_needed(self, opening_tag: str) -> str:
+        if not self._is_streaming_artifact():
+            return ""
+
+        artifact_type = self.tag_type
+        if not artifact_type:
+            return ""
+
+        artifact = None
+        existing_id = self._extract_artifact_id(opening_tag)
+        try:
+            if existing_id:
+                artifact = await ArtifactService.update_artifact_state(
+                    artifact_id=existing_id,
+                    state={"stream_status": "in_progress"},
+                )
+                if artifact is None:
+                    artifact = await ArtifactService.create_artifact(
+                        conversation_id=self.conversation_id,
+                        artifact_type=artifact_type,
+                        content={},
+                        created_by_part_id=self.message_id,
+                        artifact_id=existing_id,
+                        state={"stream_status": "in_progress"},
+                    )
+            else:
+                artifact = await ArtifactService.create_artifact(
+                    conversation_id=self.conversation_id,
+                    artifact_type=artifact_type,
+                    content={},
+                    created_by_part_id=self.message_id,
+                    state={"stream_status": "in_progress"},
+                )
+        except Exception as e:
+            logger.warning(f"Failed to initialize streaming artifact: {e}")
+            return ""
+
+        self.active_artifact_id = artifact.artifact_id
+        self.artifact_marker_emitted = True
+        return f"[artifact:{artifact_type}:{artifact.artifact_id}]"
+
+    async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
+        artifact_type = self.tag_type
+        if not artifact_type:
+            return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
+
+        content = parse_artifact_xml(artifact_type, artifact_xml)
+        if artifact_type == "draft_email":
+            content = self._enrich_email_attachments(content)
+
+        artifact_id = self.active_artifact_id
+        if artifact_id:
+            artifact = await ArtifactService.update_artifact_content(
+                artifact_id=artifact_id,
+                content=content,
+                updated_by_part_id=self.message_id,
+            )
+            if artifact:
+                await ArtifactService.update_artifact_state(
+                    artifact_id=artifact.artifact_id,
+                    state={"stream_status": "complete"},
+                )
+                return f"[artifact:{artifact_type}:{artifact.artifact_id}]"
+
+        # Fallback to close-time create/update if the streaming artifact id is unavailable.
+        return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
+
+    async def _create_or_update_artifact(
+        self,
+        artifact_xml: str,
+        stream_status: str | None = None,
+    ) -> str:
         """Parse artifact XML and create or update database record.
         
         If the XML includes an `id` attribute (e.g., `<draft_email id="art_abc123">`),
@@ -288,9 +399,11 @@ class ArtifactMiddleware:
         Returns:
             The artifact reference string [artifact:type:id]
         """
+        if not self.tag_type:
+            raise ValueError("Artifact tag type is required before create/update")
+
         # Check if artifact has an id attribute (agent is updating an existing artifact)
-        id_match = re.search(r'id=["\']([^"\']+)["\']', artifact_xml)
-        existing_id = id_match.group(1) if id_match else None
+        existing_id = self._extract_artifact_id(artifact_xml)
         
         # Parse the artifact content
         content = parse_artifact_xml(self.tag_type, artifact_xml)
@@ -307,6 +420,11 @@ class ArtifactMiddleware:
                 updated_by_part_id=self.message_id,
             )
             if artifact:
+                if stream_status:
+                    await ArtifactService.update_artifact_state(
+                        artifact_id=artifact.artifact_id,
+                        state={"stream_status": stream_status},
+                    )
                 return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
             else:
                 logger.warning(f"Artifact {existing_id} not found for update, creating new")
@@ -317,6 +435,7 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             content=content,
             created_by_part_id=self.message_id,
+            state={"stream_status": stream_status} if stream_status else None,
         )
         
         return f"[artifact:{self.tag_type}:{artifact.artifact_id}]"
@@ -334,9 +453,7 @@ class ArtifactMiddleware:
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             output = self.buffer
             self.buffer = ""
-            self.in_tag = False
-            self.tag_type = None
-            self.tag_start = None
+            self._reset_current_tag_state()
             return output
         
         output = self.buffer

@@ -22,13 +22,20 @@ ARTIFACT_TYPES: set[str] = {
     "company_news",
 }
 
+# Artifact types that should be visible in-stream before the closing tag arrives.
+# This is intentionally opt-in while we roll out streaming UI states.
+STREAMING_ARTIFACT_TYPES: set[str] = {
+    "draft_email",
+    "draft_meeting_invite",
+    "draft_slack_message",
+}
+
 # UI component tags that need buffering but NOT database storage
 # These are display-only components parsed by the frontend
 UI_COMPONENT_TAGS: set[str] = {
     # Data display
     "calendar",
     "meetings",
-    "table",
     "timeline",
     "email_timeline",
     "activity_timeline",
@@ -54,9 +61,14 @@ UI_COMPONENT_TAGS: set[str] = {
     "cite",
 }
 
+# UI component tags that should stream through raw text immediately.
+# The frontend parser handles incomplete tags progressively.
+UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
+    "table",
+}
+
 # Tags that use self-closing syntax: <tag attr="..." />
 SELF_CLOSING_TAGS: set[str] = {
-    "table",
     "line_chart",
     "bar_chart",
     "donut_chart",

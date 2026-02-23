@@ -14,6 +14,7 @@ Tests cover:
 
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,7 +40,9 @@ from framework.streaming.artifact_middleware import (
 from framework.streaming.artifact_parsers import (
     ALL_BUFFERED_TAGS,
     ARTIFACT_TYPES,
+    STREAMING_ARTIFACT_TYPES,
     UI_COMPONENT_TAGS,
+    UNBUFFERED_UI_COMPONENT_TAGS,
     SELF_CLOSING_TAGS,
 )
 
@@ -57,7 +60,7 @@ class TestTagRegistries:
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
         expected_tags = {
-            "meetings", "table", "highlight", "code", "json",
+            "meetings", "highlight", "code", "json",
             "line_chart", "bar_chart", "donut_chart", "sparkline",
             "badge", "timeline", "map", "quiz", "kpi",
             "task_list", "task", "cta", "word_cloud", "cite",
@@ -67,12 +70,24 @@ class TestTagRegistries:
 
     def test_self_closing_tags_defined(self):
         """Test that self-closing tags are properly defined."""
-        expected = {"table", "line_chart", "bar_chart", "donut_chart", "sparkline", "badge"}
+        expected = {"line_chart", "bar_chart", "donut_chart", "sparkline", "badge"}
         assert SELF_CLOSING_TAGS == expected
 
     def test_all_buffered_tags_is_union(self):
         """Test that ALL_BUFFERED_TAGS is the union of artifact and UI tags."""
         assert ALL_BUFFERED_TAGS == ARTIFACT_TYPES | UI_COMPONENT_TAGS
+
+    def test_unbuffered_ui_component_tags_defined(self):
+        """Test tags that intentionally stream through without middleware buffering."""
+        assert UNBUFFERED_UI_COMPONENT_TAGS == {"table"}
+
+    def test_streaming_artifact_types_defined(self):
+        """Test artifact types that are visible before close."""
+        assert STREAMING_ARTIFACT_TYPES == {
+            "draft_email",
+            "draft_meeting_invite",
+            "draft_slack_message",
+        }
 
     def test_no_overlap_between_artifact_and_ui(self):
         """Test that artifact types and UI components don't overlap."""
@@ -100,7 +115,6 @@ class TestPatternMatching:
         """Test TAG_OPEN_PATTERN matches tags with attributes."""
         test_cases = [
             '<draft_email id="art_123">',
-            '<table data="[...]">',
             '<code language="python">',
             "<meetings view='list'>",
         ]
@@ -111,7 +125,6 @@ class TestPatternMatching:
     def test_self_closing_pattern(self):
         """Test SELF_CLOSING_PATTERN matches self-closing tags."""
         test_cases = [
-            '<table data="[...]" />',
             "<sparkline values='1,2,3' />",
             '<line_chart x="a,b" y="1,2" />',
             "<badge />",
@@ -249,8 +262,8 @@ class TestSelfClosingTags:
         )
 
     @pytest.mark.asyncio
-    async def test_table_self_closing(self, middleware):
-        """Test self-closing table tag emitted immediately."""
+    async def test_table_self_closing_passthrough(self, middleware):
+        """Table tags are intentionally passthrough (not middleware-buffered)."""
         result = await middleware.process_chunk('<table data="[{\"a\":1}]" />')
         assert '<table data="[{\"a\":1}]" />' in result
 
@@ -273,8 +286,8 @@ class TestSelfClosingTags:
         assert '<badge variant="success" />' in result
 
     @pytest.mark.asyncio
-    async def test_self_closing_with_content_before(self, middleware):
-        """Test self-closing tag with content before it."""
+    async def test_table_passthrough_with_content_before(self, middleware):
+        """Unbuffered table passthrough preserves preceding text."""
         result = await middleware.process_chunk('Here is data: <table data="[]" />')
         assert result == 'Here is data: <table data="[]" />'
 
@@ -440,6 +453,148 @@ The end."""
         assert "<highlight>Critical data</highlight>" in result
         assert '<sparkline values="1,2,3" />' in result
         assert "The end." in result
+
+
+class TestStreamingArtifacts:
+    """Test opt-in streaming artifact lifecycle states."""
+
+    @pytest.fixture
+    def middleware(self):
+        return ArtifactMiddleware(
+            conversation_id="conv_test_123",
+            message_id="msg_test_456",
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "artifact_type, inner_xml",
+        [
+            ("draft_email", "<subject>Quarterly update</subject>"),
+            ("draft_meeting_invite", "<name>Pipeline Review</name>"),
+            ("draft_slack_message", "<text>Status update</text>"),
+        ],
+    )
+    async def test_streaming_artifact_emits_marker_before_close(
+        self,
+        middleware,
+        monkeypatch,
+        artifact_type,
+        inner_xml,
+    ):
+        created = []
+        updated_states = []
+        updated_contents = []
+
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            created.append(
+                {
+                    "conversation_id": conversation_id,
+                    "artifact_type": artifact_type,
+                    "content": content,
+                    "created_by_part_id": created_by_part_id,
+                    "artifact_id": artifact_id,
+                    "state": state or {},
+                }
+            )
+            return SimpleNamespace(artifact_id=artifact_id or "art_stream_123")
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            updated_states.append({"artifact_id": artifact_id, "state": state})
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        async def fake_update_artifact_content(
+            artifact_id: str,
+            content: dict,
+            updated_by_part_id: str,
+        ):
+            updated_contents.append(
+                {
+                    "artifact_id": artifact_id,
+                    "content": content,
+                    "updated_by_part_id": updated_by_part_id,
+                }
+            )
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fake_update_artifact_content,
+        )
+
+        result1 = await middleware.process_chunk(f"Before <{artifact_type}>")
+        assert result1 == f"Before [artifact:{artifact_type}:art_stream_123]"
+
+        result2 = await middleware.process_chunk(inner_xml)
+        assert result2 == ""
+
+        result3 = await middleware.process_chunk(f"</{artifact_type}> after")
+        assert result3 == f"[artifact:{artifact_type}:art_stream_123] after"
+
+        assert created and created[0]["state"].get("stream_status") == "in_progress"
+        assert created[0]["artifact_type"] == artifact_type
+        assert any(s["state"].get("stream_status") == "executing" for s in updated_states)
+        assert any(s["state"].get("stream_status") == "complete" for s in updated_states)
+        assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
+
+    @pytest.mark.asyncio
+    async def test_non_streaming_artifact_emits_marker_on_close(self, middleware, monkeypatch):
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            return SimpleNamespace(artifact_id=artifact_id or "art_plan_123")
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+
+        result1 = await middleware.process_chunk("Before <draft_plan>")
+        assert result1 == "Before "
+
+        result2 = await middleware.process_chunk("<title>Plan</title></draft_plan>")
+        assert result2 == "[artifact:draft_plan:art_plan_123]"
+
+
+class TestUnbufferedTableStreaming:
+    """Test that table tags now stream through without middleware buffering."""
+
+    @pytest.fixture
+    def middleware(self):
+        return ArtifactMiddleware(
+            conversation_id="conv_test_123",
+            message_id="msg_test_456",
+        )
+
+    @pytest.mark.asyncio
+    async def test_partial_table_chunks_pass_through(self, middleware):
+        chunk1 = 'Before <table data="[{\\"account\\":\\"Acme\\"}'
+        chunk2 = ',{\\"account\\":\\"Syncly\\"}]" columns="[]"/> after'
+
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+
+        assert result1 == chunk1
+        assert result2 == chunk2
 
 
 class TestAllUIComponentTags:
