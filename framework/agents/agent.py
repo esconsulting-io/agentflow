@@ -1011,6 +1011,75 @@ class Agent(Executable):
         i = 0
         n = len(scoped_parts)
 
+        def _build_tool_calls(tool_parts: list[Any]) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": tp.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": tp.tool_name or "",
+                        "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                    },
+                }
+                for tp in tool_parts
+            ]
+
+        def _build_tool_result(tp: Any) -> str:
+            if tp.output_data:
+                return serialize_tool_result(tp.output_data, tp.tool_name)
+            if tp.error_info:
+                return (
+                    json.dumps(tp.error_info)
+                    if isinstance(tp.error_info, dict)
+                    else str(tp.error_info)
+                )
+            if tp.status in {"running", "queued", "processing"}:
+                return json.dumps(
+                    {
+                        "status": tp.status,
+                        "mode": "non_blocking",
+                        "tool_call_id": tp.call_id,
+                    }
+                )
+            if tp.status == "failed":
+                return "Tool call failed"
+            return ""
+
+        def _append_tool_results(tool_parts: list[Any]) -> None:
+            for tp in tool_parts:
+                result_content = _build_tool_result(tp)
+                history.append({
+                    "role": MessageRole.TOOL,
+                    "tool_call_id": tp.call_id,
+                    "name": tp.tool_name,
+                    "content": result_content or "No output",
+                })
+
+        def _collect_tool_parts(start_index: int) -> tuple[list[Any], int]:
+            tool_parts: list[Any] = []
+            idx = start_index
+            while idx < n and scoped_parts[idx].part_type in ("tool", "sub_agent"):
+                tool_parts.append(scoped_parts[idx])
+                idx += 1
+            return tool_parts, idx
+
+        def _append_assistant_tool_turn(
+            tool_parts: list[Any],
+            content: str | None = None,
+            *,
+            force_empty_content: bool = False,
+        ) -> None:
+            msg: dict[str, Any] = {
+                "role": MessageRole.ASSISTANT,
+                "tool_calls": _build_tool_calls(tool_parts),
+            }
+            if content:
+                msg["content"] = content
+            elif force_empty_content:
+                msg["content"] = ""
+            history.append(msg)
+            _append_tool_results(tool_parts)
+
         while i < n:
             part = scoped_parts[i]
 
@@ -1035,111 +1104,19 @@ class Agent(Executable):
                         agent_texts.append(scoped_parts[i].content)
                     i += 1
 
-                # Look ahead for consecutive tool/sub_agent parts
-                tool_parts: list = []
-                while i < n and scoped_parts[i].part_type in ("tool", "sub_agent"):
-                    tool_parts.append(scoped_parts[i])
-                    i += 1
+                tool_parts, i = _collect_tool_parts(i)
 
                 content = "\n\n".join(agent_texts) if agent_texts else None
 
                 if tool_parts:
-                    # Build assistant message WITH tool_calls so subsequent
-                    # tool-role messages are valid per the OpenAI API contract.
-                    tool_calls_list = [
-                        {
-                            "id": tp.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": tp.tool_name or "",
-                                "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
-                            },
-                        }
-                        for tp in tool_parts
-                    ]
-                    msg: dict[str, Any] = {
-                        "role": MessageRole.ASSISTANT,
-                        "tool_calls": tool_calls_list,
-                    }
-                    if content:
-                        msg["content"] = content
-                    history.append(msg)
-
-                    # Add corresponding tool result messages
-                    for tp in tool_parts:
-                        result_content = ""
-                        if tp.output_data:
-                            result_content = serialize_tool_result(tp.output_data, tp.tool_name)
-                        elif tp.error_info:
-                            result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
-                        elif tp.status in {"running", "queued", "processing"}:
-                            result_content = json.dumps(
-                                {
-                                    "status": tp.status,
-                                    "mode": "non_blocking",
-                                    "tool_call_id": tp.call_id,
-                                }
-                            )
-                        elif tp.status == "failed":
-                            result_content = "Tool call failed"
-                        history.append({
-                            "role": MessageRole.TOOL,
-                            "tool_call_id": tp.call_id,
-                            "name": tp.tool_name,
-                            "content": result_content or "No output",
-                        })
+                    _append_assistant_tool_turn(tool_parts, content)
                 else:
-                    # Pure text response (no tool calls follow)
                     if content:
                         history.append({"role": MessageRole.ASSISTANT, "content": content})
 
             elif part.part_type in ("tool", "sub_agent"):
-                # Orphaned tool result without preceding agent text.
-                # Still need a valid assistant message with tool_calls.
-                tool_parts = [part]
-                i += 1
-                while i < n and scoped_parts[i].part_type in ("tool", "sub_agent"):
-                    tool_parts.append(scoped_parts[i])
-                    i += 1
-
-                tool_calls_list = [
-                    {
-                        "id": tp.call_id,
-                        "type": "function",
-                        "function": {
-                            "name": tp.tool_name or "",
-                            "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
-                        },
-                    }
-                    for tp in tool_parts
-                ]
-                history.append({
-                    "role": MessageRole.ASSISTANT,
-                    "content": "",
-                    "tool_calls": tool_calls_list,
-                })
-                for tp in tool_parts:
-                    result_content = ""
-                    if tp.output_data:
-                        result_content = serialize_tool_result(tp.output_data, tp.tool_name)
-                    elif tp.error_info:
-                        result_content = json.dumps(tp.error_info) if isinstance(tp.error_info, dict) else str(tp.error_info)
-                    elif tp.status in {"running", "queued", "processing"}:
-                        result_content = json.dumps(
-                            {
-                                "status": tp.status,
-                                "mode": "non_blocking",
-                                "tool_call_id": tp.call_id,
-                            }
-                        )
-                    elif tp.status == "failed":
-                        result_content = "Tool call failed"
-                    history.append({
-                        "role": MessageRole.TOOL,
-                        "tool_call_id": tp.call_id,
-                        "name": tp.tool_name,
-                        "content": result_content or "No output",
-                    })
+                tool_parts, i = _collect_tool_parts(i)
+                _append_assistant_tool_turn(tool_parts, force_empty_content=True)
             else:
                 i += 1
 
@@ -1212,8 +1189,6 @@ class Agent(Executable):
     def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
         """
         Normalize and resolve tool definitions based on selected tool filters.
-
-        No functional change: this centralizes the existing selection logic from `chat`.
         """
         if selected_tools is not None:
             if not selected_tools:
@@ -1270,7 +1245,7 @@ class Agent(Executable):
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
-        """Chat with LLM and stream response. API verified: openai v1.x"""
+        """Chat with LLM and stream response."""
         tools = self._resolve_selected_tool_definitions(selected_tools)
 
         system_messages = self._build_system_messages(request_context=request_context)
