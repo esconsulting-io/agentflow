@@ -793,6 +793,116 @@ class TestStreamingArtifacts:
         )
 
     @pytest.mark.asyncio
+    async def test_streaming_artifact_flush_marks_error_on_incomplete_tag(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        updated_states = []
+
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            return SimpleNamespace(artifact_id=artifact_id or "art_incomplete_flush_123", content=content)
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            updated_states.append({"artifact_id": artifact_id, "state": state})
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+
+        start = await middleware.process_chunk("Before <draft_email>")
+        assert start == (
+            "Before "
+            + artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_incomplete_flush_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+        )
+
+        partial = await middleware.process_chunk("<subject>Half written")
+        assert partial == ""
+
+        flushed = await middleware.flush()
+        assert flushed == "<draft_email><subject>Half written"
+        assert any(
+            state_update["state"].get("stream_status") == "error"
+            for state_update in updated_states
+        )
+
+    @pytest.mark.asyncio
+    async def test_streaming_artifact_buffer_overflow_marks_error(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        updated_states = []
+
+        async def fake_create_artifact(
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            return SimpleNamespace(artifact_id=artifact_id or "art_overflow_123", content=content)
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            updated_states.append({"artifact_id": artifact_id, "state": state})
+            return SimpleNamespace(artifact_id=artifact_id)
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.MAX_BUFFER_SIZE",
+            64,
+        )
+
+        start = await middleware.process_chunk("Before <draft_email>")
+        assert start == (
+            "Before "
+            + artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_overflow_123",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+                renderable_unit_count=0,
+                renderable_unit_type="field",
+            )
+        )
+
+        overflow = await middleware.process_chunk("x" * 80)
+        assert overflow == "<draft_email>" + ("x" * 80)
+        assert middleware.in_tag is False
+        assert any(
+            state_update["state"].get("stream_status") == "error"
+            for state_update in updated_states
+        )
+
+    @pytest.mark.asyncio
     async def test_streaming_artifact_close_fallback_creates_complete_after_init_failure(
         self,
         middleware,

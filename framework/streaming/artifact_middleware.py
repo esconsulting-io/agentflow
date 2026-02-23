@@ -215,6 +215,7 @@ class ArtifactMiddleware:
                 f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
                 f"Flushing incomplete tag as raw content."
             )
+            await self._mark_incomplete_streaming_artifact_as_error("buffer_overflow")
             output = self.buffer
             self.buffer = ""
             self._reset_current_tag_state()
@@ -620,6 +621,32 @@ class ArtifactMiddleware:
     def _is_streaming_artifact(self) -> bool:
         return bool(self.tag_type and self.tag_type in STREAMING_ARTIFACT_TYPES)
 
+    async def _mark_incomplete_streaming_artifact_as_error(self, reason: str) -> None:
+        if not self._is_streaming_artifact() or not self.active_artifact_id:
+            return
+
+        artifact_id = self.active_artifact_id
+        artifact_type = self.tag_type or "unknown"
+        try:
+            self._assert_stream_status_transition("error")
+        except ValueError as transition_error:
+            logger.warning(
+                "Skipping incomplete streaming artifact error transition for "
+                f"{artifact_type}:{artifact_id} ({reason}): {transition_error}"
+            )
+            return
+
+        try:
+            await ArtifactService.update_artifact_state(
+                artifact_id=artifact_id,
+                state={"stream_status": "error"},
+            )
+        except Exception as e:
+            logger.warning(
+                "Failed to mark incomplete streaming artifact as error for "
+                f"{artifact_type}:{artifact_id} ({reason}): {e}"
+            )
+
     def _extract_artifact_id(self, xml_fragment: str) -> str | None:
         id_match = ID_ATTR_PATTERN.search(xml_fragment)
         return id_match.group(1) if id_match else None
@@ -838,6 +865,9 @@ class ArtifactMiddleware:
         if self.in_tag:
             # Stream ended with incomplete tag - emit raw
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
+            await self._mark_incomplete_streaming_artifact_as_error(
+                "stream_end_with_incomplete_tag"
+            )
             output = self.buffer
             self.buffer = ""
             self._reset_current_tag_state()
