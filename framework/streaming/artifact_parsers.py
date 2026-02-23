@@ -108,13 +108,10 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
             if not stripped:
                 return {}
 
-            parsed_json = json.loads(stripped)
-            if artifact_type in {"account_summary", "company_news"}:
-                if not isinstance(parsed_json, dict):
-                    raise ValueError(
-                        f"{artifact_type} artifact must contain a JSON object payload"
-                    )
-                return parsed_json
+            try:
+                parsed_json = json.loads(stripped)
+            except json.JSONDecodeError:
+                return {"value": stripped}
 
             if isinstance(parsed_json, dict):
                 return parsed_json

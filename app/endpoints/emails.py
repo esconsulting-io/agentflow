@@ -319,20 +319,22 @@ async def create_email_draft(
             credentials=credentials,
         )
 
-        if draft_result and draft_result.get("success"):
-            draft_id = draft_result.get("draft_id")
+        draft_result_dict = draft_result if isinstance(draft_result, dict) else None
+
+        if draft_result_dict and draft_result_dict.get("success"):
+            draft_id = draft_result_dict.get("draft_id")
             gmail_url = f"https://mail.google.com/mail/u/0/#drafts?compose={draft_id}" if draft_id else None
 
             return CreateDraftResponse(
                 success=True,
                 draft_id=draft_id,
                 gmail_url=gmail_url,
-                message=draft_result.get("message", "Draft created successfully")
+                message=draft_result_dict.get("message", "Draft created successfully")
             )
         else:
             error_msg = (
-                draft_result.get("message", "Unknown error")
-                if draft_result
+                draft_result_dict.get("message", "Unknown error")
+                if draft_result_dict
                 else "No response from server"
             )
             return CreateDraftResponse(

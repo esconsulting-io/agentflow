@@ -466,15 +466,19 @@ async def chat_with_agent(
             enrichment_data = packed.enrichment_data
 
         # Ensure token validation uses the same vision payload we will send to the LLM.
+        updated_vision_parts = None
         if vision_message_parts:
-            vision_message_parts = _update_vision_message_text(vision_message_parts, llm_input)
+            updated_vision_parts = _update_vision_message_text(
+                vision_message_parts,
+                llm_input,
+            )
 
         # Final token validation for the complete LLM input
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
         max_context_tokens = get_model_context_window(token_count_model) or 100_000
 
-        if vision_message_parts:
-            messages_for_count = [{"role": "user", "content": vision_message_parts}]
+        if updated_vision_parts:
+            messages_for_count = [{"role": "user", "content": updated_vision_parts}]
         else:
             messages_for_count = [{"role": "user", "content": llm_input}]
         token_counter_fn = cast(
@@ -512,8 +516,8 @@ async def chat_with_agent(
 
         # Prepare input
         agent_input = llm_input
-        if vision_message_parts:
-            conversation_history.append({"role": "user", "content": vision_message_parts})
+        if updated_vision_parts:
+            conversation_history.append({"role": "user", "content": updated_vision_parts})
 
         # Build per-request context (Auth0 identity + SFDC org/user context) for system prompt injection.
         request_context = _build_request_context(
