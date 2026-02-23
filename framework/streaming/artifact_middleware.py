@@ -25,6 +25,7 @@ from framework.streaming.artifact_parsers import (
     ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
     STREAMING_ARTIFACT_TYPES,
+    UNBUFFERED_UI_COMPONENT_TAGS,
     parse_artifact_xml,
 )
 from framework.streaming.plan_payload import (
@@ -34,9 +35,12 @@ from framework.streaming.plan_payload import (
 
 logger = get_logger()
 
+# Explicitly define buffered tags in middleware (unbuffered tags pass through).
+BUFFERED_TAGS = ALL_BUFFERED_TAGS - UNBUFFERED_UI_COMPONENT_TAGS
+
 # Pattern to detect opening tags for all buffered tag types
 # Matches: <draft_email id="...">, <timeline ...>, <task_list ...>, etc.
-TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(ALL_BUFFERED_TAGS) + r")(?:\s+[^>]*)?>")
+TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(sorted(BUFFERED_TAGS)) + r")(?:\s+[^>]*)?>")
 
 # Pattern to detect self-closing tags: <sparkline ... />, <badge ... />
 SELF_CLOSING_PATTERN = re.compile(
@@ -193,7 +197,7 @@ class ArtifactMiddleware:
         if not partial_name:
             # A bare "<" could still be the start of any buffered tag.
             return True
-        return any(tag.startswith(partial_name) for tag in ALL_BUFFERED_TAGS)
+        return any(tag.startswith(partial_name) for tag in BUFFERED_TAGS)
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.

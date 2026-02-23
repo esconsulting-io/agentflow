@@ -151,6 +151,12 @@ class TestPatternMatching:
             match = TAG_OPEN_PATTERN.search(text)
             assert match is not None, f"Pattern should match: {text}"
 
+    def test_tag_open_pattern_excludes_unbuffered_tags(self):
+        """Unbuffered tags should never enter buffered middleware flow."""
+        for tag in UNBUFFERED_UI_COMPONENT_TAGS:
+            match = TAG_OPEN_PATTERN.search(f"<{tag}>")
+            assert match is None, f"Unbuffered tag should not match TAG_OPEN_PATTERN: {tag}"
+
     def test_self_closing_pattern(self):
         """Test SELF_CLOSING_PATTERN matches self-closing tags."""
         test_cases = [
