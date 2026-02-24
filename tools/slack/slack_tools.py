@@ -176,7 +176,10 @@ async def list_slack_channels(
             tool_name="list_slack_channels",
         )
 
-    variables = {"includeDirectMessages": include_direct_messages}
+    variables = {
+        # Group DMs are part of Slack direct-message conversation families.
+        "includeDirectMessages": include_direct_messages or include_group_direct_messages
+    }
 
     try:
         data = await execute_graphql(
