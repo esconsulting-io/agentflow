@@ -30,12 +30,12 @@ Use this when drafting a Slack message for user review/edit before sending.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_SLACK_CHANNEL_HISTORY = """**Slack Channel History:**
-`<slack_channel_history>{"conversation_id":"C...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U..."}]}</slack_channel_history>`
+`<slack_channel_history>{"conversation_id":"C...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null}]}</slack_channel_history>`
 Use this after fetching channel history so users can inspect messages and reply from the sidebar.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_SLACK_THREAD_HISTORY = """**Slack Thread History:**
-`<slack_thread_history>{"conversation_id":"C...","thread_ts":"...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U..."}]}</slack_thread_history>`
+`<slack_thread_history>{"conversation_id":"C...","thread_ts":"...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null}]}</slack_thread_history>`
 Use this after fetching thread replies so users can review and continue the thread from the sidebar.
 To revise: add `id="art_xxx"` attribute."""
 

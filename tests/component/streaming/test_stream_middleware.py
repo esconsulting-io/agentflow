@@ -530,19 +530,24 @@ class TestStreamingArtifacts:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "artifact_type, inner_xml",
+        "artifact_type, inner_xml, expected_renderable_count",
         [
-            ("draft_email", "<subject>Quarterly update</subject>"),
-            ("draft_meeting_invite", "<name>Pipeline Review</name>"),
-            ("draft_slack_message", "<text>Status update</text>"),
-            ("slack_channel_history", "<conversation_id>C123</conversation_id>"),
+            ("draft_email", "<subject>Quarterly update</subject>", 1),
+            ("draft_meeting_invite", "<name>Pipeline Review</name>", 1),
+            ("draft_slack_message", "<text>Status update</text>", 1),
+            (
+                "slack_channel_history",
+                '{"conversation_id":"C123","messages":[{"ts":"1737678000.123456","thread_ts":null,"text":"hello","user":"U123","subtype":null,"bot_id":null}]}',
+                2,
+            ),
             (
                 "slack_thread_history",
-                "<conversation_id>C123</conversation_id><thread_ts>1737678000.123456</thread_ts>",
+                '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null}]}',
+                3,
             ),
-            ("draft_plan", "<title>Pipeline plan</title>"),
-            ("account_summary", "<summary>Account snapshot</summary>"),
-            ("company_news", "<summary>Company momentum</summary>"),
+            ("draft_plan", "<title>Pipeline plan</title>", 1),
+            ("account_summary", "<summary>Account snapshot</summary>", 1),
+            ("company_news", "<summary>Company momentum</summary>", 1),
         ],
     )
     async def test_streaming_artifact_emits_marker_before_close(
@@ -551,6 +556,7 @@ class TestStreamingArtifacts:
         monkeypatch,
         artifact_type,
         inner_xml,
+        expected_renderable_count,
     ):
         created = []
         updated_states = []
@@ -609,7 +615,6 @@ class TestStreamingArtifacts:
 
         result1 = await middleware.process_chunk(f"Before <{artifact_type}>")
         expected_unit_type = "item" if artifact_type == "draft_plan" else "field"
-        expected_renderable_count = 2 if artifact_type == "slack_thread_history" else 1
         assert result1 == (
             "Before "
             + artifact_marker(
