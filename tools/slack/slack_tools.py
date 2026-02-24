@@ -225,6 +225,8 @@ async def list_slack_channels(
             conversation_type = normalize_conversation_type(raw_channel)
             if conversation_type == "group_direct_message" and not include_group_direct_messages:
                 continue
+            if conversation_type == "direct_message" and not include_direct_messages:
+                continue
 
             compact_channel = {
                 "id": channel_id,
