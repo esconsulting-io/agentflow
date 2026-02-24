@@ -196,18 +196,22 @@ async def list_slack_channels(
         result_limit = min(limit, 200)
 
         def normalize_conversation_type(raw_channel: dict[str, Any]) -> str:
+            channel_name = str(raw_channel.get("name", "")).lower()
+
             conversation_type = raw_channel.get("conversation_type")
             if isinstance(conversation_type, str) and conversation_type.strip():
-                return conversation_type.strip()
+                normalized_type = conversation_type.strip()
+                if normalized_type == "direct_message" and channel_name.startswith("mpdm-"):
+                    return "group_direct_message"
+                return normalized_type
 
             # Defensive normalization in case the API omitted conversation_type.
             channel_id = str(raw_channel.get("id", "")).upper()
-            channel_name = str(raw_channel.get("name", "")).lower()
             dm_user_id = str(raw_channel.get("dm_user_id", "")).upper()
-            if dm_user_id.startswith(("U", "W")) or channel_id.startswith("D"):
-                return "direct_message"
             if channel_name.startswith("mpdm-"):
                 return "group_direct_message"
+            if dm_user_id.startswith(("U", "W")) or channel_id.startswith("D"):
+                return "direct_message"
             if bool(raw_channel.get("is_private")):
                 return "private_channel"
             return "public_channel"
