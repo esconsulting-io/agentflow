@@ -23,6 +23,7 @@ import asyncpg
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -181,9 +182,11 @@ class TenantProvisioner:
         """
         import os
         
-        # Ensure TENANT env var is set for the seed scripts
+        # Ensure both env and context tenant are set for DB resolution.
         original_tenant = os.environ.get("TENANT")
+        original_context_tenant = get_current_tenant()
         os.environ["TENANT"] = tenant
+        set_current_tenant(tenant)
         
         try:
             # Import seed functions from scripts
@@ -219,6 +222,7 @@ class TenantProvisioner:
                 os.environ["TENANT"] = original_tenant
             elif "TENANT" in os.environ:
                 del os.environ["TENANT"]
+            set_current_tenant(original_context_tenant)
     
     async def provision_tenant(
         self,

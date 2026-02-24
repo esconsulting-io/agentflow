@@ -7,10 +7,13 @@ These endpoints should be admin-only and typically called by:
 - Admin scripts for debugging
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
+import os
 from typing import Optional
 
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel
+
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.logging.enhanced_logger import get_logger
 
@@ -41,6 +44,17 @@ class TenantStatusResponse(BaseModel):
     database_exists: bool
     agent_count: Optional[int] = None
     tool_count: Optional[int] = None
+
+
+def _restore_tenant_context(
+    original_env_tenant: str | None,
+    original_context_tenant: str | None,
+) -> None:
+    if original_env_tenant is not None:
+        os.environ["TENANT"] = original_env_tenant
+    else:
+        os.environ.pop("TENANT", None)
+    set_current_tenant(original_context_tenant)
 
 
 @router.post("/provision", response_model=TenantProvisionResponse)
@@ -91,14 +105,14 @@ async def get_tenant_status(tenant: str):
         
         if exists:
             # Get counts from the tenant database
-            import os
-            from framework.database.connection import get_database, set_current_tenant
+            from framework.database.connection import get_database
             from sqlalchemy import text
-            
-            original_tenant = os.environ.get("TENANT")
+
+            original_env_tenant = os.environ.get("TENANT")
+            original_context_tenant = get_current_tenant()
             os.environ["TENANT"] = tenant
             set_current_tenant(tenant)
-            
+
             try:
                 db = await get_database()
                 async with db.async_session_factory() as session:
@@ -108,10 +122,8 @@ async def get_tenant_status(tenant: str):
                     tools = await session.execute(text("SELECT COUNT(*) FROM tools"))
                     response.tool_count = tools.scalar()
             finally:
-                if original_tenant:
-                    os.environ["TENANT"] = original_tenant
-                    set_current_tenant(original_tenant)
-        
+                _restore_tenant_context(original_env_tenant, original_context_tenant)
+
         return response
         
     except Exception as e:
@@ -129,12 +141,13 @@ async def sync_tenant_data(tenant: str):
     - Fixing a tenant with missing data
     - After schema migrations that add new system entities
     """
-    import os
     from scripts.sync_code_to_db import _run
-    
-    original_tenant = os.environ.get("TENANT")
+
+    original_env_tenant = os.environ.get("TENANT")
+    original_context_tenant = get_current_tenant()
     os.environ["TENANT"] = tenant
-    
+    set_current_tenant(tenant)
+
     try:
         await _run(sync_agents=True, sync_tools=True, rebuild_relationships=False)
         return {"status": "success", "tenant": tenant}
@@ -142,5 +155,4 @@ async def sync_tenant_data(tenant: str):
         logger.error(f"Sync failed for tenant '{tenant}': {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        if original_tenant:
-            os.environ["TENANT"] = original_tenant
+        _restore_tenant_context(original_env_tenant, original_context_tenant)

@@ -5,6 +5,7 @@ Execute Python code for data analysis in a secure sandboxed environment.
 Leverages the existing WASM/RestrictedPython infrastructure for safety.
 """
 
+import ast
 import json
 from typing import Any
 
@@ -25,11 +26,24 @@ ALLOWED_IMPORTS = [
     "statistics",
     "datetime",
     "json",
+    "random",
+    "re",
+    "collections",
+    "itertools",
+    "functools",
+    "decimal",
+    "fractions",
+    "string",
+    "matplotlib",
     "matplotlib.pyplot",
     "seaborn",
+    "plotly",
     "plotly.express",
     "plotly.graph_objects",
+    "sklearn",
+    "scipy",
 ]
+ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
 
 
 @tool(
@@ -82,6 +96,41 @@ def python_analysis(
         # Enhanced security validation with comprehensive checks
         import re
 
+        # Validate imports from AST to prevent import bypasses.
+        try:
+            parsed_tree = ast.parse(code)
+        except SyntaxError:
+            parsed_tree = None
+
+        if parsed_tree is not None:
+            for node in ast.walk(parsed_tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if not _is_allowed_import(alias.name):
+                            return {
+                                "status": "error",
+                                "message": f"Import '{alias.name}' is not allowed in python_analysis.",
+                                "output": "",
+                                "result": None,
+                            }
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level and node.level > 0:
+                        return {
+                            "status": "error",
+                            "message": "Relative imports are not allowed in python_analysis.",
+                            "output": "",
+                            "result": None,
+                        }
+                    module_name = node.module or ""
+                    if not _is_allowed_import(module_name):
+                        module_label = module_name or "<empty module>"
+                        return {
+                            "status": "error",
+                            "message": f"Import '{module_label}' is not allowed in python_analysis.",
+                            "output": "",
+                            "result": None,
+                        }
+
         # Remove comments and strings to avoid false positives
         code_clean = re.sub(r"#.*?$", "", code, flags=re.MULTILINE)  # Remove comments
         code_clean = re.sub(r'(["\']).*?\1', "", code_clean)  # Remove string literals
@@ -100,56 +149,20 @@ def python_analysis(
             r"\b__import__\s*\(",
             r"\bopen\s*\(",
             r"\bfile\s*\(",
-            r"\bgetattr\s*\(",
-            r"\bsetattr\s*\(",
-            r"\bdelattr\s*\(",
             r"\b__builtins__\b",
             r"\b__globals__\b",
             r"\b__locals__\b",
-            r"\bcompile\s*\(",
-            r"\bbreakpoint\s*\(",
-            r"\bexit\s*\(",
-            r"\bquit\s*\(",
         ]
 
         # Check for dangerous patterns
         for pattern in dangerous_patterns:
             if re.search(pattern, code_clean):
-                # Allow specific safe imports
-                safe_imports = [
-                    "import pandas",
-                    "import numpy",
-                    "import matplotlib",
-                    "import seaborn",
-                    "import plotly",
-                    "import sklearn",
-                    "import scipy",
-                    "from pandas",
-                    "from numpy",
-                    "from matplotlib",
-                    "from seaborn",
-                    "from plotly",
-                    "from sklearn",
-                    "from scipy",
-                ]
-
-                is_safe_import = any(safe_import in code.lower() for safe_import in safe_imports)
-                if not is_safe_import:
-                    return {
-                        "status": "error",
-                        "message": "Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
-                        "output": "",
-                        "result": None,
-                    }
-
-        # Additional checks for obfuscation attempts
-        if "+" in code and any(keyword in code.lower() for keyword in ["import", "exec", "eval", "open"]):
-            return {
-                "status": "error",
-                "message": "String concatenation with potentially dangerous keywords is not allowed.",
-                "output": "",
-                "result": None,
-            }
+                return {
+                    "status": "error",
+                    "message": "Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
+                    "output": "",
+                    "result": None,
+                }
 
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name, output_file)
@@ -265,6 +278,14 @@ def python_analysis(
         }
 
 
+def _is_allowed_import(module_name: str) -> bool:
+    if not module_name:
+        return False
+    if module_name in ALLOWED_IMPORTS:
+        return True
+    return module_name.split(".")[0] in ALLOWED_IMPORT_ROOTS
+
+
 def _prepare_python_execution_code(code: str, table_name: str | None, output_file: str | None) -> str:
     """
     Prepare Python code for secure execution with proper setup.
@@ -314,6 +335,11 @@ def execute_analysis():
 {indented_user_code}
 
         # Capture any variables named 'result' or 'output'
+        if result is None:
+            try:
+                result = out
+            except NameError:
+                pass
         if result is not None:
             output_data['result'] = result
         if output is not None:
@@ -345,7 +371,7 @@ def execute_analysis():
 # Execute the analysis and print result as JSON
 result = execute_analysis()
 import json
-print(json.dumps(result))
+print(json.dumps(result, default=str))
 """
 
     return setup_code

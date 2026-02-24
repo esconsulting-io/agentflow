@@ -214,6 +214,10 @@ seed-all: seed-agents seed-tools ## Seed all system agents and validate tools
 seed-all-docker: seed-agents-docker seed-tools-docker ## Seed all system agents/tools inside Docker
 	@echo -e "$(GREEN)✅ Docker system seeding complete!$(NC)"
 
+sync-code: ## Sync code-defined agents/tools to current tenant DB
+	@echo -e "$(BLUE)Syncing code-defined agents/tools...$(NC)"
+	@source venv/bin/activate 2>/dev/null || true && python scripts/sync_code_to_db.py
+
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
 	@$(DOCKER_COMPOSE) exec redis redis-cli
@@ -284,7 +288,6 @@ deploy: ## Production deployment workflow
 	@$(MAKE) build
 	@$(MAKE) start
 	@$(MAKE) db-migrate
-	@$(MAKE) seed-all
 	@$(MAKE) health
 	@echo -e "$(GREEN)✅ Deployment complete!$(NC)"
 

@@ -782,6 +782,164 @@ result = {"blocked": "properly"}
             or "not allowed" in result["message"].lower()
         )
 
+    def test_security_allows_safe_arithmetic_with_plus(self):
+        """Test that normal arithmetic with safe imports is not falsely blocked."""
+        safe_code = """
+import numpy as np
+
+value = 1 + 2
+result = {"value": int(value)}
+"""
+
+        result = python_analysis(code=safe_code)
+
+        assert result["status"] == "success", f"Expected success, got: {result.get('message')}"
+        assert result["result"]["result"]["value"] == 3
+
+    def test_security_safe_import_does_not_bypass_unsafe_import(self):
+        """Test that unsafe imports are blocked even when safe imports are present."""
+        bypass_attempt_code = """
+import numpy as np
+import os
+
+result = {"cwd": os.getcwd()}
+"""
+
+        result = python_analysis(code=bypass_attempt_code)
+
+        assert result["status"] == "error"
+        assert (
+            "unsafe" in result["message"].lower()
+            or "restricted" in result["message"].lower()
+            or "not allowed" in result["message"].lower()
+        )
+
+    @pytest.mark.parametrize(
+        ("case_name", "analysis_code"),
+        [
+            (
+                "safe_builtin_math",
+                """
+values = [1, 3, 2]
+result = {"max": max(values), "min": min(values), "sum": sum(values)}
+""",
+            ),
+            (
+                "safe_enumerate_zip",
+                """
+a = [10, 20]
+b = ["a", "b"]
+pairs = [[n, s] for n, s in zip(a, b)]
+indexed = [[i, v] for i, v in enumerate(b)]
+result = {"pairs": pairs, "indexed": indexed}
+""",
+            ),
+            (
+                "safe_set_any_all_sorted",
+                """
+vals = [3, 1, 2, 2]
+result = {
+    "set_len": len(set(vals)),
+    "any_true": any([False, True]),
+    "all_true": all([True, True]),
+    "sorted_vals": sorted(vals),
+}
+""",
+            ),
+            (
+                "safe_statistics_datetime",
+                """
+import statistics
+from datetime import datetime, timedelta
+
+start = datetime(2025, 1, 1)
+result = {
+    "mean": float(statistics.mean([1, 2, 3])),
+    "end": (start + timedelta(days=1)).isoformat(),
+}
+""",
+            ),
+            (
+                "safe_random_re_collections",
+                """
+import random
+import re
+from collections import Counter
+
+random.seed(7)
+tokens = re.findall(r"[a-z]+", "alpha beta beta")
+result = {"sample": int(random.randint(1, 10)), "counts": dict(Counter(tokens))}
+""",
+            ),
+        ],
+    )
+    def test_standard_python_queries_allowed(self, case_name: str, analysis_code: str):
+        """Test that common standard Python analysis patterns execute successfully."""
+        result = python_analysis(code=analysis_code)
+        assert result["status"] == "success", f"{case_name} failed: {result.get('message')}"
+
+    def test_standard_out_alias_is_captured(self):
+        """Test that `out` is captured when `result` is not explicitly assigned."""
+        result = python_analysis(
+            code="""
+out = {"hello": "world", "value": 3}
+"""
+        )
+
+        assert result["status"] == "success", f"Expected success, got: {result.get('message')}"
+        assert result["result"]["result"]["hello"] == "world"
+        assert result["result"]["result"]["value"] == 3
+
+    @pytest.mark.parametrize(
+        ("case_name", "analysis_code"),
+        [
+            (
+                "unsafe_import_socket",
+                """
+import socket
+result = {"ok": True}
+""",
+            ),
+            (
+                "unsafe_import_pathlib",
+                """
+from pathlib import Path
+result = {"text": Path('/etc/hosts').read_text()}
+""",
+            ),
+            (
+                "unsafe_importlib_dynamic_import",
+                """
+import importlib
+os = importlib.import_module("os")
+result = {"cwd": os.getcwd()}
+""",
+            ),
+            (
+                "unsafe_exec_call",
+                """
+exec("x = 1")
+result = {"x": 1}
+""",
+            ),
+            (
+                "unsafe_open_call",
+                """
+f = open("/tmp/python_analysis_test.txt", "w")
+f.write("x")
+f.close()
+result = {"ok": True}
+""",
+            ),
+        ],
+    )
+    def test_harmful_python_queries_blocked(self, case_name: str, analysis_code: str):
+        """Test that harmful patterns remain blocked by security checks."""
+        result = python_analysis(code=analysis_code)
+        assert result["status"] == "error", f"{case_name} unexpectedly succeeded"
+        message = result.get("message", "").lower()
+        assert "unsafe" in message or "not allowed" in message or "restricted" in message
+
 
 class TestPythonStatsIntegration:
     """Integration tests for python_stats tool."""

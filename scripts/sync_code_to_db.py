@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 
 load_dotenv(dotenv_path=project_root / ".env")
 
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -80,11 +81,13 @@ async def main() -> None:
     )
     args = parser.parse_args()
 
-    if not os.getenv("TENANT"):
+    resolved_tenant = (os.getenv("TENANT") or "").strip()
+    if not resolved_tenant:
         db_url = os.getenv("DATABASE_URL", "")
         parsed = urlparse(db_url) if db_url else None
         inferred_tenant = (parsed.path or "").lstrip("/") if parsed else ""
         if inferred_tenant:
+            resolved_tenant = inferred_tenant
             os.environ["TENANT"] = inferred_tenant
             logger.info(f"TENANT not set; inferred TENANT='{inferred_tenant}' from DATABASE_URL")
         else:
@@ -92,12 +95,18 @@ async def main() -> None:
     if not os.getenv("DATABASE_URL"):
         raise RuntimeError("DATABASE_URL is required")
 
-    await _run(
-        sync_agents=not args.no_agents,
-        sync_tools=not args.no_tools,
-        rebuild_relationships=bool(args.rebuild_relationships),
-        prune_missing_tools=bool(args.prune_missing_tools),
-    )
+    original_context_tenant = get_current_tenant()
+    if resolved_tenant:
+        set_current_tenant(resolved_tenant)
+    try:
+        await _run(
+            sync_agents=not args.no_agents,
+            sync_tools=not args.no_tools,
+            rebuild_relationships=bool(args.rebuild_relationships),
+            prune_missing_tools=bool(args.prune_missing_tools),
+        )
+    finally:
+        set_current_tenant(original_context_tenant)
 
 
 if __name__ == "__main__":

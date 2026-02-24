@@ -5,18 +5,18 @@
 AgentFlow uses a **database-per-tenant** architecture:
 - Each tenant gets their own PostgreSQL database in Aurora
 - Database name = tenant name (e.g., `acme-corp`, `syncly`)
-- Migrations and seed data are run per-tenant
+- Migrations and code sync are run per-tenant
 
 ## Tenant Provisioning Flow
 
 When a new tenant signs up in Syncly, the following must happen:
 
 ```
-1. Create Database    →  2. Run Migrations    →  3. Seed Data
+1. Create Database    →  2. Run Migrations    →  3. Sync Code-Defined Data
    (Aurora DB)             (Alembic)              (Agents + Tools)
 ```
 
-### What Gets Seeded
+### What Gets Synced
 
 1. **System Agents**: MainAgent, SalesforceAgent, MeetingsAgent, EmailsAgent, TasksAgent
 2. **Agent Relationships**: MainAgent → sub-agents in `agent_subagents` table  
@@ -155,19 +155,24 @@ The application determines tenant from the request:
 
 ### Code Deployments (Updates)
 
-When deploying new code with updated agents/tools:
+For each tenant, run one of these:
 
 ```bash
-# Sync code-defined entities to all tenant DBs
-for tenant in $(list-tenants); do
-  TENANT=$tenant python scripts/sync_code_to_db.py
-done
+# Option A (recommended): one command does migrate + sync
+TENANT=$tenant python scripts/db_migrate.py
+
+# Option B: explicit two-step flow
+TENANT=$tenant alembic upgrade head
+TENANT=$tenant python scripts/sync_code_to_db.py
 ```
 
-Or call the sync endpoint per tenant:
+Or call the sync endpoint per tenant after migrations:
+
 ```bash
 curl -X POST https://agentflow.domain.com/admin/tenant/sync/$tenant
 ```
+
+Direct calls to `seed_system_agents.py` and `seed_system_tools.py` are internal building blocks; use `sync_code_to_db.py` (or `db_migrate.py`) as the operational entry point.
 
 ## Troubleshooting
 
