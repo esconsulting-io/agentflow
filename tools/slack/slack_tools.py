@@ -200,7 +200,7 @@ async def list_slack_channels(
 
             conversation_type = raw_channel.get("conversation_type")
             if isinstance(conversation_type, str) and conversation_type.strip():
-                normalized_type = conversation_type.strip()
+                normalized_type = conversation_type.strip().lower()
                 if normalized_type == "direct_message" and channel_name.startswith("mpdm-"):
                     return "group_direct_message"
                 return normalized_type
