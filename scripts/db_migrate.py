@@ -3,7 +3,7 @@
 Database migration script for AgentFlow deployments.
 
 This script runs Alembic migrations during deployment to ensure the database
-schema is up to date. It's designed to be run as part of the deployment process.
+schema is up to date, then syncs code-defined agents/tools for that tenant.
 """
 
 import asyncio
@@ -69,21 +69,20 @@ def run_migrations():
         return False
 
 
-def run_seeding() -> bool:
-    """Seed required system agents/tools after migrations."""
+def run_code_sync() -> bool:
+    """Sync code-defined agents/tools after migrations."""
     try:
-        # Allow deployments to opt-out
-        if os.getenv("SKIP_SEEDING") == "true":
-            logger.info("SKIP_SEEDING=true, skipping system seeding")
+        # Allow deployments to opt out.
+        if os.getenv("SKIP_SEEDING") == "true" or os.getenv("SKIP_CODE_SYNC") == "true":
+            logger.info("Skipping post-migration code sync (SKIP_SEEDING/SKIP_CODE_SYNC=true)")
             return True
 
         database_url = os.getenv("DATABASE_URL")
         if not database_url:
-            logger.warning("DATABASE_URL not set, skipping seeding")
+            logger.warning("DATABASE_URL not set, skipping post-migration code sync")
             return True
 
-        # Derive the tenant name from DATABASE_URL so the seed scripts
-        # target the same database that Alembic just migrated.
+        # Derive tenant from DATABASE_URL so sync targets the DB just migrated.
         from urllib.parse import urlparse
 
         tenant_name = os.getenv("TENANT")
@@ -95,25 +94,18 @@ def run_seeding() -> bool:
         if tenant_name:
             seed_env["TENANT"] = tenant_name
 
-        logger.info(f"Seeding system agents (tenant: {tenant_name})...")
+        logger.info(f"Syncing code-defined agents/tools (tenant: {tenant_name})...")
         subprocess.check_call(
-            [sys.executable, "scripts/seed_system_agents.py"],
+            [sys.executable, "scripts/sync_code_to_db.py"],
             cwd=str(project_root),
             env=seed_env,
         )
 
-        logger.info(f"Seeding system tools (tenant: {tenant_name})...")
-        subprocess.check_call(
-            [sys.executable, "scripts/seed_system_tools.py"],
-            cwd=str(project_root),
-            env=seed_env,
-        )
-
-        logger.info("✅ System seeding completed successfully")
+        logger.info("✅ Code sync completed successfully")
         return True
 
     except Exception as e:
-        logger.error(f"❌ Seeding failed: {e}", exc_info=True)
+        logger.error(f"❌ Post-migration code sync failed: {e}", exc_info=True)
         return False
 
 
@@ -160,9 +152,9 @@ def main():
         logger.error("Migration failed, exiting with error code 1")
         return 1
 
-    seeding_success = run_seeding()
-    if not seeding_success:
-        logger.error("Seeding failed, exiting with error code 1")
+    sync_success = run_code_sync()
+    if not sync_success:
+        logger.error("Post-migration code sync failed, exiting with error code 1")
         return 1
 
     # Verify database (async)

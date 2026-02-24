@@ -171,7 +171,7 @@ class SecureExecutor:
         execution_code += f"args = json.loads('{args_json}')\n"
         execution_code += f"kwargs = json.loads('{kwargs_json}')\n"
         execution_code += f"result = {function_name}(*args, **kwargs)\n"
-        execution_code += "print(json.dumps(result) if result is not None else 'null')\n"
+        execution_code += "print(json.dumps(result, default=str) if result is not None else 'null')\n"
 
         return execution_code
 
@@ -226,10 +226,25 @@ class SecureExecutor:
         safe_builtins_with_import["range"] = range
         safe_builtins_with_import["list"] = list
         safe_builtins_with_import["dict"] = dict
+        safe_builtins_with_import["tuple"] = tuple
+        safe_builtins_with_import["set"] = set
         safe_builtins_with_import["int"] = int
         safe_builtins_with_import["float"] = float
         safe_builtins_with_import["str"] = str
         safe_builtins_with_import["bool"] = bool
+        safe_builtins_with_import["max"] = max
+        safe_builtins_with_import["min"] = min
+        safe_builtins_with_import["sum"] = sum
+        safe_builtins_with_import["abs"] = abs
+        safe_builtins_with_import["round"] = round
+        safe_builtins_with_import["sorted"] = sorted
+        safe_builtins_with_import["zip"] = zip
+        safe_builtins_with_import["enumerate"] = enumerate
+        safe_builtins_with_import["any"] = any
+        safe_builtins_with_import["all"] = all
+        safe_builtins_with_import["map"] = map
+        safe_builtins_with_import["filter"] = filter
+        safe_builtins_with_import["isinstance"] = isinstance
         safe_builtins_with_import["_apply_"] = lambda f, *args, **kwargs: f(*args, **kwargs)
 
         restricted_globals = {
@@ -278,7 +293,7 @@ class SecureExecutor:
 
             # Ensure output ends with a JSON of result so upstream can parse
             try:
-                json_tail = json.dumps(result) if result is not None else "null"
+                json_tail = json.dumps(result, default=str) if result is not None else "null"
                 output = (output + ("\n" if output and not output.endswith("\n") else "")) + json_tail
             except Exception:
                 pass

@@ -113,6 +113,8 @@ class TestTagRegistries:
             "draft_email",
             "draft_meeting_invite",
             "draft_slack_message",
+            "slack_channel_history",
+            "slack_thread_history",
             "draft_plan",
             "account_summary",
             "company_news",
@@ -533,6 +535,11 @@ class TestStreamingArtifacts:
             ("draft_email", "<subject>Quarterly update</subject>"),
             ("draft_meeting_invite", "<name>Pipeline Review</name>"),
             ("draft_slack_message", "<text>Status update</text>"),
+            ("slack_channel_history", "<conversation_id>C123</conversation_id>"),
+            (
+                "slack_thread_history",
+                "<conversation_id>C123</conversation_id><thread_ts>1737678000.123456</thread_ts>",
+            ),
             ("draft_plan", "<title>Pipeline plan</title>"),
             ("account_summary", "<summary>Account snapshot</summary>"),
             ("company_news", "<summary>Company momentum</summary>"),
@@ -602,6 +609,7 @@ class TestStreamingArtifacts:
 
         result1 = await middleware.process_chunk(f"Before <{artifact_type}>")
         expected_unit_type = "item" if artifact_type == "draft_plan" else "field"
+        expected_renderable_count = 2 if artifact_type == "slack_thread_history" else 1
         assert result1 == (
             "Before "
             + artifact_marker(
@@ -620,7 +628,7 @@ class TestStreamingArtifacts:
             artifact_id="art_stream_123",
             stream_status="executing",
             has_renderable_payload=True,
-            renderable_unit_count=1,
+            renderable_unit_count=expected_renderable_count,
             renderable_unit_type=expected_unit_type,
         )
 
@@ -631,7 +639,7 @@ class TestStreamingArtifacts:
                 artifact_id="art_stream_123",
                 stream_status="complete",
                 has_renderable_payload=True,
-                renderable_unit_count=1,
+                renderable_unit_count=expected_renderable_count,
                 renderable_unit_type=expected_unit_type,
             )
             + " after"

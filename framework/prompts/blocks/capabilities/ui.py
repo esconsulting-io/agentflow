@@ -29,6 +29,16 @@ Required: channel, text. Optional: thread_ts.
 Use this when drafting a Slack message for user review/edit before sending.
 To revise: add `id="art_xxx"` attribute."""
 
+ARTIFACT_SLACK_CHANNEL_HISTORY = """**Slack Channel History:**
+`<slack_channel_history>{"conversation_id":"C...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U..."}]}</slack_channel_history>`
+Use this after fetching channel history so users can inspect messages and reply from the sidebar.
+To revise: add `id="art_xxx"` attribute."""
+
+ARTIFACT_SLACK_THREAD_HISTORY = """**Slack Thread History:**
+`<slack_thread_history>{"conversation_id":"C...","thread_ts":"...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U..."}]}</slack_thread_history>`
+Use this after fetching thread replies so users can review and continue the thread from the sidebar.
+To revise: add `id="art_xxx"` attribute."""
+
 # ---------------------------------------------------------------------------
 # Main Agent only: passthrough instructions for sub-agent artifacts
 # ---------------------------------------------------------------------------
@@ -79,7 +89,7 @@ Activity Timeline: `<activity_timeline>{"account_ids":["..."],"recipient_emails"
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`
