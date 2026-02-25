@@ -562,13 +562,21 @@ class Agent(Executable):
 
         context_lines: list[str] = []
         if request_context.get("user_name"):
-            context_lines.append(f"Current user name: {request_context['user_name']}")
+            context_lines.append(f"Name: {request_context['user_name']}")
         if request_context.get("user_email"):
-            context_lines.append(f"Current user email: {request_context['user_email']}")
+            context_lines.append(f"Email: {request_context['user_email']}")
+        if request_context.get("user_company"):
+            context_lines.append(f"Company: {request_context['user_company']}")
+        if request_context.get("user_title"):
+            context_lines.append(f"Title: {request_context['user_title']}")
+        if request_context.get("user_department"):
+            context_lines.append(f"Department: {request_context['user_department']}")
+        if request_context.get("user_is_manager"):
+            context_lines.append("Role: Manager")
         if request_context.get("user_timezone"):
-            context_lines.append(f"User timezone: {request_context['user_timezone']}")
+            context_lines.append(f"Timezone: {request_context['user_timezone']}")
         if context_lines:
-            parts.append("<request_context>\n" + "\n".join(context_lines) + "\n</request_context>")
+            parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
 
         runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
         if isinstance(runtime_prompt_blocks, dict):
@@ -1001,6 +1009,7 @@ class Agent(Executable):
         else:
             # Sub-agent scope: only parts under the given parent
             scoped_parts = children_by_parent.get(parent_call_id, [])
+            scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
 
         if not scoped_parts:
             return []
@@ -1012,17 +1021,26 @@ class Agent(Executable):
         n = len(scoped_parts)
 
         def _build_tool_calls(tool_parts: list[Any]) -> list[dict[str, Any]]:
-            return [
-                {
-                    "id": tp.call_id,
-                    "type": "function",
-                    "function": {
-                        "name": tp.tool_name or "",
-                        "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
-                    },
-                }
-                for tp in tool_parts
-            ]
+            tool_calls: list[dict[str, Any]] = []
+            for tp in tool_parts:
+                tool_call_id = tp.call_id
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: "
+                        f"tool/sub-agent part missing call_id "
+                        f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                    )
+                tool_calls.append(
+                    {
+                        "id": tool_call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tp.tool_name or "",
+                            "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                        },
+                    }
+                )
+            return tool_calls
 
         def _build_tool_result(tp: Any) -> str:
             if tp.output_data:
@@ -1047,10 +1065,17 @@ class Agent(Executable):
 
         def _append_tool_results(tool_parts: list[Any]) -> None:
             for tp in tool_parts:
+                tool_call_id = tp.call_id
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: "
+                        f"tool/sub-agent part missing call_id "
+                        f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                    )
                 result_content = _build_tool_result(tp)
                 history.append({
                     "role": MessageRole.TOOL,
-                    "tool_call_id": tp.call_id,
+                    "tool_call_id": tool_call_id,
                     "name": tp.tool_name,
                     "content": result_content or "No output",
                 })
@@ -1079,6 +1104,62 @@ class Agent(Executable):
                 msg["content"] = ""
             history.append(msg)
             _append_tool_results(tool_parts)
+
+        def _normalize_role(role: Any) -> str:
+            if hasattr(role, "value"):
+                role = role.value
+            return str(role)
+
+        def _validate_tool_turn_integrity() -> None:
+            declared_tool_call_ids: list[str] = []
+            declared_tool_call_id_set: set[str] = set()
+            seen_tool_result_ids: set[str] = set()
+
+            for msg in history:
+                role = _normalize_role(msg.get("role"))
+                if role == "assistant":
+                    tool_calls = msg.get("tool_calls")
+                    if not tool_calls:
+                        continue
+                    for tool_call in tool_calls:
+                        tool_call_id = tool_call.get("id")
+                        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                            raise ValueError(
+                                "Invariant violation while rebuilding history: assistant tool call missing id "
+                                f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                            )
+                        if tool_call_id in declared_tool_call_id_set:
+                            raise ValueError(
+                                "Invariant violation while rebuilding history: duplicate assistant tool call id "
+                                f"'{tool_call_id}' (conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                            )
+                        declared_tool_call_id_set.add(tool_call_id)
+                        declared_tool_call_ids.append(tool_call_id)
+                    continue
+
+                if role == "tool":
+                    tool_call_id = msg.get("tool_call_id")
+                    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                        raise ValueError(
+                            "Invariant violation while rebuilding history: tool message missing tool_call_id "
+                            f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                        )
+                    if tool_call_id not in declared_tool_call_id_set:
+                        raise ValueError(
+                            "Invariant violation while rebuilding history: orphan tool result "
+                            f"'{tool_call_id}' without matching assistant tool_call "
+                            f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                        )
+                    seen_tool_result_ids.add(tool_call_id)
+
+            missing_results = [
+                tool_call_id for tool_call_id in declared_tool_call_ids if tool_call_id not in seen_tool_result_ids
+            ]
+            if missing_results:
+                raise ValueError(
+                    "Invariant violation while rebuilding history: assistant tool calls missing tool results "
+                    f"{missing_results} (conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                )
 
         while i < n:
             part = scoped_parts[i]
@@ -1120,6 +1201,7 @@ class Agent(Executable):
             else:
                 i += 1
 
+        _validate_tool_turn_integrity()
         return history
 
     async def call_sub_agent(

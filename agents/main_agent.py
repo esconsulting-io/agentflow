@@ -4,7 +4,7 @@ from framework.prompts import build_prompt
 
 
 # Build the MainAgent system prompt using the registered blocks
-_prompt_result = build_prompt(agent_name="MainAgent")
+_prompt_result = build_prompt(agent_name="MainAgent", include_datetime=False)
 MAIN_AGENT_PROMPT = _prompt_result.prompt
 
 

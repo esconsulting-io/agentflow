@@ -331,29 +331,10 @@ def add_prompt_context(
     )
 
 
-# Backward-compatible alias used by existing call-sites (will be updated over time).
-def pack_retrieval_context(
-    *,
-    user_message: str,
-    kb_results: dict[str, Any] | None = None,
-    file_contents: list[dict[str, Any]] | None = None,
-    entities: list[dict[str, Any]] | None = None,
-    **kwargs: Any,
-) -> PromptContext:
-    return add_prompt_context(
-        message=user_message,
-        kb_results=kb_results,
-        file_contents=file_contents,
-        entities=entities,
-        **kwargs,
-    )
-
-
 __all__ = [
     "PromptContext",
     "build_llm_input_with_context_tags",
     "add_prompt_context",
-    "pack_retrieval_context",
 ]
 
 

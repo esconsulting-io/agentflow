@@ -204,6 +204,8 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     tool_index = llm_roles.index("tool")
     assert llm_roles[tool_index - 1] == "assistant"
     assert llm_roles[tool_index + 1] == "assistant"
+    assert llm_messages[tool_index - 1].get("tool_calls")
+    assert llm_messages[tool_index - 1]["tool_calls"][0]["id"] == "t1"
 
     # Invariant 3: timeline combines same-turn assistant text around tool output.
     timeline_assistants = [m for m in timeline_messages if m["role"] == "assistant"]

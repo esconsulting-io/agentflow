@@ -4,13 +4,15 @@ Agent Capabilities Endpoints.
 This module contains endpoints for agent capabilities:
 - POST /capability/retrieve - Retrieval capability
 - POST /capability/plan - Planning capability
-- POST /capability/reason - Reasoning capability
 - POST /capability/reflect - Reflection capability
 """
 
+from collections.abc import AsyncIterator
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
+from app.endpoints.shared import CapabilityRequest, get_agent_by_id
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 router = APIRouter(
@@ -23,6 +25,34 @@ router = APIRouter(
 # =============================================================================
 
 
+def _ensure_capability_enabled(agent: Any, capability_flag: str, error_detail: str) -> None:
+    """Fail fast when requested capability is disabled on the target agent."""
+    if not getattr(agent.config, capability_flag, False):
+        raise HTTPException(status_code=400, detail=error_detail)
+
+
+def _build_capability_call_id(request_call_id: str | None, prefix: str, agent_id: str) -> str:
+    """Use explicit call_id when provided, otherwise deterministic internal ID."""
+    return request_call_id or f"{prefix}_{agent_id}"
+
+
+async def _collect_capability_result(events: AsyncIterator[Any]) -> Any:
+    """Aggregate streamed capability delta events into a final result payload."""
+    result_content: Any = ""
+    async for event in events:
+        if event.type.value != "delta" or not event.content:
+            continue
+        if isinstance(event.content, str):
+            result_content = (
+                result_content + event.content
+                if isinstance(result_content, str)
+                else event.content
+            )
+        elif isinstance(event.content, dict) and "result" in event.content:
+            result_content = event.content["result"]
+    return result_content
+
+
 @router.post("/{agent_id}/capability/retrieve")
 async def call_retrieval_capability(
     request: CapabilityRequest,
@@ -32,32 +62,22 @@ async def call_retrieval_capability(
     """Call the retrieval capability of an agent."""
     agent = await get_agent_by_id(agent_id)
 
-    # Check if agent has retrieval capability
-    if not getattr(agent.config, "enable_retrieval", False):
-        raise HTTPException(
-            status_code=400,
-            detail="Agent does not have retrieval capability enabled",
+    _ensure_capability_enabled(
+        agent,
+        "enable_retrieval",
+        "Agent does not have retrieval capability enabled",
+    )
+    call_id = _build_capability_call_id(request.call_id, "retrieve", agent_id)
+    result = await _collect_capability_result(
+        agent.retrieve(
+            query=request.query,
+            conversation_history=[],
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None,
         )
-
-    # Use internal call ID for capability calls
-    call_id = request.call_id or f"retrieve_{agent_id}"
-
-    # Call the retrieval capability and collect results
-    result_content = ""
-    async for event in agent.retrieve(
-        query=request.query,
-        conversation_history=request.conversation_history or [],
-        call_id=call_id,
-        parent_call_id=None,
-        root_call_id=None,
-    ):
-        if event.type.value == "delta" and event.content:
-            if isinstance(event.content, str):
-                result_content += event.content
-            elif isinstance(event.content, dict) and "result" in event.content:
-                result_content = event.content["result"]
-
-    return {"result": result_content}
+    )
+    return {"result": result}
 
 
 @router.post("/{agent_id}/capability/plan")
@@ -69,32 +89,22 @@ async def call_planning_capability(
     """Call the planning capability of an agent."""
     agent = await get_agent_by_id(agent_id)
 
-    # Check if agent has planning capability
-    if not getattr(agent.config, "enable_planning", False):
-        raise HTTPException(
-            status_code=400,
-            detail="Agent does not have planning capability enabled",
+    _ensure_capability_enabled(
+        agent,
+        "enable_planning",
+        "Agent does not have planning capability enabled",
+    )
+    call_id = _build_capability_call_id(request.call_id, "plan", agent_id)
+    result = await _collect_capability_result(
+        agent.plan(
+            query=request.query,
+            conversation_history=[],
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None,
         )
-
-    # Use internal call ID for capability calls
-    call_id = request.call_id or f"plan_{agent_id}"
-
-    # Call the planning capability and collect results
-    result_content = ""
-    async for event in agent.plan(
-        query=request.query,
-        conversation_history=request.conversation_history or [],
-        call_id=call_id,
-        parent_call_id=None,
-        root_call_id=None,
-    ):
-        if event.type.value == "delta" and event.content:
-            if isinstance(event.content, str):
-                result_content += event.content
-            elif isinstance(event.content, dict) and "result" in event.content:
-                result_content = event.content["result"]
-
-    return {"result": result_content}
+    )
+    return {"result": result}
 
 
 
@@ -108,38 +118,28 @@ async def call_reflection_capability(
     """Call the reflection capability of an agent."""
     agent = await get_agent_by_id(agent_id)
 
-    # Check if agent has reflection capability
-    if not getattr(agent.config, "enable_reflection", False):
-        raise HTTPException(
-            status_code=400,
-            detail="Agent does not have reflection capability enabled",
-        )
+    _ensure_capability_enabled(
+        agent,
+        "enable_reflection",
+        "Agent does not have reflection capability enabled",
+    )
+    call_id = _build_capability_call_id(request.call_id, "reflect", agent_id)
 
-    # Use internal call ID for capability calls
-    call_id = request.call_id or f"reflect_{agent_id}"
-
-    # Call the reflection capability
-    # Reflection requires original query and response
+    # Reflection requires original query and response.
     if not request.original_query or not request.response:
         raise HTTPException(
             status_code=400,
             detail="Reflection requires both original_query and response",
         )
 
-    # Call the reflection capability and collect results
-    result_content = ""
-    async for event in agent.reflect(
-        response=request.response,
-        original_query=request.original_query,
-        conversation_history=request.conversation_history or [],
-        call_id=call_id,
-        parent_call_id=None,
-        root_call_id=None,
-    ):
-        if event.type.value == "delta" and event.content:
-            if isinstance(event.content, str):
-                result_content += event.content
-            elif isinstance(event.content, dict) and "result" in event.content:
-                result_content = event.content["result"]
-
-    return {"result": result_content}
+    result = await _collect_capability_result(
+        agent.reflect(
+            response=request.response,
+            original_query=request.original_query,
+            conversation_history=[],
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None,
+        )
+    )
+    return {"result": result}

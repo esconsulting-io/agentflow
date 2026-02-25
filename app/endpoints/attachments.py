@@ -70,6 +70,16 @@ def _require_conversation_id(value: str, field_name: str = "conversation_id") ->
     return normalized
 
 
+def _normalize_optional_conversation_id(value: str | None, field_name: str = "conversation_id") -> str | None:
+    """Normalize optional conversation IDs, returning None for empty values."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a string")
+    normalized = value.strip()
+    return normalized if normalized else None
+
+
 def _to_attachment_response(att: dict) -> AttachmentResponse:
     """Build AttachmentResponse with explicit metadata invariants."""
     required_fields = [
@@ -508,7 +518,7 @@ universal_router = APIRouter(
 @universal_router.post("", response_model=AttachmentResponse)
 async def upload_universal_attachment(
     current_user: Auth0User = Depends(get_current_user),
-    conversation_id: str = Form(..., description="Conversation ID for the attachment"),
+    conversation_id: str | None = Form(None, description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
 ):
     """
@@ -517,7 +527,16 @@ async def upload_universal_attachment(
     The file will be parsed and prepared for inclusion in chat context.
     Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
     """
-    conversation_id = _require_conversation_id(conversation_id)
+    conversation_id = _normalize_optional_conversation_id(conversation_id)
+
+    if conversation_id:
+        from framework.database.connection import get_database, set_current_tenant
+
+        set_current_tenant(current_user.tenant_name)
+        db = await get_database()
+        conversation_exists = await db.verify_conversation_access(conversation_id)
+        if not conversation_exists:
+            raise HTTPException(status_code=400, detail=f"conversation_id not found: {conversation_id}")
 
     # Validate file type
     if not file.filename:

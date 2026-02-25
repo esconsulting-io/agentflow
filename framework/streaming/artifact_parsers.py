@@ -21,6 +21,8 @@ ARTIFACT_TYPES: set[str] = {
     "slack_channel_history",
     "slack_thread_history",
     "draft_plan",
+    "draft_task",
+    "draft_account_summary",
     "account_summary",
     "company_news",
 }
@@ -34,6 +36,8 @@ STREAMING_ARTIFACT_TYPES: set[str] = {
     "slack_channel_history",
     "slack_thread_history",
     "draft_plan",
+    "draft_task",
+    "draft_account_summary",
     "account_summary",
     "company_news",
 }
@@ -77,6 +81,7 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
 # Tags that use self-closing syntax: <tag attr="..." />
 SELF_CLOSING_TAGS: set[str] = {
     "badge",
+    "cite",
 }
 
 # Combined set for pattern matching - all tags that need buffering

@@ -24,7 +24,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
 
     Contract:
     - For `Event` objects: `Event.seq` MUST be present (not None). If missing, that's a bug.
-    - For non-`Event` objects: we preserve legacy behavior by including a monotonically
+    - For non-`Event` objects: preserve existing behavior by including a monotonically
       increasing `seq` for deterministic ordering in the returned list.
     """
     events: list[dict[str, Any]] = []
@@ -50,7 +50,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
 
                 events.append(event_to_base_dict(event))
             else:
-                # Non-Event objects are supported for legacy/specialized streams.
+                # Non-Event objects are supported for specialized streams.
                 events.append({"content": safe_json_serialize(event), "seq": seq_fallback})
                 seq_fallback += 1
     except Exception as e:

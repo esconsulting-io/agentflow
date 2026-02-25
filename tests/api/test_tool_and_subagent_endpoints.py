@@ -705,6 +705,10 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
     )
+    monkeypatch.setattr(
+        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        AsyncMock(return_value=[]),
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -729,6 +733,314 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "c_chat_race"
     assert user_parts[0]["part_id"] == "m_chat_race"
+
+
+@pytest.mark.asyncio
+async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="chat canonical history source test")
+    agent_id = test_registry.register(master)
+
+    captured_history: list[dict[str, object]] = []
+    canonical_history = [
+        {"role": "user", "content": "Find the ACME account owner."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_lookup_owner",
+                    "type": "function",
+                    "function": {"name": "lookup_owner", "arguments": '{"account":"ACME"}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_lookup_owner",
+            "name": "lookup_owner",
+            "content": '{"owner":"Jane Doe"}',
+        },
+        {"role": "assistant", "content": "The ACME account owner is Jane Doe."},
+    ]
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_sfdc_context_block():
+        return None
+
+    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+        return None
+
+    async def _noop_add_user_message_part(*args, **kwargs):
+        return None
+
+    async def deterministic_run(self, input: str, **kwargs):
+        nonlocal captured_history
+        call_id = kwargs.get("call_id") or "agent_history_source_test_call"
+        root_call_id = kwargs.get("root_call_id") or call_id
+        captured_history = list(kwargs.get("conversation_history") or [])
+        context = ExecutionContext(
+            call_id=call_id,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=root_call_id,
+            stream=kwargs.get("stream", False),
+            verbose=kwargs.get("verbose", False),
+            conversation_id=kwargs.get("conversation_id"),
+            message_id=kwargs.get("message_id"),
+            conversation_history=captured_history,
+            initial_seq=kwargs.get("initial_seq"),
+        )
+
+        yield Event.start(
+            call_id=call_id,
+            name=self.name,
+            role=self.role,
+            input=input,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+        metrics = ExecutionMetrics(duration=0.0, success=True, custom_metrics=context.get_custom_metrics())
+        yield Event.end(
+            call_id=call_id,
+            result={"ok": True},
+            metrics=metrics,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+
+    master.run = types.MethodType(deterministic_run, master)
+
+    rebuild_mock = AsyncMock(return_value=canonical_history)
+    monkeypatch.setattr(
+        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        rebuild_mock,
+    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
+    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "Use previous owner lookup and draft an email.",
+            "conversation_id": "c_hist_source",
+            "message_id": "m_hist_source",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/chat",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    rebuild_mock.assert_awaited_once_with("c_hist_source", parent_call_id=None)
+    assert captured_history == canonical_history
+
+
+@pytest.mark.asyncio
+async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="chat canonical structured history test")
+    agent_id = test_registry.register(master)
+
+    captured_history: list[dict[str, object]] = []
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_sfdc_context_block():
+        return None
+
+    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+        return None
+
+    async def _noop_add_user_message_part(*args, **kwargs):
+        return None
+
+    async def deterministic_run(self, input: str, **kwargs):
+        nonlocal captured_history
+        call_id = kwargs.get("call_id") or "agent_client_history_passthrough_test_call"
+        root_call_id = kwargs.get("root_call_id") or call_id
+        captured_history = list(kwargs.get("conversation_history") or [])
+        context = ExecutionContext(
+            call_id=call_id,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=root_call_id,
+            stream=kwargs.get("stream", False),
+            verbose=kwargs.get("verbose", False),
+            conversation_id=kwargs.get("conversation_id"),
+            message_id=kwargs.get("message_id"),
+            conversation_history=captured_history,
+            initial_seq=kwargs.get("initial_seq"),
+        )
+
+        yield Event.start(
+            call_id=call_id,
+            name=self.name,
+            role=self.role,
+            input=input,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+        metrics = ExecutionMetrics(duration=0.0, success=True, custom_metrics=context.get_custom_metrics())
+        yield Event.end(
+            call_id=call_id,
+            result={"ok": True},
+            metrics=metrics,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+
+    master.run = types.MethodType(deterministic_run, master)
+
+    canonical_history = [
+        {
+            "role": "system",
+            "content": [{"type": "text", "text": "Follow account communication policy."}],
+        },
+        {"role": "user", "content": [{"type": "text", "text": "Who owns ACME?"}]},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_lookup_owner",
+                    "type": "function",
+                    "function": {"name": "lookup_owner", "arguments": '{"account":"ACME"}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_lookup_owner",
+            "name": "lookup_owner",
+            "content": {"owner": "Jane Doe"},
+        },
+        {"role": "assistant", "content": "The ACME owner is Jane Doe."},
+    ]
+    rebuild_mock = AsyncMock(return_value=canonical_history)
+    monkeypatch.setattr(
+        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        rebuild_mock,
+    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
+    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "Draft an email to the owner.",
+            "conversation_id": "c_client_hist_passthrough",
+            "message_id": "m_client_hist_passthrough",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/chat",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    rebuild_mock.assert_awaited_once_with("c_client_hist_passthrough", parent_call_id=None)
+    assert captured_history == canonical_history
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_removed_conversation_history_field(test_registry):
+    master = Agent(name="MasterAgent", description="chat removed field rejection test")
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "hello",
+            "conversation_id": "c_removed_hist",
+            "message_id": "m_removed_hist",
+            "conversation_history": [{"role": "user", "content": "removed-field"}],
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/chat",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 422
+    detail = resp.json().get("detail", [])
+    assert any("conversation_history" in str(item) for item in detail)
+
+
+@pytest.mark.asyncio
+async def test_capability_retrieve_rejects_removed_conversation_history_field(test_registry):
+    master = Agent(name="MasterAgent", description="capability removed field rejection test")
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "query": "find relevant docs",
+            "conversation_history": [{"role": "user", "content": "removed-field"}],
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/capability/retrieve",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 422
+    detail = resp.json().get("detail", [])
+    assert any("conversation_history" in str(item) for item in detail)
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_rejects_removed_reset_conversation_history_field(test_registry):
+    master = Agent(name="MasterAgent", description="sub-agent removed field rejection test")
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "run",
+            "conversation_id": "c_removed_reset",
+            "message_id": "m_removed_reset",
+            "reset_conversation_history": True,
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/subagents/Mini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 422
+    detail = resp.json().get("detail", [])
+    assert any("reset_conversation_history" in str(item) for item in detail)
 
 
 @pytest.mark.asyncio
@@ -786,6 +1098,10 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         _mock_get_sub_agent_history,
     )
     monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)
+    monkeypatch.setattr(
+        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        AsyncMock(return_value=[]),
+    )
 
     async def deterministic_run(self, input: str, **kwargs):
         call_id = kwargs.get("call_id") or "agent_test_call"

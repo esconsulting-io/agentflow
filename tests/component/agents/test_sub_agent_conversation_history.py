@@ -295,3 +295,61 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
     assert history[2]["role"].value == "tool"
     assert history[3]["role"].value == "assistant"
     assert history[3]["content"] == "3 activities found"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_history_fails_when_tool_part_missing_call_id():
+    """Missing tool call IDs are invariant violations and must fail loudly."""
+    parts = [
+        _make_part("user", "Run tool", 0),
+        _make_part("agent", "Calling tool.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id=None,
+            parent_call_id="a1",
+            tool_name="lookup",
+            status="completed",
+            output_data={"result": "ok"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        with pytest.raises(ValueError, match="missing call_id"):
+            await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+
+@pytest.mark.asyncio
+async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
+    """Duplicate tool call IDs in reconstructed turns are rejected."""
+    parts = [
+        _make_part("user", "Run two tools", 0),
+        _make_part("agent", "Calling tools.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_a",
+            status="completed",
+            output_data={"result": "a"},
+        ),
+        _make_part(
+            "tool", None, 3,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_b",
+            status="completed",
+            output_data={"result": "b"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        with pytest.raises(ValueError, match="duplicate assistant tool call id"):
+            await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)

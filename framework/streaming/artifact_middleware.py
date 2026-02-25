@@ -47,9 +47,10 @@ SELF_CLOSING_PATTERN = re.compile(
     r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>"
 )
 
-# Pattern to detect potential partial opening tags at end of buffer
-# This prevents emitting incomplete tags like "<cale" when more data is coming
-PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_]*$")
+# Pattern to detect potential partial opening tags at end of buffer.
+# Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
+# buffered until they can be parsed as complete opening/self-closing tags.
+PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
 
 # Buffer size safeguards to prevent memory issues with malformed XML
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
@@ -105,6 +106,10 @@ class ArtifactMiddleware:
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature: str | None = None
         self.current_artifact_stream_status: str | None = None
+        # Track markdown code context so literal tag references (e.g. `<company_news>`)
+        # are not interpreted as executable XML tags.
+        self.in_fenced_code_block = False
+        self.in_inline_code_span = False
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -131,7 +136,7 @@ class ArtifactMiddleware:
         # First, check for complete self-closing tags and emit them
         # Process all self-closing tags in sequence
         while True:
-            self_close_match = SELF_CLOSING_PATTERN.search(self.buffer)
+            self_close_match = self._find_first_match_outside_markdown_code(SELF_CLOSING_PATTERN)
             if not self_close_match:
                 break
             
@@ -142,13 +147,14 @@ class ArtifactMiddleware:
             
             # Update buffer to remaining content and continue processing
             self.buffer = after
+            self._advance_markdown_code_context(before + tag)
             
             # Emit: content before + complete tag + recursively process remaining
             remaining = await self._process_normal_buffer()
             return before + tag + remaining
         
         # Check if we have an opening tag for content-bearing tags
-        match = TAG_OPEN_PATTERN.search(self.buffer)
+        match = self._find_first_match_outside_markdown_code(TAG_OPEN_PATTERN)
         
         if match:
             tag_type = match.group(1)
@@ -165,6 +171,7 @@ class ArtifactMiddleware:
             # Emit everything before the tag
             output = self.buffer[:match.start()]
             self.buffer = self.buffer[match.start():]
+            self._advance_markdown_code_context(output)
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if self.tag_type in ARTIFACT_TYPES:
@@ -179,24 +186,99 @@ class ArtifactMiddleware:
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
             partial_tag = partial_match.group(0)
-            if self._should_buffer_partial_tag(partial_tag):
+            if (
+                self._should_buffer_partial_tag(partial_tag)
+                and not self._is_position_inside_markdown_code(partial_match.start())
+            ):
                 # Keep possible buffered-tag prefix in buffer, emit the rest.
                 output = self.buffer[:partial_match.start()]
                 self.buffer = self.buffer[partial_match.start():]
+                self._advance_markdown_code_context(output)
                 return output
         
         # No tag-related content, emit everything
         output = self.buffer
         self.buffer = ""
+        self._advance_markdown_code_context(output)
         return output
 
+    def _advance_markdown_code_context(self, text: str) -> None:
+        """Advance markdown code-span state for emitted text."""
+        if not text:
+            return
+
+        idx = 0
+        text_len = len(text)
+        while idx < text_len:
+            if text[idx] != "`":
+                idx += 1
+                continue
+
+            run_len = 1
+            while idx + run_len < text_len and text[idx + run_len] == "`":
+                run_len += 1
+
+            if run_len >= 3 and not self.in_inline_code_span:
+                self.in_fenced_code_block = not self.in_fenced_code_block
+            elif not self.in_fenced_code_block:
+                # Covers single and multi-backtick inline code spans.
+                self.in_inline_code_span = not self.in_inline_code_span
+
+            idx += run_len
+
+    def _is_position_inside_markdown_code(self, position: int) -> bool:
+        """
+        Return True when the given buffer position is inside markdown code context.
+
+        Uses current stream-level markdown state plus a prefix scan for this buffer.
+        """
+        if position <= 0:
+            return self.in_fenced_code_block or self.in_inline_code_span
+
+        fenced = self.in_fenced_code_block
+        inline = self.in_inline_code_span
+        prefix = self.buffer[:position]
+
+        idx = 0
+        prefix_len = len(prefix)
+        while idx < prefix_len:
+            if prefix[idx] != "`":
+                idx += 1
+                continue
+
+            run_len = 1
+            while idx + run_len < prefix_len and prefix[idx + run_len] == "`":
+                run_len += 1
+
+            if run_len >= 3 and not inline:
+                fenced = not fenced
+            elif not fenced:
+                inline = not inline
+
+            idx += run_len
+
+        return fenced or inline
+
+    def _find_first_match_outside_markdown_code(self, pattern: re.Pattern) -> re.Match | None:
+        """Find first regex match that is not inside markdown inline/fenced code."""
+        for match in pattern.finditer(self.buffer):
+            if not self._is_position_inside_markdown_code(match.start()):
+                return match
+        return None
+
     def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
-        if not partial_tag.startswith("<"):
-            return False
-        partial_name = partial_tag[1:]
-        if not partial_name:
+        if partial_tag == "<":
             # A bare "<" could still be the start of any buffered tag.
             return True
+        if not partial_tag.startswith("<"):
+            return False
+        partial_body = partial_tag[1:].lstrip()
+        if not partial_body or partial_body.startswith("/"):
+            return False
+        name_match = re.match(r"[a-z_][a-z0-9_]*", partial_body)
+        if not name_match:
+            return False
+        partial_name = name_match.group(0)
         return any(tag.startswith(partial_name) for tag in BUFFERED_TAGS)
 
     async def _process_tag_buffer(self) -> str:
@@ -222,6 +304,7 @@ class ArtifactMiddleware:
             await self._mark_incomplete_streaming_artifact_as_error("buffer_overflow")
             output = self.buffer
             self.buffer = ""
+            self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
             return output
         
@@ -259,6 +342,7 @@ class ArtifactMiddleware:
             
             # Reset state
             self.buffer = remaining
+            self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
             
             # Return output + any remaining content processed
@@ -874,11 +958,13 @@ class ArtifactMiddleware:
             )
             output = self.buffer
             self.buffer = ""
+            self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
             return output
         
         output = self.buffer
         self.buffer = ""
+        self._advance_markdown_code_context(output)
         return output
 
 

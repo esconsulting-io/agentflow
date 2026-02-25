@@ -115,18 +115,64 @@ async def _load_user_settings(user_id: str) -> dict[str, Any]:
     return settings if isinstance(settings, dict) else {}
 
 
+async def _fetch_user_profile() -> dict[str, Any]:
+    """Fetch basic user profile (title, department, manager status) from the Syncly API."""
+    try:
+        from framework.context.tool_context import get_bearer_token
+        from tools.graphql.client_singleton import get_graphql_client
+
+        bearer = get_bearer_token()
+        gql = await get_graphql_client()
+        if gql is None:
+            return {}
+
+        data = await gql.execute(
+            "MeProfile",
+            "query MeProfile { me { title department managedReps { userId } } }",
+            bearer_token_override=bearer,
+        )
+        me = (data or {}).get("me") if isinstance(data, dict) else None
+        if not isinstance(me, dict):
+            return {}
+
+        profile: dict[str, Any] = {}
+        for key in ("title", "department"):
+            val = me.get(key)
+            if isinstance(val, str) and val.strip():
+                profile[key] = val.strip()
+
+        managed_reps = me.get("managedReps")
+        if isinstance(managed_reps, list) and len(managed_reps) > 0:
+            profile["is_manager"] = True
+
+        return profile
+    except Exception as e:
+        logger.debug(f"User profile fetch failed (non-fatal): {e}")
+        return {}
+
+
 def _build_request_context(
     *,
     current_user: Auth0User,
     user_settings: dict[str, Any],
     client_timezone: str | None,
+    user_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build per-request context used for system prompt injection."""
     request_context: dict[str, Any] = {
         "user_name": current_user.name,
         "user_email": current_user.email,
+        "user_company": current_user.tenant_name,
         "user_timezone": client_timezone,
     }
+
+    if user_profile:
+        if user_profile.get("title"):
+            request_context["user_title"] = user_profile["title"]
+        if user_profile.get("department"):
+            request_context["user_department"] = user_profile["department"]
+        if user_profile.get("is_manager"):
+            request_context["user_is_manager"] = True
 
     personalization = user_settings.get("personalization")
     if isinstance(personalization, dict):
@@ -216,7 +262,6 @@ def _build_runtime_kwargs(
     )
     kwargs.pop("stream", None)
     kwargs.pop("verbose", None)
-    kwargs.pop("conversation_history", None)
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -394,8 +439,17 @@ async def chat_with_agent(
             },
         )
 
-        # Conversation history used for execution context
-        conversation_history = request.conversation_history or []
+        # Conversation history used for execution context.
+        # Single source of truth: for existing conversations, always rebuild from
+        # persisted conversation_parts (never trust client-supplied history).
+        conversation_history: list[dict[str, Any]] = []
+        if not is_new_conversation:
+            from framework.agents.agent import Agent
+
+            conversation_history = await Agent._rebuild_llm_history_from_parts(
+                conversation_id,
+                parent_call_id=None,
+            )
         llm_input = request.message
         vision_message_parts = None
 
@@ -519,19 +573,32 @@ async def chat_with_agent(
         if updated_vision_parts:
             conversation_history.append({"role": "user", "content": updated_vision_parts})
 
-        # Build per-request context (Auth0 identity + SFDC org/user context) for system prompt injection.
+        # Build per-request context (user profile + SFDC org context) for system prompt injection.
+        user_profile, sfdc_block = await asyncio.gather(
+            _fetch_user_profile(),
+            build_sfdc_user_context_block(),
+        )
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
+            user_profile=user_profile,
         )
-        sfdc_block = await build_sfdc_user_context_block()
         if sfdc_block:
             runtime_blocks = request_context.get("runtime_prompt_blocks")
             if not isinstance(runtime_blocks, dict):
                 runtime_blocks = {}
                 request_context["runtime_prompt_blocks"] = runtime_blocks
             runtime_blocks["salesforce_context"] = sfdc_block
+
+        from framework.prompts.blocks import get_knowledge_bases_context
+        kb_context = get_knowledge_bases_context()
+        if kb_context:
+            runtime_blocks = request_context.get("runtime_prompt_blocks")
+            if not isinstance(runtime_blocks, dict):
+                runtime_blocks = {}
+                request_context["runtime_prompt_blocks"] = runtime_blocks
+            runtime_blocks["knowledge_bases"] = kb_context
 
         # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(
@@ -688,9 +755,6 @@ async def run_sub_agent_directly(
             include_llm_overrides=True,
         )
 
-        if getattr(request, "reset_conversation_history", None) is not None:
-            kwargs["reset_conversation_history"] = request.reset_conversation_history
-
         # Reserve a unique seq range and persist raw user message.
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
@@ -713,7 +777,8 @@ async def run_sub_agent_directly(
             verbose=request.verbose,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=request.conversation_history or [],
+            # Canonical history is rebuilt server-side from persisted parts.
+            conversation_history=[],
             initial_seq=initial_seq,
             request_context=request_context,
             **kwargs,

@@ -162,9 +162,14 @@ async def company_news(
         if hasattr(response, "choices") and response.choices:
             content = response.choices[0].message.content or ""
 
-        parsed = safe_json_loads(content)
-        summary_text = parsed.get("summary", content)
-        sources = parsed.get("sources", [])
+        parsed = safe_json_loads(content, fallback={})
+        if isinstance(parsed, dict):
+            summary_text = parsed.get("summary", content)
+            raw_sources = parsed.get("sources", [])
+            sources = raw_sources if isinstance(raw_sources, list) else []
+        else:
+            summary_text = content
+            sources = []
 
     except Exception as e:
         logger.warning(f"Web search grounding failed, falling back to research tools: {e}")
@@ -203,8 +208,8 @@ async def _fallback_research(
     import asyncio
 
     results = await asyncio.gather(
-        _safe_call(fetch_company_news_newsapi, company_name=company_name, days_back=30),
-        _safe_call(fetch_company_web_results_google, company_name=company_name, num_results=5),
+        _safe_call(fetch_company_news_newsapi, company_name=company_name, lookback_days=30),
+        _safe_call(fetch_company_web_results_google, company_name=company_name, max_results=5),
         return_exceptions=True,
     )
 
@@ -222,9 +227,9 @@ async def _fallback_research(
 
     # Summarise the gathered articles with a plain LLM call
     articles_text = "\n\n".join(
-        f"Title: {a.get('title', 'N/A')}\nSource: {a.get('source', a.get('url', 'N/A'))}\n"
-        f"Date: {a.get('publishedAt', a.get('published_date', 'N/A'))}\n"
-        f"Snippet: {a.get('description', a.get('snippet', 'N/A'))}"
+        f"Title: {a.get('title', 'N/A')}\nSource: {_article_source(a)}\n"
+        f"Date: {a.get('publishedAt', a.get('published_date', a.get('published_at', 'N/A')))}\n"
+        f"Snippet: {a.get('description', a.get('snippet', a.get('content', 'N/A')))}"
         for a in articles[:10]
     )
 
@@ -251,22 +256,19 @@ async def _fallback_research(
         if hasattr(response, "choices") and response.choices:
             content = response.choices[0].message.content or ""
 
-        parsed = safe_json_loads(content)
-        summary = parsed.get("summary", content)
-        sources = parsed.get("sources", [])
+        parsed = safe_json_loads(content, fallback={})
+        if isinstance(parsed, dict):
+            summary = parsed.get("summary", content)
+            raw_sources = parsed.get("sources", [])
+            sources = raw_sources if isinstance(raw_sources, list) else []
+        else:
+            summary = content
+            sources = []
 
         # Enrich sources from original articles if LLM didn't extract them
         if not sources:
-            sources = [
-                {
-                    "title": a.get("title", ""),
-                    "url": a.get("url", ""),
-                    "snippet": a.get("description", a.get("snippet", "")),
-                    "published_date": a.get("publishedAt", a.get("published_date")),
-                }
-                for a in articles[:5]
-                if a.get("url")
-            ]
+            sources = [_normalize_source_article(a) for a in articles[:5]]
+            sources = [s for s in sources if s]
 
         return summary, sources, "fallback"
 
@@ -274,15 +276,7 @@ async def _fallback_research(
         logger.error(f"Fallback LLM summarisation failed: {e}")
         return (
             f"Found {len(articles)} articles about {company_name} but could not generate summary.",
-            [
-                {
-                    "title": a.get("title", ""),
-                    "url": a.get("url", ""),
-                    "snippet": a.get("description", a.get("snippet", "")),
-                }
-                for a in articles[:5]
-                if a.get("url")
-            ],
+            [s for s in (_normalize_source_article(a) for a in articles[:5]) if s],
             "fallback_raw",
         )
 
@@ -294,4 +288,31 @@ async def _safe_call(func, **kwargs) -> dict[str, Any]:
     except Exception as e:
         logger.warning(f"Research source {func.__name__} failed: {e}")
         return {"success": False}
+
+
+def _article_source(article: dict[str, Any]) -> str:
+    source = article.get("source")
+    if isinstance(source, dict):
+        name = source.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    if isinstance(source, str) and source.strip():
+        return source.strip()
+    for key in ("display_link", "url", "link"):
+        value = article.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "N/A"
+
+
+def _normalize_source_article(article: dict[str, Any]) -> dict[str, Any] | None:
+    url = article.get("url") or article.get("link")
+    if not isinstance(url, str) or not url.strip():
+        return None
+    return {
+        "title": article.get("title", "") or url,
+        "url": url.strip(),
+        "snippet": article.get("description", article.get("snippet", article.get("content", ""))),
+        "published_date": article.get("publishedAt", article.get("published_date", article.get("published_at"))),
+    }
 

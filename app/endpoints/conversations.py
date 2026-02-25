@@ -493,7 +493,7 @@ def _build_timeline_from_parts(
         # Background completion turns are written by the batch processor, but they
         # still reference the originating root_call_id. Reuse that execution metric
         # when available so model/tokens/context stats render consistently.
-        # If legacy data is missing metrics for a background turn, avoid 500s.
+        # If metrics are missing for a background turn, avoid 500s.
         if has_background_agent:
             if metric is not None:
                 try:
@@ -671,6 +671,7 @@ async def get_conversation_llm_format(
             llm_messages.append({
                 "role": role,
                 "content": h.get("content", ""),
+                **({"tool_calls": h["tool_calls"]} if "tool_calls" in h else {}),
                 **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
                 **({"name": h["name"]} if "name" in h else {}),
             })

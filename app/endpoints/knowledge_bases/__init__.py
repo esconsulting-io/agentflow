@@ -4,7 +4,7 @@ from framework.logging.enhanced_logger import get_logger
 
 # Primary routers
 router = APIRouter(prefix="/api/knowledge-bases", tags=["knowledge-bases"])  # mounted at /api/knowledge-bases
-doc_router = APIRouter(prefix="/knowledge", tags=["knowledge-documents"])  # legacy/aux routes
+doc_router = APIRouter(prefix="/knowledge", tags=["knowledge-documents"])  # auxiliary document routes
 
 # Shared logger
 logger = get_logger()

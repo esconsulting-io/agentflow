@@ -227,7 +227,7 @@ class BaseChunker(ABC):
         chunk_index: int,
         chunk_type: str | None = None,
     ) -> Document:
-        """Create a chunk Document compatible with legacy tests."""
+        """Create a chunk Document compatible with existing tests."""
         ct = chunk_type or getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE).value
         return Document(
             id=f"{parent_doc.id}_{chunk_index}",

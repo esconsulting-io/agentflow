@@ -9,8 +9,9 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Core blocks
 from framework.prompts.blocks.core import (
+    SOUL,
     ROLE,
-    BACKGROUND,
+    CONSTITUTION,
     COMMUNICATION,
     INSTRUCTIONS,
     ANSWER_FORMAT,
@@ -29,6 +30,7 @@ from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import (
     ARTIFACT_DRAFT_EMAIL,
     ARTIFACT_DRAFT_MEETING_INVITE,
+    ARTIFACT_DRAFT_TASK,
     UI,
 )
 
@@ -74,25 +76,27 @@ def get_knowledge_bases_context(context: dict[str, Any] | None = None) -> str:
 
     lines: list[str] = []
     for kb in kbs[: max(0, max_kbs)]:
+        kb_id = getattr(kb, "id", None) or getattr(kb, "_id", None) or "unknown"
         name = getattr(kb, "name", None) or "Unnamed"
         desc = getattr(kb, "description", "") or ""
         desc = _truncate_kb_desc(str(desc), max_desc_chars)
         if desc:
-            lines.append(f"- {name}: {desc}")
+            lines.append(f"- {name} (id: {kb_id}): {desc}")
         else:
-            lines.append(f"- {name}")
+            lines.append(f"- {name} (id: {kb_id})")
 
     remaining = len(kbs) - len(lines)
     if remaining > 0:
         lines.append(f"- (and {remaining} more)")
 
-    lines.append("Use retrieval/search to query these knowledge bases when needed.")
+    lines.append("Use retrieval/search to query these knowledge bases by name or id.")
     return "\n".join(lines).strip()
 
 # Block dictionaries for easy lookup
 BLOCKS: dict[str, str] = {
+    "soul": SOUL,
     "role": ROLE,
-    "background": BACKGROUND,
+    "constitution": CONSTITUTION,
     "communication": COMMUNICATION,
     "instructions": INSTRUCTIONS,
     "answer_format": ANSWER_FORMAT,
@@ -103,6 +107,7 @@ BLOCKS: dict[str, str] = {
     "ui": UI,
     "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
     "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
+    "artifact_draft_task": ARTIFACT_DRAFT_TASK,
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
@@ -121,8 +126,9 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
 
 # Block category definitions (single source of truth)
 BLOCK_CATEGORIES: dict[str, str] = {
+    "soul": "core",
     "role": "core",
-    "background": "core",
+    "constitution": "core",
     "communication": "core",
     "instructions": "core",
     "answer_format": "core",
@@ -148,8 +154,9 @@ __all__ = [
     "DYNAMIC_BLOCKS",
     "BLOCK_CATEGORIES",
     "get_block_category",
+    "SOUL",
     "ROLE",
-    "BACKGROUND",
+    "CONSTITUTION",
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
@@ -160,6 +167,7 @@ __all__ = [
     "UI",
     "ARTIFACT_DRAFT_EMAIL",
     "ARTIFACT_DRAFT_MEETING_INVITE",
+    "ARTIFACT_DRAFT_TASK",
     "SALESFORCE_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",

@@ -185,26 +185,45 @@ async def execute_journey_agentflow_chat(
         assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
         assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
 
+        primary_object = payload.context.get("primary_object") if isinstance(payload.context, dict) else None
+        primary_properties = (
+            primary_object.get("properties")
+            if isinstance(primary_object, dict)
+            and isinstance(primary_object.get("properties"), dict)
+            else {}
+        )
+        owner_user_id = user_id.strip()
+        account_id = str(primary_properties.get("account_id") or "").strip()
+        raw_account_name = primary_properties.get("account_name")
+        account_name = (
+            raw_account_name.strip()
+            if isinstance(raw_account_name, str) and raw_account_name.strip()
+            else None
+        )
+
+        result_payload: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "assistant_message": assistant_message,
+            "assistant_part_id": assistant_part_id,
+            "owner_user_id": owner_user_id,
+        }
+        if account_id:
+            result_payload["account_id"] = account_id
+        if account_name:
+            result_payload["account_name"] = account_name
+
         store_key = str(config.get("store_as") or "agentflow_chat")
         updated_context = {
             "related_objects": {
                 store_key: [
-                    {
-                        "conversation_id": conversation_id,
-                        "assistant_message": assistant_message,
-                        "assistant_part_id": assistant_part_id,
-                    }
+                    result_payload
                 ]
             }
         }
 
         return NodeExecutionResponse(
             success=True,
-            result={
-                "conversation_id": conversation_id,
-                "assistant_message": assistant_message,
-                "assistant_part_id": assistant_part_id,
-            },
+            result=result_payload,
             updatedContext=updated_context,
         )
     except Exception as exc:

@@ -93,27 +93,27 @@ class TestDocumentModel:
         assert doc.metadata.page_count == 5
         assert doc.metadata.document_type == "academic_paper"
 
-    def test_legacy_document_conversion(self):
-        """Test conversion from legacy document format."""
+    def test_document_like_conversion(self):
+        """Test conversion from document-like input."""
 
-        # Mock legacy document
-        class LegacyDoc:
+        # Mock document-like input
+        class DocumentLike:
             def __init__(self):
-                self.id = "legacy-123"
-                self.content = "Legacy content"
+                self.id = "doc-123"
+                self.content = "Document content"
                 self.metadata = {
-                    "source_file": "legacy.pdf",
+                    "source_file": "document.pdf",
                     "page_number": 1,
                     "chunk_number": 2,
                 }
 
-        legacy_doc = LegacyDoc()
-        enhanced_doc = Document.from_legacy_document(legacy_doc)
+        source_doc = DocumentLike()
+        enhanced_doc = Document.from_document_like(source_doc)
 
-        assert enhanced_doc.id == "legacy-123"
-        assert enhanced_doc.content == "Legacy content"
-        assert enhanced_doc.metadata.source_file == "legacy.pdf"
-        assert enhanced_doc.metadata.custom["chunk_number"] == 2
+        assert enhanced_doc.id == "doc-123"
+        assert enhanced_doc.content == "Document content"
+        assert enhanced_doc.metadata["source_file"] == "document.pdf"
+        assert enhanced_doc.metadata["chunk_number"] == 2
 
     def test_bbox_validation(self):
         """Test bounding box validation."""

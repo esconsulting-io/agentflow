@@ -86,7 +86,7 @@ class TestTagRegistries:
 
     def test_self_closing_tags_defined(self):
         """Test that self-closing tags are properly defined."""
-        expected = {"badge"}
+        expected = {"badge", "cite"}
         assert SELF_CLOSING_TAGS == expected
 
     def test_all_buffered_tags_is_union(self):
@@ -116,6 +116,8 @@ class TestTagRegistries:
             "slack_channel_history",
             "slack_thread_history",
             "draft_plan",
+            "draft_task",
+            "draft_account_summary",
             "account_summary",
             "company_news",
         }
@@ -204,6 +206,56 @@ class TestMiddlewareBasics:
         markdown = "# Header\n\n- Item 1\n- Item 2\n\n**Bold text**"
         result = await middleware.process_chunk(markdown)
         assert result == markdown
+
+    @pytest.mark.asyncio
+    async def test_literal_artifact_tag_inside_inline_code_passthrough(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """Literal `<artifact_type>` text in inline code should never trigger artifact parsing."""
+
+        async def fail_create_artifact(**kwargs):
+            raise AssertionError("create_artifact should not be called for inline code literals")
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fail_create_artifact,
+        )
+
+        content = (
+            "If you want, I can return a real `<company_news>` artifact "
+            "after the tool call completes."
+        )
+        result = await middleware.process_chunk(content)
+        assert result == content
+        assert middleware.in_tag is False
+        assert await middleware.flush() == ""
+
+    @pytest.mark.asyncio
+    async def test_literal_artifact_tag_inside_inline_code_passthrough_across_chunks(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """Inline-code guard must work even when backticks and tags split across chunks."""
+
+        async def fail_create_artifact(**kwargs):
+            raise AssertionError("create_artifact should not be called for inline code literals")
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fail_create_artifact,
+        )
+
+        chunk1 = "Returning a real `"
+        chunk2 = "<company_news>` artifact preview."
+        result1 = await middleware.process_chunk(chunk1)
+        result2 = await middleware.process_chunk(chunk2)
+        flushed = await middleware.flush()
+
+        assert result1 + result2 + flushed == chunk1 + chunk2
+        assert middleware.in_tag is False
 
     @pytest.mark.asyncio
     async def test_flush_empty_buffer(self, middleware):
@@ -321,6 +373,16 @@ class TestSelfClosingTags:
         assert '<badge variant="success" />' in result
 
     @pytest.mark.asyncio
+    async def test_cite_self_closing(self, middleware):
+        """Test self-closing cite tag."""
+        cite_tag = (
+            '<cite type="web" id="tc_123" url="https://example.com" '
+            'source_name="Example" title="Example title" />'
+        )
+        result = await middleware.process_chunk(cite_tag)
+        assert cite_tag in result
+
+    @pytest.mark.asyncio
     async def test_table_passthrough_with_content_before(self, middleware):
         """Unbuffered table passthrough preserves preceding text."""
         result = await middleware.process_chunk('Here is data: <table data="[]" />')
@@ -366,6 +428,24 @@ class TestPartialTagHandling:
         result1 = await middleware.process_chunk("Text <unknown")
         assert result1 == "Text <unknown"
         assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
+    async def test_partial_cite_tag_with_attributes_is_buffered(self, middleware):
+        """Self-closing cite tags split at attribute boundaries should not leak partial XML."""
+        chunk1 = 'Fact: <cite type="web" id="tc_123" url="https://example'
+        chunk2 = '.com" source_name="Example" title="Example title" /> done.'
+
+        result1 = await middleware.process_chunk(chunk1)
+        assert result1 == "Fact: "
+
+        result2 = await middleware.process_chunk(chunk2)
+        assert (
+            result2
+            == '<cite type="web" id="tc_123" url="https://example.com" '
+            'source_name="Example" title="Example title" /> done.'
+        )
+        assert middleware.buffer == ""
+        assert middleware.in_tag is False
 
     @pytest.mark.asyncio
     async def test_streaming_timeline_character_by_character(self, middleware):
