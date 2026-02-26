@@ -31,6 +31,29 @@ class EchoSubAgent(SubAgent):
         )
 
 
+class CapturingMemoryManager:
+    def __init__(self):
+        self.calls: list[dict[str, object]] = []
+
+    async def manage_conversation_history(
+        self,
+        history,
+        *,
+        conversation_id=None,
+        seq_map=None,
+        persist_checkpoint=True,
+        force_refresh_summary=False,
+    ):
+        self.calls.append(
+            {
+                "history_len": len(history),
+                "conversation_id": conversation_id,
+                "seq_map": list(seq_map) if isinstance(seq_map, list) else None,
+            }
+        )
+        return history
+
+
 @pytest.mark.asyncio
 async def test_verbose_false_hides_events_but_updates_history():
     master = Agent(name="Master", description="Master for tests")
@@ -81,3 +104,54 @@ async def test_verbose_false_hides_events_but_updates_history():
     # Conversation history should contain a TOOL message entry for the tool call
     tool_msgs = [m for m in context.conversation_history if m.get("role") == "tool"]
     assert len(tool_msgs) == 1, "Conversation history should record tool result"
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_passes_seq_map_to_memory_manager():
+    master = Agent(name="Master", description="Master for tests")
+    sub = EchoSubAgent()
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "call_echo",
+            "type": "function",
+            "function": {
+                "name": "Echo",
+                "arguments": json.dumps({"message": "abc"}),
+            },
+        }
+    ]
+
+    context = ExecutionContext(
+        call_id=build_call_id("parent"),
+        parent_call_id=None,
+        root_call_id=None,
+        stream=True,
+        verbose=False,
+        conversation_id="c1",
+        message_id="m1",
+        conversation_history=[],
+        conversation_history_seq_map=[],
+    )
+
+    memory_manager = CapturingMemoryManager()
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        sub_agents=master._sub_agents,
+        memory_manager=memory_manager,  # type: ignore[arg-type]
+        agent_name=master.name,
+    )
+
+    async for _ in executor.execute(
+        tool_calls=tool_calls,
+        context=context,
+        content="",
+    ):
+        pass
+
+    assert len(memory_manager.calls) == 1
+    call = memory_manager.calls[0]
+    assert call["conversation_id"] == "c1"
+    assert isinstance(call["seq_map"], list)
+    assert len(call["seq_map"]) == call["history_len"]

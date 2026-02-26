@@ -1577,7 +1577,8 @@ class Agent(Executable):
         # receive scoped history from call_sub_agent().
         history_seq_map = kwargs.pop("conversation_history_seq_map", None)
         if not isinstance(history_seq_map, list):
-            history_seq_map = None
+            existing_seq_map = context.conversation_history_seq_map
+            history_seq_map = existing_seq_map if isinstance(existing_seq_map, list) else None
         if not context.conversation_history and context.conversation_id and not context.parent_call_id:
             try:
                 result = await self._rebuild_llm_history_from_parts(
@@ -1589,6 +1590,7 @@ class Agent(Executable):
                     f"Failed to rebuild LLM history from parts for conversation "
                     f"'{context.conversation_id}': {e}"
                 )
+        context.conversation_history_seq_map = history_seq_map
         if history_seq_map is not None and len(history_seq_map) != len(context.conversation_history):
             raise ValueError(
                 "Invariant violation: conversation_history_seq_map length does not match "
@@ -1600,11 +1602,21 @@ class Agent(Executable):
             if history_seq_map is not None:
                 history_seq_map.append(None)
 
+        pre_prune_history = list(context.conversation_history)
+        pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
         context.conversation_history = await self.memory_manager.manage_conversation_history(
             context.conversation_history or [],
             conversation_id=(context.conversation_id if not context.parent_call_id else None),
             seq_map=history_seq_map,
         )
+        if pre_prune_seq_map is not None:
+            seq_by_message_id = {
+                id(msg): seq for msg, seq in zip(pre_prune_history, pre_prune_seq_map)
+            }
+            history_seq_map = [
+                seq_by_message_id.get(id(msg)) for msg in context.conversation_history
+            ]
+            context.conversation_history_seq_map = history_seq_map
 
         max_turns = max_turns or self.config.max_turns
         turn = 0
@@ -1827,6 +1839,8 @@ class Agent(Executable):
                                     "content": refinement_message,
                                 }
                             )
+                            if context.conversation_history_seq_map is not None:
+                                context.conversation_history_seq_map.append(None)
                         continue
 
                 # Note: Artifact processing (detecting <artifact_type> XML, creating records,
@@ -1847,6 +1861,8 @@ class Agent(Executable):
                 # Commit the assistant response to in-memory conversation history only after
                 # it passes reflection (or reflection is disabled).
                 context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
+                if context.conversation_history_seq_map is not None:
+                    context.conversation_history_seq_map.append(None)
 
                 if isinstance(reflection_result, dict):
                     if context.metadata is None:

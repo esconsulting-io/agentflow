@@ -172,17 +172,56 @@ class ToolExecutor:
         # Ensure conversation history exists
         if context.conversation_history is None:
             context.conversation_history = []
-        
+
+        if (
+            isinstance(context.conversation_history_seq_map, list)
+            and len(context.conversation_history_seq_map) != len(context.conversation_history)
+        ):
+            logger.warning(
+                "conversation_history_seq_map length mismatch in ToolExecutor "
+                "(seq_map=%d, history=%d); disabling checkpoint reuse for this prune",
+                len(context.conversation_history_seq_map),
+                len(context.conversation_history),
+            )
+            context.conversation_history_seq_map = None
+
+        def _append_history_message(
+            message: dict[str, Any],
+            *,
+            seq: int | None = None,
+        ) -> None:
+            context.conversation_history.append(message)
+            if isinstance(context.conversation_history_seq_map, list):
+                context.conversation_history_seq_map.append(seq)
+
+        def _remap_history_seq_map(
+            *,
+            prior_history: list[dict[str, Any]],
+            prior_seq_map: list[int | None] | None,
+            pruned_history: list[dict[str, Any]],
+        ) -> list[int | None] | None:
+            if prior_seq_map is None:
+                return None
+            seq_by_message_id = {
+                id(message): seq
+                for message, seq in zip(prior_history, prior_seq_map)
+            }
+            return [seq_by_message_id.get(id(message)) for message in pruned_history]
+
         # Add assistant message with tool calls to history
-        context.conversation_history.append({
-            "role": MessageRole.ASSISTANT,
-            "content": content,
-            "tool_calls": tool_calls,
-        })
+        assistant_tool_turn_index = len(context.conversation_history)
+        _append_history_message(
+            {
+                "role": MessageRole.ASSISTANT,
+                "content": content,
+                "tool_calls": tool_calls,
+            }
+        )
         
         # Set up concurrent execution infrastructure
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
         tool_results: dict[str, dict[str, Any]] = {}
+        tool_part_seqs: dict[str, int] = {}
         expected_tools = len(tool_calls)
         completed_count = 0
         spawned_tasks: list[asyncio.Task[Any]] = []
@@ -231,6 +270,7 @@ class ToolExecutor:
                                 "source_type": getattr(display_obj, "source_type", None),
                             }
                         tool_seq = context.next_seq()
+                        tool_part_seqs[tool_call_id] = tool_seq
                         part_type = "sub_agent" if is_sub_agent else "tool"
                         await ExecutionService.start_execution_part(
                             call_id=tool_call_id,
@@ -649,16 +689,40 @@ class ToolExecutor:
                     llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
 
                 content_for_history = serialize_tool_result(llm_result, tool_name)
-                context.conversation_history.append({
-                    "role": MessageRole.TOOL,
-                    "tool_call_id": tool_call_id,
-                    "name": result["tool_name"],
-                    "content": content_for_history,
-                })
+                _append_history_message(
+                    {
+                        "role": MessageRole.TOOL,
+                        "tool_call_id": tool_call_id,
+                        "name": result["tool_name"],
+                        "content": content_for_history,
+                    },
+                    seq=tool_part_seqs.get(tool_call_id),
+                )
+
+        if isinstance(context.conversation_history_seq_map, list) and tool_part_seqs:
+            if (
+                0 <= assistant_tool_turn_index < len(context.conversation_history_seq_map)
+                and context.conversation_history_seq_map[assistant_tool_turn_index] is None
+            ):
+                context.conversation_history_seq_map[assistant_tool_turn_index] = min(
+                    tool_part_seqs.values()
+                )
 
         # Prune conversation history if needed
+        pre_prune_history = list(context.conversation_history)
+        pre_prune_seq_map = (
+            list(context.conversation_history_seq_map)
+            if isinstance(context.conversation_history_seq_map, list)
+            else None
+        )
         context.conversation_history = await self.memory_manager.manage_conversation_history(
             context.conversation_history or [],
             conversation_id=(context.conversation_id if not context.parent_call_id else None),
+            seq_map=context.conversation_history_seq_map,
+        )
+        context.conversation_history_seq_map = _remap_history_seq_map(
+            prior_history=pre_prune_history,
+            prior_seq_map=pre_prune_seq_map,
+            pruned_history=context.conversation_history,
         )
     

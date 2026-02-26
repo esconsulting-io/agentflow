@@ -114,6 +114,7 @@ class ExecutionContext:
     custom_metrics: dict[str, Any] = field(default_factory=dict)
     seq_counter: int = field(default=0)  # Monotonically increasing sequence for ordering
     initial_seq: int | None = field(default=None)  # Starting seq from DB (if loading existing conversation)
+    conversation_history_seq_map: list[int | None] | None = field(default=None)
 
     def __post_init__(self):
         # Initialize seq_counter from initial_seq if provided (continuing existing conversation)
