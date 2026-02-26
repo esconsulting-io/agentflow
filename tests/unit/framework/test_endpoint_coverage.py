@@ -61,9 +61,11 @@ class TestSharedEndpoints:
         """Test CapabilityRequest model validation."""
         valid_request = CapabilityRequest(
             query="Test capability query",
+            conversation_id="conv-123",
         )
 
         assert valid_request.query == "Test capability query"
+        assert valid_request.conversation_id == "conv-123"
 
     def test_capability_request_rejects_removed_conversation_history(self):
         """Capability request no longer accepts client conversation_history."""
@@ -71,6 +73,14 @@ class TestSharedEndpoints:
             CapabilityRequest(
                 query="Test capability query",
                 conversation_history=[{"role": "user", "content": "Previous message"}],
+            )
+
+    def test_capability_request_rejects_blank_conversation_id(self):
+        """Capability request rejects blank conversation_id values."""
+        with pytest.raises(ValidationError, match="conversation_id"):
+            CapabilityRequest(
+                query="Test capability query",
+                conversation_id="   ",
             )
 
     def test_base_agent_request_rejects_removed_conversation_history(self):

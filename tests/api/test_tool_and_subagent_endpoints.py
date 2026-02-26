@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
 from app.endpoints import execution as execution_endpoints
+from app.endpoints import capabilities as capabilities_endpoints
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
@@ -1133,6 +1134,64 @@ async def test_capability_retrieve_rejects_removed_conversation_history_field(te
     assert resp.status_code == 422
     detail = resp.json().get("detail", [])
     assert any("conversation_history" in str(item) for item in detail)
+
+
+@pytest.mark.asyncio
+async def test_capability_retrieve_uses_canonical_conversation_history(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="capability history test")
+    master.config.enable_retrieval = True
+    agent_id = test_registry.register(master)
+
+    canonical_history = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "prior"},
+    ]
+    captured_history: list[dict[str, object]] | None = None
+    require_access_calls: list[tuple[str, str]] = []
+
+    async def _mock_rebuild(conversation_id: str, parent_call_id=None):
+        assert parent_call_id is None
+        assert conversation_id == "cap_conv_1"
+        return canonical_history
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        require_access_calls.append((conversation_id, user_id))
+        return None
+
+    async def _mock_retrieve(*, query: str, conversation_history=None, **kwargs):
+        nonlocal captured_history
+        captured_history = conversation_history
+        yield Event.delta(
+            call_id=kwargs.get("call_id") or "retrieve_test",
+            content={"result": {"ok": True, "query": query}},
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=kwargs.get("root_call_id"),
+        )
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_mock_rebuild))
+    monkeypatch.setattr(
+        capabilities_endpoints,
+        "require_conversation_access",
+        _mock_require_conversation_access,
+    )
+    monkeypatch.setattr(master, "retrieve", _mock_retrieve)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "query": "find relevant docs",
+            "conversation_id": "cap_conv_1",
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/capability/retrieve",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert resp.json()["result"]["ok"] is True
+    assert captured_history == canonical_history
+    assert require_access_calls == [("cap_conv_1", "auth0|test-user")]
 
 
 @pytest.mark.asyncio

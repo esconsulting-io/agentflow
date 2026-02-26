@@ -12,8 +12,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from app.endpoints.shared import CapabilityRequest, get_agent_by_id
+from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
+from framework.agents.agent import Agent
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.services.access_control_service import require_conversation_access
 
 router = APIRouter(
     prefix="/agent",
@@ -53,6 +55,29 @@ async def _collect_capability_result(events: AsyncIterator[Any]) -> Any:
     return result_content
 
 
+async def _load_capability_history(
+    *,
+    conversation_id: str | None,
+    user_id: str,
+) -> list[dict[str, Any]]:
+    if not conversation_id:
+        return []
+
+    await require_conversation_access(conversation_id, user_id)
+    try:
+        return await Agent._rebuild_llm_history_from_parts(
+            conversation_id,
+            parent_call_id=None,
+        )
+    except ValueError as e:
+        logger.warning(
+            "Skipping capability conversation history for conversation '%s' due to integrity validation: %s",
+            conversation_id,
+            e,
+        )
+        return []
+
+
 @router.post("/{agent_id}/capability/retrieve")
 async def call_retrieval_capability(
     request: CapabilityRequest,
@@ -61,6 +86,10 @@ async def call_retrieval_capability(
 ):
     """Call the retrieval capability of an agent."""
     agent = await get_agent_by_id(agent_id)
+    conversation_history = await _load_capability_history(
+        conversation_id=request.conversation_id,
+        user_id=current_user.auth0_user_id,
+    )
 
     _ensure_capability_enabled(
         agent,
@@ -71,7 +100,7 @@ async def call_retrieval_capability(
     result = await _collect_capability_result(
         agent.retrieve(
             query=request.query,
-            conversation_history=[],
+            conversation_history=conversation_history,
             call_id=call_id,
             parent_call_id=None,
             root_call_id=None,
@@ -88,6 +117,10 @@ async def call_planning_capability(
 ):
     """Call the planning capability of an agent."""
     agent = await get_agent_by_id(agent_id)
+    conversation_history = await _load_capability_history(
+        conversation_id=request.conversation_id,
+        user_id=current_user.auth0_user_id,
+    )
 
     _ensure_capability_enabled(
         agent,
@@ -98,7 +131,7 @@ async def call_planning_capability(
     result = await _collect_capability_result(
         agent.plan(
             query=request.query,
-            conversation_history=[],
+            conversation_history=conversation_history,
             call_id=call_id,
             parent_call_id=None,
             root_call_id=None,
@@ -117,6 +150,10 @@ async def call_reflection_capability(
 ):
     """Call the reflection capability of an agent."""
     agent = await get_agent_by_id(agent_id)
+    conversation_history = await _load_capability_history(
+        conversation_id=request.conversation_id,
+        user_id=current_user.auth0_user_id,
+    )
 
     _ensure_capability_enabled(
         agent,
@@ -136,7 +173,7 @@ async def call_reflection_capability(
         agent.reflect(
             response=request.response,
             original_query=request.original_query,
-            conversation_history=[],
+            conversation_history=conversation_history,
             call_id=call_id,
             parent_call_id=None,
             root_call_id=None,

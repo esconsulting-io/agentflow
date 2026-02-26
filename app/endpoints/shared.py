@@ -178,10 +178,23 @@ class CapabilityRequest(BaseModel):
 
     query: str
     call_id: str | None = None
+    conversation_id: str | None = None
 
     # For reflection
     original_query: str | None = None
     response: str | None = None
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_optional_conversation_id(cls, v: str | None):
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'conversation_id' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError("'conversation_id' cannot be empty")
+        return normalized
 
 
 class ToolRegistrationRequest(BaseModel):
