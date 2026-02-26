@@ -1218,7 +1218,9 @@ class Agent(Executable):
                 if tool_parts:
                     tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
                     # Assistant tool-call message must stay ordered before tool results.
-                    seq_hint = _max_seq(agent_seqs) or _min_seq(tool_seqs)
+                    seq_hint = _max_seq(agent_seqs)
+                    if seq_hint is None:
+                        seq_hint = _min_seq(tool_seqs)
                     _append_assistant_tool_turn(tool_parts, content, seq_hint=seq_hint)
                 else:
                     if content:

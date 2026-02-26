@@ -160,12 +160,13 @@ class ConversationMemoryManager:
         raw_seq_map = seq_map or [None] * len(history)
         last_seq = 0
         for msg, seq in zip(history, raw_seq_map):
+            if isinstance(seq, int) and seq > last_seq:
+                last_seq = seq
             if msg.get("role") in (MessageRole.SYSTEM, "system"):
                 system_msgs.append(msg)
             else:
                 conversation_msgs.append(msg)
                 if isinstance(seq, int):
-                    last_seq = seq
                     conversation_seqs.append(seq)
                 else:
                     # Missing seq values still need a stable, positive ordering key

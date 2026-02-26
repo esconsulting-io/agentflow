@@ -270,6 +270,52 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
+    checkpoint_store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            target_conversation_messages=2,
+            preserve_recent_turns=0,
+        ),
+        llm_service=llm,
+    )
+    conv_id = "conv_system_seq_fallback"
+    history = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "u1"},
+        {"role": "system", "content": "persisted system note"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+    ]
+    seq_map: list[int | None] = [None, 1, 50, None, 51, 52]
+
+    await manager.manage_conversation_history(
+        history, conversation_id=conv_id, seq_map=seq_map,
+    )
+
+    assert len(llm.prompts) == 1
+    assert checkpoint_store[conv_id]["covered_until_seq"] >= 50
+
+
+@pytest.mark.asyncio
 async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 

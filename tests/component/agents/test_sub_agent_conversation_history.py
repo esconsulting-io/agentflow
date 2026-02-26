@@ -145,6 +145,38 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
 
 
 @pytest.mark.asyncio
+async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
+    """A valid seq=0 assistant turn must not be replaced by tool seq."""
+    parts = [
+        _make_part("agent", "Calling tool at seq zero.", 0, call_id="a0"),
+        _make_part(
+            "tool", None, 5,
+            call_id="t1",
+            parent_call_id="a0",
+            tool_name="lookup",
+            status="completed",
+            output_data={"result": "ok"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history, seq_map = await Agent._rebuild_llm_history_from_parts(
+            "conv_test",
+            parent_call_id=None,
+            include_seq_map=True,
+        )
+
+    assert len(history) == 2
+    assert history[0]["role"].value == "assistant"
+    assert seq_map[0] == 0
+    assert seq_map[1] == 5
+
+
+@pytest.mark.asyncio
 async def test_rebuild_consecutive_agent_segments_merged():
     """Multiple consecutive agent segments with the same call_id merge into one message."""
     parts = [
