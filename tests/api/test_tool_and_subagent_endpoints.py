@@ -707,7 +707,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     )
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-        AsyncMock(return_value=[]),
+        AsyncMock(return_value=([], [])),
     )
 
     transport = ASGITransport(app=app)
@@ -817,7 +817,9 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
 
     master.run = types.MethodType(deterministic_run, master)
 
-    rebuild_mock = AsyncMock(return_value=canonical_history)
+    rebuild_mock = AsyncMock(
+        return_value=(canonical_history, [i + 1 for i in range(len(canonical_history))]),
+    )
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         rebuild_mock,
@@ -846,7 +848,11 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         )
 
     assert resp.status_code == 200
-    rebuild_mock.assert_awaited_once_with("c_hist_source", parent_call_id=None)
+    rebuild_mock.assert_awaited_once_with(
+        "c_hist_source",
+        parent_call_id=None,
+        include_seq_map=True,
+    )
     assert captured_history == canonical_history
 
 
@@ -936,7 +942,9 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         },
         {"role": "assistant", "content": "The ACME owner is Jane Doe."},
     ]
-    rebuild_mock = AsyncMock(return_value=canonical_history)
+    rebuild_mock = AsyncMock(
+        return_value=(canonical_history, [i + 1 for i in range(len(canonical_history))]),
+    )
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         rebuild_mock,
@@ -965,7 +973,11 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         )
 
     assert resp.status_code == 200
-    rebuild_mock.assert_awaited_once_with("c_client_hist_passthrough", parent_call_id=None)
+    rebuild_mock.assert_awaited_once_with(
+        "c_client_hist_passthrough",
+        parent_call_id=None,
+        include_seq_map=True,
+    )
     assert captured_history == canonical_history
 
 
@@ -1100,7 +1112,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-        AsyncMock(return_value=[]),
+        AsyncMock(return_value=([], [])),
     )
 
     async def deterministic_run(self, input: str, **kwargs):

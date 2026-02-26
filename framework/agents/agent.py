@@ -1567,7 +1567,9 @@ class Agent(Executable):
         # Reconstruct history from conversation_parts if we have a conversation_id
         # but no pre-populated history. Only for root-level agents; sub-agents
         # receive scoped history from call_sub_agent().
-        history_seq_map: list[int | None] | None = None
+        history_seq_map = kwargs.pop("conversation_history_seq_map", None)
+        if not isinstance(history_seq_map, list):
+            history_seq_map = None
         if not context.conversation_history and context.conversation_id and not context.parent_call_id:
             try:
                 result = await self._rebuild_llm_history_from_parts(
@@ -1579,6 +1581,12 @@ class Agent(Executable):
                     f"Failed to rebuild LLM history from parts for conversation "
                     f"'{context.conversation_id}': {e}"
                 )
+        if history_seq_map is not None and len(history_seq_map) != len(context.conversation_history):
+            raise ValueError(
+                "Invariant violation: conversation_history_seq_map length does not match "
+                f"conversation_history length (seq_map={len(history_seq_map)}, "
+                f"history={len(context.conversation_history)})"
+            )
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
             if history_seq_map is not None:

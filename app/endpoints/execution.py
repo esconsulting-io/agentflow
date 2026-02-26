@@ -443,12 +443,14 @@ async def chat_with_agent(
         # Single source of truth: for existing conversations, always rebuild from
         # persisted conversation_parts (never trust client-supplied history).
         conversation_history: list[dict[str, Any]] = []
+        conversation_history_seq_map: list[int | None] | None = None
         if not is_new_conversation:
             from framework.agents.agent import Agent
 
-            conversation_history = await Agent._rebuild_llm_history_from_parts(
+            conversation_history, conversation_history_seq_map = await Agent._rebuild_llm_history_from_parts(
                 conversation_id,
                 parent_call_id=None,
+                include_seq_map=True,
             )
         llm_input = request.message
         vision_message_parts = None
@@ -572,6 +574,8 @@ async def chat_with_agent(
         agent_input = llm_input
         if updated_vision_parts:
             conversation_history.append({"role": "user", "content": updated_vision_parts})
+            if conversation_history_seq_map is not None:
+                conversation_history_seq_map.append(None)
 
         # Build per-request context (user profile + SFDC org context) for system prompt injection.
         user_profile, sfdc_block = await asyncio.gather(
@@ -621,6 +625,7 @@ async def chat_with_agent(
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
             conversation_history=conversation_history,
+            conversation_history_seq_map=conversation_history_seq_map,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
             **kwargs,
