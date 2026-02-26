@@ -17,6 +17,7 @@ class ConversationService:
     """
 
     DEFAULT_SEQ_BLOCK_SIZE = 65536
+    MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
 
     @staticmethod
     async def create_conversation(user_id: str | None = None, conversation_id: str | None = None,
@@ -175,3 +176,51 @@ class ConversationService:
             "metrics": await db.get_metrics_summary(conversation_id),
             "is_active": conversation.is_active,
         }
+
+    @staticmethod
+    async def get_memory_checkpoint(conversation_id: str) -> dict[str, Any] | None:
+        """Get the persisted LLM memory checkpoint for a conversation."""
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            return None
+        metadata = conversation.metadata or {}
+        checkpoint = metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+        return checkpoint if isinstance(checkpoint, dict) else None
+
+    @staticmethod
+    async def set_memory_checkpoint(conversation_id: str, checkpoint: dict[str, Any]) -> None:
+        """Persist the LLM memory checkpoint for a conversation."""
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata={
+                ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: checkpoint,
+            },
+        )
+
+    @staticmethod
+    async def compare_and_set_memory_checkpoint(
+        conversation_id: str,
+        checkpoint: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """
+        Optimistic compare-and-set for memory checkpoint persistence.
+
+        Returns True if checkpoint was written, False if compare condition failed.
+        """
+        db = await get_database()
+        cas_method = getattr(db, "compare_and_set_memory_checkpoint", None)
+        if callable(cas_method):
+            return await cas_method(
+                conversation_id=conversation_id,
+                checkpoint=checkpoint,
+                expected_updated_at=expected_updated_at,
+            )
+
+        current = await ConversationService.get_memory_checkpoint(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+
+        await ConversationService.set_memory_checkpoint(conversation_id, checkpoint)
+        return True

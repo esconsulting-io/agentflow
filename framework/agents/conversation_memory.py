@@ -1,52 +1,35 @@
 """
 Conversation Memory Management
 
-Manages conversation history to optimize LLM context while preserving full history in database.
-
-Key Principle:
-- Database stores FULL conversation (never pruned)
-- UI shows FULL conversation (loads from database)
-- LLM receives PRUNED conversation (system + optional summary + recent N messages)
+Manages conversation history for LLM context optimization while preserving
+full conversation_parts for UI rendering and debugging.
 """
 
+import asyncio
 import json
-from typing import Any, TYPE_CHECKING
+from datetime import datetime, timezone
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
 
-if TYPE_CHECKING:  # pragma: no cover
-    from framework.agents.agent import Agent
-    from framework.llm.llm_protocol import LLMService
-
 
 class MemoryConfig(BaseModel):
-    """Configuration for conversation memory management.
-    
-    Field names align with AgentConfig for consistency.
-    """
-    
-    # When to start pruning (matches AgentConfig.max_conversation_messages)
+    """Configuration for conversation memory management."""
+
     max_conversation_messages: int = 50
-    
-    # Minimum recent messages to keep after pruning (matches AgentConfig.target_conversation_messages)
     target_conversation_messages: int = 10
-    
-    # Preserve recent complete turns (user + assistant pairs)
     preserve_recent_turns: int = 5
-    
-    # Summarization settings
     enable_summarization: bool = True
     summary_max_tokens: int = 10_000
 
     @classmethod
-    def from_agent(cls, agent: "Agent") -> "MemoryConfig":
+    def from_agent(cls, agent: Any) -> "MemoryConfig":
         """Create MemoryConfig from an Agent's configuration."""
         cfg = agent.config
         return cls(
@@ -58,182 +41,333 @@ class MemoryConfig(BaseModel):
         )
 
 
+class MemoryCheckpoint(BaseModel):
+    """Persisted checkpoint for incremental conversation summarization."""
+
+    summary_text: str = ""
+    covered_until_seq: int = 0
+    max_conversation_messages: int
+    target_conversation_messages: int
+    preserve_recent_turns: int
+    prompt_version: str
+    summary_model: str = DEFAULT_AGENT_LLM_MODEL
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
 class ConversationMemoryManager:
     """
-    Simple conversation memory manager for LLM context optimization.
-    
-    Strategy:
-    1. If conversation under limit: send all messages to LLM
-    2. If conversation over limit:
-       - Keep: System messages (always)
-       - Keep: Last N messages (recent context)
-       - Optional: Summarize old messages into one system message
-    
-    The pruned conversation is ONLY used for LLM calls - full history
-    remains in database for UI display.
+    Conversation memory manager for LLM context optimization.
+
+    Contract:
+    - Full conversation remains in conversation_parts for UI/debug.
+    - LLM receives compact context: system + summary + recent tail.
+    - Summary checkpoint is persisted per conversation for incremental updates.
     """
-    
+
+    PROMPT_VERSION = "conversation_memory_v1"
+    MAX_FORMATTED_SUMMARY_CHARS = 20_000
+    MAX_PRIOR_SUMMARY_CHARS = 12_000
+    MAX_CHECKPOINT_CAS_RETRIES = 3
+
     def __init__(
         self,
         config: MemoryConfig | None = None,
-        llm_service: "LLMService | None" = None,
+        llm_service: Any = None,
     ):
-        """
-        Initialize conversation memory manager.
-        
-        Args:
-            config: Memory configuration
-            llm_service: LLM service for summarization (optional)
-        """
         self.config = config or MemoryConfig()
         self.llm_service = llm_service
-    
-    async def manage_conversation_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        self._conversation_locks: dict[str, asyncio.Lock] = {}
+
+    async def manage_conversation_history(
+        self,
+        history: list[dict[str, Any]],
+        *,
+        conversation_id: str | None = None,
+        seq_map: list[int | None] | None = None,
+        persist_checkpoint: bool = True,
+        force_refresh_summary: bool = False,
+    ) -> list[dict[str, Any]]:
         """
-        Manage conversation history for LLM context.
-        
-        This method prepares conversation history for LLM calls by:
-        - Keeping system messages
-        - Keeping recent N messages
-        - Optionally summarizing older messages
-        
-        Note: This does NOT modify the database - pruning is only for LLM efficiency.
-        
+        Prepare LLM-ready history from full conversation history.
+
         Args:
-            history: Full conversation history
-            
-        Returns:
-            Pruned history optimized for LLM context
+            history: Full message history.
+            conversation_id: Conversation ID for checkpoint load/store.
+            seq_map: Per-message DB sequence numbers (same length as history).
+                     Required for checkpoint persistence. If None, summarization
+                     still works but checkpoints are not read or written.
+            persist_checkpoint: Whether to persist checkpoint updates.
+            force_refresh_summary: Rebuild summary from scratch.
         """
         if not history:
             return history
-        
-        # Under limit - send everything
-        if len(history) <= self.config.max_conversation_messages:
+
+        if conversation_id and seq_map and persist_checkpoint:
+            lock = self._conversation_locks.setdefault(conversation_id, asyncio.Lock())
+            async with lock:
+                return await self._manage_history_core(
+                    history=history,
+                    conversation_id=conversation_id,
+                    seq_map=seq_map,
+                    persist_checkpoint=True,
+                    force_refresh_summary=force_refresh_summary,
+                )
+
+        return await self._manage_history_core(
+            history=history,
+            conversation_id=conversation_id,
+            seq_map=seq_map,
+            persist_checkpoint=persist_checkpoint,
+            force_refresh_summary=force_refresh_summary,
+        )
+
+    async def _manage_history_core(
+        self,
+        *,
+        history: list[dict[str, Any]],
+        conversation_id: str | None,
+        seq_map: list[int | None] | None,
+        persist_checkpoint: bool,
+        force_refresh_summary: bool,
+    ) -> list[dict[str, Any]]:
+        if len(history) <= self.config.max_conversation_messages and not force_refresh_summary:
             return history
-        
-        # Separate system messages (always keep)
-        system_msgs = [m for m in history if m.get("role") in (MessageRole.SYSTEM, "system")]
-        conversation_msgs = [m for m in history if m.get("role") not in (MessageRole.SYSTEM, "system")]
-        
-        # Calculate how many recent messages to keep
+
+        system_msgs: list[dict[str, Any]] = []
+        conversation_msgs: list[dict[str, Any]] = []
+        conversation_seqs: list[int] = []
+
+        raw_seq_map = seq_map or [None] * len(history)
+        last_seq = 0
+        for msg, seq in zip(history, raw_seq_map):
+            if msg.get("role") in (MessageRole.SYSTEM, "system"):
+                system_msgs.append(msg)
+            else:
+                conversation_msgs.append(msg)
+                if isinstance(seq, int):
+                    last_seq = seq
+                    conversation_seqs.append(seq)
+                else:
+                    conversation_seqs.append(last_seq)
+
         num_recent = self._calculate_recent_count(conversation_msgs)
-        
-        # Split into old and recent
         recent_msgs = conversation_msgs[-num_recent:] if num_recent > 0 else []
-        old_msgs = conversation_msgs[:-num_recent] if num_recent < len(conversation_msgs) else []
-        
-        # No old messages - just return system + recent
-        if not old_msgs:
+        target_covered_count = max(0, len(conversation_msgs) - len(recent_msgs))
+        if target_covered_count <= 0:
             return system_msgs + recent_msgs
-        
-        # Handle old messages
-        if self.config.enable_summarization and self.llm_service:
-            try:
-                summary_text = await self._summarize_messages(old_msgs)
-                summary_msg = {
-                    # Summary should not be treated as user instruction.
-                    "role": MessageRole.SYSTEM,
-                    "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
-                }
-                logger.info(f"Summarized {len(old_msgs)} old messages")
-                return system_msgs + [summary_msg] + recent_msgs
-            except Exception as e:
-                logger.warning(f"Failed to summarize conversation: {e}")
-                # Fallback: just drop old messages
-                return system_msgs + recent_msgs
-        else:
-            # No summarization - just drop old messages
+
+        if not self.config.enable_summarization or not self.llm_service:
             return system_msgs + recent_msgs
-    
+
+        old_msgs = conversation_msgs[:target_covered_count]
+        target_covered_seq = conversation_seqs[target_covered_count - 1] if conversation_seqs else 0
+        can_persist = bool(conversation_id and seq_map and persist_checkpoint)
+
+        existing_checkpoint = (
+            await self._load_checkpoint(conversation_id) if can_persist else None
+        )
+
+        summary_text = await self._resolve_summary_text(
+            old_msgs=old_msgs,
+            conversation_seqs=conversation_seqs,
+            target_covered_count=target_covered_count,
+            target_covered_seq=target_covered_seq,
+            existing_checkpoint=existing_checkpoint,
+            force_refresh_summary=force_refresh_summary,
+        )
+
+        if not summary_text.strip():
+            return system_msgs + recent_msgs
+
+        summary_msg = {
+            "role": MessageRole.SYSTEM,
+            "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
+        }
+        pruned_history = system_msgs + [summary_msg] + recent_msgs
+
+        if can_persist:
+            checkpoint = self._build_checkpoint(
+                summary_text=summary_text,
+                covered_until_seq=target_covered_seq,
+            )
+            await self._persist_checkpoint(
+                conversation_id=conversation_id,
+                checkpoint=checkpoint,
+                previous=existing_checkpoint,
+            )
+
+        return pruned_history
+
+    async def _resolve_summary_text(
+        self,
+        *,
+        old_msgs: list[dict[str, Any]],
+        conversation_seqs: list[int],
+        target_covered_count: int,
+        target_covered_seq: int,
+        existing_checkpoint: MemoryCheckpoint | None,
+        force_refresh_summary: bool,
+    ) -> str:
+        needs_rebuild = (
+            force_refresh_summary
+            or not existing_checkpoint
+            or not self._is_checkpoint_compatible(existing_checkpoint)
+            or existing_checkpoint.covered_until_seq < 0
+            or self._count_messages_covered_by_seq(
+                conversation_seqs, existing_checkpoint.covered_until_seq
+            )
+            > target_covered_count
+        )
+        if needs_rebuild:
+            logger.info("Building fresh conversation summary over %d messages", len(old_msgs))
+            return await self._summarize_messages(old_msgs)
+
+        covered_count = self._count_messages_covered_by_seq(
+            conversation_seqs, existing_checkpoint.covered_until_seq
+        )
+
+        base_summary = existing_checkpoint.summary_text
+        if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
+            logger.info("Compacting oversized summary (chars=%d)", len(base_summary))
+            base_summary = await self._compact_summary_text(base_summary)
+
+        if covered_count == target_covered_count:
+            return base_summary
+
+        delta_msgs = old_msgs[covered_count:]
+        if not delta_msgs:
+            return base_summary
+
+        logger.info(
+            "Updating summary incrementally (covered_seq=%d -> target_seq=%d, delta=%d)",
+            existing_checkpoint.covered_until_seq,
+            target_covered_seq,
+            len(delta_msgs),
+        )
+        return await self._summarize_messages(delta_msgs, prior_summary=base_summary)
+
+    def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
+        return (
+            checkpoint.prompt_version == self.PROMPT_VERSION
+            and checkpoint.max_conversation_messages == self.config.max_conversation_messages
+            and checkpoint.target_conversation_messages == self.config.target_conversation_messages
+            and checkpoint.preserve_recent_turns == self.config.preserve_recent_turns
+        )
+
+    def _build_checkpoint(self, *, summary_text: str, covered_until_seq: int) -> MemoryCheckpoint:
+        return MemoryCheckpoint(
+            summary_text=summary_text.strip(),
+            covered_until_seq=covered_until_seq,
+            max_conversation_messages=self.config.max_conversation_messages,
+            target_conversation_messages=self.config.target_conversation_messages,
+            preserve_recent_turns=self.config.preserve_recent_turns,
+            prompt_version=self.PROMPT_VERSION,
+            summary_model=DEFAULT_AGENT_LLM_MODEL,
+        )
+
+    async def _load_checkpoint(self, conversation_id: str | None) -> MemoryCheckpoint | None:
+        if not conversation_id:
+            return None
+        try:
+            from framework.services.conversation_service import ConversationService
+
+            raw = await ConversationService.get_memory_checkpoint(conversation_id)
+            if not isinstance(raw, dict):
+                return None
+            return MemoryCheckpoint.model_validate(raw)
+        except Exception as e:
+            logger.warning(
+                "Failed to load memory checkpoint for conversation '%s': %s",
+                conversation_id,
+                e,
+            )
+            return None
+
+    async def _persist_checkpoint(
+        self,
+        *,
+        conversation_id: str,
+        checkpoint: MemoryCheckpoint,
+        previous: MemoryCheckpoint | None,
+    ) -> None:
+        if previous and (
+            previous.covered_until_seq == checkpoint.covered_until_seq
+            and previous.summary_text == checkpoint.summary_text
+            and self._is_checkpoint_compatible(previous)
+        ):
+            return
+        try:
+            from framework.services.conversation_service import ConversationService
+
+            expected_updated_at = previous.updated_at if previous else None
+            for _attempt in range(self.MAX_CHECKPOINT_CAS_RETRIES):
+                updated = await ConversationService.compare_and_set_memory_checkpoint(
+                    conversation_id=conversation_id,
+                    checkpoint=checkpoint.model_dump(),
+                    expected_updated_at=expected_updated_at,
+                )
+                if updated:
+                    return
+
+                latest = await self._load_checkpoint(conversation_id)
+                if latest and latest.covered_until_seq >= checkpoint.covered_until_seq:
+                    return
+                expected_updated_at = latest.updated_at if latest else None
+
+            logger.warning(
+                "Failed to persist memory checkpoint after retries for conversation '%s'",
+                conversation_id,
+            )
+        except Exception as e:
+            logger.warning(
+                "Failed to persist memory checkpoint for conversation '%s': %s",
+                conversation_id,
+                e,
+            )
+
+    @staticmethod
+    def _count_messages_covered_by_seq(seqs: list[int], covered_until_seq: int) -> int:
+        if covered_until_seq <= 0:
+            return 0
+        count = 0
+        for seq in seqs:
+            if seq <= covered_until_seq:
+                count += 1
+            else:
+                break
+        return count
+
     def _calculate_recent_count(self, messages: list[dict[str, Any]]) -> int:
-        """
-        Calculate how many recent messages to preserve.
-        
-        Preserves complete turns (user + assistant pairs) based on preserve_recent_turns config.
-        Returns the larger of: messages needed for N complete turns, or target_conversation_messages.
-        
-        Args:
-            messages: Conversation messages (excluding system)
-            
-        Returns:
-            Number of messages to keep
-        """
         if not messages:
             return 0
-        
-        # Count backwards to find N complete turns
+
         turn_count = 0
         msg_count = 0
-        
         for msg in reversed(messages):
             role = msg.get("role")
-            
-            # Count user messages as turn markers
             if role in (MessageRole.USER, "user"):
                 turn_count += 1
                 if turn_count > self.config.preserve_recent_turns:
                     break
-            
             msg_count += 1
-        
-        # Ensure we keep at least target_conversation_messages
         return max(msg_count, self.config.target_conversation_messages)
-    
-    async def _summarize_messages(self, messages: list[dict[str, Any]]) -> str:
-        """
-        Summarize messages using LLM.
-        
-        Args:
-            messages: Messages to summarize
-            
-        Returns:
-            Summary text
-        """
-        # Format messages as readable text
-        formatted = []
-        for msg in messages:
-            role = msg.get("role", "unknown")
-            content = msg.get("content", "")
-            
-            # Skip empty messages
-            if not content:
-                continue
-            
-            # Format based on role
-            if role in (MessageRole.USER, "user"):
-                formatted.append(f"User: {content}")
-            elif role in (MessageRole.ASSISTANT, "assistant"):
-                formatted.append(f"Assistant: {content}")
-            elif role in (MessageRole.TOOL, "tool"):
-                # Simplify tool results
-                try:
-                    # Avoid assuming tool content is a string.
-                    safe_content = safe_json_serialize(content)
-                    preview = (
-                        safe_content
-                        if isinstance(safe_content, str)
-                        else json.dumps(safe_content)
-                    )
-                except Exception:
-                    preview = str(content)
-                formatted.append(f"Tool result: {preview[:200]}...")
-        
+
+    async def _summarize_messages(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        prior_summary: str | None = None,
+    ) -> str:
+        formatted = self._format_messages(messages)
         conversation_text = "\n".join(formatted)
-        # Hard bound: prevent runaway prompt sizes.
-        # (We keep the most recent portion, which is usually most useful for summarization.)
-        max_chars = 20_000
-        if len(conversation_text) > max_chars:
-            conversation_text = conversation_text[-max_chars:]
-        
-        # Call LLM to summarize
-        prompt = f"""Summarize this conversation in a few paragraphs, focusing on key topics and decisions:
+        if len(conversation_text) > self.MAX_FORMATTED_SUMMARY_CHARS:
+            conversation_text = conversation_text[-self.MAX_FORMATTED_SUMMARY_CHARS:]
 
-{conversation_text}
+        prompt = self._build_summary_prompt(
+            conversation_text=conversation_text,
+            prior_summary=prior_summary,
+        )
 
-Summary:"""
-        
-        # Use a small, fast model for summarization
         response = await self.llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=DEFAULT_AGENT_LLM_MODEL,
@@ -241,9 +375,110 @@ Summary:"""
             stream=False,
             max_tokens=self.config.summary_max_tokens,
         )
-        
-        # Extract summary from response
-        if hasattr(response, 'choices') and response.choices:
-            return response.choices[0].message.content.strip()
-        else:
+        return self._extract_summary_text(response)
+
+    async def _compact_summary_text(self, summary_text: str) -> str:
+        prompt = f"""Condense this running conversation summary while preserving key facts:
+- user goals and constraints
+- decisions made
+- important tool outputs and outcomes
+- unresolved actions
+
+Keep it concise and faithful. Do not add new information.
+
+Summary to condense:
+{summary_text}
+
+Condensed summary:"""
+
+        response = await self.llm_service.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            model=DEFAULT_AGENT_LLM_MODEL,
+            temperature=0.0,
+            stream=False,
+            max_tokens=min(self.config.summary_max_tokens, 2_000),
+        )
+        compacted = self._extract_summary_text(response)
+        return compacted if compacted.strip() else summary_text
+
+    def _build_summary_prompt(self, *, conversation_text: str, prior_summary: str | None) -> str:
+        if prior_summary and prior_summary.strip():
+            return f"""You maintain a running summary of a conversation.
+
+Existing summary:
+{prior_summary.strip()}
+
+New conversation messages:
+{conversation_text}
+
+Rewrite the full summary so it includes both the existing context and the new messages.
+Keep it concise, factual, and focused on decisions, constraints, user intent, and important tool outcomes.
+Do not add information not present in the messages.
+
+Updated summary:"""
+
+        return f"""Summarize this conversation in a few concise paragraphs.
+Focus on key topics, decisions, constraints, user goals, and notable tool outcomes.
+Do not include speculation.
+
+Conversation messages:
+{conversation_text}
+
+Summary:"""
+
+    def _format_messages(self, messages: list[dict[str, Any]]) -> list[str]:
+        formatted: list[str] = []
+        for msg in messages:
+            role = msg.get("role", "unknown")
+            content_text = self._normalize_content(msg.get("content", ""))
+            if role in (MessageRole.USER, "user"):
+                if content_text:
+                    formatted.append(f"User: {content_text}")
+                continue
+
+            if role in (MessageRole.ASSISTANT, "assistant"):
+                tool_calls = msg.get("tool_calls")
+                if isinstance(tool_calls, list) and tool_calls:
+                    names = []
+                    for tc in tool_calls:
+                        if isinstance(tc, dict):
+                            func = tc.get("function") or {}
+                            name = func.get("name") if isinstance(func, dict) else None
+                            if isinstance(name, str) and name:
+                                names.append(name)
+                    if names:
+                        formatted.append(f"Assistant tool calls: {', '.join(names)}")
+                if content_text:
+                    formatted.append(f"Assistant: {content_text}")
+                continue
+
+            if role in (MessageRole.TOOL, "tool"):
+                if content_text:
+                    if len(content_text) > 200:
+                        formatted.append(f"Tool result: {content_text[:200]}...")
+                    else:
+                        formatted.append(f"Tool result: {content_text}")
+                continue
+
+            if content_text:
+                formatted.append(f"{role}: {content_text}")
+        return formatted
+
+    @staticmethod
+    def _normalize_content(content: Any) -> str:
+        if isinstance(content, str):
+            return content.strip()
+        if content is None:
+            return ""
+        try:
+            return json.dumps(content)
+        except (TypeError, ValueError):
+            return str(content).strip()
+
+    @staticmethod
+    def _extract_summary_text(response: Any) -> str:
+        if not hasattr(response, "choices") or not response.choices:
             raise ValueError("Invalid LLM response format")
+        message = getattr(response.choices[0], "message", None)
+        content = getattr(message, "content", "")
+        return content.strip() if isinstance(content, str) else str(content).strip()

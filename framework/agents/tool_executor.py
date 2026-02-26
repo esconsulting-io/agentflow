@@ -658,6 +658,7 @@ class ToolExecutor:
 
         # Prune conversation history if needed
         context.conversation_history = await self.memory_manager.manage_conversation_history(
-            context.conversation_history or []
+            context.conversation_history or [],
+            conversation_id=(context.conversation_id if not context.parent_call_id else None),
         )
     

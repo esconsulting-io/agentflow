@@ -974,7 +974,8 @@ class Agent(Executable):
     async def _rebuild_llm_history_from_parts(
         conversation_id: str,
         parent_call_id: str | None = None,
-    ) -> list[dict[str, Any]]:
+        include_seq_map: bool = False,
+    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
         Fetches ALL parts for the conversation, then filters to the relevant
@@ -985,7 +986,7 @@ class Agent(Executable):
         # tool results that are children of root-level agent call_ids.
         all_parts = await ConversationService.get_conversation_parts(conversation_id)
         if not all_parts:
-            return []
+            return ([], []) if include_seq_map else []
 
         # Separate root parts and build children index
         root_parts: list = []
@@ -1012,13 +1013,22 @@ class Agent(Executable):
             scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
 
         if not scoped_parts:
-            return []
+            return ([], []) if include_seq_map else []
 
         from framework.utils.serialization import serialize_tool_result
 
         history: list[dict[str, Any]] = []
+        history_seq_map: list[int | None] = []
         i = 0
         n = len(scoped_parts)
+
+        def _append_history_message(message: dict[str, Any], seq: int | None) -> None:
+            history.append(message)
+            history_seq_map.append(seq)
+
+        def _max_seq(values: list[int | None]) -> int | None:
+            ints = [v for v in values if isinstance(v, int)]
+            return max(ints) if ints else None
 
         def _build_tool_calls(tool_parts: list[Any]) -> list[dict[str, Any]]:
             tool_calls: list[dict[str, Any]] = []
@@ -1073,12 +1083,15 @@ class Agent(Executable):
                         f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
                     )
                 result_content = _build_tool_result(tp)
-                history.append({
-                    "role": MessageRole.TOOL,
-                    "tool_call_id": tool_call_id,
-                    "name": tp.tool_name,
-                    "content": result_content or "No output",
-                })
+                _append_history_message(
+                    {
+                        "role": MessageRole.TOOL,
+                        "tool_call_id": tool_call_id,
+                        "name": tp.tool_name,
+                        "content": result_content or "No output",
+                    },
+                    tp.seq if isinstance(tp.seq, int) else None,
+                )
 
         def _collect_tool_parts(start_index: int) -> tuple[list[Any], int]:
             tool_parts: list[Any] = []
@@ -1093,6 +1106,7 @@ class Agent(Executable):
             content: str | None = None,
             *,
             force_empty_content: bool = False,
+            seq_hint: int | None = None,
         ) -> None:
             msg: dict[str, Any] = {
                 "role": MessageRole.ASSISTANT,
@@ -1102,7 +1116,7 @@ class Agent(Executable):
                 msg["content"] = content
             elif force_empty_content:
                 msg["content"] = ""
-            history.append(msg)
+            _append_history_message(msg, seq_hint)
             _append_tool_results(tool_parts)
 
         def _normalize_role(role: Any) -> str:
@@ -1170,19 +1184,27 @@ class Agent(Executable):
                 # not the full enrichment payloads, so we cannot faithfully recompose
                 # the enriched input. The primary code path (execution.py) passes the
                 # pre-enriched conversation_history to the agent directly.
-                history.append({"role": MessageRole.USER, "content": part.content or ""})
+                _append_history_message(
+                    {"role": MessageRole.USER, "content": part.content or ""},
+                    part.seq if isinstance(part.seq, int) else None,
+                )
                 i += 1
 
             elif part.part_type == "system":
-                history.append({"role": MessageRole.SYSTEM, "content": part.content or ""})
+                _append_history_message(
+                    {"role": MessageRole.SYSTEM, "content": part.content or ""},
+                    part.seq if isinstance(part.seq, int) else None,
+                )
                 i += 1
 
             elif part.part_type == "agent":
                 # Collect consecutive agent text segments
                 agent_texts: list[str] = []
+                agent_seqs: list[int | None] = []
                 while i < n and scoped_parts[i].part_type == "agent":
                     if scoped_parts[i].content:
                         agent_texts.append(scoped_parts[i].content)
+                    agent_seqs.append(scoped_parts[i].seq if isinstance(scoped_parts[i].seq, int) else None)
                     i += 1
 
                 tool_parts, i = _collect_tool_parts(i)
@@ -1190,18 +1212,25 @@ class Agent(Executable):
                 content = "\n\n".join(agent_texts) if agent_texts else None
 
                 if tool_parts:
-                    _append_assistant_tool_turn(tool_parts, content)
+                    seq_hint = _max_seq(agent_seqs + [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts])
+                    _append_assistant_tool_turn(tool_parts, content, seq_hint=seq_hint)
                 else:
                     if content:
-                        history.append({"role": MessageRole.ASSISTANT, "content": content})
+                        _append_history_message(
+                            {"role": MessageRole.ASSISTANT, "content": content},
+                            _max_seq(agent_seqs),
+                        )
 
             elif part.part_type in ("tool", "sub_agent"):
                 tool_parts, i = _collect_tool_parts(i)
-                _append_assistant_tool_turn(tool_parts, force_empty_content=True)
+                seq_hint = _max_seq([tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts])
+                _append_assistant_tool_turn(tool_parts, force_empty_content=True, seq_hint=seq_hint)
             else:
                 i += 1
 
         _validate_tool_turn_integrity()
+        if include_seq_map:
+            return history, history_seq_map
         return history
 
     async def call_sub_agent(
@@ -1536,15 +1565,15 @@ class Agent(Executable):
         if context.conversation_history is None:
             context.conversation_history = []
         # Reconstruct history from conversation_parts if we have a conversation_id
-        # but no pre-populated history (e.g., continuing conversation without frontend-provided history).
-        # Only do this for root-level agents (no parent_call_id). Sub-agents receive
-        # their scoped history from call_sub_agent(); allowing them to fall through
-        # here would incorrectly load the main agent's root history.
+        # but no pre-populated history. Only for root-level agents; sub-agents
+        # receive scoped history from call_sub_agent().
+        history_seq_map: list[int | None] | None = None
         if not context.conversation_history and context.conversation_id and not context.parent_call_id:
             try:
-                context.conversation_history = await self._rebuild_llm_history_from_parts(
-                    context.conversation_id, parent_call_id=None
+                result = await self._rebuild_llm_history_from_parts(
+                    context.conversation_id, parent_call_id=None, include_seq_map=True,
                 )
+                context.conversation_history, history_seq_map = result
             except Exception as e:
                 logger.warning(
                     f"Failed to rebuild LLM history from parts for conversation "
@@ -1552,9 +1581,13 @@ class Agent(Executable):
                 )
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
+            if history_seq_map is not None:
+                history_seq_map.append(None)
 
         context.conversation_history = await self.memory_manager.manage_conversation_history(
-            context.conversation_history or []
+            context.conversation_history or [],
+            conversation_id=(context.conversation_id if not context.parent_call_id else None),
+            seq_map=history_seq_map,
         )
 
         max_turns = max_turns or self.config.max_turns

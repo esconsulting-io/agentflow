@@ -999,12 +999,12 @@ async def compress_conversation_history(
     
     This endpoint:
     1. Loads full conversation from database
-    2. Applies memory management (system + summary + recent N messages)
+    2. Applies memory management (system + persisted summary + recent N messages)
     3. Streams the compression process as SSE events
     4. Shows user what the agent will see going forward
-    
-    The summary is generated but NOT saved to database - it only affects
-    future LLM calls. The UI still shows full conversation history.
+
+    Full timeline history remains unchanged in conversation_parts.
+    The compact model-context checkpoint is persisted in conversation metadata.
     """
     async def compress_stream():
         call_id = f"compress_{conversation_id}"
@@ -1029,8 +1029,10 @@ async def compress_conversation_history(
             
             # Load conversation history from conversation_parts
             from framework.agents.agent import Agent
-            message_dicts = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
-            # Normalize role enums to strings for memory manager
+            result = await Agent._rebuild_llm_history_from_parts(
+                conversation_id, parent_call_id=None, include_seq_map=True,
+            )
+            message_dicts, seq_map = result
             for md in message_dicts:
                 if hasattr(md.get("role"), "value"):
                     md["role"] = md["role"].value
@@ -1041,7 +1043,6 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
             
-            # Apply memory management
             memory_manager = ConversationMemoryManager(
                 MemoryConfig.from_agent(agent),
                 llm_service=agent.llm_service,
@@ -1053,25 +1054,38 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
             
-            pruned = await memory_manager.manage_conversation_history(message_dicts)
+            pruned = await memory_manager.manage_conversation_history(
+                message_dicts,
+                conversation_id=conversation_id,
+                seq_map=seq_map,
+                persist_checkpoint=True,
+            )
+            checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
             
-            # Check if summary was created
-            has_summary = any("<conversation_summary>" in m.get("content", "") for m in pruned)
-            summary_msg = None
-            if has_summary:
-                summary_msg = next(
-                    (m for m in pruned if "<conversation_summary>" in m.get("content", "")),
-                    None,
-                )
+            summary_msg = next(
+                (m for m in pruned if "<conversation_summary>" in m.get("content", "")),
+                None,
+            )
             
             # Emit success with details
             result = {
                 "conversation_id": conversation_id,
                 "original_message_count": len(message_dicts),
                 "compressed_message_count": len(pruned),
-                "summary_created": has_summary,
+                "summary_created": summary_msg is not None,
                 "summary_text": summary_msg.get("content") if summary_msg else None,
                 "messages_dropped": len(message_dicts) - len(pruned),
+                "checkpoint_persisted": isinstance(checkpoint, dict),
+                "checkpoint_covered_until_seq": (
+                    checkpoint.get("covered_until_seq")
+                    if isinstance(checkpoint, dict)
+                    else None
+                ),
+                "checkpoint_updated_at": (
+                    checkpoint.get("updated_at")
+                    if isinstance(checkpoint, dict)
+                    else None
+                ),
             }
             
             yield Event.delta(
