@@ -1,5 +1,8 @@
-import types
+from datetime import datetime, timezone
+import os
 import sys
+import time
+import types
 
 import pytest
 
@@ -137,4 +140,36 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
     assistant_message = messages[1]
     assert assistant_message.get("type") == "message"
     assert assistant_message.get("role") == "assistant"
+
+
+@pytest.mark.core
+def test_timeline_treats_naive_datetimes_as_utc():
+    original_tz = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = "America/New_York"
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+        naive_utc_timestamp = datetime(2026, 2, 26, 1, 48, 51, 603264)
+        expected_ms = int(
+            naive_utc_timestamp.replace(tzinfo=timezone.utc).timestamp() * 1000
+        )
+        parts = [
+            _part(
+                "user",
+                0,
+                content="hello",
+                started_at=naive_utc_timestamp,
+            ),
+        ]
+
+        messages = _build_timeline_from_parts(parts=parts, metrics=[], attachments=None)
+        assert messages[0]["timestamp"] == expected_ms
+    finally:
+        if original_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = original_tz
+        if hasattr(time, "tzset"):
+            time.tzset()
 

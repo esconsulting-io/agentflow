@@ -4,6 +4,7 @@ Conversation Endpoints (canonical DB-backed UI view).
 Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 from fastapi import APIRouter, HTTPException, Path, Query, Depends
 from pydantic import BaseModel
@@ -150,6 +151,14 @@ def _build_timeline_from_parts(
     def _to_timestamp_ms(*candidates: Any) -> int:
         for value in candidates:
             if value is None:
+                continue
+            if isinstance(value, datetime):
+                # Conversation parts persist naive UTC datetimes. Treat naive values
+                # as UTC so timestamp math is deterministic across host timezones.
+                dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+                ts = dt.timestamp()
+                if ts > 0:
+                    return int(ts * 1000)
                 continue
             if isinstance(value, (int, float)):
                 if value <= 0:
