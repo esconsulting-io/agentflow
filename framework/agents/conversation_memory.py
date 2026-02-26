@@ -77,6 +77,8 @@ class ConversationMemoryManager:
         self.config = config or MemoryConfig()
         self.llm_service = llm_service
         self._conversation_locks: dict[str, asyncio.Lock] = {}
+        self._conversation_lock_refcounts: dict[str, int] = {}
+        self._conversation_locks_guard = asyncio.Lock()
 
     async def manage_conversation_history(
         self,
@@ -103,15 +105,33 @@ class ConversationMemoryManager:
             return history
 
         if conversation_id and seq_map and persist_checkpoint:
-            lock = self._conversation_locks.setdefault(conversation_id, asyncio.Lock())
-            async with lock:
-                return await self._manage_history_core(
-                    history=history,
-                    conversation_id=conversation_id,
-                    seq_map=seq_map,
-                    persist_checkpoint=True,
-                    force_refresh_summary=force_refresh_summary,
+            async with self._conversation_locks_guard:
+                lock = self._conversation_locks.get(conversation_id)
+                if lock is None:
+                    lock = asyncio.Lock()
+                    self._conversation_locks[conversation_id] = lock
+                self._conversation_lock_refcounts[conversation_id] = (
+                    self._conversation_lock_refcounts.get(conversation_id, 0) + 1
                 )
+            try:
+                async with lock:
+                    return await self._manage_history_core(
+                        history=history,
+                        conversation_id=conversation_id,
+                        seq_map=seq_map,
+                        persist_checkpoint=True,
+                        force_refresh_summary=force_refresh_summary,
+                    )
+            finally:
+                async with self._conversation_locks_guard:
+                    remaining = self._conversation_lock_refcounts.get(conversation_id, 0) - 1
+                    if remaining <= 0:
+                        self._conversation_lock_refcounts.pop(conversation_id, None)
+                        current = self._conversation_locks.get(conversation_id)
+                        if current is lock and not lock.locked():
+                            self._conversation_locks.pop(conversation_id, None)
+                    else:
+                        self._conversation_lock_refcounts[conversation_id] = remaining
 
         return await self._manage_history_core(
             history=history,
@@ -208,23 +228,34 @@ class ConversationMemoryManager:
         existing_checkpoint: MemoryCheckpoint | None,
         force_refresh_summary: bool,
     ) -> str:
-        needs_rebuild = (
-            force_refresh_summary
-            or not existing_checkpoint
-            or not self._is_checkpoint_compatible(existing_checkpoint)
-            or existing_checkpoint.covered_until_seq < 0
-            or self._count_messages_covered_by_seq(
-                conversation_seqs, existing_checkpoint.covered_until_seq
-            )
-            > target_covered_count
-        )
-        if needs_rebuild:
+        if force_refresh_summary or not existing_checkpoint:
             logger.info("Building fresh conversation summary over %d messages", len(old_msgs))
+            return await self._summarize_messages(old_msgs)
+
+        if not self._is_checkpoint_compatible(existing_checkpoint):
+            logger.info(
+                "Checkpoint incompatible (config/prompt mismatch); rebuilding summary over %d messages",
+                len(old_msgs),
+            )
+            return await self._summarize_messages(old_msgs)
+
+        if existing_checkpoint.covered_until_seq < 0:
+            logger.warning(
+                "Checkpoint covered_until_seq out of range (seq=%d); rebuilding summary",
+                existing_checkpoint.covered_until_seq,
+            )
             return await self._summarize_messages(old_msgs)
 
         covered_count = self._count_messages_covered_by_seq(
             conversation_seqs, existing_checkpoint.covered_until_seq
         )
+        if covered_count > target_covered_count:
+            logger.info(
+                "Checkpoint coverage exceeds target (covered=%d, target=%d); rebuilding summary",
+                covered_count,
+                target_covered_count,
+            )
+            return await self._summarize_messages(old_msgs)
 
         base_summary = existing_checkpoint.summary_text
         if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
