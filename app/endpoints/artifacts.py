@@ -10,8 +10,10 @@ from fastapi import APIRouter, HTTPException, Path, Body, Depends
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
+from app.endpoints.request_context import (
+    set_request_tool_context as _set_request_tool_context,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.context.tool_context import set_full_context
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.artifact_service import ArtifactService
 from framework.services.access_control_service import require_conversation_access
@@ -135,20 +137,6 @@ class ArtifactResponse(BaseModel):
     updated_by_part_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
-
-
-def _set_request_tool_context(
-    *,
-    current_user: Auth0User,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> None:
-    """Propagate auth context for GraphQL/tool-backed operations."""
-    set_full_context(
-        bearer_token=credentials.credentials if credentials else None,
-        tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
-    )
-
 
 def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     """Convert ArtifactData to API response."""

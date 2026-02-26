@@ -329,13 +329,7 @@ class ConversationMemoryManager:
     def _count_messages_covered_by_seq(seqs: list[int], covered_until_seq: int) -> int:
         if covered_until_seq <= 0:
             return 0
-        count = 0
-        for seq in seqs:
-            if seq <= covered_until_seq:
-                count += 1
-            else:
-                break
-        return count
+        return sum(1 for seq in seqs if seq <= covered_until_seq)
 
     def _calculate_recent_count(self, messages: list[dict[str, Any]]) -> int:
         if not messages:

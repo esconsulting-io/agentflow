@@ -736,6 +736,112 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry, monkeypatch):
+    master = Agent(name="MasterAgent", description="chat history integrity fallback test")
+    agent_id = test_registry.register(master)
+
+    captured_history: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+        return None
+
+    async def _mock_sfdc_context_block():
+        return None
+
+    async def _mock_generate_title_background(conversation_id: str, user_message: str):
+        return None
+
+    async def _noop_add_user_message_part(*args, **kwargs):
+        return None
+
+    async def deterministic_run(self, input: str, **kwargs):
+        nonlocal captured_history
+        call_id = kwargs.get("call_id") or "agent_history_integrity_test_call"
+        root_call_id = kwargs.get("root_call_id") or call_id
+        captured_history = list(kwargs.get("conversation_history") or [])
+        context = ExecutionContext(
+            call_id=call_id,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=root_call_id,
+            stream=kwargs.get("stream", False),
+            verbose=kwargs.get("verbose", False),
+            conversation_id=kwargs.get("conversation_id"),
+            message_id=kwargs.get("message_id"),
+            conversation_history=captured_history,
+            initial_seq=kwargs.get("initial_seq"),
+        )
+
+        yield Event.start(
+            call_id=call_id,
+            name=self.name,
+            role=self.role,
+            input=input,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+        metrics = ExecutionMetrics(duration=0.0, success=True, custom_metrics=context.get_custom_metrics())
+        yield Event.end(
+            call_id=call_id,
+            result={"ok": True},
+            metrics=metrics,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+
+    master.run = types.MethodType(deterministic_run, master)
+
+    rebuild_mock = AsyncMock(
+        side_effect=ValueError(
+            "Invariant violation while rebuilding history: assistant tool calls missing tool results ['t1']",
+        ),
+    )
+
+    monkeypatch.setattr(
+        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        rebuild_mock,
+    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
+    )
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
+    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "use history",
+            "conversation_id": "c_hist_integrity",
+            "message_id": "m_hist_integrity",
+            "stream": False,
+            "verbose": False,
+        }
+        resp = await ac.post(
+            f"/agent/{agent_id}/chat",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(e.get("type") == "end" for e in data.get("events", []))
+    rebuild_mock.assert_awaited_once_with(
+        "c_hist_integrity",
+        parent_call_id=None,
+        include_seq_map=True,
+    )
+    assert captured_history == []
+
+
+@pytest.mark.asyncio
 async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, monkeypatch):
     master = Agent(name="MasterAgent", description="chat canonical history source test")
     agent_id = test_registry.register(master)

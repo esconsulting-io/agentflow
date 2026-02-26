@@ -54,13 +54,15 @@ from framework.services.sfdc_context_service import (
 from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
-from framework.context.tool_context import set_full_context
 from framework.llm.model_registry import get_model_context_window
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from app.endpoints.request_context import (
+    set_request_tool_context as _set_request_tool_context,
+)
 from app.execution.attachments import (
     format_message_with_attachments,
     gather_attachment_contents,
@@ -274,20 +276,6 @@ def _build_runtime_kwargs(
 
     return kwargs
 
-
-def _set_request_tool_context(
-    *,
-    current_user: Auth0User,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> None:
-    """Set bearer/tenant/user context for downstream tools and services."""
-    set_full_context(
-        bearer_token=(credentials.credentials if credentials else None),
-        tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
-    )
-
-
 async def _ensure_conversation_exists(
     *,
     conversation_id: str,
@@ -447,11 +435,20 @@ async def chat_with_agent(
         if not is_new_conversation:
             from framework.agents.agent import Agent
 
-            conversation_history, conversation_history_seq_map = await Agent._rebuild_llm_history_from_parts(
-                conversation_id,
-                parent_call_id=None,
-                include_seq_map=True,
-            )
+            try:
+                conversation_history, conversation_history_seq_map = await Agent._rebuild_llm_history_from_parts(
+                    conversation_id,
+                    parent_call_id=None,
+                    include_seq_map=True,
+                )
+            except ValueError as e:
+                logger.warning(
+                    "Skipping canonical history for conversation '%s' due to integrity validation: %s",
+                    conversation_id,
+                    e,
+                )
+                conversation_history = []
+                conversation_history_seq_map = None
         llm_input = request.message
         vision_message_parts = None
 

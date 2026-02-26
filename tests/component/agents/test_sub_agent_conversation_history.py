@@ -105,6 +105,46 @@ async def test_rebuild_llm_history_with_tool_results():
 
 
 @pytest.mark.asyncio
+async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
+    """Assistant tool-call seq should remain ordered before tool result seqs."""
+    parts = [
+        _make_part("user", "Run two lookups", 0),
+        _make_part("agent", "Calling tools.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_a",
+            status="completed",
+            output_data={"result": "a"},
+        ),
+        _make_part(
+            "tool", None, 3,
+            call_id="t2",
+            parent_call_id="a1",
+            tool_name="lookup_b",
+            status="completed",
+            output_data={"result": "b"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history, seq_map = await Agent._rebuild_llm_history_from_parts(
+            "conv_test",
+            parent_call_id=None,
+            include_seq_map=True,
+        )
+
+    assert len(history) == 4  # user + assistant tool_calls + 2 tool results
+    int_seqs = [seq for seq in seq_map if isinstance(seq, int)]
+    assert int_seqs == sorted(int_seqs)
+
+
+@pytest.mark.asyncio
 async def test_rebuild_consecutive_agent_segments_merged():
     """Multiple consecutive agent segments with the same call_id merge into one message."""
     parts = [

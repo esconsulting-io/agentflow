@@ -302,3 +302,9 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     )
     assert cas_calls["count"] >= 2
     assert checkpoint_store["conv_retry"]["covered_until_seq"] == 5
+
+
+def test_count_messages_covered_by_seq_handles_non_monotonic_order():
+    seqs = [12, 11, 12, 13]
+    covered = ConversationMemoryManager._count_messages_covered_by_seq(seqs, 11)
+    assert covered == 1
