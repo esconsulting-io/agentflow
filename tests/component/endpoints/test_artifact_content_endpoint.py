@@ -307,6 +307,16 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
     assert payload["success"] is True
     assert payload["task_uuid"] == "task_abc123"
     execute_graphql_mock.assert_awaited_once()
+    graphql_input = execute_graphql_mock.await_args.args[2]["input"]
+    assert graphql_input == {
+        "name": "Follow up",
+        "source": "syncly",
+        "order": 0,
+        "description": "Call customer",
+        "assignees": ["user_1"],
+        "recordType": "Account",
+        "recordUuid": "acc_1",
+    }
 
     state_updates = [call.args[1] for call in update_state_mock.await_args_list]
     assert any(update.get("creating") is True for update in state_updates)

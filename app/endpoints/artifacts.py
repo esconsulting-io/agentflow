@@ -165,6 +165,26 @@ def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     )
 
 
+def _normalize_task_record_type(record_type: str | None) -> str | None:
+    if record_type is None:
+        return None
+    normalized = record_type.strip()
+    if not normalized:
+        return None
+
+    mapped = {
+        "account": "Account",
+        "accounts": "Account",
+        "opportunity": "Opportunity",
+        "opportunities": "Opportunity",
+        "contact": "Contact",
+        "contacts": "Contact",
+        "lead": "Lead",
+        "leads": "Lead",
+    }
+    return mapped.get(normalized.lower(), normalized)
+
+
 async def _get_create_task_lock(artifact_id: str) -> asyncio.Lock:
     """Get (or create) a process-local lock for task creation per artifact."""
     async with _CREATE_TASK_LOCKS_GUARD:
@@ -362,33 +382,29 @@ async def create_task_from_artifact(
             input_payload: dict[str, Any] = {
                 "name": name,
                 "source": "syncly",
+                "order": 0,
             }
             if body.description and body.description.strip():
                 input_payload["description"] = body.description.strip()
             if body.dueAt and body.dueAt.strip():
                 input_payload["dueAt"] = body.dueAt.strip()
             if body.assignees:
-                assignees_payload: list[dict[str, Any]] = []
+                assignees_payload: list[str] = []
                 for assignee in body.assignees:
                     assignee_user_id = assignee.userId.strip()
                     if not assignee_user_id:
                         raise HTTPException(status_code=400, detail="Assignee userId is required")
-                    assignee_payload: dict[str, Any] = {"userId": assignee_user_id}
-                    if assignee.email and assignee.email.strip():
-                        assignee_payload["email"] = assignee.email.strip()
-                    assignees_payload.append(assignee_payload)
+                    assignees_payload.append(assignee_user_id)
                 if assignees_payload:
                     input_payload["assignees"] = assignees_payload
             if body.record:
                 record_id = body.record.id.strip()
                 if not record_id:
                     raise HTTPException(status_code=400, detail="Task record id is required")
-                record_payload: dict[str, Any] = {"id": record_id}
-                if body.record.name and body.record.name.strip():
-                    record_payload["name"] = body.record.name.strip()
-                if body.record.type and body.record.type.strip():
-                    record_payload["type"] = body.record.type.strip()
-                input_payload["record"] = record_payload
+                input_payload["recordUuid"] = record_id
+                record_type = _normalize_task_record_type(body.record.type)
+                if record_type is not None:
+                    input_payload["recordType"] = record_type
 
             result = await execute_graphql(
                 "NewTask",
