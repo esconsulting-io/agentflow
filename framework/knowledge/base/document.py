@@ -136,7 +136,7 @@ class DocumentMetadata(BaseModel):
     # With extra="allow", all fields stay at top level (simpler, like Agno)
     # No more custom dict complexity - all metadata fields are first-class
 
-    # Mapping-like helpers to interoperate with legacy dict usages
+    # Mapping-like helpers to interoperate with dict-style usages
     def _to_mapping(self) -> dict[str, Any]:
         base: dict[str, Any] = {}
         for field_name in (
@@ -334,36 +334,36 @@ class Document(BaseModel):
         return self.model_dump() if hasattr(self, "model_dump") else self.dict()
 
     @classmethod
-    def from_legacy_document(cls, legacy_doc: Any) -> "Document":
+    def from_document_like(cls, document_like: Any) -> "Document":
         """
-        Convert from the legacy Document format to the enhanced format.
+        Convert from a document-like object to the enhanced format.
 
         Args:
-            legacy_doc: Legacy document with basic id, content, metadata structure
+            document_like: Document-like object with id, content, metadata attributes
 
         Returns:
             Enhanced Document instance
         """
         # Extract basic fields
-        doc_id = getattr(legacy_doc, "id", str(uuid.uuid4()))
-        content = getattr(legacy_doc, "content", "")
-        legacy_metadata = getattr(legacy_doc, "metadata", {})
+        doc_id = getattr(document_like, "id", str(uuid.uuid4()))
+        content = getattr(document_like, "content", "")
+        source_metadata = getattr(document_like, "metadata", {})
 
         # Create enhanced metadata
         metadata = DocumentMetadata()
-        if "source_file" in legacy_metadata:
-            metadata.source_file = legacy_metadata["source_file"]
-        if "page_number" in legacy_metadata:
-            metadata.page_count = legacy_metadata.get("page_number", 1)
-        if "chunk_number" in legacy_metadata:
-            metadata.custom["chunk_number"] = legacy_metadata["chunk_number"]
+        if "source_file" in source_metadata:
+            metadata.source_file = source_metadata["source_file"]
+        if "page_number" in source_metadata:
+            metadata.page_count = source_metadata.get("page_number", 1)
+        if "chunk_number" in source_metadata:
+            metadata.custom["chunk_number"] = source_metadata["chunk_number"]
 
         # Copy over any remaining metadata
-        for key, value in legacy_metadata.items():
+        for key, value in source_metadata.items():
             if not hasattr(metadata, key):
                 metadata.custom[key] = value
 
-        return cls(id=doc_id, content=content, metadata=metadata)
+        return cls(id=doc_id, content=content, metadata=metadata._to_mapping())
 
     def __str__(self) -> str:
         """String representation showing content preview and element count."""

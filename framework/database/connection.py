@@ -135,7 +135,7 @@ async def get_database() -> DatabaseInterface:
 
     If a tenant is set in the current request/task context, returns a tenant-scoped
     database instance (database-per-tenant). Otherwise, returns a single global
-    database instance from DATABASE_URL (legacy/single-tenant).
+    database instance from DATABASE_URL (single-tenant path).
 
     Raises:
         RuntimeError: If DATABASE_URL is not set or database initialization fails.

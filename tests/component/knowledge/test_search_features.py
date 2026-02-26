@@ -363,7 +363,7 @@ def validate_surrounding_chunks_relevance(main_results: list, surrounding_chunks
 async def measure_search_time(kb, query: str, search_type: str, **kwargs) -> tuple:
     """Helper function to measure search time and return results with duration."""
     start_time = time.time()
-    # Map legacy kwargs to SearchParams for the new kb.search(query, params=...) API
+    # Map existing kwargs to SearchParams for the new kb.search(query, params=...) API
     top_k = kwargs.pop("top_k", None)
     limit = kwargs.pop("limit", None)
 

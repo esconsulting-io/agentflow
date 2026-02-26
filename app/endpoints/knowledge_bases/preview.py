@@ -105,7 +105,7 @@ async def preview_knowledge_base(
     chunking_strategy: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),
     kb_metadata: str | None = Form(None),
-    # Optional preview controls (kept in body as Form for compatibility)
+    # Optional preview controls kept in request body as Form fields
     max_files: int = Form(3),
     max_chunks_per_file: int = Form(5),
     # Optional streaming support: when true, progressively emit preview via SSE

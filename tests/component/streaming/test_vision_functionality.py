@@ -128,7 +128,7 @@ class TestVisionModelDetection:
         assert len(vision_models) > 0
         assert "openai/gpt-5" in vision_models
         assert "openai/gpt-5.2" in vision_models
-        assert "openai/gpt-4o" not in vision_models  # unsupported legacy model
+        assert "openai/gpt-4o" not in vision_models  # unsupported older model
 
     def test_get_default_vision_model(self):
         """Test getting default vision model."""

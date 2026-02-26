@@ -145,15 +145,29 @@ jobs:
           docker push $REGISTRY/$IMAGE_TAG
           docker push $REGISTRY/$IMAGE_TAG_LATEST
 
-  # Deploy to ECS
+  # Deploy API service + scheduled wake worker service to ECS
   deploy:
-    name: Deploy to ECS
+    name: Deploy ${{ matrix.service.name }} to ECS
     needs: [determine-context, build-and-push-image]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
       name: ${{ needs.determine-context.outputs.environment }}
       url: ${{ env.DEV_URL }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - name: API
+            task_definition: agentflow-next
+            ecs_service: agentflow-service-next
+            container: agentflow-container-next
+            optional: false
+          - name: Scheduled Wake Worker
+            task_definition: agentflow-scheduled-wake-next
+            ecs_service: agentflow-scheduled-wake-service-next
+            container: agentflow-scheduled-wake-container-next
+            optional: true
 
     steps:
       - name: Configure AWS credentials
@@ -167,16 +181,51 @@ jobs:
         id: meta
         run: |
           CLUSTER_NAME="syncly-api-cluster-${{ needs.determine-context.outputs.cluster_suffix }}"
-          TASK_DEF="agentflow-next"
-          SERVICE_NAME="agentflow-service-next"
-          CONTAINER_NAME="agentflow-container-next"
+          TASK_DEF="${{ matrix.service.task_definition }}"
+          SERVICE_NAME="${{ matrix.service.ecs_service }}"
+          CONTAINER_NAME="${{ matrix.service.container }}"
 
           echo "cluster=$CLUSTER_NAME" >> $GITHUB_OUTPUT
           echo "task-def=$TASK_DEF" >> $GITHUB_OUTPUT
           echo "service=$SERVICE_NAME" >> $GITHUB_OUTPUT
           echo "container=$CONTAINER_NAME" >> $GITHUB_OUTPUT
 
+      - name: Validate ECS deployment target
+        id: target-check
+        run: |
+          TASK_DEF="${{ steps.meta.outputs.task-def }}"
+          CLUSTER_NAME="${{ steps.meta.outputs.cluster }}"
+          SERVICE_NAME="${{ steps.meta.outputs.service }}"
+
+          TASK_DEF_FOUND=true
+          if ! aws ecs describe-task-definition --task-definition "$TASK_DEF" --query taskDefinition.taskDefinitionArn --output text >/tmp/taskdef.out 2>/tmp/taskdef.err; then
+            TASK_DEF_FOUND=false
+          fi
+
+          SERVICE_ARN=$(aws ecs describe-services --cluster "$CLUSTER_NAME" --services "$SERVICE_NAME" --query 'services[0].serviceArn' --output text 2>/tmp/service.err || echo "__ERROR__")
+          SERVICE_FOUND=true
+          if [ "$SERVICE_ARN" = "__ERROR__" ] || [ "$SERVICE_ARN" = "None" ] || [ -z "$SERVICE_ARN" ]; then
+            SERVICE_FOUND=false
+          fi
+
+          if [ "$TASK_DEF_FOUND" = "true" ] && [ "$SERVICE_FOUND" = "true" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ matrix.service.optional }}" = "true" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Skipping optional ECS target task_def=$TASK_DEF service=$SERVICE_NAME (not found yet)."
+            exit 0
+          fi
+
+          echo "::error::Required ECS deployment target missing: task_def=$TASK_DEF service=$SERVICE_NAME"
+          [ -s /tmp/taskdef.err ] && cat /tmp/taskdef.err
+          [ -s /tmp/service.err ] && cat /tmp/service.err
+          exit 1
+
       - name: Download current task definition
+        if: steps.target-check.outputs.exists == 'true'
         run: |
           aws ecs describe-task-definition \
             --task-definition ${{ steps.meta.outputs.task-def }} \
@@ -197,6 +246,7 @@ jobs:
           mv task-definition-clean.json task-definition.json
 
       - name: Prepare environment variables
+        if: steps.target-check.outputs.exists == 'true'
         id: env-vars
         run: |
           # Create files for secrets and vars
@@ -228,6 +278,7 @@ jobs:
           echo "Total environment variables: $(wc -l < env-vars.txt)"
 
       - name: Render ECS task definition
+        if: steps.target-check.outputs.exists == 'true'
         id: render-task-def
         uses: aws-actions/amazon-ecs-render-task-definition@v1
         with:
@@ -237,6 +288,7 @@ jobs:
           environment-variables: ${{ steps.env-vars.outputs.ENV_VARS }}
 
       - name: Deploy to Amazon ECS
+        if: steps.target-check.outputs.exists == 'true'
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2
         with:
           task-definition: ${{ steps.render-task-def.outputs.task-definition }}
@@ -246,6 +298,7 @@ jobs:
           wait-for-minutes: 15
 
       - name: Verify deployment
+        if: steps.target-check.outputs.exists == 'true'
         run: |
           TASK_ARN=$(aws ecs list-tasks \
             --cluster ${{ steps.meta.outputs.cluster }} \
@@ -263,6 +316,7 @@ jobs:
             --output table
 
       - name: Deployment summary
+        if: steps.target-check.outputs.exists == 'true'
         run: |
           echo "## Deployment Complete! :rocket:" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -273,3 +327,11 @@ jobs:
           echo "| Service | ${{ steps.meta.outputs.service }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Image | \`${{ needs.build-and-push-image.outputs.image }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Commit | ${{ github.sha }} |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Deployment skipped summary
+        if: steps.target-check.outputs.exists != 'true'
+        run: |
+          echo "## Deployment Skipped" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Service: \`${{ steps.meta.outputs.service }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Reason: Optional ECS target not configured yet" >> $GITHUB_STEP_SUMMARY

@@ -48,13 +48,13 @@ class ToolInfo(BaseModel):
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
 
-    model_config = {"protected_namespaces": ()}
+    # Hard-breaking: reject unknown fields at the API boundary.
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     message: str
     conversation_id: str
     message_id: str
     call_id: str | None = None
-    conversation_history: list[dict[str, Any]] | None = None
 
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
@@ -146,10 +146,11 @@ class BaseAgentRequest(BaseModel):
 class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
 
+    model_config = ConfigDict(extra="forbid")
+
     arguments: dict[str, Any]
     conversation_id: str
     message_id: str
-    conversation_history: list[dict[str, Any]] | None = None
     stream: bool = True
 
     @field_validator("conversation_id", "message_id")
@@ -163,25 +164,37 @@ class ToolCallRequest(BaseModel):
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
 
-
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
 
-    # Hard-breaking: reject legacy/unknown fields like `additional_context`
+    # Hard-breaking: reject unknown fields like `additional_context`
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
-    reset_conversation_history: bool | None = None
 
 
 class CapabilityRequest(BaseModel):
     """Request model for capability endpoints."""
 
+    model_config = ConfigDict(extra="forbid")
+
     query: str
-    conversation_history: list[dict[str, Any]] | None = None
     call_id: str | None = None
+    conversation_id: str | None = None
 
     # For reflection
     original_query: str | None = None
     response: str | None = None
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_optional_conversation_id(cls, v: str | None):
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'conversation_id' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError("'conversation_id' cannot be empty")
+        return normalized
 
 
 class ToolRegistrationRequest(BaseModel):

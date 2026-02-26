@@ -12,7 +12,7 @@ MEETINGS_ROLE = """You are a fast, precise meetings assistant. Answer in one too
 </meetings_output>"""
 
 _prompt_result = build_prompt(
-    blocks=["role", "sub_agent_context", "artifact_draft_meeting_invite"],
+    blocks=["role", "sub_agent_context", "artifact_draft_meeting_invite", "error_handling"],
     block_overrides={"role": {"content": MEETINGS_ROLE}},
 )
 MEETINGS_PROMPT = _prompt_result.prompt

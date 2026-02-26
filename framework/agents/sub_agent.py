@@ -85,7 +85,7 @@ class SubAgent(Agent):
                 ),
             ),
         }
-        # Hard-break on unknown keys (e.g., legacy 'additional_context')
+        # Hard-break on unknown keys (e.g., removed 'additional_context')
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
 
     def get_tool_definition(self) -> dict[str, Any]:
@@ -126,7 +126,6 @@ class SubAgent(Agent):
                               model: str | None = None, temperature: float | None = None, blocking: bool = True, reasoning_effort: str | None = None,
                               parent_call_id: str | None = None, message_id: str | None = None,
                               conversation_history: list[dict[str, Any]] | None = None,
-                              reset_conversation_history: bool | None = None,
                               call_id: str | None = None, **kwargs) -> AsyncIterator[Event]:
         """Execute as a tool and yield events.
         
@@ -161,7 +160,6 @@ class SubAgent(Agent):
             model_override=model,
             temperature_override=temperature,
             reasoning_effort=reasoning_effort,
-            reset_conversation_history=reset_conversation_history,
         ):
             yield event
 

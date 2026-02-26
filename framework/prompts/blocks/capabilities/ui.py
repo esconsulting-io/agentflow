@@ -43,10 +43,16 @@ To revise: add `id="art_xxx"` attribute."""
 # Main Agent only: passthrough instructions for sub-agent artifacts
 # ---------------------------------------------------------------------------
 
-ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
-After calling the `account_summary` tool, emit the full result as an `<account_summary>` artifact.
-Wrap the tool's JSON output in the tag: `<account_summary>{"account_id":"...","summary":"...","recommendations":[...],...}</account_summary>`
-To refresh an existing summary: `<account_summary id="art_xxx">...updated data...</account_summary>`"""
+ARTIFACT_DRAFT_TASK = """**Task Draft:**
+`<draft_task>{"name":"...","description":"...","dueAt":"ISO","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
+Required: name. Optional: description, dueAt, assignees, record.
+If `record` is included, `record.id` is required.
+The user can review, edit, and save the task. To revise: add `id="art_xxx"` attribute."""
+
+ARTIFACT_DRAFT_ACCOUNT_SUMMARY = """**Account Summary Draft:**
+`<draft_account_summary>{"account_id":"...","account_name":"...","summary":"...","recommendations":[...],...}</draft_account_summary>`
+Emit after calling the `account_summary` tool. The user can review, edit, and save the summary.
+To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_COMPANY_NEWS = """**Company News:**
 After calling the `company_news` tool, emit the full result as a `<company_news>` artifact.
@@ -77,7 +83,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 - Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
-- Activity timeline UI → Use `<activity_timeline>` (or `<email_timeline>` for backward compatibility) to show interactive email/meeting timelines
+- Activity timeline UI → Use `<activity_timeline>` (or alternate tag `<email_timeline>`) to show interactive email/meeting timelines
 
 **Syntax:**
 
@@ -89,7 +95,7 @@ Activity Timeline: `<activity_timeline>{"account_ids":["..."],"recipient_emails"
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_PASSTHROUGH + """
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`

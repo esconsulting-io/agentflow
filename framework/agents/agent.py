@@ -562,13 +562,21 @@ class Agent(Executable):
 
         context_lines: list[str] = []
         if request_context.get("user_name"):
-            context_lines.append(f"Current user name: {request_context['user_name']}")
+            context_lines.append(f"Name: {request_context['user_name']}")
         if request_context.get("user_email"):
-            context_lines.append(f"Current user email: {request_context['user_email']}")
+            context_lines.append(f"Email: {request_context['user_email']}")
+        if request_context.get("user_company"):
+            context_lines.append(f"Company: {request_context['user_company']}")
+        if request_context.get("user_title"):
+            context_lines.append(f"Title: {request_context['user_title']}")
+        if request_context.get("user_department"):
+            context_lines.append(f"Department: {request_context['user_department']}")
+        if request_context.get("user_is_manager"):
+            context_lines.append("Role: Manager")
         if request_context.get("user_timezone"):
-            context_lines.append(f"User timezone: {request_context['user_timezone']}")
+            context_lines.append(f"Timezone: {request_context['user_timezone']}")
         if context_lines:
-            parts.append("<request_context>\n" + "\n".join(context_lines) + "\n</request_context>")
+            parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
 
         runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
         if isinstance(runtime_prompt_blocks, dict):
@@ -966,7 +974,8 @@ class Agent(Executable):
     async def _rebuild_llm_history_from_parts(
         conversation_id: str,
         parent_call_id: str | None = None,
-    ) -> list[dict[str, Any]]:
+        include_seq_map: bool = False,
+    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
         Fetches ALL parts for the conversation, then filters to the relevant
@@ -977,7 +986,7 @@ class Agent(Executable):
         # tool results that are children of root-level agent call_ids.
         all_parts = await ConversationService.get_conversation_parts(conversation_id)
         if not all_parts:
-            return []
+            return ([], []) if include_seq_map else []
 
         # Separate root parts and build children index
         root_parts: list = []
@@ -1001,28 +1010,51 @@ class Agent(Executable):
         else:
             # Sub-agent scope: only parts under the given parent
             scoped_parts = children_by_parent.get(parent_call_id, [])
+            scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
 
         if not scoped_parts:
-            return []
+            return ([], []) if include_seq_map else []
 
         from framework.utils.serialization import serialize_tool_result
 
         history: list[dict[str, Any]] = []
+        history_seq_map: list[int | None] = []
         i = 0
         n = len(scoped_parts)
 
+        def _append_history_message(message: dict[str, Any], seq: int | None) -> None:
+            history.append(message)
+            history_seq_map.append(seq)
+
+        def _max_seq(values: list[int | None]) -> int | None:
+            ints = [v for v in values if isinstance(v, int)]
+            return max(ints) if ints else None
+
+        def _min_seq(values: list[int | None]) -> int | None:
+            ints = [v for v in values if isinstance(v, int)]
+            return min(ints) if ints else None
+
         def _build_tool_calls(tool_parts: list[Any]) -> list[dict[str, Any]]:
-            return [
-                {
-                    "id": tp.call_id,
-                    "type": "function",
-                    "function": {
-                        "name": tp.tool_name or "",
-                        "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
-                    },
-                }
-                for tp in tool_parts
-            ]
+            tool_calls: list[dict[str, Any]] = []
+            for tp in tool_parts:
+                tool_call_id = tp.call_id
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: "
+                        f"tool/sub-agent part missing call_id "
+                        f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                    )
+                tool_calls.append(
+                    {
+                        "id": tool_call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tp.tool_name or "",
+                            "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                        },
+                    }
+                )
+            return tool_calls
 
         def _build_tool_result(tp: Any) -> str:
             if tp.output_data:
@@ -1047,13 +1079,23 @@ class Agent(Executable):
 
         def _append_tool_results(tool_parts: list[Any]) -> None:
             for tp in tool_parts:
+                tool_call_id = tp.call_id
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: "
+                        f"tool/sub-agent part missing call_id "
+                        f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                    )
                 result_content = _build_tool_result(tp)
-                history.append({
-                    "role": MessageRole.TOOL,
-                    "tool_call_id": tp.call_id,
-                    "name": tp.tool_name,
-                    "content": result_content or "No output",
-                })
+                _append_history_message(
+                    {
+                        "role": MessageRole.TOOL,
+                        "tool_call_id": tool_call_id,
+                        "name": tp.tool_name,
+                        "content": result_content or "No output",
+                    },
+                    tp.seq if isinstance(tp.seq, int) else None,
+                )
 
         def _collect_tool_parts(start_index: int) -> tuple[list[Any], int]:
             tool_parts: list[Any] = []
@@ -1068,6 +1110,7 @@ class Agent(Executable):
             content: str | None = None,
             *,
             force_empty_content: bool = False,
+            seq_hint: int | None = None,
         ) -> None:
             msg: dict[str, Any] = {
                 "role": MessageRole.ASSISTANT,
@@ -1077,8 +1120,64 @@ class Agent(Executable):
                 msg["content"] = content
             elif force_empty_content:
                 msg["content"] = ""
-            history.append(msg)
+            _append_history_message(msg, seq_hint)
             _append_tool_results(tool_parts)
+
+        def _normalize_role(role: Any) -> str:
+            if hasattr(role, "value"):
+                role = role.value
+            return str(role)
+
+        def _validate_tool_turn_integrity() -> None:
+            declared_tool_call_ids: list[str] = []
+            declared_tool_call_id_set: set[str] = set()
+            seen_tool_result_ids: set[str] = set()
+
+            for msg in history:
+                role = _normalize_role(msg.get("role"))
+                if role == "assistant":
+                    tool_calls = msg.get("tool_calls")
+                    if not tool_calls:
+                        continue
+                    for tool_call in tool_calls:
+                        tool_call_id = tool_call.get("id")
+                        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                            raise ValueError(
+                                "Invariant violation while rebuilding history: assistant tool call missing id "
+                                f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                            )
+                        if tool_call_id in declared_tool_call_id_set:
+                            raise ValueError(
+                                "Invariant violation while rebuilding history: duplicate assistant tool call id "
+                                f"'{tool_call_id}' (conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                            )
+                        declared_tool_call_id_set.add(tool_call_id)
+                        declared_tool_call_ids.append(tool_call_id)
+                    continue
+
+                if role == "tool":
+                    tool_call_id = msg.get("tool_call_id")
+                    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                        raise ValueError(
+                            "Invariant violation while rebuilding history: tool message missing tool_call_id "
+                            f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                        )
+                    if tool_call_id not in declared_tool_call_id_set:
+                        raise ValueError(
+                            "Invariant violation while rebuilding history: orphan tool result "
+                            f"'{tool_call_id}' without matching assistant tool_call "
+                            f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                        )
+                    seen_tool_result_ids.add(tool_call_id)
+
+            missing_results = [
+                tool_call_id for tool_call_id in declared_tool_call_ids if tool_call_id not in seen_tool_result_ids
+            ]
+            if missing_results:
+                raise ValueError(
+                    "Invariant violation while rebuilding history: assistant tool calls missing tool results "
+                    f"{missing_results} (conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                )
 
         while i < n:
             part = scoped_parts[i]
@@ -1089,19 +1188,27 @@ class Agent(Executable):
                 # not the full enrichment payloads, so we cannot faithfully recompose
                 # the enriched input. The primary code path (execution.py) passes the
                 # pre-enriched conversation_history to the agent directly.
-                history.append({"role": MessageRole.USER, "content": part.content or ""})
+                _append_history_message(
+                    {"role": MessageRole.USER, "content": part.content or ""},
+                    part.seq if isinstance(part.seq, int) else None,
+                )
                 i += 1
 
             elif part.part_type == "system":
-                history.append({"role": MessageRole.SYSTEM, "content": part.content or ""})
+                _append_history_message(
+                    {"role": MessageRole.SYSTEM, "content": part.content or ""},
+                    part.seq if isinstance(part.seq, int) else None,
+                )
                 i += 1
 
             elif part.part_type == "agent":
                 # Collect consecutive agent text segments
                 agent_texts: list[str] = []
+                agent_seqs: list[int | None] = []
                 while i < n and scoped_parts[i].part_type == "agent":
                     if scoped_parts[i].content:
                         agent_texts.append(scoped_parts[i].content)
+                    agent_seqs.append(scoped_parts[i].seq if isinstance(scoped_parts[i].seq, int) else None)
                     i += 1
 
                 tool_parts, i = _collect_tool_parts(i)
@@ -1109,17 +1216,31 @@ class Agent(Executable):
                 content = "\n\n".join(agent_texts) if agent_texts else None
 
                 if tool_parts:
-                    _append_assistant_tool_turn(tool_parts, content)
+                    tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
+                    # Assistant tool-call message must stay ordered before tool results.
+                    seq_hint = _max_seq(agent_seqs)
+                    if seq_hint is None:
+                        seq_hint = _min_seq(tool_seqs)
+                    _append_assistant_tool_turn(tool_parts, content, seq_hint=seq_hint)
                 else:
                     if content:
-                        history.append({"role": MessageRole.ASSISTANT, "content": content})
+                        _append_history_message(
+                            {"role": MessageRole.ASSISTANT, "content": content},
+                            _max_seq(agent_seqs),
+                        )
 
             elif part.part_type in ("tool", "sub_agent"):
                 tool_parts, i = _collect_tool_parts(i)
-                _append_assistant_tool_turn(tool_parts, force_empty_content=True)
+                tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
+                # Tool-only legacy turns still need assistant tool-call before tool results.
+                seq_hint = _min_seq(tool_seqs)
+                _append_assistant_tool_turn(tool_parts, force_empty_content=True, seq_hint=seq_hint)
             else:
                 i += 1
 
+        _validate_tool_turn_integrity()
+        if include_seq_map:
+            return history, history_seq_map
         return history
 
     async def call_sub_agent(
@@ -1454,26 +1575,50 @@ class Agent(Executable):
         if context.conversation_history is None:
             context.conversation_history = []
         # Reconstruct history from conversation_parts if we have a conversation_id
-        # but no pre-populated history (e.g., continuing conversation without frontend-provided history).
-        # Only do this for root-level agents (no parent_call_id). Sub-agents receive
-        # their scoped history from call_sub_agent(); allowing them to fall through
-        # here would incorrectly load the main agent's root history.
+        # but no pre-populated history. Only for root-level agents; sub-agents
+        # receive scoped history from call_sub_agent().
+        history_seq_map = kwargs.pop("conversation_history_seq_map", None)
+        if not isinstance(history_seq_map, list):
+            existing_seq_map = context.conversation_history_seq_map
+            history_seq_map = existing_seq_map if isinstance(existing_seq_map, list) else None
         if not context.conversation_history and context.conversation_id and not context.parent_call_id:
             try:
-                context.conversation_history = await self._rebuild_llm_history_from_parts(
-                    context.conversation_id, parent_call_id=None
+                result = await self._rebuild_llm_history_from_parts(
+                    context.conversation_id, parent_call_id=None, include_seq_map=True,
                 )
+                context.conversation_history, history_seq_map = result
             except Exception as e:
                 logger.warning(
                     f"Failed to rebuild LLM history from parts for conversation "
                     f"'{context.conversation_id}': {e}"
                 )
+        context.conversation_history_seq_map = history_seq_map
+        if history_seq_map is not None and len(history_seq_map) != len(context.conversation_history):
+            raise ValueError(
+                "Invariant violation: conversation_history_seq_map length does not match "
+                f"conversation_history length (seq_map={len(history_seq_map)}, "
+                f"history={len(context.conversation_history)})"
+            )
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
+            if history_seq_map is not None:
+                history_seq_map.append(None)
 
+        pre_prune_history = list(context.conversation_history)
+        pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
         context.conversation_history = await self.memory_manager.manage_conversation_history(
-            context.conversation_history or []
+            context.conversation_history or [],
+            conversation_id=(context.conversation_id if not context.parent_call_id else None),
+            seq_map=history_seq_map,
         )
+        if pre_prune_seq_map is not None:
+            seq_by_message_id = {
+                id(msg): seq for msg, seq in zip(pre_prune_history, pre_prune_seq_map)
+            }
+            history_seq_map = [
+                seq_by_message_id.get(id(msg)) for msg in context.conversation_history
+            ]
+            context.conversation_history_seq_map = history_seq_map
 
         max_turns = max_turns or self.config.max_turns
         turn = 0
@@ -1696,6 +1841,8 @@ class Agent(Executable):
                                     "content": refinement_message,
                                 }
                             )
+                            if context.conversation_history_seq_map is not None:
+                                context.conversation_history_seq_map.append(None)
                         continue
 
                 # Note: Artifact processing (detecting <artifact_type> XML, creating records,
@@ -1716,6 +1863,8 @@ class Agent(Executable):
                 # Commit the assistant response to in-memory conversation history only after
                 # it passes reflection (or reflection is disabled).
                 context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
+                if context.conversation_history_seq_map is not None:
+                    context.conversation_history_seq_map.append(None)
 
                 if isinstance(reflection_result, dict):
                     if context.metadata is None:

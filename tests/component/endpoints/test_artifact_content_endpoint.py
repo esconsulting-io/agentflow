@@ -27,14 +27,20 @@ def _test_user() -> Auth0User:
     )
 
 
-def _artifact(*, artifact_id: str, content: dict) -> ArtifactData:
+def _artifact(
+    *,
+    artifact_id: str,
+    content: dict,
+    artifact_type: str = "draft_email",
+    state: dict | None = None,
+) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
         artifact_id=artifact_id,
         conversation_id="conv_123",
-        artifact_type="draft_email",
+        artifact_type=artifact_type,
         content=content,
-        state={},
+        state=state or {},
         created_by_part_id="call_1",
         updated_by_part_id="auth0|user_123",
         created_at=now,
@@ -135,3 +141,188 @@ def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_a
     authorized_update_mock.assert_awaited_once()
     assert authorized_update_mock.await_args.kwargs["updated_by_part_id"] == "auth0|user_123"
     assert authorized_update_mock.await_args.kwargs["user_id"] == "auth0|user_123"
+
+
+def test_create_task_from_artifact_is_one_shot_when_already_created():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_task_done",
+        artifact_type="draft_task",
+        content={"name": "Follow up"},
+        state={"created": True, "task_uuid": "task_123"},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=existing),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(),
+    ) as execute_graphql_mock:
+        response = client.post(
+            "/artifacts/art_task_done/create-task",
+            json={"name": "Follow up"},
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error"] == "Task has already been created from this draft"
+    assert payload["task_uuid"] == "task_123"
+    execute_graphql_mock.assert_not_awaited()
+
+
+def test_create_task_from_artifact_returns_in_progress_when_creating():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    in_progress = _artifact(
+        artifact_id="art_task_creating",
+        artifact_type="draft_task",
+        content={"name": "Follow up"},
+        state={"creating": True, "creating_at": datetime.now(timezone.utc).isoformat()},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=in_progress),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(),
+    ) as execute_graphql_mock:
+        response = client.post(
+            "/artifacts/art_task_creating/create-task",
+            json={"name": "Follow up"},
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error"] == "Task creation is already in progress for this draft"
+    execute_graphql_mock.assert_not_awaited()
+
+
+def test_create_task_from_artifact_rejects_blank_record_id():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_task_record",
+        artifact_type="draft_task",
+        content={"name": "Follow up"},
+        state={},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=draft),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state",
+        new=AsyncMock(return_value=draft),
+    ) as update_state_mock, patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(),
+    ) as execute_graphql_mock:
+        response = client.post(
+            "/artifacts/art_task_record/create-task",
+            json={
+                "name": "Follow up",
+                "record": {"id": "   ", "name": "Acme", "type": "account"},
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Task record id is required"
+    execute_graphql_mock.assert_not_awaited()
+    assert update_state_mock.await_count >= 2  # creating=true then creating=false
+
+
+def test_create_task_from_artifact_sets_creating_and_created_states():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_task_new",
+        artifact_type="draft_task",
+        content={"name": "Follow up"},
+        state={},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=draft),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state",
+        new=AsyncMock(return_value=draft),
+    ) as update_state_mock, patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(
+            return_value={
+                "newTask": {
+                    "task": {
+                        "uuid": "task_abc123",
+                        "name": "Follow up",
+                        "dueAt": None,
+                    }
+                }
+            }
+        ),
+    ) as execute_graphql_mock:
+        response = client.post(
+            "/artifacts/art_task_new/create-task",
+            json={
+                "name": "Follow up",
+                "description": "Call customer",
+                "assignees": [{"userId": "user_1", "email": "owner@example.com"}],
+                "record": {"id": "acc_1", "name": "Acme", "type": "account"},
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["task_uuid"] == "task_abc123"
+    execute_graphql_mock.assert_awaited_once()
+    graphql_input = execute_graphql_mock.await_args.args[2]["input"]
+    assert graphql_input == {
+        "name": "Follow up",
+        "source": "syncly",
+        "order": 0,
+        "description": "Call customer",
+        "assignees": ["user_1"],
+        "recordType": "Account",
+        "recordUuid": "acc_1",
+    }
+
+    state_updates = [call.args[1] for call in update_state_mock.await_args_list]
+    assert any(update.get("creating") is True for update in state_updates)
+    assert any(
+        update.get("created") is True
+        and update.get("task_uuid") == "task_abc123"
+        and update.get("creating") is False
+        for update in state_updates
+    )

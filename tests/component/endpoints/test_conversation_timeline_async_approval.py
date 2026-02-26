@@ -1,5 +1,8 @@
-import types
+from datetime import datetime, timezone
+import os
 import sys
+import time
+import types
 
 import pytest
 
@@ -107,4 +110,66 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     assert end_event.get("metadata", {}).get("display_name") == "Cancelled"
     assert end_event.get("metadata", {}).get("execution_status") == "cancelled"
     assert end_event.get("content", {}).get("cancelled") is True
+
+
+@pytest.mark.core
+def test_timeline_projects_ui_hidden_user_part_as_event():
+    parts = [
+        _part(
+            "user",
+            0,
+            content="synthetic follow-up prompt",
+            extra_metadata={
+                "ui_hidden": True,
+                "trigger_type": "scheduled_sleep",
+                "trigger_display": "Scheduled wake-up after 5 minutes",
+            },
+        ),
+        _part("agent", 1, content="Waking up now.", call_id="a_event"),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_event")], attachments=None)
+    assert len(messages) == 2
+
+    event_message = messages[0]
+    assert event_message.get("type") == "event"
+    assert event_message.get("role") == "event"
+    assert event_message.get("content") == "Scheduled wake-up after 5 minutes"
+    assert event_message.get("metadata", {}).get("trigger_type") == "scheduled_sleep"
+
+    assistant_message = messages[1]
+    assert assistant_message.get("type") == "message"
+    assert assistant_message.get("role") == "assistant"
+
+
+@pytest.mark.core
+def test_timeline_treats_naive_datetimes_as_utc():
+    original_tz = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = "America/New_York"
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+        naive_utc_timestamp = datetime(2026, 2, 26, 1, 48, 51, 603264)
+        expected_ms = int(
+            naive_utc_timestamp.replace(tzinfo=timezone.utc).timestamp() * 1000
+        )
+        parts = [
+            _part(
+                "user",
+                0,
+                content="hello",
+                started_at=naive_utc_timestamp,
+            ),
+        ]
+
+        messages = _build_timeline_from_parts(parts=parts, metrics=[], attachments=None)
+        assert messages[0]["timestamp"] == expected_ms
+    finally:
+        if original_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = original_tz
+        if hasattr(time, "tzset"):
+            time.tzset()
 

@@ -13,7 +13,7 @@ from framework.models.executable import ExecutionContext
 
 
 class _FakeMemoryManager:
-    async def manage_conversation_history(self, history):
+    async def manage_conversation_history(self, history, **kwargs):
         return history
 
 

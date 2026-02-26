@@ -105,6 +105,78 @@ async def test_rebuild_llm_history_with_tool_results():
 
 
 @pytest.mark.asyncio
+async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
+    """Assistant tool-call seq should remain ordered before tool result seqs."""
+    parts = [
+        _make_part("user", "Run two lookups", 0),
+        _make_part("agent", "Calling tools.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_a",
+            status="completed",
+            output_data={"result": "a"},
+        ),
+        _make_part(
+            "tool", None, 3,
+            call_id="t2",
+            parent_call_id="a1",
+            tool_name="lookup_b",
+            status="completed",
+            output_data={"result": "b"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history, seq_map = await Agent._rebuild_llm_history_from_parts(
+            "conv_test",
+            parent_call_id=None,
+            include_seq_map=True,
+        )
+
+    assert len(history) == 4  # user + assistant tool_calls + 2 tool results
+    int_seqs = [seq for seq in seq_map if isinstance(seq, int)]
+    assert int_seqs == sorted(int_seqs)
+
+
+@pytest.mark.asyncio
+async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
+    """A valid seq=0 assistant turn must not be replaced by tool seq."""
+    parts = [
+        _make_part("agent", "Calling tool at seq zero.", 0, call_id="a0"),
+        _make_part(
+            "tool", None, 5,
+            call_id="t1",
+            parent_call_id="a0",
+            tool_name="lookup",
+            status="completed",
+            output_data={"result": "ok"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history, seq_map = await Agent._rebuild_llm_history_from_parts(
+            "conv_test",
+            parent_call_id=None,
+            include_seq_map=True,
+        )
+
+    assert len(history) == 2
+    assert history[0]["role"].value == "assistant"
+    assert seq_map[0] == 0
+    assert seq_map[1] == 5
+
+
+@pytest.mark.asyncio
 async def test_rebuild_consecutive_agent_segments_merged():
     """Multiple consecutive agent segments with the same call_id merge into one message."""
     parts = [
@@ -295,3 +367,61 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
     assert history[2]["role"].value == "tool"
     assert history[3]["role"].value == "assistant"
     assert history[3]["content"] == "3 activities found"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_history_fails_when_tool_part_missing_call_id():
+    """Missing tool call IDs are invariant violations and must fail loudly."""
+    parts = [
+        _make_part("user", "Run tool", 0),
+        _make_part("agent", "Calling tool.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id=None,
+            parent_call_id="a1",
+            tool_name="lookup",
+            status="completed",
+            output_data={"result": "ok"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        with pytest.raises(ValueError, match="missing call_id"):
+            await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+
+@pytest.mark.asyncio
+async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
+    """Duplicate tool call IDs in reconstructed turns are rejected."""
+    parts = [
+        _make_part("user", "Run two tools", 0),
+        _make_part("agent", "Calling tools.", 1, call_id="a1"),
+        _make_part(
+            "tool", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_a",
+            status="completed",
+            output_data={"result": "a"},
+        ),
+        _make_part(
+            "tool", None, 3,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_b",
+            status="completed",
+            output_data={"result": "b"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        with pytest.raises(ValueError, match="duplicate assistant tool call id"):
+            await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)

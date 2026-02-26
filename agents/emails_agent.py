@@ -25,7 +25,7 @@ EMAILS_ROLE = """You are an expert email assistant. Answer in one tool call when
 
 # Build the system prompt
 _prompt_result = build_prompt(
-    blocks=["role", "instructions", "sub_agent_context", "artifact_draft_email"],
+    blocks=["role", "sub_agent_context", "artifact_draft_email", "error_handling"],
     block_overrides={"role": {"content": EMAILS_ROLE}},
 )
 EMAILS_PROMPT = _prompt_result.prompt

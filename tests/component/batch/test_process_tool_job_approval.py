@@ -48,7 +48,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.record_text_segment", new=AsyncMock()) as record_text_segment,
         patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(side_effect=_reserve_seq_block)),
-        patch("framework.batch.processor._trigger_main_agent_background_followup", new=AsyncMock()) as trigger_followup,
+        patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
     ):
         await process_tool_job(
             job_id="tool_t1",

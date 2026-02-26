@@ -54,13 +54,15 @@ from framework.services.sfdc_context_service import (
 from framework.services.settings_service import get_settings_service
 from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
-from framework.context.tool_context import set_full_context
 from framework.llm.model_registry import get_model_context_window
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from app.endpoints.request_context import (
+    set_request_tool_context as _set_request_tool_context,
+)
 from app.execution.attachments import (
     format_message_with_attachments,
     gather_attachment_contents,
@@ -115,18 +117,64 @@ async def _load_user_settings(user_id: str) -> dict[str, Any]:
     return settings if isinstance(settings, dict) else {}
 
 
+async def _fetch_user_profile() -> dict[str, Any]:
+    """Fetch basic user profile (title, department, manager status) from the Syncly API."""
+    try:
+        from framework.context.tool_context import get_bearer_token
+        from tools.graphql.client_singleton import get_graphql_client
+
+        bearer = get_bearer_token()
+        gql = await get_graphql_client()
+        if gql is None:
+            return {}
+
+        data = await gql.execute(
+            "MeProfile",
+            "query MeProfile { me { title department managedReps { userId } } }",
+            bearer_token_override=bearer,
+        )
+        me = (data or {}).get("me") if isinstance(data, dict) else None
+        if not isinstance(me, dict):
+            return {}
+
+        profile: dict[str, Any] = {}
+        for key in ("title", "department"):
+            val = me.get(key)
+            if isinstance(val, str) and val.strip():
+                profile[key] = val.strip()
+
+        managed_reps = me.get("managedReps")
+        if isinstance(managed_reps, list) and len(managed_reps) > 0:
+            profile["is_manager"] = True
+
+        return profile
+    except Exception as e:
+        logger.debug(f"User profile fetch failed (non-fatal): {e}")
+        return {}
+
+
 def _build_request_context(
     *,
     current_user: Auth0User,
     user_settings: dict[str, Any],
     client_timezone: str | None,
+    user_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build per-request context used for system prompt injection."""
     request_context: dict[str, Any] = {
         "user_name": current_user.name,
         "user_email": current_user.email,
+        "user_company": current_user.tenant_name,
         "user_timezone": client_timezone,
     }
+
+    if user_profile:
+        if user_profile.get("title"):
+            request_context["user_title"] = user_profile["title"]
+        if user_profile.get("department"):
+            request_context["user_department"] = user_profile["department"]
+        if user_profile.get("is_manager"):
+            request_context["user_is_manager"] = True
 
     personalization = user_settings.get("personalization")
     if isinstance(personalization, dict):
@@ -216,7 +264,6 @@ def _build_runtime_kwargs(
     )
     kwargs.pop("stream", None)
     kwargs.pop("verbose", None)
-    kwargs.pop("conversation_history", None)
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -228,20 +275,6 @@ def _build_runtime_kwargs(
             kwargs["reasoning_effort"] = value
 
     return kwargs
-
-
-def _set_request_tool_context(
-    *,
-    current_user: Auth0User,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> None:
-    """Set bearer/tenant/user context for downstream tools and services."""
-    set_full_context(
-        bearer_token=(credentials.credentials if credentials else None),
-        tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
-    )
-
 
 async def _ensure_conversation_exists(
     *,
@@ -394,8 +427,28 @@ async def chat_with_agent(
             },
         )
 
-        # Conversation history used for execution context
-        conversation_history = request.conversation_history or []
+        # Conversation history used for execution context.
+        # Single source of truth: for existing conversations, always rebuild from
+        # persisted conversation_parts (never trust client-supplied history).
+        conversation_history: list[dict[str, Any]] = []
+        conversation_history_seq_map: list[int | None] | None = None
+        if not is_new_conversation:
+            from framework.agents.agent import Agent
+
+            try:
+                conversation_history, conversation_history_seq_map = await Agent._rebuild_llm_history_from_parts(
+                    conversation_id,
+                    parent_call_id=None,
+                    include_seq_map=True,
+                )
+            except ValueError as e:
+                logger.warning(
+                    "Skipping canonical history for conversation '%s' due to integrity validation: %s",
+                    conversation_id,
+                    e,
+                )
+                conversation_history = []
+                conversation_history_seq_map = None
         llm_input = request.message
         vision_message_parts = None
 
@@ -518,20 +571,35 @@ async def chat_with_agent(
         agent_input = llm_input
         if updated_vision_parts:
             conversation_history.append({"role": "user", "content": updated_vision_parts})
+            if conversation_history_seq_map is not None:
+                conversation_history_seq_map.append(None)
 
-        # Build per-request context (Auth0 identity + SFDC org/user context) for system prompt injection.
+        # Build per-request context (user profile + SFDC org context) for system prompt injection.
+        user_profile, sfdc_block = await asyncio.gather(
+            _fetch_user_profile(),
+            build_sfdc_user_context_block(),
+        )
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
+            user_profile=user_profile,
         )
-        sfdc_block = await build_sfdc_user_context_block()
         if sfdc_block:
             runtime_blocks = request_context.get("runtime_prompt_blocks")
             if not isinstance(runtime_blocks, dict):
                 runtime_blocks = {}
                 request_context["runtime_prompt_blocks"] = runtime_blocks
             runtime_blocks["salesforce_context"] = sfdc_block
+
+        from framework.prompts.blocks import get_knowledge_bases_context
+        kb_context = get_knowledge_bases_context()
+        if kb_context:
+            runtime_blocks = request_context.get("runtime_prompt_blocks")
+            if not isinstance(runtime_blocks, dict):
+                runtime_blocks = {}
+                request_context["runtime_prompt_blocks"] = runtime_blocks
+            runtime_blocks["knowledge_bases"] = kb_context
 
         # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(
@@ -554,6 +622,7 @@ async def chat_with_agent(
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
             conversation_history=conversation_history,
+            conversation_history_seq_map=conversation_history_seq_map,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
             **kwargs,
@@ -688,9 +757,6 @@ async def run_sub_agent_directly(
             include_llm_overrides=True,
         )
 
-        if getattr(request, "reset_conversation_history", None) is not None:
-            kwargs["reset_conversation_history"] = request.reset_conversation_history
-
         # Reserve a unique seq range and persist raw user message.
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
@@ -713,7 +779,8 @@ async def run_sub_agent_directly(
             verbose=request.verbose,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=request.conversation_history or [],
+            # Canonical history is rebuilt server-side from persisted parts.
+            conversation_history=[],
             initial_seq=initial_seq,
             request_context=request_context,
             **kwargs,
@@ -934,12 +1001,12 @@ async def compress_conversation_history(
     
     This endpoint:
     1. Loads full conversation from database
-    2. Applies memory management (system + summary + recent N messages)
+    2. Applies memory management (system + persisted summary + recent N messages)
     3. Streams the compression process as SSE events
     4. Shows user what the agent will see going forward
-    
-    The summary is generated but NOT saved to database - it only affects
-    future LLM calls. The UI still shows full conversation history.
+
+    Full timeline history remains unchanged in conversation_parts.
+    The compact model-context checkpoint is persisted in conversation metadata.
     """
     async def compress_stream():
         call_id = f"compress_{conversation_id}"
@@ -964,8 +1031,10 @@ async def compress_conversation_history(
             
             # Load conversation history from conversation_parts
             from framework.agents.agent import Agent
-            message_dicts = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
-            # Normalize role enums to strings for memory manager
+            result = await Agent._rebuild_llm_history_from_parts(
+                conversation_id, parent_call_id=None, include_seq_map=True,
+            )
+            message_dicts, seq_map = result
             for md in message_dicts:
                 if hasattr(md.get("role"), "value"):
                     md["role"] = md["role"].value
@@ -976,7 +1045,6 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
             
-            # Apply memory management
             memory_manager = ConversationMemoryManager(
                 MemoryConfig.from_agent(agent),
                 llm_service=agent.llm_service,
@@ -988,25 +1056,39 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
             
-            pruned = await memory_manager.manage_conversation_history(message_dicts)
+            pruned = await memory_manager.manage_conversation_history(
+                message_dicts,
+                conversation_id=conversation_id,
+                seq_map=seq_map,
+                persist_checkpoint=True,
+                force_refresh_summary=True,
+            )
+            checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
             
-            # Check if summary was created
-            has_summary = any("<conversation_summary>" in m.get("content", "") for m in pruned)
-            summary_msg = None
-            if has_summary:
-                summary_msg = next(
-                    (m for m in pruned if "<conversation_summary>" in m.get("content", "")),
-                    None,
-                )
+            summary_msg = next(
+                (m for m in pruned if "<conversation_summary>" in m.get("content", "")),
+                None,
+            )
             
             # Emit success with details
             result = {
                 "conversation_id": conversation_id,
                 "original_message_count": len(message_dicts),
                 "compressed_message_count": len(pruned),
-                "summary_created": has_summary,
+                "summary_created": summary_msg is not None,
                 "summary_text": summary_msg.get("content") if summary_msg else None,
                 "messages_dropped": len(message_dicts) - len(pruned),
+                "checkpoint_persisted": isinstance(checkpoint, dict),
+                "checkpoint_covered_until_seq": (
+                    checkpoint.get("covered_until_seq")
+                    if isinstance(checkpoint, dict)
+                    else None
+                ),
+                "checkpoint_updated_at": (
+                    checkpoint.get("updated_at")
+                    if isinstance(checkpoint, dict)
+                    else None
+                ),
             }
             
             yield Event.delta(

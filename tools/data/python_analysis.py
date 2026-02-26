@@ -257,7 +257,7 @@ def python_analysis(
         # If user code printed explicit success markers, include them in output for tests
         if "Analysis completed successfully!" not in payload["output"]:
             if isinstance(final_result, dict) and final_result:
-                # Append a confirmation line to output to satisfy legacy tests
+                # Append a confirmation line to output to satisfy existing tests
                 extra = "Analysis completed successfully!"
                 payload["output"] = (payload["output"] + "\n" + extra).strip()
 

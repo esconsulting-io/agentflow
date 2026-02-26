@@ -184,7 +184,7 @@ def build_execution_kwargs(
         kwargs.update(additional)
 
     # Add other common fields
-    for field in ["stream", "verbose", "conversation_history", "max_turns", "selected_tools"]:
+    for field in ["stream", "verbose", "max_turns", "selected_tools"]:
         value = getattr(request, field, None)
         if value is not None:
             kwargs[field] = value
@@ -251,28 +251,6 @@ def apply_overrides_to_config(
             logger.warning(f"Ignoring override for disallowed key: {key}")
 
     return new_config
-
-
-def merge_conversation_history(
-    base_history: list[dict[str, Any]] | None,
-    additional_history: list[dict[str, Any]] | None,
-) -> list[dict[str, Any]]:
-    """
-    Merge conversation histories, handling None values gracefully.
-
-    Args:
-        base_history: Base conversation history
-        additional_history: Additional conversation history to append
-
-    Returns:
-        Merged conversation history
-    """
-    result = base_history.copy() if base_history else []
-
-    if additional_history:
-        result.extend(additional_history)
-
-    return result
 
 
 def build_simple_overrides(**kwargs) -> dict[str, Any]:

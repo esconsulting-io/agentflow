@@ -42,8 +42,8 @@ class GraphQLClient:
     def _load_default_profile(self) -> None:
         base_url = os.getenv("GRAPHQL_DEFAULT_URL") or os.getenv("TASKS_GRAPHQL_URL")
         token = os.getenv("GRAPHQL_DEFAULT_BEARER_TOKEN") or os.getenv("BEARER_TOKEN")
-        if base_url and token:
-            self._profiles["default"] = GraphQLProfile(base_url=base_url, bearer_token=token)
+        if base_url:
+            self._profiles["default"] = GraphQLProfile(base_url=base_url, bearer_token=token or "")
 
     def _load_named_profiles(self) -> None:
         # Scan env for GRAPHQL_<NAME>_URL and GRAPHQL_<NAME>_BEARER_TOKEN pairs
@@ -90,15 +90,101 @@ class GraphQLClient:
         if variables:
             payload["variables"] = variables
 
-        # Use override token if provided (from Auth0), else fall back to profile token (from .env)
-        token = bearer_token_override or prof.bearer_token
-        
+        # Auth precedence:
+        # 1) explicit bearer override
+        # 2) bearer token from request context
+        # 3) internal proxy auth (tenant+user headers + INTERNAL_API_TOKEN)
+        # 4) configured profile token
+        token_override = (
+            bearer_token_override.strip()
+            if isinstance(bearer_token_override, str) and bearer_token_override.strip()
+            else None
+        )
+
+        tenant_id: str | None = None
+        user_id: str | None = None
+        context_bearer: str | None = None
+        try:
+            from framework.context.tool_context import (
+                get_bearer_token,
+                get_tenant_id,
+                get_user_id,
+            )
+
+            tenant_id = get_tenant_id()
+            user_id = get_user_id()
+            context_bearer = get_bearer_token()
+        except Exception:
+            tenant_id = None
+            user_id = None
+            context_bearer = None
+
+        context_bearer_token = (
+            context_bearer.strip()
+            if isinstance(context_bearer, str) and context_bearer.strip()
+            else None
+        )
+        internal_api_token = (os.getenv("INTERNAL_API_TOKEN") or "").strip()
+        has_internal_context = (
+            isinstance(tenant_id, str)
+            and bool(tenant_id.strip())
+            and isinstance(user_id, str)
+            and bool(user_id.strip())
+        )
+        use_internal_proxy = False
+
+        token = token_override or context_bearer_token or prof.bearer_token
+
+        # Journey/internal runs must not silently fall back to profile bearer tokens.
+        # If we have tenant+user context but no bearer, require internal proxy auth.
+        if has_internal_context and not token_override and not context_bearer_token:
+            if not internal_api_token:
+                raise ToolError(
+                    message="INTERNAL_API_TOKEN is required for GraphQL internal proxy auth",
+                    tool_name="graphql_client",
+                    details={
+                        "operation": operation_name,
+                        "profile": profile or "default",
+                        "url": prof.base_url,
+                    },
+                    is_retryable=False,
+                    error_type="GRAPHQL_AUTH_ERROR",
+                )
+            token = internal_api_token
+            use_internal_proxy = True
+
+        if not isinstance(token, str) or not token.strip():
+            raise ToolError(
+                message="No GraphQL authentication token available",
+                tool_name="graphql_client",
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "url": prof.base_url,
+                },
+                is_retryable=False,
+                error_type="GRAPHQL_AUTH_ERROR",
+            )
+
         auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
         headers = {
-            "Authorization": f"{auth_scheme} {token}".strip(),
+            "Authorization": f"{auth_scheme} {token.strip()}".strip(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+
+        if (
+            has_internal_context
+            and (
+                use_internal_proxy
+                or (
+                    bool(internal_api_token)
+                    and token.strip() == internal_api_token
+                )
+            )
+        ):
+            headers["snc-tenant"] = tenant_id.strip()  # type: ignore[union-attr]
+            headers["snc-userid"] = user_id.strip()  # type: ignore[union-attr]
 
         # Optional API key header support
         api_key = os.getenv("GRAPHQL_API_KEY")

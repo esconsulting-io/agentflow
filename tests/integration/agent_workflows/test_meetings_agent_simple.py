@@ -182,7 +182,7 @@ class TestMeetingsAgentSimple:
     # Test 5: additional_context is forbidden (hard-breaking)
     @pytest.mark.asyncio
     async def test_additional_context_passthrough(self, meetings_agent):
-        """Ensure legacy additional_context is rejected for sub-agent calls."""
+        """Ensure removed additional_context is rejected for sub-agent calls."""
         from framework.models.executable import ExecutionContext
         from framework.utils.kwargs_utils import build_call_id
 
@@ -197,7 +197,7 @@ class TestMeetingsAgentSimple:
             conversation_history=[],
         )
 
-        # Simulate tool-call JSON input with legacy additional_context string
+        # Simulate tool-call JSON input with removed additional_context string
         input_payload = '{"message":"What meetings do I have today?","additional_context":"timezone=America/New_York"}'
         with pytest.raises(ValueError):
             async for _event in meetings_agent._do(input_payload, context):

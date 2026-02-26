@@ -313,7 +313,7 @@ Each service is containerized with Docker and orchestrated using Kubernetes with
                 """
 The Journey to Digital Transformation
 
-Our company's digital transformation journey began three years ago when we recognized the need to modernize our legacy systems and embrace cloud-native technologies. The decision wasn't taken lightly, as it meant overhauling decades of established processes and migrating critical business operations.
+Our company's digital transformation journey began three years ago when we recognized the need to modernize our existing systems and embrace cloud-native technologies. The decision wasn't taken lightly, as it meant overhauling decades of established processes and migrating critical business operations.
 
 The first phase focused on infrastructure modernization. We migrated our on-premises servers to Amazon Web Services, implementing a scalable architecture that could handle our growing customer base. This migration alone reduced our operational costs by 30% while improving system reliability and performance.
 
@@ -808,7 +808,7 @@ def format_currency(amount):
                 "excellent",
             ], f"ML accuracy failed: {ml_accuracy['overall_quality']}"
 
-            # Display results (legacy output for reference)
+            # Display results (reference output format)
             print("  📊 Content analysis:")
             print(
                 f"     Words: {content_analysis['word_count']}, Complexity: {content_analysis['complexity_score']}/10"

@@ -2,14 +2,18 @@
 Artifact Endpoints for managing interactive UI component artifacts.
 """
 
+import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Body, Depends
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
+from app.endpoints.request_context import (
+    set_request_tool_context as _set_request_tool_context,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.context.tool_context import set_full_context
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.artifact_service import ArtifactService
 from framework.services.access_control_service import require_conversation_access
@@ -19,6 +23,9 @@ from tools.internal.graphql_helper import execute_graphql
 logger = get_logger()
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
+_CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
+_CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
+_CREATING_STALE_SECONDS = 300
 
 
 # GraphQL mutation for creating meetings
@@ -41,6 +48,20 @@ mutation CreateMeetingInGoogleCalendar($input: CreateMeetingInGoogleCalendarInpu
       __typename
     }
     errors
+  }
+}
+"""
+
+CREATE_TASK_MUTATION = """
+mutation NewTask($input: NewTaskInput!) {
+  newTask(input: $input) {
+    task {
+      uuid
+      name
+      dueAt
+      __typename
+    }
+    __typename
   }
 }
 """
@@ -75,6 +96,36 @@ class ScheduleMeetingResponse(BaseModel):
     meeting_link: str | None = None
 
 
+class TaskAssigneeInput(BaseModel):
+    """Task assignee payload."""
+    userId: str
+    email: str | None = None
+
+
+class TaskRecordInput(BaseModel):
+    """Related CRM record for a task."""
+    id: str
+    name: str | None = None
+    type: str | None = None
+
+
+class CreateTaskFromArtifactRequest(BaseModel):
+    """Request body for creating a task from a draft_task artifact."""
+    name: str
+    description: str | None = None
+    dueAt: str | None = None
+    assignees: list[TaskAssigneeInput] | None = None
+    record: TaskRecordInput | None = None
+
+
+class CreateTaskFromArtifactResponse(BaseModel):
+    """Response for creating a task from artifact content."""
+    success: bool
+    message: str | None = None
+    error: str | None = None
+    task_uuid: str | None = None
+
+
 class ArtifactResponse(BaseModel):
     """Response model for artifact data."""
     artifact_id: str
@@ -86,7 +137,6 @@ class ArtifactResponse(BaseModel):
     updated_by_part_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
-
 
 def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     """Convert ArtifactData to API response."""
@@ -101,6 +151,37 @@ def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
         created_at=artifact.created_at.isoformat() if artifact.created_at else None,
         updated_at=artifact.updated_at.isoformat() if artifact.updated_at else None,
     )
+
+
+def _normalize_task_record_type(record_type: str | None) -> str | None:
+    if record_type is None:
+        return None
+    normalized = record_type.strip()
+    if not normalized:
+        return None
+
+    mapped = {
+        "account": "Account",
+        "accounts": "Account",
+        "opportunity": "Opportunity",
+        "opportunities": "Opportunity",
+        "contact": "Contact",
+        "contacts": "Contact",
+        "lead": "Lead",
+        "leads": "Lead",
+    }
+    return mapped.get(normalized.lower(), normalized)
+
+
+async def _get_create_task_lock(artifact_id: str) -> asyncio.Lock:
+    """Get (or create) a process-local lock for task creation per artifact."""
+    async with _CREATE_TASK_LOCKS_GUARD:
+        existing_lock = _CREATE_TASK_LOCKS.get(artifact_id)
+        if existing_lock is not None:
+            return existing_lock
+        created_lock = asyncio.Lock()
+        _CREATE_TASK_LOCKS[artifact_id] = created_lock
+        return created_lock
 
 
 @router.get("/{artifact_id}", response_model=ArtifactResponse)
@@ -191,6 +272,187 @@ async def get_conversation_artifacts(
     return [_artifact_to_response(a) for a in artifacts]
 
 
+@router.post("/{artifact_id}/create-task", response_model=CreateTaskFromArtifactResponse)
+async def create_task_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: CreateTaskFromArtifactRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> CreateTaskFromArtifactResponse:
+    """Create a task from a draft_task artifact and persist creation state."""
+    artifact_for_authz = await ArtifactService.get_artifact(artifact_id)
+    if not artifact_for_authz:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact_for_authz.conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    if artifact_for_authz.artifact_type != "draft_task":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Artifact {artifact_id} is not a draft_task artifact",
+        )
+
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Task name is required")
+
+    creation_lock = await _get_create_task_lock(artifact_id)
+    try:
+        async with creation_lock:
+            artifact = await ArtifactService.get_artifact(artifact_id)
+            if not artifact:
+                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+            artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
+            if artifact_state.get("created"):
+                return CreateTaskFromArtifactResponse(
+                    success=False,
+                    error="Task has already been created from this draft",
+                    task_uuid=artifact_state.get("task_uuid"),
+                )
+            if artifact_state.get("creating"):
+                creating_at = artifact_state.get("creating_at")
+                is_stale = True
+                if creating_at:
+                    try:
+                        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(creating_at)).total_seconds()
+                        is_stale = elapsed >= _CREATING_STALE_SECONDS
+                    except (ValueError, TypeError):
+                        pass
+                if not is_stale:
+                    return CreateTaskFromArtifactResponse(
+                        success=False,
+                        error="Task creation is already in progress for this draft",
+                        task_uuid=artifact_state.get("task_uuid"),
+                    )
+                logger.warning(
+                    "Stale creating state for artifact_id=%s (creating_at=%s), allowing re-creation",
+                    artifact_id,
+                    creating_at,
+                )
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            creating_state = await ArtifactService.update_artifact_state(
+                artifact_id,
+                {
+                    "creating": True,
+                    "creating_at": now_iso,
+                },
+            )
+            if creating_state is None:
+                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+            async def _clear_creating_flag() -> None:
+                try:
+                    await ArtifactService.update_artifact_state(
+                        artifact_id,
+                        {
+                            "creating": False,
+                            "create_failed_at": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to clear creating state for artifact_id=%s",
+                        artifact_id,
+                        exc_info=True,
+                    )
+
+            created_task_uuid: str | None = None
+            try:
+                _set_request_tool_context(
+                    current_user=current_user,
+                    credentials=credentials,
+                )
+
+                input_payload: dict[str, Any] = {
+                    "name": name,
+                    "source": "syncly",
+                    "order": 0,
+                }
+                if body.description and body.description.strip():
+                    input_payload["description"] = body.description.strip()
+                if body.dueAt and body.dueAt.strip():
+                    input_payload["dueAt"] = body.dueAt.strip()
+                if body.assignees:
+                    assignees_payload: list[str] = []
+                    for assignee in body.assignees:
+                        assignee_user_id = assignee.userId.strip()
+                        if not assignee_user_id:
+                            raise HTTPException(status_code=400, detail="Assignee userId is required")
+                        assignees_payload.append(assignee_user_id)
+                    if assignees_payload:
+                        input_payload["assignees"] = assignees_payload
+                if body.record:
+                    record_id = body.record.id.strip()
+                    if not record_id:
+                        raise HTTPException(status_code=400, detail="Task record id is required")
+                    input_payload["recordUuid"] = record_id
+                    record_type = _normalize_task_record_type(body.record.type)
+                    if record_type is not None:
+                        input_payload["recordType"] = record_type
+
+                result = await execute_graphql(
+                    "NewTask",
+                    CREATE_TASK_MUTATION,
+                    {"input": input_payload},
+                    tool_name="create_task_from_artifact",
+                )
+                new_task_payload = result.get("newTask", {}) if isinstance(result, dict) else {}
+                task = new_task_payload.get("task") if isinstance(new_task_payload, dict) else None
+                if not isinstance(task, dict):
+                    await _clear_creating_flag()
+                    return CreateTaskFromArtifactResponse(success=False, error="Task creation failed: invalid backend response")
+
+                task_uuid = task.get("uuid")
+                if not isinstance(task_uuid, str) or not task_uuid.strip():
+                    await _clear_creating_flag()
+                    return CreateTaskFromArtifactResponse(success=False, error="Task creation failed: missing task UUID")
+                created_task_uuid = task_uuid.strip()
+
+                created_state = await ArtifactService.update_artifact_state(
+                    artifact_id,
+                    {
+                        "created": True,
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "task_uuid": created_task_uuid,
+                        "creating": False,
+                    },
+                )
+                if created_state is None:
+                    raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+                return CreateTaskFromArtifactResponse(
+                    success=True,
+                    message="Task created successfully",
+                    task_uuid=created_task_uuid,
+                )
+            except HTTPException:
+                if created_task_uuid is None:
+                    await _clear_creating_flag()
+                raise
+            except Exception:
+                if created_task_uuid is None:
+                    await _clear_creating_flag()
+                logger.error(
+                    "Failed to create task from artifact artifact_id=%s user_id=%s",
+                    artifact_id,
+                    current_user.auth0_user_id,
+                    exc_info=True,
+                )
+                raise HTTPException(status_code=500, detail="Failed to create task from artifact")
+    finally:
+        # Cleanup stale lock entries after all code paths; only remove if this
+        # exact lock is currently stored and not held by another waiter/owner.
+        async with _CREATE_TASK_LOCKS_GUARD:
+            current = _CREATE_TASK_LOCKS.get(artifact_id)
+            if current is creation_lock and not creation_lock.locked():
+                _CREATE_TASK_LOCKS.pop(artifact_id, None)
+
+
 @router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingResponse)
 async def schedule_meeting_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -219,20 +481,19 @@ async def schedule_meeting_from_artifact(
         )
     
     # Check if already scheduled
-    if artifact.state.get("scheduled"):
+    artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
+    if artifact_state.get("scheduled"):
         return ScheduleMeetingResponse(
             success=False,
             error="Meeting has already been scheduled",
-            meeting_uuid=artifact.state.get("meeting_uuid"),
-            meeting_link=artifact.state.get("meeting_link"),
+            meeting_uuid=artifact_state.get("meeting_uuid"),
+            meeting_link=artifact_state.get("meeting_link"),
         )
     
     try:
-        # Propagate caller context for GraphQL authentication
-        set_full_context(
-            bearer_token=credentials.credentials if credentials else None,
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+        _set_request_tool_context(
+            current_user=current_user,
+            credentials=credentials,
         )
 
         # Build the GraphQL input
@@ -275,7 +536,6 @@ async def schedule_meeting_from_artifact(
             meeting_link = meeting.get("meetingLink")
             
             # Update artifact state
-            from datetime import datetime, timezone
             await ArtifactService.update_artifact_state(artifact_id, {
                 "scheduled": True,
                 "scheduled_at": datetime.now(timezone.utc).isoformat(),

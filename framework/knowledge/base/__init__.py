@@ -58,7 +58,7 @@ class BaseKnowledgeSource(ABC):
         document_type: str,
     ) -> Any:
         """
-        Helper method to configure chunking with legacy parameter support.
+        Helper method to configure chunking with shared parameter support.
 
         This eliminates code duplication across all source implementations.
         """

@@ -91,7 +91,7 @@ class TenantDatabase:
         port = os.getenv("AURORA_PORT", "5432")
         
         if not host or not username or not password:
-            # Fall back to DATABASE_URL parsing for backward compatibility
+            # Fall back to DATABASE_URL parsing for existing deployments
             database_url = os.getenv("DATABASE_URL")
             if database_url:
                 # Extract components from DATABASE_URL

@@ -11,6 +11,7 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -197,6 +198,58 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(
                 f"SQLAlchemy error updating conversation {conversation_id}: {e}",
                 exc_info=True,
+            )
+            raise
+
+    async def compare_and_set_memory_checkpoint(
+        self,
+        conversation_id: str,
+        checkpoint: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """
+        Atomically compare-and-set the llm_memory_checkpoint inside conversation metadata.
+        """
+        checkpoint_json = json.dumps(checkpoint)
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET extra_metadata = (
+                        jsonb_set(
+                            COALESCE(extra_metadata::jsonb, '{}'::jsonb),
+                            '{llm_memory_checkpoint}',
+                            CAST(:checkpoint_json AS jsonb),
+                            true
+                        )
+                    )::json,
+                    updated_at = :updated_at
+                    WHERE conversation_id = :conversation_id
+                      AND (
+                        :expected_updated_at IS NULL
+                        OR COALESCE(extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', '') = :expected_updated_at
+                      )
+                    RETURNING conversation_id
+                    """
+                )
+                result = await session.execute(
+                    stmt,
+                    {
+                        "conversation_id": conversation_id,
+                        "checkpoint_json": checkpoint_json,
+                        "expected_updated_at": expected_updated_at,
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                row = result.first()
+                await session.commit()
+                return row is not None
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed CAS update for memory checkpoint conversation_id=%s: %s",
+                conversation_id,
+                e,
             )
             raise
 

@@ -4,8 +4,10 @@ Conversation Endpoints (canonical DB-backed UI view).
 Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 from fastapi import APIRouter, HTTPException, Path, Query, Depends
+from pydantic import BaseModel
 
 from framework.database.base import ConversationPartData
 from framework.logging.enhanced_logger import get_logger
@@ -14,8 +16,71 @@ from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.services.access_control_service import require_conversation_access
 from framework.agents.agent import Agent
+from framework.scheduling.store import (
+    SCHEDULED_WAKEUP_STATUS_CANCELLED,
+    SCHEDULED_WAKEUP_STATUS_COMPLETED,
+    SCHEDULED_WAKEUP_STATUS_FAILED,
+    cancel_scheduled_wakeup,
+    get_scheduled_wakeup,
+    list_scheduled_wakeups_for_conversation,
+)
 
 logger = get_logger()
+
+
+class ScheduledWakeupResponse(BaseModel):
+    """API response model for scheduled wake-up rows."""
+
+    wakeup_id: str
+    conversation_id: str
+    tool_call_id: str
+    note: str
+    scheduled_seconds: int
+    run_at: str
+    status: str
+    attempts: int
+    max_attempts: int
+    claimed_at: str | None = None
+    completed_at: str | None = None
+    last_error: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ScheduledWakeupCancelResponse(BaseModel):
+    """Response model for scheduled wake-up cancellation."""
+
+    success: bool
+    wakeup_id: str
+    status: str
+    message: str
+
+
+def _to_iso(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResponse:
+    return ScheduledWakeupResponse(
+        wakeup_id=str(record["wakeup_id"]),
+        conversation_id=str(record["conversation_id"]),
+        tool_call_id=str(record["tool_call_id"]),
+        note=str(record["note"]),
+        scheduled_seconds=int(record["scheduled_seconds"]),
+        run_at=_to_iso(record.get("run_at")) or "",
+        status=str(record["status"]),
+        attempts=int(record["attempts"]),
+        max_attempts=int(record["max_attempts"]),
+        claimed_at=_to_iso(record.get("claimed_at")),
+        completed_at=_to_iso(record.get("completed_at")),
+        last_error=(str(record["last_error"]) if record.get("last_error") is not None else None),
+        created_at=_to_iso(record.get("created_at")) or "",
+        updated_at=_to_iso(record.get("updated_at")) or "",
+    )
 
 # ---------------------------------------------------------------------------
 # UI View Builder
@@ -86,6 +151,14 @@ def _build_timeline_from_parts(
     def _to_timestamp_ms(*candidates: Any) -> int:
         for value in candidates:
             if value is None:
+                continue
+            if isinstance(value, datetime):
+                # Conversation parts persist naive UTC datetimes. Treat naive values
+                # as UTC so timestamp math is deterministic across host timezones.
+                dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+                ts = dt.timestamp()
+                if ts > 0:
+                    return int(ts * 1000)
                 continue
             if isinstance(value, (int, float)):
                 if value <= 0:
@@ -364,9 +437,27 @@ def _build_timeline_from_parts(
             )
             if hide_system_seed:
                 user_part = None
+            elif bool(user_extra.get("ui_hidden")):
+                ts_ms = _to_timestamp_ms(user_part.started_at, user_part.completed_at)
+                trigger_type = str(user_extra.get("trigger_type") or "background_followup")
+                trigger_display = str(user_extra.get("trigger_display") or "System event")
+                event_msg: dict[str, Any] = {
+                    "type": "event",
+                    "id": user_part.part_id,
+                    "role": "event",
+                    "content": trigger_display,
+                    "timestamp": ts_ms,
+                    "seq": user_part.seq,
+                    "metadata": {
+                        "ui_hidden": True,
+                        "trigger_type": trigger_type,
+                    },
+                }
+                ui_messages.append(event_msg)
             else:
                 ts_ms = _to_timestamp_ms(user_part.started_at, user_part.completed_at)
                 user_msg: dict[str, Any] = {
+                    "type": "message",
                     "id": user_part.part_id,
                     "role": "user",
                     "content": user_part.content or "",
@@ -493,7 +584,7 @@ def _build_timeline_from_parts(
         # Background completion turns are written by the batch processor, but they
         # still reference the originating root_call_id. Reuse that execution metric
         # when available so model/tokens/context stats render consistently.
-        # If legacy data is missing metrics for a background turn, avoid 500s.
+        # If metrics are missing for a background turn, avoid 500s.
         if has_background_agent:
             if metric is not None:
                 try:
@@ -506,6 +597,7 @@ def _build_timeline_from_parts(
             asst_metadata = _build_assistant_metadata(metric, root_call_id)
 
         asst_msg: dict[str, Any] = {
+            "type": "message",
             "id": last_agent.part_id,
             "role": "assistant",
             "content": full_content,
@@ -671,6 +763,7 @@ async def get_conversation_llm_format(
             llm_messages.append({
                 "role": role,
                 "content": h.get("content", ""),
+                **({"tool_calls": h["tool_calls"]} if "tool_calls" in h else {}),
                 **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
                 **({"name": h["name"]} if "name" in h else {}),
             })
@@ -705,6 +798,112 @@ async def get_conversation_llm_format(
     except Exception as e:
         logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to retrieve conversation LLM format")
+
+
+@router.get(
+    "/{conversation_id}/scheduled-wakeups",
+    response_model=list[ScheduledWakeupResponse],
+)
+async def list_conversation_scheduled_wakeups(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    include_terminal: bool = Query(
+        default=False,
+        description="Include completed/failed/cancelled wake-ups in results.",
+    ),
+    limit: int = Query(50, ge=1, le=200, description="Number of wake-ups to return"),
+    offset: int = Query(0, ge=0, description="Number of wake-ups to skip"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> list[ScheduledWakeupResponse]:
+    """List scheduled wake-ups for a conversation."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    wakeups = await list_scheduled_wakeups_for_conversation(
+        conversation_id=conversation_id,
+        include_terminal=include_terminal,
+        limit=limit,
+        offset=offset,
+    )
+    return [_scheduled_wakeup_to_response(record) for record in wakeups]
+
+
+@router.post(
+    "/{conversation_id}/scheduled-wakeups/{wakeup_id}/cancel",
+    response_model=ScheduledWakeupCancelResponse,
+)
+async def cancel_conversation_scheduled_wakeup(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    wakeup_id: str = Path(..., description="Scheduled wake-up ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ScheduledWakeupCancelResponse:
+    """Cancel a scheduled wake-up for a conversation."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    wakeup = await get_scheduled_wakeup(
+        wakeup_id=wakeup_id,
+        conversation_id=conversation_id,
+    )
+    if not wakeup:
+        raise HTTPException(status_code=404, detail=f"Scheduled wake-up {wakeup_id} not found")
+
+    current_status = str(wakeup.get("status") or "")
+    if current_status == SCHEDULED_WAKEUP_STATUS_CANCELLED:
+        return ScheduledWakeupCancelResponse(
+            success=True,
+            wakeup_id=wakeup_id,
+            status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
+            message="Scheduled wake-up already cancelled",
+        )
+    if current_status in {
+        SCHEDULED_WAKEUP_STATUS_COMPLETED,
+        SCHEDULED_WAKEUP_STATUS_FAILED,
+    }:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot cancel scheduled wake-up in terminal state '{current_status}'",
+        )
+
+    cancelled = await cancel_scheduled_wakeup(
+        wakeup_id=wakeup_id,
+        conversation_id=conversation_id,
+        reason=f"Cancelled by user request ({current_user.auth0_user_id})",
+    )
+    if not cancelled:
+        refreshed = await get_scheduled_wakeup(
+            wakeup_id=wakeup_id,
+            conversation_id=conversation_id,
+        )
+        refreshed_status = str((refreshed or {}).get("status") or "unknown")
+        if refreshed_status == SCHEDULED_WAKEUP_STATUS_CANCELLED:
+            return ScheduledWakeupCancelResponse(
+                success=True,
+                wakeup_id=wakeup_id,
+                status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
+                message="Scheduled wake-up already cancelled",
+            )
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot cancel scheduled wake-up in state '{refreshed_status}'",
+        )
+
+    logger.info(
+        "Cancelled scheduled wake-up",
+        extra={
+            "conversation_id": conversation_id,
+            "wakeup_id": wakeup_id,
+            "user_id": current_user.auth0_user_id,
+        },
+    )
+    return ScheduledWakeupCancelResponse(
+        success=True,
+        wakeup_id=wakeup_id,
+        status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
+        message="Scheduled wake-up cancelled",
+    )
 
 
 @router.delete("/{conversation_id}")

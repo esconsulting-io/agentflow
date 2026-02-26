@@ -27,11 +27,26 @@ _runtime_context_inflight: dict[str, asyncio.Task[str]] = {}
 def _cache_identity() -> str:
     """Best-effort per-user cache identity derived from bearer token."""
     try:
-        from framework.context.tool_context import get_bearer_token
+        from framework.context.tool_context import (
+            get_bearer_token,
+            get_tenant_id,
+            get_user_id,
+        )
 
         bearer = get_bearer_token()
         if isinstance(bearer, str) and bearer.strip():
             return hashlib.sha256(bearer.strip().encode("utf-8")).hexdigest()
+
+        tenant_id = get_tenant_id()
+        user_id = get_user_id()
+        if (
+            isinstance(tenant_id, str)
+            and tenant_id.strip()
+            and isinstance(user_id, str)
+            and user_id.strip()
+        ):
+            context_key = f"{tenant_id.strip()}:{user_id.strip()}"
+            return hashlib.sha256(context_key.encode("utf-8")).hexdigest()
     except Exception:
         pass
     return "anonymous"
@@ -104,8 +119,6 @@ async def _build_sfdc_user_context_block() -> str:
         from tools.graphql.client_singleton import get_graphql_client
 
         bearer = get_bearer_token()
-        if not isinstance(bearer, str) or not bearer.strip():
-            return ""
 
         gql = await get_graphql_client()
         if gql is None:

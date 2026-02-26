@@ -7,12 +7,18 @@ requiring a running server.
 """
 
 import pytest
+from pydantic import ValidationError
 
 # Mark all tests in this module as unit tests
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 # Import endpoint modules to test - using correct imports
-from app.endpoints.shared import BaseAgentRequest, CapabilityRequest, ToolCallRequest
+from app.endpoints.shared import (
+    BaseAgentRequest,
+    CapabilityRequest,
+    SubAgentCallRequest,
+    ToolCallRequest,
+)
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.utils.sse import safe_json_serialize
 
@@ -55,11 +61,57 @@ class TestSharedEndpoints:
         """Test CapabilityRequest model validation."""
         valid_request = CapabilityRequest(
             query="Test capability query",
-            conversation_history=[{"role": "user", "content": "Previous message"}],
+            conversation_id="conv-123",
         )
 
         assert valid_request.query == "Test capability query"
-        assert len(valid_request.conversation_history) == 1
+        assert valid_request.conversation_id == "conv-123"
+
+    def test_capability_request_rejects_removed_conversation_history(self):
+        """Capability request no longer accepts client conversation_history."""
+        with pytest.raises(ValidationError, match="conversation_history"):
+            CapabilityRequest(
+                query="Test capability query",
+                conversation_history=[{"role": "user", "content": "Previous message"}],
+            )
+
+    def test_capability_request_rejects_blank_conversation_id(self):
+        """Capability request rejects blank conversation_id values."""
+        with pytest.raises(ValidationError, match="conversation_id"):
+            CapabilityRequest(
+                query="Test capability query",
+                conversation_id="   ",
+            )
+
+    def test_base_agent_request_rejects_removed_conversation_history(self):
+        """Chat request no longer accepts client conversation_history."""
+        with pytest.raises(ValidationError, match="conversation_history"):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                conversation_history=[{"role": "user", "content": "removed-field"}],
+            )
+
+    def test_tool_call_request_rejects_removed_conversation_history(self):
+        """Direct tool request no longer accepts client conversation_history."""
+        with pytest.raises(ValidationError, match="conversation_history"):
+            ToolCallRequest(
+                arguments={"x": 1},
+                conversation_id="conv-123",
+                message_id="msg-456",
+                conversation_history=[{"role": "user", "content": "removed-field"}],
+            )
+
+    def test_sub_agent_request_rejects_removed_reset_conversation_history(self):
+        """Sub-agent request no longer accepts reset_conversation_history."""
+        with pytest.raises(ValidationError, match="reset_conversation_history"):
+            SubAgentCallRequest(
+                message="Run sub-agent",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                reset_conversation_history=True,
+            )
 
     def test_model_override_validation(self):
         """Test model override validation."""
@@ -223,24 +275,13 @@ class TestRequestModels:
         assert request2.stream is False
         assert request2.verbose is True
 
-    def test_conversation_history_field(self):
-        """Test conversation history handling."""
-        history = [
-            {"role": "user", "content": "Hello"},
-            {"role": "assistant", "content": "Hi there!"},
-            {"role": "user", "content": "How are you?"},
-        ]
-
-        request = BaseAgentRequest(
-            message="New message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-            conversation_history=history,
-        )
-
-        assert len(request.conversation_history) == 3
-        assert request.conversation_history[0]["role"] == "user"
-        assert request.conversation_history[1]["role"] == "assistant"
+    def test_capability_request_rejects_removed_history_schema_version(self):
+        """Capability request no longer accepts history schema version."""
+        with pytest.raises(ValidationError, match="history_schema_version"):
+            CapabilityRequest(
+                query="Test",
+                history_schema_version="v1",  # type: ignore[arg-type]
+            )
 
 
 class TestEndpointSecurity:
