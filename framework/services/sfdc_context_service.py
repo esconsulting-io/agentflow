@@ -104,6 +104,26 @@ def _safe_str(value: Any) -> str:
         return ""
 
 
+async def _resolve_sfdc_user_id(email: str) -> str | None:
+    """Resolve Salesforce User.Id from email via SOQL (same pattern as Integration.ts)."""
+    try:
+        sf_client = await _get_ready_salesforce_client()
+        if sf_client is None:
+            return None
+        escaped_email = email.replace("'", "\\'")
+        result = await run_in_threadpool(
+            sf_client.sf.query,
+            f"SELECT Id FROM User WHERE Username = '{escaped_email}' OR Email = '{escaped_email}' LIMIT 1",
+        )
+        records = result.get("records", []) if isinstance(result, dict) else []
+        if records:
+            return records[0].get("Id")
+        return None
+    except Exception as e:
+        logger.warning("Failed to resolve SFDC user ID for email %s: %s", email, e)
+        return None
+
+
 async def _build_sfdc_user_context_block() -> str:
     """
     Build a compact SFDC user/org context block for inclusion in system prompts.
@@ -128,6 +148,7 @@ async def _build_sfdc_user_context_block() -> str:
             "query Me {\n"
             "  me {\n"
             "    userId\n"
+            "    email\n"
             "    title\n"
             "    department\n"
             "  }\n"
@@ -166,6 +187,16 @@ async def _build_sfdc_user_context_block() -> str:
         if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
             return ""
         user_id = _safe_str(me.get("userId")).strip()
+        user_email = _safe_str(me.get("email")).strip()
+
+        sfdc_user_id = await _resolve_sfdc_user_id(user_email) if user_email else None
+        if not sfdc_user_id:
+            logger.warning(
+                "Could not resolve SFDC User.Id for email=%s (auth0_id=%s); "
+                "SFDC context will be incomplete.",
+                user_email,
+                user_id,
+            )
 
         owned = await gql.execute(
             "GetOwnedAccounts",
@@ -206,9 +237,13 @@ async def _build_sfdc_user_context_block() -> str:
             fiscal_quarters_query,
             bearer_token_override=bearer,
         )
-        overview_task = fetch_rep_overview(user_id)
-
-        fiscal, rep_overview = await asyncio.gather(fiscal_task, overview_task)
+        if sfdc_user_id:
+            fiscal, rep_overview = await asyncio.gather(
+                fiscal_task, fetch_rep_overview(sfdc_user_id)
+            )
+        else:
+            fiscal = await fiscal_task
+            rep_overview = None
 
         q_list = (
             (fiscal or {}).get("getAllFiscalQuarters")
@@ -218,7 +253,8 @@ async def _build_sfdc_user_context_block() -> str:
 
         lines: list[str] = ["<salesforce_context>"]
 
-        lines.append(f"  sfdc_user_id: {user_id}")
+        if sfdc_user_id:
+            lines.append(f"  sfdc_user_id: {sfdc_user_id}")
 
         title = _safe_str(me.get("title")).strip()
         dept = _safe_str(me.get("department")).strip()
