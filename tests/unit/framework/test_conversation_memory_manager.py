@@ -19,6 +19,11 @@ class _FakeLLMService:
         )
 
 
+class _FailingLLMService:
+    async def create_chat_completion(self, *, messages, model, temperature, stream, max_tokens):
+        raise RuntimeError("simulated llm failure")
+
+
 def _history(*pairs: tuple[str, str]) -> list[dict]:
     """Build history with a single system message and role/content pairs."""
     result: list[dict] = [{"role": "system", "content": "system prompt"}]
@@ -185,6 +190,35 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
     pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_seq")
     assert len(llm.prompts) == 1
     assert "<conversation_summary>" in pruned[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_summarization_failure_falls_back_to_recent_messages():
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            target_conversation_messages=2,
+            preserve_recent_turns=1,
+        ),
+        llm_service=_FailingLLMService(),
+    )
+    history = _history(
+        ("user", "u1"), ("assistant", "a1"),
+        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u3"),
+    )
+
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_summary_failure",
+        seq_map=_seq_map_for(history),
+    )
+
+    assert pruned == [
+        {"role": "system", "content": "system prompt"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+    ]
 
 
 @pytest.mark.asyncio

@@ -187,14 +187,25 @@ class ConversationMemoryManager:
             await self._load_checkpoint(conversation_id) if can_persist else None
         )
 
-        summary_text = await self._resolve_summary_text(
-            old_msgs=old_msgs,
-            conversation_seqs=conversation_seqs,
-            target_covered_count=target_covered_count,
-            target_covered_seq=target_covered_seq,
-            existing_checkpoint=existing_checkpoint,
-            force_refresh_summary=force_refresh_summary,
-        )
+        try:
+            summary_text = await self._resolve_summary_text(
+                old_msgs=old_msgs,
+                conversation_seqs=conversation_seqs,
+                target_covered_count=target_covered_count,
+                target_covered_seq=target_covered_seq,
+                existing_checkpoint=existing_checkpoint,
+                force_refresh_summary=force_refresh_summary,
+            )
+        except Exception as e:
+            logger.warning(
+                "Conversation summarization failed; using recent messages only "
+                "(conversation_id=%s, old_count=%d, recent_count=%d): %s",
+                conversation_id,
+                len(old_msgs),
+                len(recent_msgs),
+                e,
+            )
+            return system_msgs + recent_msgs
 
         if not summary_text.strip():
             return system_msgs + recent_msgs
