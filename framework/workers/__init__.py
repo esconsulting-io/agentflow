@@ -24,9 +24,11 @@ Usage:
 
 from framework.workers.base import TenantWorker, get_tenant_from_env
 from framework.workers.batch_worker import BatchJobWorker
+from framework.workers.scheduled_wake_worker import ScheduledWakeWorker
 
 __all__ = [
     "TenantWorker",
     "get_tenant_from_env",
     "BatchJobWorker",
+    "ScheduledWakeWorker",
 ]

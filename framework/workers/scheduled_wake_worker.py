@@ -1,0 +1,231 @@
+"""
+Scheduled wake worker for durable agent sleep/wake execution.
+
+Can be run as:
+    TENANT=acme-corp python -m framework.workers.scheduled_wake_worker
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from framework.batch.processor import _trigger_agent_background_followup
+from framework.database.connection import set_current_tenant
+from framework.logging.enhanced_logger import get_logger
+from framework.scheduling.store import (
+    claim_due_scheduled_wakeups,
+    mark_scheduled_wakeup_completed,
+    mark_scheduled_wakeup_failed,
+    mark_scheduled_wakeup_retry,
+)
+from framework.workers.base import PollingWorker
+
+logger = get_logger()
+
+
+def _int_env(name: str, default: int, minimum: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+
+    value = int(raw)
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return value
+
+
+def _format_duration(seconds: int) -> str:
+    if seconds < 60:
+        unit = "second" if seconds == 1 else "seconds"
+        return f"{seconds} {unit}"
+    if seconds < 3600:
+        minutes = (seconds + 59) // 60
+        unit = "minute" if minutes == 1 else "minutes"
+        return f"{minutes} {unit}"
+    hours = seconds // 3600
+    minutes = (seconds % 3600) // 60
+    if minutes == 0:
+        unit = "hour" if hours == 1 else "hours"
+        return f"{hours} {unit}"
+    hour_unit = "hour" if hours == 1 else "hours"
+    minute_unit = "minute" if minutes == 1 else "minutes"
+    return f"{hours} {hour_unit} {minutes} {minute_unit}"
+
+
+
+def _coerce_utc_datetime(value: Any, field_name: str) -> datetime:
+    if not isinstance(value, datetime):
+        raise ValueError(f"{field_name} must be a datetime")
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+class ScheduledWakeWorker(PollingWorker):
+    """Poll and execute due scheduled wake-ups for one tenant."""
+
+    def __init__(self, tenant: str | None = None):
+        super().__init__(tenant)
+        self.poll_interval = _int_env("SCHEDULED_WAKE_POLL_INTERVAL_SECONDS", default=5, minimum=1)
+        self.claim_limit = _int_env("SCHEDULED_WAKE_CLAIM_LIMIT", default=25, minimum=1)
+        self.claim_lease_seconds = _int_env("SCHEDULED_WAKE_CLAIM_LEASE_SECONDS", default=900, minimum=30)
+        self.retry_base_seconds = _int_env("SCHEDULED_WAKE_RETRY_BASE_SECONDS", default=30, minimum=1)
+        self.retry_max_seconds = _int_env("SCHEDULED_WAKE_RETRY_MAX_SECONDS", default=300, minimum=1)
+
+    async def setup(self) -> None:
+        # Ensure all DB calls in this worker are scoped to the intended tenant.
+        set_current_tenant(self.tenant)
+
+    async def teardown(self) -> None:
+        set_current_tenant(None)
+
+    async def poll(self) -> None:
+        wakeups = await claim_due_scheduled_wakeups(
+            limit=self.claim_limit,
+            lease_seconds=self.claim_lease_seconds,
+        )
+        if not wakeups:
+            logger.debug(f"No due scheduled wake-ups for tenant '{self.tenant}'")
+            return
+
+        logger.info(
+            f"Claimed {len(wakeups)} scheduled wake-up(s) for tenant '{self.tenant}'",
+            extra={"tenant": self.tenant, "claimed_count": len(wakeups)},
+        )
+        for wakeup in wakeups:
+            await self._process_wakeup(wakeup)
+
+    def _retry_delay_seconds(self, attempts: int) -> int:
+        # attempts is 1-based after claiming a wakeup row.
+        exponent = max(0, attempts - 1)
+        return min(self.retry_base_seconds * (2**exponent), self.retry_max_seconds)
+
+    async def _process_wakeup(self, wakeup: dict[str, Any]) -> None:
+        # Fields are guaranteed NOT NULL + CHECK-constrained at the DB layer
+        # and validated at write time by the sleep tool. Direct access is safe.
+        wakeup_id: str = wakeup["wakeup_id"]
+        conversation_id: str = wakeup["conversation_id"]
+        tool_call_id: str = wakeup["tool_call_id"]
+        note: str = wakeup["note"]
+        scheduled_seconds: int = wakeup["scheduled_seconds"]
+        attempts: int = wakeup["attempts"]
+        max_attempts: int = wakeup["max_attempts"]
+        created_at = _coerce_utc_datetime(wakeup["created_at"], "created_at")
+
+        try:
+            elapsed_seconds = max(
+                scheduled_seconds,
+                int((datetime.now(timezone.utc) - created_at).total_seconds()),
+            )
+            elapsed = _format_duration(elapsed_seconds)
+            prompt = f"[{elapsed} elapsed]\n{note}" if note else f"[{elapsed} elapsed]"
+
+            await _trigger_agent_background_followup(
+                job_id=wakeup_id,
+                conversation_id=conversation_id,
+                role="sleep",
+                tool_name="sleep",
+                tool_call_id=tool_call_id,
+                success=True,
+                result={
+                    "status": "sleep_elapsed",
+                    "scheduled_seconds": scheduled_seconds,
+                    "elapsed_seconds": elapsed_seconds,
+                    "note": note,
+                },
+                trigger_type="scheduled_sleep",
+                trigger_display=f"{elapsed} elapsed",
+                followup_prompt=prompt,
+            )
+
+            completed = await mark_scheduled_wakeup_completed(wakeup_id)
+            if not completed:
+                raise RuntimeError(f"Failed to mark scheduled wakeup '{wakeup_id}' as completed")
+
+            logger.info(
+                "Scheduled wake-up completed",
+                extra={
+                    "tenant": self.tenant,
+                    "wakeup_id": wakeup_id,
+                    "conversation_id": conversation_id,
+                    "attempts": attempts,
+                },
+            )
+        except Exception as exc:
+            error_message = str(exc)
+            if attempts >= max_attempts:
+                failed = await mark_scheduled_wakeup_failed(
+                    wakeup_id=wakeup_id,
+                    error_message=error_message,
+                )
+                if not failed:
+                    raise RuntimeError(
+                        f"Failed to mark scheduled wakeup '{wakeup_id}' as terminally failed"
+                    ) from exc
+
+                logger.error(
+                    "Scheduled wake-up failed permanently",
+                    extra={
+                        "tenant": self.tenant,
+                        "wakeup_id": wakeup_id,
+                        "conversation_id": conversation_id,
+                        "attempts": attempts,
+                        "max_attempts": max_attempts,
+                        "error": error_message,
+                    },
+                )
+                return
+
+            retry_delay = self._retry_delay_seconds(attempts)
+            retry_at = datetime.now(timezone.utc) + timedelta(seconds=retry_delay)
+            rescheduled = await mark_scheduled_wakeup_retry(
+                wakeup_id=wakeup_id,
+                retry_at=retry_at,
+                error_message=error_message,
+            )
+            if not rescheduled:
+                raise RuntimeError(
+                    f"Failed to reschedule scheduled wakeup '{wakeup_id}' after error"
+                ) from exc
+
+            logger.warning(
+                "Scheduled wake-up retry scheduled",
+                extra={
+                    "tenant": self.tenant,
+                    "wakeup_id": wakeup_id,
+                    "conversation_id": conversation_id,
+                    "attempts": attempts,
+                    "max_attempts": max_attempts,
+                    "retry_delay_seconds": retry_delay,
+                    "error": error_message,
+                },
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Scheduled Wake Worker")
+    parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=None,
+        help="Maximum number of poll iterations (default: run forever)",
+    )
+    parser.add_argument(
+        "--poll-interval",
+        type=int,
+        default=None,
+        help="Override poll interval in seconds",
+    )
+    args = parser.parse_args()
+
+    worker = ScheduledWakeWorker()
+    if args.max_iterations is not None:
+        worker.max_iterations = args.max_iterations
+    if args.poll_interval is not None:
+        if args.poll_interval < 1:
+            raise ValueError("--poll-interval must be >= 1")
+        worker.poll_interval = args.poll_interval
+    worker.run_sync()

@@ -114,6 +114,7 @@ class ConversationService:
         root_call_id: str | None = None,
         parent_call_id: str | None = None,
         part_id: str | None = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
         """Add a user message as a conversation_part with optional enrichment."""
         db = await get_database()
@@ -126,6 +127,7 @@ class ConversationService:
             enrichment_data=enrichment_data,
             root_call_id=root_call_id,
             parent_call_id=parent_call_id,
+            extra_metadata=extra_metadata,
             started_at=utc_now_naive(),
         ))
 

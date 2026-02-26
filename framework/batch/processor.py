@@ -141,7 +141,25 @@ def _single_result(success: bool, result: Any) -> list[dict[str, Any]]:
     return [{"index": 0, "success": success, "result": result, "error": None if success else str(result)}]
 
 
-async def _trigger_main_agent_background_followup(
+def _is_duplicate_background_part_error(exc: Exception) -> bool:
+    cursor: Exception | None = exc
+    while cursor is not None:
+        message = str(cursor).lower()
+        if (
+            "duplicate key value violates unique constraint" in message
+            and "conversation_parts" in message
+        ):
+            return True
+        if "unique constraint failed: conversation_parts.part_id" in message:
+            return True
+        if "conversation_parts_pkey" in message:
+            return True
+        next_cause = cursor.__cause__
+        cursor = next_cause if isinstance(next_cause, Exception) else None
+    return False
+
+
+async def _trigger_agent_background_followup(
     *,
     job_id: str,
     conversation_id: str,
@@ -150,13 +168,19 @@ async def _trigger_main_agent_background_followup(
     tool_call_id: str,
     success: bool,
     result: Any,
+    trigger_type: str = "background_followup",
+    trigger_display: str = "Background task completed",
+    followup_prompt: str | None = None,
 ) -> None:
     """
-    Trigger a root-level main-agent turn when a background task finishes.
+    Trigger a root-level agent turn when a background task finishes.
 
     The completion payload is already persisted on the tool/sub-agent execution part.
     This follow-up asks the main agent to produce the user-facing update, avoiding
     direct raw-output injection into the timeline.
+
+    Callers may supply followup_prompt to override the default template (e.g. sleep
+    wake-ups use a different prompt structure than tool/sub-agent completions).
     """
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation or not conversation.agent_id:
@@ -170,26 +194,45 @@ async def _trigger_main_agent_background_followup(
     agent = await AgentFactory.create_from_db(conversation.agent_id)
     history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
 
-    status = "completed" if success else ("cancelled" if _is_cancelled_result(result) else "failed")
-    followup_prompt = (
-        f"A non-blocking {role} call you initiated has finished.\n"
-        f"- name: {tool_name}\n"
-        f"- call_id: {tool_call_id}\n"
-        f"- task_id: {job_id}\n"
-        f"- status: {status}\n\n"
-        "The tool/sub-agent output is already in conversation history. "
-        "Respond to the user with a concise, helpful update and any clear next step. "
-        "Do not dump raw JSON."
-    )
+    if followup_prompt is None:
+        status = "completed" if success else ("cancelled" if _is_cancelled_result(result) else "failed")
+        followup_prompt = (
+            f"A non-blocking {role} call you initiated has finished.\n"
+            f"- name: {tool_name}\n"
+            f"- call_id: {tool_call_id}\n"
+            f"- task_id: {job_id}\n"
+            f"- status: {status}\n\n"
+            "The tool/sub-agent output is already in conversation history. "
+            "Respond to the user with a concise, helpful update and any clear next step. "
+            "Do not dump raw JSON."
+        )
     history.append({"role": MessageRole.USER, "content": followup_prompt})
 
     initial_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
-    await ConversationService.add_user_message_part(
-        conversation_id=conversation_id,
-        content=followup_prompt,
-        seq=initial_seq,
-        part_id=f"msg_bg_{job_id}",
-    )
+    user_part_id = f"msg_bg_{job_id}"
+    try:
+        await ConversationService.add_user_message_part(
+            conversation_id=conversation_id,
+            content=followup_prompt,
+            seq=initial_seq,
+            part_id=user_part_id,
+            extra_metadata={
+                "ui_hidden": True,
+                "trigger_type": trigger_type,
+                "trigger_display": trigger_display,
+            },
+        )
+    except Exception as exc:
+        if not _is_duplicate_background_part_error(exc):
+            raise
+        logger.info(
+            "Background follow-up seed part already exists; continuing idempotently",
+            extra={
+                "conversation_id": conversation_id,
+                "job_id": job_id,
+                "part_id": user_part_id,
+            },
+        )
     initial_seq += 1
     call_id = build_call_id("agent_bg_followup")
     event_stream = agent.run(
@@ -198,7 +241,7 @@ async def _trigger_main_agent_background_followup(
         verbose=False,
         call_id=call_id,
         conversation_id=conversation_id,
-        message_id=f"msg_bg_{job_id}",
+        message_id=user_part_id,
         conversation_history=history,
         initial_seq=initial_seq,
         selected_tools=[],
@@ -317,7 +360,8 @@ async def _finalize_background_job(
 
     if conversation_id:
         try:
-            await _trigger_main_agent_background_followup(
+            normalized_role = role.replace("-", "_")
+            await _trigger_agent_background_followup(
                 job_id=job_id,
                 conversation_id=conversation_id,
                 role=role,
@@ -325,6 +369,8 @@ async def _finalize_background_job(
                 tool_call_id=tool_call_id,
                 success=success,
                 result=background_result,
+                trigger_type=f"background_{normalized_role}",
+                trigger_display=f"Background {role} completed",
             )
         except Exception as exc:
             logger.error(
