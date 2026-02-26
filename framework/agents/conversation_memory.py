@@ -168,6 +168,9 @@ class ConversationMemoryManager:
                     last_seq = seq
                     conversation_seqs.append(seq)
                 else:
+                    # Missing seq values still need a stable, positive ordering key
+                    # so checkpoint coverage can advance incrementally.
+                    last_seq += 1
                     conversation_seqs.append(last_seq)
 
         num_recent = self._calculate_recent_count(conversation_msgs)
@@ -369,7 +372,7 @@ class ConversationMemoryManager:
 
     @staticmethod
     def _count_messages_covered_by_seq(seqs: list[int], covered_until_seq: int) -> int:
-        if covered_until_seq <= 0:
+        if covered_until_seq < 0:
             return 0
         return sum(1 for seq in seqs if seq <= covered_until_seq)
 

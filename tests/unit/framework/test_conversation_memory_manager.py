@@ -222,6 +222,54 @@ async def test_summarization_failure_falls_back_to_recent_messages():
 
 
 @pytest.mark.asyncio
+async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
+    checkpoint_store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            target_conversation_messages=2,
+            preserve_recent_turns=1,
+        ),
+        llm_service=llm,
+    )
+    conv_id = "conv_missing_seq"
+    history = _history(
+        ("user", "u1"), ("assistant", "a1"),
+        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u3"),
+    )
+    seq_map: list[int | None] = [None] * len(history)
+
+    pruned_first = await manager.manage_conversation_history(
+        history, conversation_id=conv_id, seq_map=seq_map,
+    )
+    assert len(llm.prompts) == 1
+    assert checkpoint_store[conv_id]["covered_until_seq"] > 0
+
+    pruned_second = await manager.manage_conversation_history(
+        history, conversation_id=conv_id, seq_map=seq_map,
+    )
+    assert len(llm.prompts) == 1
+    assert pruned_second[1]["content"] == pruned_first[1]["content"]
+
+
+@pytest.mark.asyncio
 async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     checkpoint_store: dict[str, dict] = {}
 

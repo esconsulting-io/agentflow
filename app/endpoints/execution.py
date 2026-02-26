@@ -1061,6 +1061,7 @@ async def compress_conversation_history(
                 conversation_id=conversation_id,
                 seq_map=seq_map,
                 persist_checkpoint=True,
+                force_refresh_summary=True,
             )
             checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
             
