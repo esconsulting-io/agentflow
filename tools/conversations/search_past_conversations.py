@@ -280,7 +280,7 @@ async def search_past_conversations(query: str) -> dict[str, Any]:
                 lines.extend(_render_message_lines(message))
 
         section = "\n".join(line for line in lines if line)
-        separator_size = 6 if context_sections else 0  # "\n\n---\n\n"
+        separator_size = 7 if context_sections else 0  # "\n\n---\n\n"
         remaining = _MAX_CONTEXT_CHARS - current_size - separator_size
         if remaining <= 0:
             break

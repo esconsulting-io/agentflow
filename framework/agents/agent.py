@@ -1942,7 +1942,10 @@ class Agent(Executable):
                                         seq=synthetic_seq,
                                     )
                             else:
-                                forced_content_buffer = final_response
+                                logger.warning(
+                                    "Forced no-tools final_response diverged from streamed content; "
+                                    "preserving streamed buffer to keep rendered and persisted text consistent."
+                                )
                         forced_tool_calls = event.content.get("tool_calls", []) or []
                         break
                     elif isinstance(event.content, str):

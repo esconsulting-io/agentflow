@@ -523,9 +523,32 @@ async def search_meetings(
     ))
 
     if needs_detail:
+        accounts_by_uuid: dict[str, Any] = {}
+        for meeting in raw:
+            if not isinstance(meeting, dict):
+                continue
+            meeting_uuid = meeting.get("uuid") or meeting.get("meetingId")
+            if not isinstance(meeting_uuid, str) or not meeting_uuid:
+                continue
+            accounts = meeting.get("accounts")
+            if isinstance(accounts, list):
+                accounts_by_uuid[meeting_uuid] = accounts
+
         uuids = [m.get("uuid") or m.get("meetingId") for m in raw]
         uuids = [u for u in uuids if u]
         detailed = await _fetch_meetings_by_uuid(uuids, return_raw=True)
+        for meeting in detailed:
+            if not isinstance(meeting, dict):
+                continue
+            meeting_uuid = meeting.get("uuid") or meeting.get("meetingId")
+            if not isinstance(meeting_uuid, str) or not meeting_uuid:
+                continue
+            existing_accounts = meeting.get("accounts")
+            if isinstance(existing_accounts, list):
+                continue
+            cached_accounts = accounts_by_uuid.get(meeting_uuid)
+            if isinstance(cached_accounts, list):
+                meeting["accounts"] = cached_accounts
         raw = _apply_client_side_filters(
             detailed,
             attendee_email=attendeeEmail,
