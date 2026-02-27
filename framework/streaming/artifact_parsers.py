@@ -74,7 +74,6 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "sparkline",
     "calendar",
     "meetings",
-    "email_timeline",
     "activity_timeline",
 }
 

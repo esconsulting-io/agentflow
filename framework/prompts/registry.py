@@ -21,6 +21,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "communication",
         "tool_guidance",
         "error_handling",
+        "knowledge_bases",
         "ui",
     ],
     "SalesforceAgent": [

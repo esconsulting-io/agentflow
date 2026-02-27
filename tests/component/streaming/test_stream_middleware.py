@@ -103,7 +103,6 @@ class TestTagRegistries:
             "sparkline",
             "calendar",
             "meetings",
-            "email_timeline",
             "activity_timeline",
         }
 

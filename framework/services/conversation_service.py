@@ -83,10 +83,14 @@ class ConversationService:
         return await db.delete_conversation(conversation_id)
 
     @staticmethod
-    async def search_conversations(query: str, limit: int = 20) -> list[ConversationData]:
+    async def search_conversations(
+        query: str,
+        limit: int = 20,
+        user_id: str | None = None,
+    ) -> list[ConversationData]:
         """Search conversations by content."""
         db = await get_database()
-        return await db.search_conversations(query, limit)
+        return await db.search_conversations(query, limit, user_id=user_id)
 
     @staticmethod
     async def get_max_seq(conversation_id: str) -> int:

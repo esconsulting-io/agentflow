@@ -83,7 +83,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 - Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
-- Activity timeline UI → Use `<activity_timeline>` (or alternate tag `<email_timeline>`) to show interactive email/meeting timelines
+- Activity timeline UI → Use `<activity_timeline>` for unified activity timelines (email, meeting, and future event types)
 
 **Syntax:**
 
@@ -91,7 +91,10 @@ Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
-Activity Timeline: `<activity_timeline>{"account_ids":["..."],"recipient_emails":["..."],"types":["email","meeting"],"days":60,"limit":12}</activity_timeline>` or `<activity_timeline>{"items":[...]}</activity_timeline>`
+Activity Timeline:
+- Query mode (backend fetch): `<activity_timeline>{"account_ids":["..."],"recipient_emails":["..."],"types":["email","meeting"],"days":60,"limit":12}</activity_timeline>`
+- Items mode (preloaded rows): `<activity_timeline>{"types":["email","meeting"],"items":[{"type":"email","id":"...","timestamp":"ISO","title":"..."}]}</activity_timeline>`
+- Keep `type` explicit per item. Use `types` to control which event kinds render (extensible for future kinds like `support_ticket` or `renewal`).
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
@@ -103,11 +106,12 @@ ID must come from tool output. Cite facts referenced in prose.
 Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
 - `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
-- `email`: required `id` (`messageId`), `subject`; optional `from`, `snippet`
+- `email`: required `id` (`email_id` from tool output), `subject`; optional `message_id`, `from`, `snippet`
 - `meeting`: required `id`, `name`, `start_time`; do not include `summary`/`description`
 - `kb`: required `id`, `file` (KB/source label); optional `chunk_index`
 - `file`: required `id`, `file` (source_file path), `chunk_index`
 - `account`|`opportunity`|`contact`: required `id`, `name`
+- `conversation`: required `id` (conversation_id from tool output), `title`; optional `created_at`, `updated_at`. Use when referencing prior conversations from `search_past_conversations`.
 Wrap attribute values in double quotes. UI components are self-contained — do not restate their content as text or citations.
 
 Never wrap XML in code fences.

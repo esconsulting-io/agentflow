@@ -230,7 +230,7 @@ async def _build_sfdc_user_context_block() -> str:
 
         is_manager = bool(direct_report_ids)
 
-        from tools.salesforce.opportunities import fetch_rep_overview
+        from tools.salesforce.rep_to_account_mapping import fetch_rep_overview
 
         fiscal_task = gql.execute(
             "GetAllFiscalQuarters",
@@ -239,7 +239,7 @@ async def _build_sfdc_user_context_block() -> str:
         )
         if sfdc_user_id:
             fiscal, rep_overview = await asyncio.gather(
-                fiscal_task, fetch_rep_overview(sfdc_user_id)
+                fiscal_task, fetch_rep_overview()
             )
         else:
             fiscal = await fiscal_task
