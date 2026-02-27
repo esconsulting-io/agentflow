@@ -1,0 +1,45 @@
+"""
+Unit tests for artifact XML parsing.
+"""
+
+import pytest
+
+pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
+
+from framework.streaming.artifact_parsers import parse_artifact_xml
+
+
+def test_parse_slack_history_json_with_angle_brackets_in_message_text() -> None:
+    """Slack history JSON payloads should parse even when text includes '<...>'."""
+    xml_content = (
+        '<slack_channel_history id="art_123">'
+        '{"conversation_id":"D010NNCG8TD","messages":['
+        '{"ts":"1772209677.883789","thread_ts":null,"text":"<https://www.ambient.us/>",'
+        '"user":"U01127N1XUP","subtype":null,"bot_id":null}'
+        ']}'
+        "</slack_channel_history>"
+    )
+
+    parsed = parse_artifact_xml("slack_channel_history", xml_content)
+
+    assert parsed["conversation_id"] == "D010NNCG8TD"
+    assert isinstance(parsed["messages"], list)
+    assert len(parsed["messages"]) == 1
+    assert parsed["messages"][0]["text"] == "<https://www.ambient.us/>"
+
+
+def test_parse_xml_field_based_artifact_remains_supported() -> None:
+    """Field-based XML artifacts should still parse through the XML path."""
+    xml_content = (
+        "<draft_email>"
+        "<to>alex@example.com</to>"
+        "<subject>Test subject</subject>"
+        "<body>Hello world</body>"
+        "</draft_email>"
+    )
+
+    parsed = parse_artifact_xml("draft_email", xml_content)
+
+    assert parsed["to"] == "alex@example.com"
+    assert parsed["subject"] == "Test subject"
+    assert parsed["body"] == "Hello world"
