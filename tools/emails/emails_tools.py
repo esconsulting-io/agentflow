@@ -75,7 +75,7 @@ SEARCH_EMAIL_BY_ID_QUERY = """
 query SearchEmailById($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
-      emailId uuid subject direction messageTimestamp threadId source bodyS3Key
+      emailId uuid subject messageId direction messageTimestamp threadId source bodyS3Key
       from { email closestRecordUuid }
       to { email closestRecordUuid }
       cc { email closestRecordUuid }
@@ -282,7 +282,7 @@ def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[st
         "direction": email.get("direction"),
         "timestamp": email.get("messageTimestamp"),
         "snippet": email.get("snippet"),
-        "source_record_id": email.get("sourceRecordId"),
+        "source_record_id": email.get("sourceRecordId") or email.get("source"),
         "from": _recipient_emails(email.get("from")),
         "to": _recipient_emails(email.get("to")),
         "cc": _recipient_emails(email.get("cc")),

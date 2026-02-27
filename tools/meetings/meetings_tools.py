@@ -441,7 +441,7 @@ async def search_meetings(
         name: Filter by meeting name (contains match).
         recordName: Filter by CRM account/record name (e.g. 'Apple'). Resolved automatically.
         recordId: Filter by single CRM record UUID.
-        recordIds: Filter by multiple CRM record UUIDs.
+        recordIds: Filter by CRM record UUIDs. Multiple IDs are rejected.
         startDateTime: Range start in ISO 8601.
         endDateTime: Range end in ISO 8601.
         attendeeEmail: Filter by attendee email.
@@ -455,7 +455,22 @@ async def search_meetings(
     if externalOnly and internalOnly:
         raise ToolError("externalOnly and internalOnly cannot both be true.")
 
-    if recordName and not recordId and not recordIds:
+    if isinstance(recordId, str):
+        recordId = recordId.strip() or None
+
+    normalized_record_ids = [
+        candidate.strip()
+        for candidate in (recordIds or [])
+        if isinstance(candidate, str) and candidate.strip()
+    ]
+
+    if recordId is not None and normalized_record_ids:
+        raise ToolError(
+            "Provide either recordId or recordIds, not both.",
+            tool_name="search_meetings",
+        )
+
+    if recordName and not recordId and not normalized_record_ids:
         recordId = await _resolve_record_id(recordName)
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
@@ -469,8 +484,14 @@ async def search_meetings(
         search_input["query"] = name
     if recordId is not None:
         search_input["accountId"] = recordId
-    elif recordIds and len(recordIds) == 1:
-        search_input["accountId"] = recordIds[0]
+    elif normalized_record_ids:
+        if len(normalized_record_ids) > 1:
+            raise ToolError(
+                "search_meetings currently supports a single account filter. "
+                "Run one call per recordId when filtering multiple accounts.",
+                tool_name="search_meetings",
+            )
+        search_input["accountId"] = normalized_record_ids[0]
     if repIds is not None:
         search_input["attendeeUserIds"] = repIds
 
@@ -547,8 +568,8 @@ async def check_availability(
     """
     search_input: dict[str, Any] = {
         "filters": [
-            {"range": {"startDateTime": {"gte": startDateTime}}},
             {"range": {"startDateTime": {"lte": endDateTime}}},
+            {"range": {"endDateTime": {"gte": startDateTime}}},
         ],
         "sorting": {"field": "startDateTime", "order": "asc"},
         "limit": 200,
@@ -564,16 +585,26 @@ async def check_availability(
     range_start = datetime.fromisoformat(startDateTime.replace("Z", "+00:00"))
     range_end = datetime.fromisoformat(endDateTime.replace("Z", "+00:00"))
 
-    intervals = sorted(
-        [
-            (
-                datetime.fromisoformat(e["startDateTime"].replace("Z", "+00:00")),
-                datetime.fromisoformat(e["endDateTime"].replace("Z", "+00:00")),
-            )
-            for e in events
-        ],
-        key=lambda x: x[0],
-    )
+    intervals: list[tuple[datetime, datetime]] = []
+    for event in events:
+        event_start_raw = event.get("startDateTime")
+        event_end_raw = event.get("endDateTime")
+        if not isinstance(event_start_raw, str) or not isinstance(event_end_raw, str):
+            continue
+        try:
+            event_start = datetime.fromisoformat(event_start_raw.replace("Z", "+00:00"))
+            event_end = datetime.fromisoformat(event_end_raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if event_end <= range_start or event_start >= range_end:
+            continue
+        busy_start = max(event_start, range_start)
+        busy_end = min(event_end, range_end)
+        if busy_end <= busy_start:
+            continue
+        intervals.append((busy_start, busy_end))
+
+    intervals.sort(key=lambda interval: interval[0])
 
     merged: list[tuple[datetime, datetime]] = []
     for start, end in intervals:
