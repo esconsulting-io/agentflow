@@ -126,7 +126,7 @@ def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
 
     stripped_payload = raw_payload.strip()
     if not stripped_payload:
-        return {}
+        return None
 
     if not (
         stripped_payload.startswith("{") or stripped_payload.startswith("[")

@@ -237,13 +237,9 @@ async def _build_sfdc_user_context_block() -> str:
             fiscal_quarters_query,
             bearer_token_override=bearer,
         )
-        if sfdc_user_id:
-            fiscal, rep_overview = await asyncio.gather(
-                fiscal_task, fetch_rep_overview()
-            )
-        else:
-            fiscal = await fiscal_task
-            rep_overview = None
+        fiscal, rep_overview = await asyncio.gather(
+            fiscal_task, fetch_rep_overview()
+        )
 
         q_list = (
             (fiscal or {}).get("getAllFiscalQuarters")
