@@ -137,10 +137,10 @@ def _apply_client_side_filters(
             if attendee_email.lower() not in emails:
                 continue
         if external_only:
-            if all(a.get("isInternal") for a in attendees):
+            if not attendees or all(a.get("isInternal") for a in attendees):
                 continue
         if internal_only:
-            if any(not a.get("isInternal") for a in attendees):
+            if not attendees or any(not a.get("isInternal") for a in attendees):
                 continue
         if response_status:
             if not any(a.get("responseStatus") == response_status for a in attendees):

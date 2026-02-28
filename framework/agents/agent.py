@@ -1956,7 +1956,9 @@ class Agent(Executable):
                         break
                     elif isinstance(event.content, str):
                         if not forced_content_buffer:
-                            forced_content_segment_start_seq = event.seq
+                            forced_content_segment_start_seq = (
+                                event.seq if isinstance(event.seq, int) else context.next_seq()
+                            )
                         forced_content_buffer += event.content
                         yield event
                 elif event.type == EventType.ERROR:
