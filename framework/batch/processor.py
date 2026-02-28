@@ -399,70 +399,80 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
     )
     scoped_history = Agent._build_sub_agent_scoped_history(prior_parts)
 
-    runner = sub_agent.run(
-        input=followup_prompt,
-        call_id=sub_agent_call_id,
-        parent_call_id=root_call_id,
-        root_call_id=root_call_id,
-        stream=False,
-        verbose=False,
-        conversation_id=conversation_id,
-        message_id=delegated_part.part_id,
-        conversation_history=scoped_history,
-        initial_seq=start_seq + 2,
-        selected_tools=[],
-        enable_retrieval=False,
-        enable_planning=False,
-        enable_reflection=False,
-    )
-    sub_agent_result = await _consume_background_runner_events(
-        runner=runner,
-        conversation_id=conversation_id,
-        root_call_id=root_call_id,
-        job_id=job_id,
-        role="sub-agent",
-    )
+    try:
+        runner = sub_agent.run(
+            input=followup_prompt,
+            call_id=sub_agent_call_id,
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            stream=False,
+            verbose=False,
+            conversation_id=conversation_id,
+            message_id=delegated_part.part_id,
+            conversation_history=scoped_history,
+            initial_seq=start_seq + 2,
+            selected_tools=[],
+            enable_retrieval=False,
+            enable_planning=False,
+            enable_reflection=False,
+        )
+        sub_agent_result = await _consume_background_runner_events(
+            runner=runner,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            job_id=job_id,
+            role="sub-agent",
+        )
 
-    output_data = _coerce_output_data(sub_agent_result)
-    is_error = isinstance(sub_agent_result, dict) and "error_message" in sub_agent_result
-    if is_error:
+        output_data = _coerce_output_data(sub_agent_result)
+        is_error = isinstance(sub_agent_result, dict) and "error_message" in sub_agent_result
+        if is_error:
+            await ExecutionService.complete_execution_part(
+                part_id=sub_agent_call_id,
+                output_data=output_data,
+                error_info=output_data,
+                status="failed",
+            )
+            raise RuntimeError(
+                "Scheduled sleep sub-agent resume failed "
+                f"(conversation_id={conversation_id}, tool_call_id={tool_call_id}, "
+                f"sub_agent={sub_agent_name}): {sub_agent_result}"
+            )
+
         await ExecutionService.complete_execution_part(
             part_id=sub_agent_call_id,
             output_data=output_data,
-            error_info=output_data,
-            status="failed",
-        )
-        raise RuntimeError(
-            "Scheduled sleep sub-agent resume failed "
-            f"(conversation_id={conversation_id}, tool_call_id={tool_call_id}, "
-            f"sub_agent={sub_agent_name}): {sub_agent_result}"
+            error_info=None,
+            status="completed",
         )
 
-    await ExecutionService.complete_execution_part(
-        part_id=sub_agent_call_id,
-        output_data=output_data,
-        error_info=None,
-        status="completed",
-    )
-
-    response_text = _result_text_for_background_message(sub_agent_result, fallback=followup_prompt)
-    response_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-    await ExecutionService.record_text_segment(
-        conversation_id=conversation_id,
-        call_id=root_call_id,
-        parent_call_id=None,
-        root_call_id=root_call_id,
-        content=response_text,
-        seq=response_seq,
-        extra_metadata={
-            "background": True,
-            "trigger_type": "scheduled_sleep",
-            "trigger_display": trigger_display,
-            "sub_agent_name": sub_agent_name,
-            "source": "scheduled_sleep_sub_agent_resume",
-            "job_id": job_id,
-        },
-    )
+        response_text = _result_text_for_background_message(sub_agent_result, fallback=followup_prompt)
+        response_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        await ExecutionService.record_text_segment(
+            conversation_id=conversation_id,
+            call_id=root_call_id,
+            parent_call_id=None,
+            root_call_id=root_call_id,
+            content=response_text,
+            seq=response_seq,
+            extra_metadata={
+                "background": True,
+                "trigger_type": "scheduled_sleep",
+                "trigger_display": trigger_display,
+                "sub_agent_name": sub_agent_name,
+                "source": "scheduled_sleep_sub_agent_resume",
+                "job_id": job_id,
+            },
+        )
+    except Exception:
+        with contextlib.suppress(Exception):
+            await ExecutionService.complete_execution_part(
+                part_id=sub_agent_call_id,
+                output_data={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
+                error_info={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
+                status="failed",
+            )
+        raise
 
 
 async def _trigger_scheduled_sleep_followup(

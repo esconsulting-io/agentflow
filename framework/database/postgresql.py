@@ -1674,6 +1674,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 normalized_user_id = user_id.strip() if isinstance(user_id, str) else None
 
                 tokens = [t for t in query.split() if len(t) >= 2] or [query]
+                escaped_tokens = [
+                    t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    for t in tokens
+                ]
                 token_conditions = [
                     or_(
                         Conversation.title.ilike(f"%{t}%"),
@@ -1687,7 +1691,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             )
                         ),
                     )
-                    for t in tokens
+                    for t in escaped_tokens
                 ]
 
                 conditions = [

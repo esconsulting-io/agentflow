@@ -108,7 +108,7 @@ async def _fetch_meetings_by_uuid(
             "MeetingsByUuids", MEETINGS_BATCH_QUERY,
             {"uuids": uuids}, tool_name="search_meetings",
         )
-        meetings = data.get("meetingsByUuids") or [] if isinstance(data, dict) else []
+        meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
     except Exception:
         logger.debug("Batch meeting fetch failed, falling back to individual queries")
         results = await asyncio.gather(*(_fetch_meeting_detail(u) for u in uuids))
