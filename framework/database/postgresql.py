@@ -17,7 +17,7 @@ from typing import Any, Optional, TYPE_CHECKING
 
 from framework.utils.datetime_utils import utc_now_naive
 
-from sqlalchemy import and_, desc, func, or_, select, text, cast, Integer
+from sqlalchemy import and_, desc, exists, func, or_, select, text, cast, Integer
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -1674,12 +1674,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                 normalized_user_id = user_id.strip() if isinstance(user_id, str) else None
 
                 tokens = [t for t in query.split() if len(t) >= 2] or [query]
-                token_matches = [
+                token_conditions = [
                     or_(
                         Conversation.title.ilike(f"%{t}%"),
-                        and_(
-                            ConversationPart.part_type.in_(("user", "agent")),
-                            ConversationPart.content.ilike(f"%{t}%"),
+                        exists(
+                            select(ConversationPart.conversation_id).where(
+                                and_(
+                                    ConversationPart.conversation_id == Conversation.conversation_id,
+                                    ConversationPart.part_type.in_(("user", "agent")),
+                                    ConversationPart.content.ilike(f"%{t}%"),
+                                )
+                            )
                         ),
                     )
                     for t in tokens
@@ -1687,14 +1692,13 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 conditions = [
                     Conversation.is_active.is_(True),
-                    or_(*token_matches),
+                    *token_conditions,
                 ]
                 if normalized_user_id:
                     conditions.append(Conversation.user_id == normalized_user_id)
 
                 matching_ids = (
                     select(Conversation.conversation_id)
-                    .join(ConversationPart, ConversationPart.conversation_id == Conversation.conversation_id)
                     .where(and_(*conditions))
                     .distinct()
                 )

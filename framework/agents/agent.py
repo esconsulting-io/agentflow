@@ -184,8 +184,14 @@ class Agent(Executable):
         # Add any additional config overrides
         kwargs_config.update({k: v for k, v in config_overrides.items() if v is not None})
         
-        # Use class name as default if no name provided anywhere
-        if "name" not in kwargs_config and (class_config is None or not class_config.name):
+        # Use class name as default only when name is absent across all inputs.
+        # Explicit config from DB must remain authoritative.
+        has_name_in_override_config = bool(config and config.name)
+        if (
+            "name" not in kwargs_config
+            and (class_config is None or not class_config.name)
+            and not has_name_in_override_config
+        ):
             kwargs_config["name"] = self.__class__.__name__
         
         # Merge configurations: class_config < explicit config < kwargs_config

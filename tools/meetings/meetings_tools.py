@@ -284,7 +284,7 @@ query MeetingDetail($uuid: ID!) {
   meeting(uuid: $uuid) {
     uuid name description startDateTime endDateTime timezone
     meetingLink isRecurring hasBotScheduled
-    attendees { name email isInternal }
+    attendees { name email isInternal responseStatus }
   }
 }
 """

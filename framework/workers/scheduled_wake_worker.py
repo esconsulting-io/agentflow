@@ -12,7 +12,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from framework.batch.processor import _trigger_agent_background_followup
+from framework.batch.processor import _trigger_scheduled_sleep_followup
 from framework.database.connection import set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import (
@@ -123,20 +123,13 @@ class ScheduledWakeWorker(PollingWorker):
             elapsed = _format_duration(elapsed_seconds)
             prompt = f"[{elapsed} elapsed]\n{note}" if note else f"[{elapsed} elapsed]"
 
-            await _trigger_agent_background_followup(
+            await _trigger_scheduled_sleep_followup(
                 job_id=wakeup_id,
                 conversation_id=conversation_id,
-                role="sleep",
-                tool_name="sleep",
                 tool_call_id=tool_call_id,
-                success=True,
-                result={
-                    "status": "sleep_elapsed",
-                    "scheduled_seconds": scheduled_seconds,
-                    "elapsed_seconds": elapsed_seconds,
-                    "note": note,
-                },
-                trigger_type="scheduled_sleep",
+                scheduled_seconds=scheduled_seconds,
+                elapsed_seconds=elapsed_seconds,
+                note=note,
                 trigger_display=f"{elapsed} elapsed",
                 followup_prompt=prompt,
             )

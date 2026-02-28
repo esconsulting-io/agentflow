@@ -14,6 +14,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 from framework import tool
 from framework.agents.agent import Agent
+from framework.models.agent_models import AgentConfig
 from framework.services import ServiceRegistry
 from tests.conftest import create_unique_tool_copy
 from tests.utils.unified_test_utils import TestServiceFactory
@@ -80,6 +81,12 @@ class TestAgentInitialization:
 
         assert agent.name == "TestAgent"
         assert agent.description == "Test description"
+
+    def test_agent_preserves_name_from_override_config(self, full_test_environment):
+        """Explicit AgentConfig name must not be replaced by class-name fallback."""
+        config = AgentConfig(name="MainAgent")
+        agent = Agent(config=config)
+        assert agent.name == "MainAgent"
 
 
 class TestAgentToolManagement:
