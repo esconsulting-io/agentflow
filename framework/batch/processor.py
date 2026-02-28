@@ -399,6 +399,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
     )
     scoped_history = Agent._build_sub_agent_scoped_history(prior_parts)
 
+    part_completed = False
     try:
         runner = sub_agent.run(
             input=followup_prompt,
@@ -433,6 +434,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
                 error_info=output_data,
                 status="failed",
             )
+            part_completed = True
             raise RuntimeError(
                 "Scheduled sleep sub-agent resume failed "
                 f"(conversation_id={conversation_id}, tool_call_id={tool_call_id}, "
@@ -445,6 +447,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             error_info=None,
             status="completed",
         )
+        part_completed = True
 
         response_text = _result_text_for_background_message(sub_agent_result, fallback=followup_prompt)
         response_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
@@ -465,13 +468,14 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             },
         )
     except Exception:
-        with contextlib.suppress(Exception):
-            await ExecutionService.complete_execution_part(
-                part_id=sub_agent_call_id,
-                output_data={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
-                error_info={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
-                status="failed",
-            )
+        if not part_completed:
+            with contextlib.suppress(Exception):
+                await ExecutionService.complete_execution_part(
+                    part_id=sub_agent_call_id,
+                    output_data={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
+                    error_info={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
+                    status="failed",
+                )
         raise
 
 
