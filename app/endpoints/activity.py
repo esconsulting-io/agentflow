@@ -45,6 +45,18 @@ query SearchSynclyMeetings($input: SynclyMeetingSearchInput!) {
 }
 """
 
+MEETINGS_BATCH_ATTENDEES_QUERY = """
+query MeetingsByUuids($uuids: [ID!]!) {
+  meetingsByUuids(uuids: $uuids) {
+    uuid
+    sourceRecordId
+    attendees {
+      email
+    }
+  }
+}
+"""
+
 MEETING_TIMELINE_DETAIL_QUERY = """
 query MeetingTimelineDetail($uuid: ID!) {
   meeting(uuid: $uuid) {
@@ -100,13 +112,58 @@ def _parse_dt(value: str | None) -> datetime | None:
         return None
 
 
+async def _fetch_meeting_attendees_batch(
+    *,
+    client: Any,
+    meeting_uuids: list[str],
+    bearer_token: str | None,
+) -> dict[str, set[str]]:
+    """Batch-fetch attendee emails for multiple meeting UUIDs in a single query."""
+    if not meeting_uuids:
+        return {}
+    result = await client.execute(
+        "MeetingsByUuids",
+        MEETINGS_BATCH_ATTENDEES_QUERY,
+        variables={"uuids": meeting_uuids},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    payload = result.get("meetingsByUuids")
+    if payload is None and isinstance(result.get("data"), dict):
+        payload = result["data"].get("meetingsByUuids")
+    if not isinstance(payload, list):
+        return {}
+
+    out: dict[str, set[str]] = {}
+    for meeting in payload:
+        if not isinstance(meeting, dict):
+            continue
+        uuid = str(meeting.get("uuid") or "").strip()
+        source_record_id = str(meeting.get("sourceRecordId") or "").strip()
+        if not uuid and not source_record_id:
+            continue
+        attendees = meeting.get("attendees") or []
+        emails: set[str] = set()
+        for attendee in attendees:
+            if not isinstance(attendee, dict):
+                continue
+            email = str(attendee.get("email") or "").strip().lower()
+            if email:
+                emails.add(email)
+        if uuid:
+            out[uuid] = emails
+        if source_record_id:
+            out[source_record_id] = emails
+    return out
+
+
 async def _fetch_meeting_attendee_emails(
     *,
     client: Any,
     meeting_uuid: str,
     bearer_token: str | None,
 ) -> set[str]:
-    """Fetch attendee emails for a meeting UUID using meeting(uuid)."""
+    """Fetch attendee emails for one meeting UUID/sourceRecordId."""
     result = await client.execute(
         "MeetingTimelineDetail",
         MEETING_TIMELINE_DETAIL_QUERY,
@@ -130,6 +187,49 @@ async def _fetch_meeting_attendee_emails(
             if email:
                 emails.add(email)
     return emails
+
+
+async def _fetch_meeting_attendees_with_fallback(
+    *,
+    client: Any,
+    meeting_uuids: list[str],
+    bearer_token: str | None,
+) -> dict[str, set[str]]:
+    """Use batch attendee lookup, then fall back to per-meeting lookups on failure."""
+    if not meeting_uuids:
+        return {}
+    try:
+        return await _fetch_meeting_attendees_batch(
+            client=client,
+            meeting_uuids=meeting_uuids,
+            bearer_token=bearer_token,
+        )
+    except Exception as exc:
+        logger.debug("Batch meeting attendee lookup failed: %s", exc)
+
+    fallback_results = await asyncio.gather(
+        *(
+            _fetch_meeting_attendee_emails(
+                client=client,
+                meeting_uuid=meeting_uuid,
+                bearer_token=bearer_token,
+            )
+            for meeting_uuid in meeting_uuids
+        ),
+        return_exceptions=True,
+    )
+
+    out: dict[str, set[str]] = {}
+    for meeting_uuid, result in zip(meeting_uuids, fallback_results):
+        if isinstance(result, Exception):
+            logger.debug(
+                "Meeting detail fallback lookup failed for uuid=%s: %s",
+                meeting_uuid,
+                str(result),
+            )
+            continue
+        out[meeting_uuid] = result
+    return out
 
 
 @router.post("/timeline", response_model=list[ActivityTimelineItem])
@@ -291,35 +391,18 @@ async def query_activity_timeline(
                 search_payload = (result.get("searchSynclyMeetings") or {}) if isinstance(result, dict) else {}
                 meeting_rows = search_payload.get("data") or []
 
-                meeting_attendees_by_uuid: dict[str, set[str]] = {}
                 meeting_uuids = [
                     str(row.get("uuid") or row.get("meetingId") or "").strip()
                     for row in meeting_rows
                     if isinstance(row, dict)
                 ]
                 meeting_uuids = [uuid for uuid in meeting_uuids if uuid]
-                if meeting_uuids:
-                    bearer_token = credentials.credentials if credentials else None
-                    detail_results = await asyncio.gather(
-                        *(
-                            _fetch_meeting_attendee_emails(
-                                client=client,
-                                meeting_uuid=meeting_uuid,
-                                bearer_token=bearer_token,
-                            )
-                            for meeting_uuid in meeting_uuids
-                        ),
-                        return_exceptions=True,
-                    )
-                    for meeting_uuid, detail in zip(meeting_uuids, detail_results):
-                        if isinstance(detail, Exception):
-                            logger.debug(
-                                "Activity meeting detail lookup failed for uuid=%s: %s",
-                                meeting_uuid,
-                                str(detail),
-                            )
-                            continue
-                        meeting_attendees_by_uuid[meeting_uuid] = detail
+                bearer_token = credentials.credentials if credentials else None
+                meeting_attendees_by_uuid = await _fetch_meeting_attendees_with_fallback(
+                    client=client,
+                    meeting_uuids=meeting_uuids,
+                    bearer_token=bearer_token,
+                )
 
                 for row in meeting_rows:
                     if not isinstance(row, dict):

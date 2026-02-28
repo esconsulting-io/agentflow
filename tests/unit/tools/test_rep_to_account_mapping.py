@@ -38,6 +38,35 @@ def test_inject_scope_where_clause_with_existing_where_and_suffix():
     )
 
 
+def test_inject_scope_where_clause_ignores_suffix_keywords_inside_string_literals():
+    query = "SELECT Id FROM Account WHERE Name = 'Limit Corp' LIMIT 10"
+    scope = "OwnerId = '005ABC'"
+    assert (
+        mapping.inject_scope_where_clause(query, scope)
+        == "SELECT Id FROM Account WHERE (OwnerId = '005ABC') AND (Name = 'Limit Corp') LIMIT 10"
+    )
+
+
+def test_inject_scope_where_clause_targets_outer_where_not_subquery_where():
+    query = (
+        "SELECT Id, (SELECT Id FROM Contacts WHERE Email LIKE '%@syncly.com') "
+        "FROM Account WHERE Type = 'Customer' LIMIT 10"
+    )
+    scope = "OwnerId = '005ABC'"
+    assert (
+        mapping.inject_scope_where_clause(query, scope)
+        == (
+            "SELECT Id, (SELECT Id FROM Contacts WHERE Email LIKE '%@syncly.com') "
+            "FROM Account WHERE (OwnerId = '005ABC') AND (Type = 'Customer') LIMIT 10"
+        )
+    )
+
+
+def test_detect_primary_object_name_ignores_from_inside_string_literals():
+    query = "SELECT Id FROM Account WHERE Name = 'FROM Contact' LIMIT 10"
+    assert mapping.detect_primary_object_name(query) == "Account"
+
+
 @pytest.mark.asyncio
 async def test_apply_rep_to_account_mapping_scope_happy_path(monkeypatch):
     async def fake_scope_fetch(_object_name: str):

@@ -110,7 +110,7 @@ async def _resolve_sfdc_user_id(email: str) -> str | None:
         sf_client = await _get_ready_salesforce_client()
         if sf_client is None:
             return None
-        escaped_email = email.replace("'", "\\'")
+        escaped_email = email.replace("\\", "\\\\").replace("'", "\\'")
         result = await run_in_threadpool(
             sf_client.sf.query,
             f"SELECT Id FROM User WHERE Username = '{escaped_email}' OR Email = '{escaped_email}' LIMIT 1",

@@ -100,9 +100,19 @@ async def _fetch_meetings_by_uuid(
     *,
     return_raw: bool = False,
 ) -> list[dict[str, Any]] | dict[str, Any]:
-    """Batch-fetch full meeting details, returning formatted or raw dicts."""
-    results = await asyncio.gather(*(_fetch_meeting_detail(u) for u in uuids))
-    meetings = [m for m in results if isinstance(m, dict)]
+    """Batch-fetch full meeting details in a single GraphQL call."""
+    if not uuids:
+        return [] if return_raw else {"count": 0, "meetings": []}
+    try:
+        data = await execute_graphql(
+            "MeetingsByUuids", MEETINGS_BATCH_QUERY,
+            {"uuids": uuids}, tool_name="search_meetings",
+        )
+        meetings = data.get("meetingsByUuids") or [] if isinstance(data, dict) else []
+    except Exception:
+        logger.debug("Batch meeting fetch failed, falling back to individual queries")
+        results = await asyncio.gather(*(_fetch_meeting_detail(u) for u in uuids))
+        meetings = [m for m in results if isinstance(m, dict)]
     if return_raw:
         return meetings
     formatted = [_format_meeting(m) for m in meetings]
@@ -283,6 +293,16 @@ MEETING_DETAIL_QUERY = """
 query MeetingDetail($uuid: ID!) {
   meeting(uuid: $uuid) {
     uuid name description startDateTime endDateTime timezone
+    meetingLink isRecurring hasBotScheduled
+    attendees { name email isInternal responseStatus }
+  }
+}
+"""
+
+MEETINGS_BATCH_QUERY = """
+query MeetingsByUuids($uuids: [ID!]!) {
+  meetingsByUuids(uuids: $uuids) {
+    uuid sourceRecordId name description startDateTime endDateTime timezone
     meetingLink isRecurring hasBotScheduled
     attendees { name email isInternal responseStatus }
   }
@@ -527,12 +547,16 @@ async def search_meetings(
         for meeting in raw:
             if not isinstance(meeting, dict):
                 continue
-            meeting_uuid = meeting.get("uuid") or meeting.get("meetingId")
-            if not isinstance(meeting_uuid, str) or not meeting_uuid:
-                continue
             accounts = meeting.get("accounts")
-            if isinstance(accounts, list):
-                accounts_by_uuid[meeting_uuid] = accounts
+            if not isinstance(accounts, list):
+                continue
+            for meeting_id in (
+                meeting.get("uuid"),
+                meeting.get("meetingId"),
+                meeting.get("sourceRecordId"),
+            ):
+                if isinstance(meeting_id, str) and meeting_id:
+                    accounts_by_uuid[meeting_id] = accounts
 
         uuids = [m.get("uuid") or m.get("meetingId") for m in raw]
         uuids = [u for u in uuids if u]
@@ -540,15 +564,20 @@ async def search_meetings(
         for meeting in detailed:
             if not isinstance(meeting, dict):
                 continue
-            meeting_uuid = meeting.get("uuid") or meeting.get("meetingId")
-            if not isinstance(meeting_uuid, str) or not meeting_uuid:
-                continue
             existing_accounts = meeting.get("accounts")
             if isinstance(existing_accounts, list):
                 continue
-            cached_accounts = accounts_by_uuid.get(meeting_uuid)
-            if isinstance(cached_accounts, list):
-                meeting["accounts"] = cached_accounts
+            for meeting_id in (
+                meeting.get("uuid"),
+                meeting.get("meetingId"),
+                meeting.get("sourceRecordId"),
+            ):
+                if not isinstance(meeting_id, str) or not meeting_id:
+                    continue
+                cached_accounts = accounts_by_uuid.get(meeting_id)
+                if isinstance(cached_accounts, list):
+                    meeting["accounts"] = cached_accounts
+                    break
         raw = _apply_client_side_filters(
             detailed,
             attendee_email=attendeeEmail,
