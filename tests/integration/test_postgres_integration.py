@@ -269,9 +269,21 @@ class TestPostgreSQLIntegration:
         for i in range(3):
             conv_id = f"test-search-{i}-{uuid.uuid4().hex[:6]}"
             await ConversationService.create_conversation(
-                conversation_id=conv_id, title=f"Search Test {i}", agent_id="test-agent"
+                conversation_id=conv_id,
+                title=f"Search Test {i}",
+                agent_id="test-agent",
+                user_id="test-user-a",
             )
             conv_ids.append(conv_id)
+
+        conv_other_user = f"test-search-other-{uuid.uuid4().hex[:6]}"
+        await ConversationService.create_conversation(
+            conversation_id=conv_other_user,
+            title="Search Test Other User",
+            agent_id="test-agent",
+            user_id="test-user-b",
+        )
+        conv_ids.append(conv_other_user)
 
         # Test list
         conversations = await ConversationService.list_conversations(limit=10)
@@ -279,7 +291,16 @@ class TestPostgreSQLIntegration:
 
         # Test search
         search_results = await ConversationService.search_conversations("Search Test", limit=10)
-        assert len(search_results) >= 3
+        assert len(search_results) >= 4
+
+        # Test user-scoped search
+        scoped_results = await ConversationService.search_conversations(
+            "Search Test",
+            limit=10,
+            user_id="test-user-a",
+        )
+        assert len(scoped_results) >= 3
+        assert all(conv.user_id == "test-user-a" for conv in scoped_results)
 
         # Cleanup
         for conv_id in conv_ids:

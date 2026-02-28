@@ -23,7 +23,7 @@ from tools.graphql.client_singleton import get_graphql_client
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
-    prefix="/emails",
+    prefix="/api/emails",
     tags=["emails"],
 )
 

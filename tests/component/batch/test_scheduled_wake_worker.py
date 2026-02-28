@@ -28,7 +28,7 @@ async def test_scheduled_wake_worker_process_success():
 
     with (
         patch(
-            "framework.workers.scheduled_wake_worker._trigger_agent_background_followup",
+            "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_followup",
             new=AsyncMock(),
         ) as trigger_mock,
         patch(
@@ -49,13 +49,12 @@ async def test_scheduled_wake_worker_process_success():
     trigger_kwargs = trigger_mock.await_args.kwargs
     assert trigger_kwargs["job_id"] == "wake_success"
     assert trigger_kwargs["conversation_id"] == "conv_123"
-    assert trigger_kwargs["role"] == "sleep"
-    assert trigger_kwargs["tool_name"] == "sleep"
-    assert trigger_kwargs["trigger_type"] == "scheduled_sleep"
+    assert trigger_kwargs["tool_call_id"] == "call_123"
+    assert trigger_kwargs["scheduled_seconds"] == 90
+    assert trigger_kwargs["elapsed_seconds"] >= 90
+    assert trigger_kwargs["note"] == "check in with user"
     assert trigger_kwargs["trigger_display"] == "2 minutes elapsed"
     assert trigger_kwargs["followup_prompt"] == "[2 minutes elapsed]\ncheck in with user"
-    assert trigger_kwargs["result"]["status"] == "sleep_elapsed"
-    assert trigger_kwargs["result"]["note"] == "check in with user"
 
     mark_completed_mock.assert_awaited_once_with("wake_success")
     mark_retry_mock.assert_not_awaited()
@@ -69,7 +68,7 @@ async def test_scheduled_wake_worker_process_retry_on_error():
 
     with (
         patch(
-            "framework.workers.scheduled_wake_worker._trigger_agent_background_followup",
+            "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_followup",
             new=AsyncMock(side_effect=RuntimeError("worker boom")),
         ),
         patch(
@@ -102,7 +101,7 @@ async def test_scheduled_wake_worker_process_terminal_failure_after_max_attempts
 
     with (
         patch(
-            "framework.workers.scheduled_wake_worker._trigger_agent_background_followup",
+            "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_followup",
             new=AsyncMock(side_effect=RuntimeError("terminal boom")),
         ),
         patch(

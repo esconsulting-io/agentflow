@@ -10,7 +10,7 @@ Two categories of tags are handled:
    [artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]
    markers
 2. Buffered UI Components (timeline, task_list, etc.): Buffers until complete, emits raw XML
-   Unbuffered UI tags (table/charts/calendar/meetings/activity_timeline/email_timeline)
+   Unbuffered UI tags (table/charts/calendar/meetings/activity_timeline)
    pass through immediately.
 """
 import json

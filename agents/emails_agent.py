@@ -8,8 +8,8 @@ EMAILS_ROLE = """You are an expert email assistant. Answer in one tool call when
 <emails_routing>
 - Use `emails` as the default retrieval tool with filters (rep_ids/account_ids/account_id/linked_only/sender_email/recipient_email/date range/direction)
 - Use `email_threads(record_id=...)` or `account_email_threads(account_id=...)` only for conversation/thread views
-- Use provider `messageId` when calling `get_email(message_id=...)`, not numeric `id`
-- Use `draft_reply_email(message_id=..., ...)` for reply/reply-all requests to collapse lookup+draft into one call
+- Use `email_id` from tool results when calling `get_email(email_id=...)`
+- Use `draft_reply_email(email_id=..., ...)` for reply/reply-all requests to collapse lookup+draft into one call
 - Use `manage_email(action=..., message_id=...)` for inbox actions (read/unread, star/unstar, trash/restore)
 - Use `rep_ids=['self']` for the current user, explicit rep IDs for specific books, and `rep_ids=['all']` for managed-team books
 - Use `linked_only=True` when the user asks for account-linked email only
@@ -18,9 +18,9 @@ EMAILS_ROLE = """You are an expert email assistant. Answer in one tool call when
 </emails_routing>
 
 <emails_output>
-- Use a <table> with columns: message_id, subject, from, timestamp when listing emails
+- Use a <table> with columns: email_id, message_id, subject, from, timestamp when listing emails
 - When showing a single email detail, include subject, from, to, cc, timestamp, and body
-- UUIDs and message_id values must come from tool results — never fabricate
+- UUIDs, email_id, and message_id values must come from tool results — never fabricate
 </emails_output>"""
 
 # Build the system prompt

@@ -184,8 +184,14 @@ class Agent(Executable):
         # Add any additional config overrides
         kwargs_config.update({k: v for k, v in config_overrides.items() if v is not None})
         
-        # Use class name as default if no name provided anywhere
-        if "name" not in kwargs_config and (class_config is None or not class_config.name):
+        # Use class name as default only when name is absent across all inputs.
+        # Explicit config from DB must remain authoritative.
+        has_name_in_override_config = bool(config and config.name)
+        if (
+            "name" not in kwargs_config
+            and (class_config is None or not class_config.name)
+            and not has_name_in_override_config
+        ):
             kwargs_config["name"] = self.__class__.__name__
         
         # Merge configurations: class_config < explicit config < kwargs_config
@@ -420,6 +426,11 @@ class Agent(Executable):
         request_context_block = self._build_request_context_block(request_context)
         if request_context_block:
             extra_blocks.append(request_context_block)
+
+        if self.role == ExecutionType.SUB_AGENT and self.config.max_turns:
+            extra_blocks.append(
+                f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
+            )
 
         if self._should_include_datetime(request_context):
             datetime_block = self._build_datetime_context_block(request_context)
@@ -1883,7 +1894,100 @@ class Agent(Executable):
                 )
 
         if not completed and turn >= max_turns:
-            raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+            forced_content_buffer = ""
+            forced_content_segment_start_seq: int = 0
+            forced_tool_calls: list[dict[str, Any]] = []
+            async for event in self.chat(
+                messages=context.conversation_history.copy(),
+                context=context,
+                model_override=model_override,
+                temperature_override=temperature_override,
+                max_tokens_override=max_tokens_override,
+                top_p_override=top_p_override,
+                frequency_penalty_override=frequency_penalty_override,
+                presence_penalty_override=presence_penalty_override,
+                reasoning_effort=reasoning_effort,
+                selected_tools=[],
+                request_context=request_context,
+            ):
+                if event.type == EventType.DELTA:
+                    if isinstance(event.content, dict) and "tool_calls" in event.content:
+                        final_response = event.content.get("final_response", "")
+                        if isinstance(final_response, str) and final_response:
+                            if not forced_content_buffer:
+                                synthetic_seq = (
+                                    event.seq
+                                    if isinstance(event.seq, int)
+                                    else context.next_seq()
+                                )
+                                forced_content_buffer = final_response
+                                forced_content_segment_start_seq = synthetic_seq
+                                yield Event.delta(
+                                    call_id=context.call_id,
+                                    content=final_response,
+                                    parent_call_id=context.parent_call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                    seq=synthetic_seq,
+                                )
+                            elif final_response.startswith(forced_content_buffer):
+                                missing_suffix = final_response[len(forced_content_buffer):]
+                                if missing_suffix:
+                                    synthetic_seq = (
+                                        event.seq
+                                        if isinstance(event.seq, int)
+                                        else context.next_seq()
+                                    )
+                                    forced_content_buffer = final_response
+                                    yield Event.delta(
+                                        call_id=context.call_id,
+                                        content=missing_suffix,
+                                        parent_call_id=context.parent_call_id,
+                                        root_call_id=context.root_call_id,
+                                        metadata=context.metadata,
+                                        seq=synthetic_seq,
+                                    )
+                            else:
+                                logger.warning(
+                                    "Forced no-tools final_response diverged from streamed content; "
+                                    "preserving streamed buffer to keep rendered and persisted text consistent."
+                                )
+                        forced_tool_calls = event.content.get("tool_calls", []) or []
+                        break
+                    elif isinstance(event.content, str):
+                        if not forced_content_buffer:
+                            forced_content_segment_start_seq = (
+                                event.seq if isinstance(event.seq, int) else context.next_seq()
+                            )
+                        forced_content_buffer += event.content
+                        yield event
+                elif event.type == EventType.ERROR:
+                    error_message = (event.content or {}).get("error_message", "Unknown error")
+                    error_type = (event.content or {}).get("error_type", "ChatError")
+                    raise RuntimeError(f"{error_type}: {error_message}")
+
+            if forced_tool_calls:
+                raise RuntimeError(
+                    "Invariant violation: forced no-tools turn returned tool calls."
+                )
+
+            if not forced_content_buffer:
+                raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+
+            text_parent = context.call_id if context.parent_call_id else None
+            await self._record_text_segment_safe(
+                context=context,
+                parent_call_id=text_parent,
+                content=forced_content_buffer,
+                seq=forced_content_segment_start_seq,
+                phase="final_no_tools",
+            )
+            context.conversation_history.append(
+                {"role": MessageRole.ASSISTANT, "content": forced_content_buffer}
+            )
+            if context.conversation_history_seq_map is not None:
+                context.conversation_history_seq_map.append(None)
+            completed = True
         if context.conversation_id:
             duration_ms = context.metrics_collector.get("duration_ms", 0)
             metrics = ExecutionMetrics(

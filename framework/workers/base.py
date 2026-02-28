@@ -10,6 +10,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from typing import Optional
 
+from framework.agents.agent_factory import AgentFactory
 from framework.database.tenant_database import TenantDatabase
 from framework.logging.enhanced_logger import get_logger
 
@@ -116,6 +117,7 @@ class TenantWorker(ABC):
         logger.info(f"Starting {self.__class__.__name__} for tenant '{self.tenant}'")
         
         try:
+            AgentFactory.ensure_implementations_registered()
             await self.setup()
             await self.run()
             logger.info(f"{self.__class__.__name__} completed successfully for tenant '{self.tenant}'")

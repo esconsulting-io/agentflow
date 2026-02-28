@@ -17,7 +17,7 @@ from typing import Any, Optional, TYPE_CHECKING
 
 from framework.utils.datetime_utils import utc_now_naive
 
-from sqlalchemy import and_, desc, func, or_, select, text, cast, Integer
+from sqlalchemy import and_, desc, exists, func, or_, select, text, cast, Integer
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -1662,26 +1662,54 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Search and analytics
-    async def search_conversations(self, query: str, limit: int = 20) -> list[ConversationData]:
+    async def search_conversations(
+        self,
+        query: str,
+        limit: int = 20,
+        user_id: str | None = None,
+    ) -> list[ConversationData]:
         """Search conversations by content."""
         try:
             async with self.async_session_factory() as session:
+                normalized_user_id = user_id.strip() if isinstance(user_id, str) else None
+
+                tokens = [t for t in query.split() if len(t) >= 2] or [query]
+                escaped_tokens = [
+                    t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    for t in tokens
+                ]
+                token_conditions = [
+                    or_(
+                        Conversation.title.ilike(f"%{t}%"),
+                        exists(
+                            select(ConversationPart.conversation_id).where(
+                                and_(
+                                    ConversationPart.conversation_id == Conversation.conversation_id,
+                                    ConversationPart.part_type.in_(("user", "agent")),
+                                    ConversationPart.content.ilike(f"%{t}%"),
+                                )
+                            )
+                        ),
+                    )
+                    for t in escaped_tokens
+                ]
+
+                conditions = [
+                    Conversation.is_active.is_(True),
+                    *token_conditions,
+                ]
+                if normalized_user_id:
+                    conditions.append(Conversation.user_id == normalized_user_id)
+
+                matching_ids = (
+                    select(Conversation.conversation_id)
+                    .where(and_(*conditions))
+                    .distinct()
+                )
+
                 search_stmt = (
                     select(Conversation)
-                    .join(ConversationPart, ConversationPart.conversation_id == Conversation.conversation_id)
-                    .where(
-                        and_(
-                            Conversation.is_active == True,
-                            or_(
-                                Conversation.title.ilike(f"%{query}%"),
-                                and_(
-                                    ConversationPart.part_type.in_(("user", "agent")),
-                                    ConversationPart.content.ilike(f"%{query}%"),
-                                ),
-                            ),
-                        )
-                    )
-                    .distinct()
+                    .where(Conversation.conversation_id.in_(matching_ids))
                     .order_by(desc(Conversation.updated_at))
                     .limit(limit)
                 )

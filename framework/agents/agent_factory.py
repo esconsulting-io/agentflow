@@ -27,6 +27,29 @@ class AgentFactory:
     _implementations: dict[str, type[Agent]] = {}
 
     @classmethod
+    def ensure_implementations_registered(cls) -> None:
+        """
+        Ensure system agent implementations are registered in this process.
+
+        Worker processes do not run API lifespan startup, so they must bootstrap
+        agent implementations explicitly before create_from_db().
+        """
+        if cls._implementations:
+            return
+        try:
+            from agents import register_agent_implementations
+        except Exception as exc:
+            raise RuntimeError(
+                "Failed to import agent implementations bootstrap module 'agents'."
+            ) from exc
+
+        register_agent_implementations()
+        if not cls._implementations:
+            raise RuntimeError(
+                "Agent implementation bootstrap completed but no implementations were registered."
+            )
+
+    @classmethod
     def register_implementation(cls, agent_name: str, implementation_class: type[Agent]) -> None:
         """
         Register an agent implementation class.
@@ -119,15 +142,16 @@ class AgentFactory:
         # Look up implementation by agent name
         agent_name = agent_data.name
 
+        # Ensure this process has system agent implementations loaded.
+        cls.ensure_implementations_registered()
+
         # Get implementation class
         impl_class = cls._implementations.get(agent_name)
         if not impl_class:
-            # Fallback to base Agent class for unknown agents
-            logger.warning(
-                f"No implementation registered for agent '{agent_name}'. "
-                f"Using base Agent class. Available agents: {list(cls._implementations.keys())}"
+            raise ValueError(
+                "Invariant violation: missing implementation for system agent "
+                f"'{agent_name}'. Available implementations: {list(cls._implementations.keys())}"
             )
-            impl_class = Agent
 
         # Create instance with DB configuration
         agent = impl_class(

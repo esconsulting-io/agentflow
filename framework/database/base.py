@@ -309,7 +309,12 @@ class DatabaseInterface(ABC):
 
     # Search and analytics
     @abstractmethod
-    async def search_conversations(self, query: str, limit: int = 20) -> list[ConversationData]:
+    async def search_conversations(
+        self,
+        query: str,
+        limit: int = 20,
+        user_id: str | None = None,
+    ) -> list[ConversationData]:
         """Search conversations by content."""
         pass
 

@@ -22,6 +22,7 @@ Include type-specific attributes from tool output so the UI can render rich hove
 - `kb`: required `id`, `file` (KB/source label); optional `chunk_index`
 - `file`: required `id`, `file` (source_file path), `chunk_index`
 - `account`|`opportunity`|`contact`: required `id`, `name`
+- `conversation`: required `id` (conversation_id), `title`; optional `created_at`, `updated_at`
 Wrap attribute values in double quotes; never wrap XML tags in markdown code fences.
 `id` in citations MUST come from tool output (never fabricate).
 UI components (`<meetings>`, `<calendar>`, `<table>`) are self-contained — do not restate their content as text or citations."""

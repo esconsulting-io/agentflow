@@ -36,10 +36,9 @@ FETCH_EMAILS_QUERY = """
 query FetchEmails($input: FetchEmailsInput) {
   fetchEmails(input: $input) {
     id
+    hashedEmailId
     threadId
-    from {
-      email
-    }
+    from { email }
     subject
     messageId
     direction
@@ -58,10 +57,9 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
     lastEmailTimestamp
     emails {
       id
+      hashedEmailId
       threadId
-      from {
-        email
-      }
+      from { email }
       subject
       messageId
       direction
@@ -73,34 +71,23 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
 }
 """
 
-FETCH_EMAIL_QUERY = """
-query FetchEmail($messageId: String!) {
-  fetchEmail(messageId: $messageId) {
-    id
-    threadId
-    from {
-      id
-      email
-      closestRecordUuid
+SEARCH_EMAIL_BY_ID_QUERY = """
+query SearchEmailById($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      emailId uuid subject messageId direction messageTimestamp threadId source bodyS3Key
+      from { email closestRecordUuid }
+      to { email closestRecordUuid }
+      cc { email closestRecordUuid }
+      accounts { accountId accountName }
     }
-    to {
-      id
-      email
-      closestRecordUuid
-    }
-    cc {
-      id
-      email
-      closestRecordUuid
-    }
-    subject
-    messageId
-    direction
-    sourceRecordId
-    messageTimestamp
-    snippet
-    body
   }
+}
+"""
+
+GET_EMAIL_BODY_QUERY = """
+query GetEmailBody($bodyS3Key: String!) {
+  getEmailBody(bodyS3Key: $bodyS3Key)
 }
 """
 
@@ -114,10 +101,9 @@ query GetAccountEmailThreads($input: IntegrationThreadsInput!) {
       lastEmailTimestamp
       emails {
         id
+        hashedEmailId
         threadId
-        from {
-          email
-        }
+        from { email }
         subject
         messageId
         direction
@@ -126,11 +112,7 @@ query GetAccountEmailThreads($input: IntegrationThreadsInput!) {
         snippet
       }
     }
-    pagination {
-      total
-      offset
-      limit
-    }
+    pagination { total offset limit }
   }
 }
 """
@@ -290,20 +272,26 @@ def _prune_empty(value: Any, *, preserve_empty_keys: set[str] | None = None) -> 
 
 
 def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[str, Any]:
+    # hashedEmailId from fetchEmails, emailId from searchSynclyEmails
+    email_id = email.get("hashedEmailId") or email.get("emailId")
     compact = {
+        "email_id": email_id,
         "message_id": email.get("messageId"),
         "thread_id": email.get("threadId"),
         "subject": email.get("subject"),
         "direction": email.get("direction"),
         "timestamp": email.get("messageTimestamp"),
         "snippet": email.get("snippet"),
-        "source_record_id": email.get("sourceRecordId"),
+        "source_record_id": email.get("sourceRecordId") or email.get("source"),
         "from": _recipient_emails(email.get("from")),
         "to": _recipient_emails(email.get("to")),
         "cc": _recipient_emails(email.get("cc")),
     }
     if include_body:
         compact["body"] = email.get("body")
+    accounts = email.get("accounts")
+    if isinstance(accounts, list) and accounts:
+        compact["account"] = accounts[0].get("accountName", "")
     return _prune_empty(compact, preserve_empty_keys={"from", "to", "cc"})
 
 
@@ -394,34 +382,58 @@ async def _resolve_tool_attachments(
 
     return resolved
 
+
+async def _fetch_email_detail(
+    email_id: str,
+    *,
+    include_body: bool = True,
+    tool_name: str = "get_email",
+) -> dict[str, Any]:
+    """Fetch a single email via searchSynclyEmails (by ES _id) + optional body from S3."""
+    data = await execute_graphql(
+        "SearchEmailById", SEARCH_EMAIL_BY_ID_QUERY,
+        {"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}},
+        tool_name=tool_name,
+    )
+    payload = data.get("searchSynclyEmails", {}) if isinstance(data, dict) else {}
+    results = payload.get("data") or []
+    if not results:
+        raise ToolError(f"Email not found: {email_id}", tool_name=tool_name)
+    email = results[0]
+
+    if include_body:
+        body_s3_key = email.get("bodyS3Key")
+        if body_s3_key:
+            body_data = await execute_graphql(
+                "GetEmailBody", GET_EMAIL_BODY_QUERY,
+                {"bodyS3Key": body_s3_key},
+                tool_name=tool_name,
+            )
+            email["body"] = body_data.get("getEmailBody") if isinstance(body_data, dict) else None
+
+    return email
+
+
 @depends_on_client("graphql")
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="get_email",
     label="Get Email",
-    description="Get a specific email by messageId with full details including body, recipients, and metadata.",
+    description="Get a specific email by email_id with full details including body, recipients, and metadata.",
     tags=["emails", "read", "graphql"],
     group="Emails",
     icon="gmail",
     icon_type="custom",
     source_type="emails",
 )
-async def get_email(message_id: str) -> dict[str, Any]:
+async def get_email(email_id: str) -> dict[str, Any]:
     """
-    Get an email by messageId with complete details.
+    Get an email with complete details including body.
 
     Args:
-        message_id: Provider message ID (`messageId`) from email/thread tool results.
+        email_id: Email identifier (`email_id`) from email/thread tool results.
     """
-    response = await execute_graphql(
-        "FetchEmail",
-        FETCH_EMAIL_QUERY,
-        {"messageId": message_id},
-        tool_name="get_email",
-    )
-    email = _extract_required_payload(response, "fetchEmail", tool_name="get_email")
-    if not isinstance(email, dict):
-        raise ToolError("Expected fetchEmail to be an object", tool_name="get_email")
+    email = await _fetch_email_detail(email_id, include_body=True, tool_name="get_email")
     return {"email": _compact_email(email, include_body=True)}
 
 
@@ -860,7 +872,7 @@ async def manage_email(
     agent=EMAILS_AGENT_NAME,
     name="draft_reply_email",
     label="Draft Reply Email",
-    description="Create a reply draft from an existing messageId in one call. Supports reply-all and attachments.",
+    description="Create a reply draft from an existing email_id in one call. Supports reply-all and attachments.",
     tags=["emails", "reply", "draft", "graphql"],
     group="Emails",
     icon="gmail",
@@ -868,7 +880,7 @@ async def manage_email(
     source_type="emails",
 )
 async def draft_reply_email(
-    message_id: str,
+    email_id: str,
     body: str,
     reply_all: bool = False,
     cc: str | None = None,
@@ -879,33 +891,21 @@ async def draft_reply_email(
     Create a reply draft from an existing email.
 
     Args:
-        message_id: Provider message ID (`messageId`) of the email to reply to.
+        email_id: Email identifier (`email_id`) from email/thread tool results.
         body: Reply body content.
         reply_all: Include original to/cc recipients in cc when true.
         cc: Additional CC recipients (comma-separated).
         bcc: Optional BCC recipients (comma-separated).
         attachments: Optional attachment identifiers (file IDs or names).
     """
-    if not message_id or not message_id.strip():
-        raise ToolError("message_id is required", tool_name="draft_reply_email")
+    if not email_id or not email_id.strip():
+        raise ToolError("email_id is required", tool_name="draft_reply_email")
     if not body or not body.strip():
         raise ToolError("Email body content is required", tool_name="draft_reply_email")
 
-    normalized_message_id = message_id.strip()
-    response = await execute_graphql(
-        "FetchEmail",
-        FETCH_EMAIL_QUERY,
-        {"messageId": normalized_message_id},
-        tool_name="draft_reply_email",
+    original_email = await _fetch_email_detail(
+        email_id.strip(), include_body=False, tool_name="draft_reply_email",
     )
-    original_email = _extract_required_payload(
-        response, "fetchEmail", tool_name="draft_reply_email"
-    )
-    if not isinstance(original_email, dict):
-        raise ToolError(
-            "Expected fetchEmail to be an object",
-            tool_name="draft_reply_email",
-        )
 
     to_recipients = _recipient_emails(original_email.get("from"))
     if not to_recipients:
@@ -973,7 +973,7 @@ async def draft_reply_email(
         "success": True,
         "draft_id": draft_result.get("draft_id"),
         "message": draft_result.get("message", "Reply draft created successfully"),
-        "reply_to_message_id": normalized_message_id,
+        "reply_to_email_id": email_id.strip(),
         "to": to_recipients,
         "cc": cc_recipients,
     }, preserve_empty_keys={"to", "cc"})

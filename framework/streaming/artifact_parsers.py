@@ -4,6 +4,7 @@ Artifact parsers for converting XML content to structured data.
 Uses generic XML-to-dict parsing for all artifact types.
 """
 import json
+import re
 import xmltodict
 from typing import Any
 
@@ -74,7 +75,6 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "sparkline",
     "calendar",
     "meetings",
-    "email_timeline",
     "activity_timeline",
 }
 
@@ -88,6 +88,63 @@ SELF_CLOSING_TAGS: set[str] = {
 ALL_BUFFERED_TAGS: set[str] = ARTIFACT_TYPES | UI_COMPONENT_TAGS
 
 
+def _extract_inner_content_from_artifact_xml(
+    artifact_type: str, xml_content: str
+) -> str | None:
+    """Extract inner content from <artifact_type ...>...</artifact_type>."""
+    if not isinstance(xml_content, str) or not artifact_type:
+        return None
+
+    opening_tag_pattern = re.compile(
+        rf"<{re.escape(artifact_type)}(?:\s+[^>]*)?>",
+        re.IGNORECASE,
+    )
+    opening_tag_match = opening_tag_pattern.search(xml_content)
+    if not opening_tag_match:
+        return None
+
+    closing_tag = f"</{artifact_type}>"
+    closing_tag_index = xml_content.rfind(closing_tag)
+    if closing_tag_index == -1 or closing_tag_index < opening_tag_match.end():
+        return None
+
+    return xml_content[opening_tag_match.end() : closing_tag_index]
+
+
+def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
+    """
+    Parse a JSON object/array payload from artifact inner text.
+
+    Returns:
+      - dict payloads as-is
+      - list payloads wrapped as {"items": [...]}
+      - scalar payloads wrapped as {"value": ...}
+      - None when payload is not JSON-shaped or invalid JSON
+    """
+    if not isinstance(raw_payload, str):
+        return None
+
+    stripped_payload = raw_payload.strip()
+    if not stripped_payload:
+        return None
+
+    if not (
+        stripped_payload.startswith("{") or stripped_payload.startswith("[")
+    ):
+        return None
+
+    try:
+        parsed_payload = json.loads(stripped_payload)
+    except json.JSONDecodeError:
+        return None
+
+    if isinstance(parsed_payload, dict):
+        return parsed_payload
+    if isinstance(parsed_payload, list):
+        return {"items": parsed_payload}
+    return {"value": parsed_payload}
+
+
 def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
     
@@ -99,6 +156,18 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
         Structured artifact content as a dict
     """
     try:
+        # Fast path: many artifacts embed raw JSON inside the tag body.
+        # Parsing that directly avoids XML parser failures when message text
+        # contains angle brackets (e.g. Slack links like <https://...>).
+        inner_content = _extract_inner_content_from_artifact_xml(
+            artifact_type,
+            xml_content,
+        )
+        if inner_content is not None:
+            parsed_json_payload = _parse_json_payload(inner_content)
+            if parsed_json_payload is not None:
+                return parsed_json_payload
+
         # Parse XML to dict
         parsed = xmltodict.parse(xml_content)
         

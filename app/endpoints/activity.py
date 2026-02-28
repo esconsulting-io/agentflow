@@ -5,6 +5,7 @@ This module provides activity timeline data aggregated across domains:
 - POST /api/activity/timeline - Interleaved email + meeting activity items
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -30,13 +31,36 @@ router = APIRouter(
 )
 
 FETCH_RELATED_MEETINGS_QUERY = """
-query CalendarSearch($query: CalendarSearchInput) {
-  calendarSearch(query: $query) {
+query SearchSynclyMeetings($input: SynclyMeetingSearchInput!) {
+  searchSynclyMeetings(input: $input) {
+    data {
+      meetingId
+      uuid
+      name
+      startDateTime
+      endDateTime
+      timezone
+    }
+  }
+}
+"""
+
+MEETINGS_BATCH_ATTENDEES_QUERY = """
+query MeetingsByUuids($uuids: [ID!]!) {
+  meetingsByUuids(uuids: $uuids) {
     uuid
-    name
-    startDateTime
-    endDateTime
-    timezone
+    sourceRecordId
+    attendees {
+      email
+    }
+  }
+}
+"""
+
+MEETING_TIMELINE_DETAIL_QUERY = """
+query MeetingTimelineDetail($uuid: ID!) {
+  meeting(uuid: $uuid) {
+    uuid
     attendees {
       email
     }
@@ -86,6 +110,126 @@ def _parse_dt(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except Exception:
         return None
+
+
+async def _fetch_meeting_attendees_batch(
+    *,
+    client: Any,
+    meeting_uuids: list[str],
+    bearer_token: str | None,
+) -> dict[str, set[str]]:
+    """Batch-fetch attendee emails for multiple meeting UUIDs in a single query."""
+    if not meeting_uuids:
+        return {}
+    result = await client.execute(
+        "MeetingsByUuids",
+        MEETINGS_BATCH_ATTENDEES_QUERY,
+        variables={"uuids": meeting_uuids},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    payload = result.get("meetingsByUuids")
+    if payload is None and isinstance(result.get("data"), dict):
+        payload = result["data"].get("meetingsByUuids")
+    if not isinstance(payload, list):
+        return {}
+
+    out: dict[str, set[str]] = {}
+    for meeting in payload:
+        if not isinstance(meeting, dict):
+            continue
+        uuid = str(meeting.get("uuid") or "").strip()
+        source_record_id = str(meeting.get("sourceRecordId") or "").strip()
+        if not uuid and not source_record_id:
+            continue
+        attendees = meeting.get("attendees") or []
+        emails: set[str] = set()
+        for attendee in attendees:
+            if not isinstance(attendee, dict):
+                continue
+            email = str(attendee.get("email") or "").strip().lower()
+            if email:
+                emails.add(email)
+        if uuid:
+            out[uuid] = emails
+        if source_record_id:
+            out[source_record_id] = emails
+    return out
+
+
+async def _fetch_meeting_attendee_emails(
+    *,
+    client: Any,
+    meeting_uuid: str,
+    bearer_token: str | None,
+) -> set[str]:
+    """Fetch attendee emails for one meeting UUID/sourceRecordId."""
+    result = await client.execute(
+        "MeetingTimelineDetail",
+        MEETING_TIMELINE_DETAIL_QUERY,
+        variables={"uuid": meeting_uuid},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    payload = result.get("meeting")
+    if payload is None and isinstance(result.get("data"), dict):
+        payload = result["data"].get("meeting")
+    if not isinstance(payload, dict):
+        return set()
+
+    attendees = payload.get("attendees") or []
+    emails: set[str] = set()
+    if isinstance(attendees, list):
+        for attendee in attendees:
+            if not isinstance(attendee, dict):
+                continue
+            email = str(attendee.get("email") or "").strip().lower()
+            if email:
+                emails.add(email)
+    return emails
+
+
+async def _fetch_meeting_attendees_with_fallback(
+    *,
+    client: Any,
+    meeting_uuids: list[str],
+    bearer_token: str | None,
+) -> dict[str, set[str]]:
+    """Use batch attendee lookup, then fall back to per-meeting lookups on failure."""
+    if not meeting_uuids:
+        return {}
+    try:
+        return await _fetch_meeting_attendees_batch(
+            client=client,
+            meeting_uuids=meeting_uuids,
+            bearer_token=bearer_token,
+        )
+    except Exception as exc:
+        logger.debug("Batch meeting attendee lookup failed: %s", exc)
+
+    fallback_results = await asyncio.gather(
+        *(
+            _fetch_meeting_attendee_emails(
+                client=client,
+                meeting_uuid=meeting_uuid,
+                bearer_token=bearer_token,
+            )
+            for meeting_uuid in meeting_uuids
+        ),
+        return_exceptions=True,
+    )
+
+    out: dict[str, set[str]] = {}
+    for meeting_uuid, result in zip(meeting_uuids, fallback_results):
+        if isinstance(result, Exception):
+            logger.debug(
+                "Meeting detail fallback lookup failed for uuid=%s: %s",
+                meeting_uuid,
+                str(result),
+            )
+            continue
+        out[meeting_uuid] = result
+    return out
 
 
 @router.post("/timeline", response_model=list[ActivityTimelineItem])
@@ -227,52 +371,49 @@ async def query_activity_timeline(
 
                 now = datetime.now(timezone.utc)
                 start = now - timedelta(days=request.days)
-                base_query: dict[str, object] = {
-                    "startDateTime": start.isoformat(),
-                    "endDateTime": now.isoformat(),
-                    "fullDay": False,
-                    "externalOnly": False,
-                    "internalOnly": False,
+                search_input: dict[str, object] = {
+                    "filters": [
+                        {"range": {"startDateTime": {"gte": start.isoformat()}}},
+                        {"range": {"startDateTime": {"lte": now.isoformat()}}},
+                        {"term": {"isFullDay": False}},
+                    ],
+                    "sorting": {"field": "startDateTime", "order": "desc"},
                     "limit": request.limit,
                 }
 
-                merged_meeting_rows: dict[str, dict[str, Any]] = {}
+                result = await client.execute(
+                    "SearchSynclyMeetings",
+                    FETCH_RELATED_MEETINGS_QUERY,
+                    variables={"input": search_input},
+                    profile="default",
+                    bearer_token_override=credentials.credentials if credentials else None,
+                )
+                search_payload = (result.get("searchSynclyMeetings") or {}) if isinstance(result, dict) else {}
+                meeting_rows = search_payload.get("data") or []
 
-                async def execute_meeting_and_merge(query_payload: dict[str, object]) -> None:
-                    result = await client.execute(
-                        "CalendarSearch",
-                        FETCH_RELATED_MEETINGS_QUERY,
-                        variables={"query": query_payload},
-                        profile="default",
-                        bearer_token_override=credentials.credentials if credentials else None,
-                    )
-                    payload = result.get("calendarSearch")
-                    if payload is None and isinstance(result.get("data"), dict):
-                        payload = result["data"].get("calendarSearch")
-                    if not isinstance(payload, list):
-                        return
-                    for row in payload:
-                        if not isinstance(row, dict):
-                            continue
-                        meeting_uuid = str(row.get("uuid") or "").strip()
-                        if meeting_uuid:
-                            merged_meeting_rows[meeting_uuid] = row
+                meeting_uuids = [
+                    str(row.get("uuid") or row.get("meetingId") or "").strip()
+                    for row in meeting_rows
+                    if isinstance(row, dict)
+                ]
+                meeting_uuids = [uuid for uuid in meeting_uuids if uuid]
+                bearer_token = credentials.credentials if credentials else None
+                meeting_attendees_by_uuid = await _fetch_meeting_attendees_with_fallback(
+                    client=client,
+                    meeting_uuids=meeting_uuids,
+                    bearer_token=bearer_token,
+                )
 
-                # CalendarSearchInput does not support attendeeEmail. Fetch once and filter locally.
-                await execute_meeting_and_merge(dict(base_query))
-
-                for row in merged_meeting_rows.values():
-                    meeting_uuid = str(row.get("uuid") or "").strip()
+                for row in meeting_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    meeting_uuid = str(row.get("uuid") or row.get("meetingId") or "").strip()
+                    if not meeting_uuid:
+                        continue
+                    attendee_emails = sorted(meeting_attendees_by_uuid.get(meeting_uuid, set()))
+                    if attendee_filters and not set(attendee_emails).intersection(attendee_filters):
+                        continue
                     start_date_time = row.get("startDateTime")
-                    attendee_emails = [
-                        str(attendee.get("email") or "").strip()
-                        for attendee in (row.get("attendees") or [])
-                        if isinstance(attendee, dict) and str(attendee.get("email") or "").strip()
-                    ]
-                    if attendee_filters:
-                        attendee_set = {email.lower() for email in attendee_emails}
-                        if attendee_set.isdisjoint(attendee_filters):
-                            continue
                     timeline.append(
                         ActivityTimelineItem(
                             type="meeting",

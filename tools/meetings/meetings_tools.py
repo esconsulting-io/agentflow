@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -14,7 +15,6 @@ logger = get_logger()
 CalendarUpdateScope = Literal["INSTANCE", "SERIES"]
 SendUpdates = Literal["all", "externalOnly", "none"]
 ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
-RecordType = Literal["Account", "Opportunity", "Lead", "Contact"]
 BotAction = Literal["schedule", "remove"]
 
 
@@ -22,39 +22,42 @@ BotAction = Literal["schedule", "remove"]
 
 
 def _format_meeting(meeting: dict) -> dict:
-    """Flatten meeting data into a compact LLM-friendly dict, omitting null values."""
-    start = datetime.fromisoformat(meeting["startDateTime"].replace("Z", "+00:00"))
-    end = datetime.fromisoformat(meeting["endDateTime"].replace("Z", "+00:00"))
+    """Flatten meeting data into a compact LLM-friendly dict, omitting null values.
+
+    Handles both full meeting objects (from ``meeting(uuid)`` query) and
+    lightweight search results (from ``searchSynclyMeetings``).
+    """
+    start_raw = meeting.get("startDateTime")
+    end_raw = meeting.get("endDateTime")
+    uuid = meeting.get("uuid") or meeting.get("meetingId")
+
+    if not start_raw or not end_raw:
+        result: dict[str, Any] = {"name": meeting.get("name", "Unknown")}
+        if uuid:
+            result["uuid"] = uuid
+        return result
+
+    start = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
+    end = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
     duration = int((end - start).total_seconds() / 60)
+    attendees = meeting.get("attendees") or []
 
-    attendees = meeting.get("attendees", [])
-
-    result = {
-        "uuid": meeting["uuid"],
-        "name": meeting["name"],
-        "startDateTime": meeting.get("startDateTime"),
-        "endDateTime": meeting.get("endDateTime"),
+    result: dict[str, Any] = {
+        "uuid": uuid,
+        "name": meeting.get("name", "Unknown"),
+        "startDateTime": start_raw,
+        "endDateTime": end_raw,
         "date": start.strftime("%Y-%m-%d"),
         "day": start.strftime("%A"),
         "time": start.strftime("%I:%M %p"),
         "duration_min": duration,
         "timezone": meeting.get("timezone", "UTC"),
-        "attendees_count": len(attendees),
-        "internalOnly": all(a.get("isInternal") for a in attendees) if attendees else True,
         "is_recurring": meeting.get("isRecurring", False),
-        "has_bot_scheduled": meeting.get("hasBotScheduled", False),
     }
 
-    if meeting.get("description"):
-        result["description"] = meeting["description"]
-    if meeting.get("meetingLink"):
-        result["meeting_link"] = meeting["meetingLink"]
-    if meeting.get("purpose"):
-        result["purpose"] = meeting["purpose"]["name"]
-    if meeting.get("closestRecord"):
-        result["account"] = meeting["closestRecord"]["name"]
-        result["account_type"] = meeting["closestRecord"]["type"]
     if attendees:
+        result["attendees_count"] = len(attendees)
+        result["internalOnly"] = all(a.get("isInternal") for a in attendees)
         result["attendees"] = [
             {k: v for k, v in {
                 "name": a.get("name"),
@@ -64,24 +67,87 @@ def _format_meeting(meeting: dict) -> dict:
             for a in attendees[:8]
         ]
 
+    if meeting.get("hasBotScheduled") is not None:
+        result["has_bot_scheduled"] = meeting["hasBotScheduled"]
+    if meeting.get("description"):
+        result["description"] = meeting["description"]
+    if meeting.get("meetingLink"):
+        result["meeting_link"] = meeting["meetingLink"]
+
+    # Account info: search results use "accounts", full objects no longer provide closestRecord.
+    accounts = meeting.get("accounts")
+    if isinstance(accounts, list) and accounts:
+        result["account"] = accounts[0].get("accountName", "")
+
     return result
 
 
-async def _resolve_purpose_uuids(purpose_name: str) -> list[str]:
-    """Resolve a purpose name to UUID(s) via GQL. Case-insensitive."""
-    data = await execute_graphql("Purposes", PURPOSES_QUERY, tool_name="_resolve_purpose")
-    purposes = data.get("purposes", []) if isinstance(data, dict) else []
-    name_lower = purpose_name.lower()
-    matched = [p["uuid"] for p in purposes if p.get("name", "").lower() == name_lower]
-    if not matched:
-        matched = [p["uuid"] for p in purposes if name_lower in p.get("name", "").lower()]
-    if not matched:
-        available = [p.get("name") for p in purposes]
-        raise ToolError(
-            f"No purpose matching '{purpose_name}'. Available: {available}",
-            tool_name="search_meetings",
+async def _fetch_meeting_detail(uuid: str) -> dict[str, Any] | None:
+    """Fetch a single meeting's full details via ``meeting(uuid)``."""
+    try:
+        data = await execute_graphql(
+            "MeetingDetail", MEETING_DETAIL_QUERY,
+            {"uuid": uuid}, tool_name="search_meetings",
         )
-    return matched
+        return data.get("meeting") if isinstance(data, dict) else None
+    except Exception:
+        logger.debug("Failed to fetch meeting detail uuid=%s", uuid)
+        return None
+
+
+async def _fetch_meetings_by_uuid(
+    uuids: list[str],
+    *,
+    return_raw: bool = False,
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """Batch-fetch full meeting details in a single GraphQL call."""
+    if not uuids:
+        return [] if return_raw else {"count": 0, "meetings": []}
+    try:
+        data = await execute_graphql(
+            "MeetingsByUuids", MEETINGS_BATCH_QUERY,
+            {"uuids": uuids}, tool_name="search_meetings",
+        )
+        meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
+    except Exception:
+        logger.debug("Batch meeting fetch failed, falling back to individual queries")
+        results = await asyncio.gather(*(_fetch_meeting_detail(u) for u in uuids))
+        meetings = [m for m in results if isinstance(m, dict)]
+    if return_raw:
+        return meetings
+    formatted = [_format_meeting(m) for m in meetings]
+    return {"count": len(formatted), "meetings": formatted}
+
+
+def _apply_client_side_filters(
+    meetings: list[dict[str, Any]],
+    *,
+    attendee_email: str | None = None,
+    external_only: bool | None = None,
+    internal_only: bool | None = None,
+    response_status: str | None = None,
+) -> list[dict[str, Any]]:
+    """Filter full meeting dicts by attendee fields not available in the search index."""
+    out: list[dict[str, Any]] = []
+    for m in meetings:
+        attendees = m.get("attendees") or []
+
+        if attendee_email:
+            emails = {(a.get("email") or "").lower() for a in attendees}
+            if attendee_email.lower() not in emails:
+                continue
+        if external_only:
+            if not attendees or all(a.get("isInternal") for a in attendees):
+                continue
+        if internal_only:
+            if not attendees or any(not a.get("isInternal") for a in attendees):
+                continue
+        if response_status:
+            if not any(a.get("responseStatus") == response_status for a in attendees):
+                continue
+
+        out.append(m)
+    return out
 
 
 async def _resolve_record_id(record_name: str) -> str:
@@ -101,29 +167,144 @@ async def _resolve_record_id(record_name: str) -> str:
     return records[0]["id"]
 
 
+async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:
+    """Load the meeting_purpose custom field mapping and normalized options."""
+    data = await execute_graphql(
+        "GetFieldMappings",
+        GET_FIELD_MAPPINGS_QUERY,
+        {"targetTableName": "meetings"},
+        tool_name=tool_name,
+    )
+    mappings = data.get("getFieldMappings", []) if isinstance(data, dict) else []
+    if not isinstance(mappings, list):
+        raise ToolError("Expected getFieldMappings to return a list", tool_name=tool_name)
+
+    purpose_field = next(
+        (mapping for mapping in mappings if isinstance(mapping, dict) and mapping.get("name") == "meeting_purpose"),
+        None,
+    )
+    if purpose_field is None:
+        raise ToolError("`meeting_purpose` field mapping not found for meetings", tool_name=tool_name)
+
+    field_id = purpose_field.get("id")
+    if field_id is None:
+        raise ToolError("`meeting_purpose` field mapping is missing id", tool_name=tool_name)
+
+    metadata = purpose_field.get("metadata")
+    options = metadata.get("options") if isinstance(metadata, dict) else []
+    if not isinstance(options, list):
+        options = []
+
+    normalized_options: list[dict[str, Any]] = []
+    for option in options:
+        if not isinstance(option, dict):
+            continue
+        value = option.get("value")
+        if value is None:
+            continue
+        normalized_options.append(
+            {
+                "value": str(value),
+                "label": str(option.get("label") or value),
+                "color": option.get("color"),
+            }
+        )
+
+    return str(field_id), normalized_options
+
+
+def _resolve_meeting_purpose_value(
+    *,
+    purpose_name: str | None,
+    purpose_uuid: str | None,
+    options: list[dict[str, Any]],
+    tool_name: str,
+) -> dict[str, Any]:
+    """Resolve user-provided purposeName/purposeUuid to a concrete option value."""
+    if purpose_uuid is not None:
+        wanted = purpose_uuid.strip()
+        if not wanted:
+            raise ToolError("purposeUuid cannot be empty", tool_name=tool_name)
+
+        if not options:
+            return {"value": wanted, "label": wanted, "color": None}
+
+        exact = next((opt for opt in options if opt["value"] == wanted), None)
+        if exact:
+            return exact
+
+        available = [opt["value"] for opt in options]
+        raise ToolError(
+            f"Unknown purposeUuid '{wanted}'. Available values: {available}",
+            tool_name=tool_name,
+        )
+
+    if purpose_name is None:
+        raise ToolError("Provide purposeName or purposeUuid.", tool_name=tool_name)
+
+    needle = purpose_name.strip().lower()
+    if not needle:
+        raise ToolError("purposeName cannot be empty", tool_name=tool_name)
+
+    exact = next(
+        (
+            opt for opt in options
+            if opt["label"].lower() == needle or opt["value"].lower() == needle
+        ),
+        None,
+    )
+    if exact:
+        return exact
+
+    partial = next(
+        (
+            opt for opt in options
+            if needle in opt["label"].lower() or needle in opt["value"].lower()
+        ),
+        None,
+    )
+    if partial:
+        return partial
+
+    available = [opt["label"] for opt in options]
+    raise ToolError(
+        f"No purpose matching '{purpose_name}'. Available: {available}",
+        tool_name=tool_name,
+    )
+
+
 # ---------- GraphQL Documents ----------
 
 
-MEETINGS_QUERY = """
-query Meetings($query: MeetingsQueryInput) {
-  meetings(query: $query) {
-    uuid name description startDateTime endDateTime timezone
-    meetingLink isRecurring hasBotScheduled
-    purpose { uuid name }
-    closestRecord { id name type }
-    attendees { name email isInternal }
+SEARCH_MEETINGS_QUERY = """
+query SearchSynclyMeetings($input: SynclyMeetingSearchInput!) {
+  searchSynclyMeetings(input: $input) {
+    data {
+      meetingId uuid name startDateTime endDateTime timezone
+      source isRecurring isFullDay
+      accounts { accountId accountName }
+    }
+    pagination { total }
   }
 }
 """
 
-CALENDAR_SEARCH_QUERY = """
-query CalendarSearch($query: CalendarSearchInput) {
-  calendarSearch(query: $query) {
+MEETING_DETAIL_QUERY = """
+query MeetingDetail($uuid: ID!) {
+  meeting(uuid: $uuid) {
     uuid name description startDateTime endDateTime timezone
     meetingLink isRecurring hasBotScheduled
-    purpose { uuid name }
-    closestRecord { id name type }
-    attendees { name email isInternal }
+    attendees { name email isInternal responseStatus }
+  }
+}
+"""
+
+MEETINGS_BATCH_QUERY = """
+query MeetingsByUuids($uuids: [ID!]!) {
+  meetingsByUuids(uuids: $uuids) {
+    uuid sourceRecordId name description startDateTime endDateTime timezone
+    meetingLink isRecurring hasBotScheduled
+    attendees { name email isInternal responseStatus }
   }
 }
 """
@@ -203,17 +384,11 @@ query GetTranscriptWithText($input: GetTranscriptInput!) {
 }
 """
 
-AVAILABILITY_QUERY = """
-query CalendarSearch($query: CalendarSearchInput) {
-  calendarSearch(query: $query) {
-    startDateTime endDateTime
+AVAILABILITY_SEARCH_QUERY = """
+query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
+  searchSynclyMeetings(input: $input) {
+    data { startDateTime endDateTime }
   }
-}
-"""
-
-PURPOSES_QUERY = """
-query Purposes {
-  purposes { uuid name color keywords }
 }
 """
 
@@ -223,36 +398,25 @@ query SearchIntegrationRecords($input: SearchIntegrationRecordsInput!) {
 }
 """
 
-LINK_MEETING_TO_RECORD_MUTATION = """
-mutation LinkMeetingToRecord($input: LinkMeetingToRecordInput!) {
-  linkMeetingToRecord(input: $input) {
-    meeting {
-      uuid name
-      closestRecord { id name type }
-    }
+GET_FIELD_MAPPINGS_QUERY = """
+query GetFieldMappings($targetTableName: String!) {
+  getFieldMappings(targetTableName: $targetTableName) {
+    id
+    name
+    metadata
   }
 }
 """
 
-UNLINK_MEETING_TO_RECORD_MUTATION = """
-mutation UnlinkMeetingToRecord($input: UnlinkMeetingToRecordInput!) {
-  unlinkMeetingToRecord(input: $input) {
-    meeting { uuid name closestRecord }
+UPSERT_FIELD_OBJECT_VALUE_MUTATION = """
+mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
+  upsertFieldObjectValue(input: $input) {
+    success
+    crmWritebackSuccess
+    esIndexSuccess
   }
 }
 """
-
-EDIT_MEETING_PURPOSE_MUTATION = """
-mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
-  editMeetingPurpose(input: $input) {
-    meeting {
-      uuid name
-      purpose { uuid name }
-    }
-  }
-}
-"""
-
 
 # ---------- Tools ----------
 
@@ -263,10 +427,9 @@ mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
     name="search_meetings",
     label="Search Meetings",
     description=(
-        "Search meetings by date range, name, purpose, account, or attendee. "
-        "Accepts purposeName (e.g. 'Demo') or recordName (e.g. 'Apple') directly — "
-        "no need to look up UUIDs first. Returns meetings with attendees, purpose, "
-        "and account info — enough to answer most questions directly."
+        "Search meetings by date range, name, account, or attendee. "
+        "Accepts recordName (e.g. 'Apple') directly — no need to look up UUIDs first. "
+        "Returns meetings with attendees and account info."
     ),
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
@@ -277,9 +440,6 @@ mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
 async def search_meetings(
     meetingUuids: list[str] | None = None,
     name: str | None = None,
-    purposeName: str | None = None,
-    purposeUuid: str | None = None,
-    purposeUuids: list[str] | None = None,
     recordName: str | None = None,
     recordId: str | None = None,
     recordIds: list[str] | None = None,
@@ -288,7 +448,6 @@ async def search_meetings(
     attendeeEmail: str | None = None,
     externalOnly: bool | None = None,
     internalOnly: bool | None = None,
-    rating: int | None = None,
     fullDay: bool | None = None,
     repIds: list[str] | None = None,
     responseStatus: ResponseStatus | None = None,
@@ -300,18 +459,14 @@ async def search_meetings(
     Args:
         meetingUuids: Look up specific meetings by UUID (bypasses date-range scoping).
         name: Filter by meeting name (contains match).
-        purposeName: Filter by purpose name (e.g. 'Demo'). Resolved automatically.
-        purposeUuid: Filter by single purpose UUID.
-        purposeUuids: Filter by multiple purpose UUIDs.
         recordName: Filter by CRM account/record name (e.g. 'Apple'). Resolved automatically.
         recordId: Filter by single CRM record UUID.
-        recordIds: Filter by multiple CRM record UUIDs.
+        recordIds: Filter by CRM record UUIDs. Multiple IDs are rejected.
         startDateTime: Range start in ISO 8601.
         endDateTime: Range end in ISO 8601.
         attendeeEmail: Filter by attendee email.
         externalOnly: Only meetings with external attendees.
         internalOnly: Only internal-only meetings.
-        rating: Filter by meeting rating.
         fullDay: True for full-day only, false for timed only.
         repIds: Filter by rep IDs.
         responseStatus: Filter by attendee response (needsAction, declined, tentative, accepted).
@@ -320,82 +475,116 @@ async def search_meetings(
     if externalOnly and internalOnly:
         raise ToolError("externalOnly and internalOnly cannot both be true.")
 
-    if purposeName and not purposeUuid and not purposeUuids:
-        purposeUuids = await _resolve_purpose_uuids(purposeName)
+    if isinstance(recordId, str):
+        recordId = recordId.strip() or None
 
-    if recordName and not recordId and not recordIds:
+    normalized_record_ids = [
+        candidate.strip()
+        for candidate in (recordIds or [])
+        if isinstance(candidate, str) and candidate.strip()
+    ]
+
+    if recordId is not None and normalized_record_ids:
+        raise ToolError(
+            "Provide either recordId or recordIds, not both.",
+            tool_name="search_meetings",
+        )
+
+    if recordName and not recordId and not normalized_record_ids:
         recordId = await _resolve_record_id(recordName)
 
-    # Route to calendar search when only date-range + simple filters are used
-    # (UUID lookups always go through the meetings resolver)
-    meetings_only_params = (meetingUuids, name, rating, attendeeEmail, recordId, recordIds, responseStatus)
-    use_calendar = (
-        startDateTime is not None
-        and endDateTime is not None
-        and not any(p is not None for p in meetings_only_params)
+    # Direct UUID lookup → fetch full details via meeting(uuid)
+    if meetingUuids:
+        return await _fetch_meetings_by_uuid(meetingUuids)
+
+    # Build searchSynclyMeetings input
+    search_input: dict[str, Any] = {"limit": limit}
+
+    if name is not None:
+        search_input["query"] = name
+    if recordId is not None:
+        search_input["accountId"] = recordId
+    elif normalized_record_ids:
+        if len(normalized_record_ids) > 1:
+            raise ToolError(
+                "search_meetings currently supports a single account filter. "
+                "Run one call per recordId when filtering multiple accounts.",
+                tool_name="search_meetings",
+            )
+        search_input["accountId"] = normalized_record_ids[0]
+    if repIds is not None:
+        search_input["attendeeUserIds"] = repIds
+
+    es_filters: list[dict[str, Any]] = []
+    if startDateTime is not None:
+        es_filters.append({"range": {"startDateTime": {"gte": startDateTime}}})
+    if endDateTime is not None:
+        es_filters.append({"range": {"startDateTime": {"lte": endDateTime}}})
+    if fullDay is not None:
+        es_filters.append({"term": {"isFullDay": fullDay}})
+    if es_filters:
+        search_input["filters"] = es_filters
+
+    search_input["sorting"] = {"field": "startDateTime", "order": "asc"}
+
+    data = await execute_graphql(
+        "SearchSynclyMeetings", SEARCH_MEETINGS_QUERY,
+        {"input": search_input}, tool_name="search_meetings",
     )
-
-    if use_calendar:
-        query_payload: dict[str, Any] = {
-            "startDateTime": startDateTime,
-            "endDateTime": endDateTime,
-            "fullDay": fullDay or False,
-            "externalOnly": externalOnly or False,
-            "internalOnly": internalOnly or False,
-            "isLinked": True,
-            "limit": limit,
-        }
-        if purposeUuids is not None:
-            query_payload["purposeUuids"] = purposeUuids
-        if repIds is not None:
-            query_payload["repIds"] = repIds
-
-        data = await execute_graphql(
-            "CalendarSearch", CALENDAR_SEARCH_QUERY,
-            {"query": query_payload}, tool_name="search_meetings",
-        )
-        raw = data.get("calendarSearch", [])
-    else:
-        query_payload: dict[str, Any] = {"limit": limit}
-        if meetingUuids is not None:
-            query_payload["uuids"] = meetingUuids
-        if name is not None:
-            query_payload["name"] = name
-        if purposeUuid is not None:
-            query_payload["purposeUuid"] = purposeUuid
-        if purposeUuids is not None:
-            query_payload["purposeUuids"] = purposeUuids
-        if rating is not None:
-            query_payload["rating"] = rating
-        if fullDay is not None:
-            query_payload["fullDay"] = fullDay
-        if externalOnly is not None:
-            query_payload["externalOnly"] = externalOnly
-        if internalOnly is not None:
-            query_payload["internalOnly"] = internalOnly
-        if startDateTime is not None:
-            query_payload["startDateTime"] = startDateTime
-        if endDateTime is not None:
-            query_payload["endDateTime"] = endDateTime
-        if attendeeEmail is not None:
-            query_payload["attendeeEmail"] = attendeeEmail
-        if recordId is not None:
-            query_payload["recordId"] = recordId
-        if recordIds is not None:
-            query_payload["recordIds"] = recordIds
-        if repIds is not None:
-            query_payload["repIds"] = repIds
-        if responseStatus is not None:
-            query_payload["responseStatus"] = responseStatus
-
-        data = await execute_graphql(
-            "Meetings", MEETINGS_QUERY,
-            {"query": query_payload}, tool_name="search_meetings",
-        )
-        raw = data.get("meetings", [])
+    payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
+    raw = payload.get("data") or []
 
     if not raw:
         return {"count": 0, "meetings": []}
+
+    # Attendee-based filters require full meeting details (not in the search index).
+    needs_detail = any(v is not None for v in (
+        attendeeEmail, externalOnly, internalOnly, responseStatus,
+    ))
+
+    if needs_detail:
+        accounts_by_uuid: dict[str, Any] = {}
+        for meeting in raw:
+            if not isinstance(meeting, dict):
+                continue
+            accounts = meeting.get("accounts")
+            if not isinstance(accounts, list):
+                continue
+            for meeting_id in (
+                meeting.get("uuid"),
+                meeting.get("meetingId"),
+                meeting.get("sourceRecordId"),
+            ):
+                if isinstance(meeting_id, str) and meeting_id:
+                    accounts_by_uuid[meeting_id] = accounts
+
+        uuids = [m.get("uuid") or m.get("meetingId") for m in raw]
+        uuids = [u for u in uuids if u]
+        detailed = await _fetch_meetings_by_uuid(uuids, return_raw=True)
+        for meeting in detailed:
+            if not isinstance(meeting, dict):
+                continue
+            existing_accounts = meeting.get("accounts")
+            if isinstance(existing_accounts, list):
+                continue
+            for meeting_id in (
+                meeting.get("uuid"),
+                meeting.get("meetingId"),
+                meeting.get("sourceRecordId"),
+            ):
+                if not isinstance(meeting_id, str) or not meeting_id:
+                    continue
+                cached_accounts = accounts_by_uuid.get(meeting_id)
+                if isinstance(cached_accounts, list):
+                    meeting["accounts"] = cached_accounts
+                    break
+        raw = _apply_client_side_filters(
+            detailed,
+            attendee_email=attendeeEmail,
+            external_only=externalOnly,
+            internal_only=internalOnly,
+            response_status=responseStatus,
+        )
 
     formatted = [_format_meeting(m) for m in raw]
     return {"count": len(formatted), "meetings": formatted}
@@ -429,26 +618,45 @@ async def check_availability(
         endDateTime: Range end in ISO 8601.
         minDurationMinutes: Minimum slot duration in minutes (default: 30).
     """
+    search_input: dict[str, Any] = {
+        "filters": [
+            {"range": {"startDateTime": {"lte": endDateTime}}},
+            {"range": {"endDateTime": {"gte": startDateTime}}},
+        ],
+        "sorting": {"field": "startDateTime", "order": "asc"},
+        "limit": 200,
+    }
     data = await execute_graphql(
-        "CalendarSearch", AVAILABILITY_QUERY,
-        {"query": {"startDateTime": startDateTime, "endDateTime": endDateTime}},
+        "AvailabilitySearch", AVAILABILITY_SEARCH_QUERY,
+        {"input": search_input},
         tool_name="check_availability",
     )
-    events = data.get("calendarSearch", [])
+    payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
+    events = payload.get("data") or []
 
     range_start = datetime.fromisoformat(startDateTime.replace("Z", "+00:00"))
     range_end = datetime.fromisoformat(endDateTime.replace("Z", "+00:00"))
 
-    intervals = sorted(
-        [
-            (
-                datetime.fromisoformat(e["startDateTime"].replace("Z", "+00:00")),
-                datetime.fromisoformat(e["endDateTime"].replace("Z", "+00:00")),
-            )
-            for e in events
-        ],
-        key=lambda x: x[0],
-    )
+    intervals: list[tuple[datetime, datetime]] = []
+    for event in events:
+        event_start_raw = event.get("startDateTime")
+        event_end_raw = event.get("endDateTime")
+        if not isinstance(event_start_raw, str) or not isinstance(event_end_raw, str):
+            continue
+        try:
+            event_start = datetime.fromisoformat(event_start_raw.replace("Z", "+00:00"))
+            event_end = datetime.fromisoformat(event_end_raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if event_end <= range_start or event_start >= range_end:
+            continue
+        busy_start = max(event_start, range_start)
+        busy_end = min(event_end, range_end)
+        if busy_end <= busy_start:
+            continue
+        intervals.append((busy_start, busy_end))
+
+    intervals.sort(key=lambda interval: interval[0])
 
     merged: list[tuple[datetime, datetime]] = []
     for start, end in intervals:
@@ -483,27 +691,6 @@ async def check_availability(
         "total_free_minutes": sum(s["duration_min"] for s in free_slots),
         "free_slots": free_slots,
     }
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="meeting_purposes",
-    label="List Meeting Purposes",
-    description=(
-        "List all meeting purpose types in the workspace. "
-        "Not needed before search_meetings (it resolves purpose names automatically)."
-    ),
-    tags=["meetings", "purpose", "lookup", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def meeting_purposes() -> dict[str, Any]:
-    """List available meeting purposes for the current tenant."""
-    data = await execute_graphql("Purposes", PURPOSES_QUERY, tool_name="meeting_purposes")
-    purposes = data.get("purposes", []) if isinstance(data, dict) else []
-    return {"count": len(purposes), "purposes": purposes}
 
 
 @depends_on_client("graphql")
@@ -546,7 +733,7 @@ async def create_meeting(
         meetingGoal: Meeting goal text.
         meetingLink: Explicit meeting URL (overrides auto-created Meet link).
         recurrence: Google-style recurrence payload.
-        purposeUuid: Purpose UUID from meeting_purposes.
+        purposeUuid: Optional purpose UUID.
         attendeeEmails: Attendee email list.
         sendUpdates: Email notification mode (all, externalOnly, none).
         createMeetLink: Auto-create a Meet link (default: true).
@@ -813,69 +1000,27 @@ async def manage_recording_bot(
 @depends_on_client("graphql")
 @tool(
     agent="MeetingsAgent",
-    name="link_meeting_to_record",
-    label="Link Meeting to Record",
-    description=(
-        "Link a meeting to a CRM record. Accepts recordName (e.g. 'Apple') "
-        "or recordUuid directly — no need to look up UUIDs first."
-    ),
-    tags=["meetings", "link", "crm", "graphql"],
+    name="meeting_purposes",
+    label="List Meeting Purposes",
+    description="List all meeting purpose options from the meeting_purpose custom field.",
+    tags=["meetings", "purpose", "lookup", "graphql"],
     group="Meetings",
     icon="google_calendar",
     icon_type="custom",
 )
-async def link_meeting_to_record(
-    uuid: str,
-    recordType: RecordType,
-    recordName: str | None = None,
-    recordUuid: str | None = None,
-) -> dict[str, Any]:
-    """
-    Link a meeting to a CRM record.
-
-    Args:
-        uuid: Meeting UUID.
-        recordType: CRM record type (Account, Opportunity, Lead, Contact).
-        recordName: CRM record name (e.g. 'Apple'). Resolved automatically.
-        recordUuid: CRM record UUID (alternative to recordName).
-    """
-    if not recordName and not recordUuid:
-        raise ToolError(
-            "Provide recordName or recordUuid.",
-            tool_name="link_meeting_to_record",
-        )
-    if recordName and not recordUuid:
-        recordUuid = await _resolve_record_id(recordName)
-
-    return await execute_graphql(
-        "LinkMeetingToRecord", LINK_MEETING_TO_RECORD_MUTATION,
-        {"input": {"uuid": uuid, "recordType": recordType, "recordUuid": recordUuid}},
-        tool_name="link_meeting_to_record",
-    )
-
-
-@depends_on_client("graphql")
-@tool(
-    agent="MeetingsAgent",
-    name="unlink_meeting_from_record",
-    label="Unlink Meeting from Record",
-    description="Unlink a meeting from its associated CRM record.",
-    tags=["meetings", "unlink", "crm", "graphql"],
-    group="Meetings",
-    icon="google_calendar",
-    icon_type="custom",
-)
-async def unlink_meeting_from_record(uuid: str) -> dict[str, Any]:
-    """
-    Unlink a meeting from its CRM record.
-
-    Args:
-        uuid: Meeting UUID.
-    """
-    return await execute_graphql(
-        "UnlinkMeetingToRecord", UNLINK_MEETING_TO_RECORD_MUTATION,
-        {"input": {"uuid": uuid}}, tool_name="unlink_meeting_from_record",
-    )
+async def meeting_purposes() -> dict[str, Any]:
+    """List available meeting purposes for the current tenant."""
+    _, options = await _get_meeting_purpose_field_mapping(tool_name="meeting_purposes")
+    purposes = [
+        {
+            "uuid": opt["value"],
+            "name": opt["label"],
+            "color": opt.get("color"),
+            "keywords": [],
+        }
+        for opt in options
+    ]
+    return {"count": len(purposes), "purposes": purposes}
 
 
 @depends_on_client("graphql")
@@ -905,17 +1050,54 @@ async def edit_meeting_purpose(
         purposeName: Purpose name (e.g. 'Demo'). Resolved automatically.
         purposeUuid: Purpose UUID (alternative to purposeName).
     """
-    if not purposeName and not purposeUuid:
-        raise ToolError(
-            "Provide purposeName or purposeUuid.",
-            tool_name="edit_meeting_purpose",
-        )
-    if purposeName and not purposeUuid:
-        uuids = await _resolve_purpose_uuids(purposeName)
-        purposeUuid = uuids[0]
+    meeting_uuid = uuid.strip() if isinstance(uuid, str) else ""
+    if not meeting_uuid:
+        raise ToolError("uuid is required", tool_name="edit_meeting_purpose")
 
-    return await execute_graphql(
-        "EditMeetingPurpose", EDIT_MEETING_PURPOSE_MUTATION,
-        {"input": {"uuid": uuid, "purposeUuid": purposeUuid}},
+    field_uuid, options = await _get_meeting_purpose_field_mapping(tool_name="edit_meeting_purpose")
+    purpose = _resolve_meeting_purpose_value(
+        purpose_name=purposeName,
+        purpose_uuid=purposeUuid,
+        options=options,
         tool_name="edit_meeting_purpose",
     )
+
+    data = await execute_graphql(
+        "UpsertFieldObjectValue",
+        UPSERT_FIELD_OBJECT_VALUE_MUTATION,
+        {
+            "input": {
+                "fieldUuid": field_uuid,
+                "objectType": "meetings",
+                "objectUuid": meeting_uuid,
+                "value": purpose["value"],
+            }
+        },
+        tool_name="edit_meeting_purpose",
+    )
+    payload = data.get("upsertFieldObjectValue", {}) if isinstance(data, dict) else {}
+    if not isinstance(payload, dict) or not payload.get("success"):
+        raise ToolError(
+            "Failed to set meeting purpose via upsertFieldObjectValue",
+            tool_name="edit_meeting_purpose",
+        )
+
+    return {
+        "success": True,
+        "meeting": {
+            "uuid": meeting_uuid,
+            "purpose": {
+                "uuid": purpose["value"],
+                "name": purpose["label"],
+                "color": purpose.get("color"),
+            },
+        },
+        "writeback": {
+            "crm": payload.get("crmWritebackSuccess"),
+            "es": payload.get("esIndexSuccess"),
+        },
+    }
+
+
+
+
