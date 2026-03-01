@@ -432,11 +432,6 @@ class Agent(Executable):
                 f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
             )
 
-        if self._should_include_datetime(request_context):
-            datetime_block = self._build_datetime_context_block(request_context)
-            if datetime_block:
-                extra_blocks.append(datetime_block)
-
         if extra_blocks:
             messages.append(
                 {"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)}
@@ -598,6 +593,92 @@ class Agent(Executable):
         if not parts:
             return None
         return "\n\n".join(parts).strip()
+
+    @staticmethod
+    def _is_user_message_role(role: Any) -> bool:
+        if role in (MessageRole.USER, "user"):
+            return True
+        return getattr(role, "value", None) == "user"
+
+    @staticmethod
+    def _append_reminder_to_user_content(
+        content: Any,
+        reminder_block: str,
+    ) -> Any:
+        """Append reminder text to user content while preserving content shape."""
+        if isinstance(content, str):
+            base = content.rstrip()
+            return f"{base}\n\n{reminder_block}" if base else reminder_block
+        if isinstance(content, list):
+            updated = list(content)
+            updated.append({"type": "text", "text": reminder_block})
+            return updated
+        if content is None:
+            return reminder_block
+        return f"{str(content).rstrip()}\n\n{reminder_block}"
+
+    def _build_runtime_system_reminders(self, request_context: dict[str, Any] | None) -> list[str]:
+        """
+        Build composable LLM-only reminder blocks injected into the active user turn.
+
+        Returns a list so new reminder types can be appended here without changing
+        the injection contract in _inject_system_reminders_into_messages.
+        """
+        reminders: list[str] = []
+
+        if self._should_include_datetime(request_context):
+            reminder = self._try_build_reminder("datetime", self._build_datetime_context_block, request_context)
+            if reminder:
+                reminders.append(reminder)
+
+        return reminders
+
+    @staticmethod
+    def _try_build_reminder(reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
+        try:
+            content = builder(request_context)
+        except Exception as e:
+            logger.debug("Failed to build system reminder '%s': %s", reminder_type, e)
+            return None
+        if not isinstance(content, str) or not content.strip():
+            return None
+        return f'<system_reminder type="{reminder_type}">\n{content.strip()}\n</system_reminder>'
+
+    def _inject_system_reminders_into_messages(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        request_context: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """
+        Inject runtime reminders into the latest user message for the active turn.
+
+        This modifies only the outbound LLM message copy (not persisted conversation
+        history), so reminders remain invisible in the user-facing timeline.
+        """
+        reminders = self._build_runtime_system_reminders(request_context)
+        if not reminders:
+            return messages
+
+        latest_user_idx: int | None = None
+        for index in range(len(messages) - 1, -1, -1):
+            if self._is_user_message_role(messages[index].get("role")):
+                latest_user_idx = index
+                break
+        if latest_user_idx is None:
+            return messages
+
+        reminder_block = "<system_reminders>\n" + "\n\n".join(reminders) + "\n</system_reminders>"
+
+        updated_messages = list(messages)
+        original = updated_messages[latest_user_idx]
+        updated = dict(original)
+        updated["content"] = self._append_reminder_to_user_content(
+            original.get("content"),
+            reminder_block,
+        )
+        updated_messages[latest_user_idx] = updated
+        return updated_messages
 
     def _build_datetime_context_block(self, request_context: dict[str, Any] | None) -> str:
         """
@@ -1379,16 +1460,22 @@ class Agent(Executable):
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response."""
         tools = self._resolve_selected_tool_definitions(selected_tools)
+        working_messages = list(messages)
 
         system_messages = self._build_system_messages(request_context=request_context)
         if system_messages and (
-            not messages
+            not working_messages
             or (
-                messages[0].get("role") not in (MessageRole.SYSTEM, "system")
-                and getattr(messages[0].get("role"), "value", None) != "system"
+                working_messages[0].get("role") not in (MessageRole.SYSTEM, "system")
+                and getattr(working_messages[0].get("role"), "value", None) != "system"
             )
         ):
-            messages[0:0] = system_messages
+            working_messages[0:0] = system_messages
+
+        working_messages = self._inject_system_reminders_into_messages(
+            messages=working_messages,
+            request_context=request_context,
+        )
 
         llm_config = self.config.llm_config.copy()
         if model_override:
@@ -1400,7 +1487,7 @@ class Agent(Executable):
         tool_choice = "auto" if tools else "none"
         stream_generator = await asyncio.wait_for(
             self.llm_service.create_chat_completion(
-                messages=messages,
+                messages=working_messages,
                 model=llm_config["model"],
                 temperature=llm_config["temperature"],
                 stream=True,

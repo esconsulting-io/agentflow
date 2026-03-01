@@ -171,12 +171,10 @@ class Application:
 
         default_model = DEFAULT_AGENT_LLM_MODEL
         request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
-        enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
 
         self.llm_service = LiteLLMService(
             default_model=default_model,
             request_timeout=request_timeout,
-            enable_prompt_caching=enable_prompt_caching,
         )
 
         ServiceRegistry.register("llm_service", self.llm_service)

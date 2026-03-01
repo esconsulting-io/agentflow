@@ -18,7 +18,6 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -29,7 +28,7 @@ REDDIT_AUTH_URL = "https://www.reddit.com/api/v1/access_token"
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="ResearchAgent",
     label="Search Reddit Mentions",
     tags=["research", "reddit", "social", "sentiment", "discussion"],
     group="Account Research",

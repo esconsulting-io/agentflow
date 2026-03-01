@@ -166,12 +166,20 @@ class ToolManager:
         """Check if a tool with the given ID is already registered."""
         return self.get_tool_by_id(tool_id) is not None
 
+    @staticmethod
+    def _sorted_tool_list(tools: list[Tool]) -> list[Tool]:
+        """Return a deterministic tool order for LLM-facing definitions."""
+        return sorted(tools, key=lambda tool: (tool.name, tool.id))
+
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API."""
         logger.debug(
             f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available"
         )
-        return [tool.get_tool_definition() for tool in self._tools_by_id.values()]
+        return [
+            tool.get_tool_definition()
+            for tool in self._sorted_tool_list(list(self._tools_by_id.values()))
+        ]
 
     def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
         """
@@ -209,7 +217,10 @@ class ToolManager:
 
         # Format the filtered results
         if format == "openai":
-            return [tool.get_tool_definition() for tool in filtered_tools]
+            return [
+                tool.get_tool_definition()
+                for tool in self._sorted_tool_list(filtered_tools)
+            ]
         elif format == "internal":
             return [
                 {

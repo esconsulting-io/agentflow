@@ -39,6 +39,26 @@ class EventType(str, Enum):
     APPROVAL_BYPASSED = "approval_bypassed"
     APPROVAL_ESCALATED = "approval_escalated"
 
+    # Structured question workflow events
+    QUESTION_REQUIRED = "question_required"
+    QUESTION_ANSWERED = "question_answered"
+    QUESTION_TIMEOUT = "question_timeout"
+
+
+HUMAN_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
+    EventType.APPROVAL_REQUIRED,
+    EventType.APPROVAL_PENDING,
+    EventType.APPROVAL_APPROVED,
+    EventType.APPROVAL_DENIED,
+    EventType.APPROVAL_MODIFIED,
+    EventType.APPROVAL_TIMEOUT,
+    EventType.APPROVAL_BYPASSED,
+    EventType.APPROVAL_ESCALATED,
+    EventType.QUESTION_REQUIRED,
+    EventType.QUESTION_ANSWERED,
+    EventType.QUESTION_TIMEOUT,
+})
+
 
 @dataclass(frozen=True)
 class EventMetadata:
@@ -58,6 +78,12 @@ class EventMetadata:
             return self
         return replace(self, content_type=content_type)
 
+    def with_description(self, description: str) -> "EventMetadata":
+        """Return metadata with specified description."""
+        if self.description == description:
+            return self
+        return replace(self, description=description)
+
 
 @dataclass
 class ExecutionContext:
@@ -74,7 +100,7 @@ class ExecutionContext:
         verbose: Controls visibility of nested execution events (tools, sub-agents).
             - True: All nested START/DELTA/END events are emitted to the client.
             - False: Nested events are suppressed; only this execution's events are emitted.
-            Note: Approval events always emit regardless of this setting.
+            Note: Approval/question events always emit regardless of this setting.
     """
     call_id: str
     parent_call_id: str | None = None
@@ -434,24 +460,13 @@ class Executable(ABC):
                 is_nested_call = event.call_id != call_id
                 is_this_call = not is_nested_call
                 
-                # Approval events ALWAYS emit regardless of verbose/stream settings.
-                # Users must see and interact with approval prompts.
-                is_approval_event = event.type in (
-                    EventType.APPROVAL_REQUIRED,
-                    EventType.APPROVAL_PENDING,
-                    EventType.APPROVAL_APPROVED,
-                    EventType.APPROVAL_DENIED,
-                    EventType.APPROVAL_MODIFIED,
-                    EventType.APPROVAL_TIMEOUT,
-                    EventType.APPROVAL_BYPASSED,
-                    EventType.APPROVAL_ESCALATED,
-                )
+                is_human_interaction_event = event.type in HUMAN_INTERACTION_EVENT_TYPES
                 
                 # Determine if this event should be yielded to the client
                 should_yield = False
                 
-                if is_approval_event:
-                    # Approval events always emit
+                if is_human_interaction_event:
+                    # Approval/question events always emit
                     should_yield = True
                 elif is_nested_call:
                     # Nested events (tools, sub-agents) only emit when verbose=True

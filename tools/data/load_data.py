@@ -13,9 +13,7 @@ from typing import Any
 import duckdb
 import pandas as pd
 
-from config.settings import MASTER_AGENT_NAME
 from framework.attachments.ingestion import get_attachment_content
-from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -61,15 +59,15 @@ def get_duckdb_connection():
     return _duckdb_connection
 
 
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="load_data",
-    label="Load Data",
-    description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
-    tags=["data", "duckdb", "loading"],
-    group="data_analysis",
-    icon="duckdb",
-)
+# @tool(
+#     agent=MASTER_AGENT_NAME,
+#     name="load_data",
+#     label="Load Data",
+#     description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
+#     tags=["data", "duckdb", "loading"],
+#     group="data_analysis",
+#     icon="duckdb",
+# )
 async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
     """
     Load uploaded files into DuckDB tables.
@@ -197,15 +195,15 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
         }
 
 
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="list_tables",
-    label="List Tables",
-    description="List all available tables in the DuckDB database with their schema information.",
-    tags=["data", "duckdb", "schema"],
-    group="data_analysis",
-    icon="duckdb",
-)
+# @tool(
+#     agent=MASTER_AGENT_NAME,
+#     name="list_tables",
+#     label="List Tables",
+#     description="List all available tables in the DuckDB database with their schema information.",
+#     tags=["data", "duckdb", "schema"],
+#     group="data_analysis",
+#     icon="duckdb",
+# )
 def list_tables() -> dict[str, Any]:
     """
     List all tables in the current DuckDB database.

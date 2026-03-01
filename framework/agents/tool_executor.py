@@ -13,7 +13,7 @@ from framework.batch.processor import process_sub_agent_job, process_tool_job
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext, HUMAN_INTERACTION_EVENT_TYPES
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -528,28 +528,19 @@ class ToolExecutor:
                         # By reassigning seq here, all events have monotonically increasing values.
                         event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
-                        # Approval events always pass through
-                        is_approval_event = event_with_seq.type in (
-                            EventType.APPROVAL_REQUIRED,
-                            EventType.APPROVAL_PENDING,
-                            EventType.APPROVAL_APPROVED,
-                            EventType.APPROVAL_DENIED,
-                            EventType.APPROVAL_MODIFIED,
-                            EventType.APPROVAL_TIMEOUT,
-                            EventType.APPROVAL_BYPASSED,
-                            EventType.APPROVAL_ESCALATED,
-                        )
-                        # If verbose=False, nested START/END events are suppressed, but approval events
-                        # must still be visible to the user. Re-attach approvals to the parent call_id
+                        is_human_interaction_event = event_with_seq.type in HUMAN_INTERACTION_EVENT_TYPES
+                        # When verbose=False, nested events are suppressed, but
+                        # human-interaction events (approvals, questions) must
+                        # always reach the client. Re-attach to the parent call_id
                         # so they render in the visible container.
-                        if is_approval_event and not context.verbose:
+                        if is_human_interaction_event and not context.verbose:
                             event_with_seq = dataclasses.replace(
                                 event_with_seq,
                                 call_id=context.call_id,
                                 parent_call_id=context.parent_call_id,
                                 root_call_id=context.root_call_id,
                             )
-                        if context.verbose or is_approval_event:
+                        if context.verbose or is_human_interaction_event:
                             await event_queue.put(event_with_seq)
 
                         if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):

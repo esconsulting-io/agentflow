@@ -14,7 +14,7 @@ MAIN_AGENT_PROMPT = _prompt_result.prompt
 - Meeting management (scheduling, calendar, Google Calendar)
 - Email management (Gmail integration)
 - Task tracking and management
-- General knowledge and research tasks""",
+- General knowledge and research tasks (via ResearchAgent)""",
     system_prompt=MAIN_AGENT_PROMPT,
     icon="command-line",
     icon_type="heroicon",

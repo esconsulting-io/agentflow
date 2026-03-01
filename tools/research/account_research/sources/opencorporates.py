@@ -19,7 +19,6 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -29,7 +28,7 @@ OPENCORPORATES_BASE_URL = "https://api.opencorporates.com/v0.4"
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="ResearchAgent",
     label="Search OpenCorporates",
     tags=["research", "opencorporates", "company", "registry", "incorporation"],
     group="Account Research",

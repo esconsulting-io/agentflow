@@ -11,6 +11,7 @@ All agent implementations must be registered here during application startup.
 from agents.emails_agent import EmailsAgent
 from agents.main_agent import MainAgent
 from agents.meetings_agent import MeetingsAgent
+from agents.research_agent import ResearchAgent
 from agents.salesforce_agent import SalesforceAgent
 from agents.secret_agent import SecretAgent
 from agents.tasks_agent import TasksAgent
@@ -34,6 +35,7 @@ def register_agent_implementations() -> None:
     AgentFactory.register_implementation("MeetingsAgent", MeetingsAgent)
     AgentFactory.register_implementation("EmailsAgent", EmailsAgent)
     AgentFactory.register_implementation("TasksAgent", TasksAgent)
+    AgentFactory.register_implementation("ResearchAgent", ResearchAgent)
     AgentFactory.register_implementation("WordOfTheDayAgent", SecretAgent)  # SecretAgent is stored as WordOfTheDayAgent in DB
 
 
@@ -48,6 +50,7 @@ __all__ = [
     "MeetingsAgent",
     "EmailsAgent",
     "TasksAgent",
+    "ResearchAgent",
     "SecretAgent",
     "register_agent_implementations",
 ]

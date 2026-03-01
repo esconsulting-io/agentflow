@@ -9,6 +9,7 @@ TOOL_GUIDANCE = """**Tool Usage Rules:**
 3. **Never fabricate parameter values** — if required data is missing either search for it or ask the user.
 4. **Only use tools currently available** — past conversations may reference tools you no longer have.
 5. **Synthesize, don't parrot** — transform raw tool output into natural language with interpretation. Never dump raw JSON or tool responses at the user.
-6. **Maintain live plans** — when planning tools are available, keep plans current by calling `update_plan` as work progresses. Mark steps `in_progress` or `completed`, and revise when requirements change."""
+6. **Maintain live plans** — when planning tools are available, keep plans current by calling `update_plan` as work progresses. Mark steps `in_progress` or `completed`, and revise when requirements change.
+7. **Ask structured questions** — when critical information is missing and multiple options exist, use `ask_question` instead of plain-text clarification."""
 
 __all__ = ["TOOL_GUIDANCE"]

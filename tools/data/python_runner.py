@@ -17,8 +17,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from config.settings import MASTER_AGENT_NAME
-from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -58,15 +56,15 @@ def _collect_artifacts(base_dir: str) -> dict[str, Any]:
     return {"count": len(artifacts), "files": artifacts}
 
 
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="python_runner",
-    label="Run Python",
-    description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",
-    tags=["data", "python", "runner", "workspace"],
-    group="data_analysis",
-    icon="python_brand",
-)
+# @tool(
+#     agent=MASTER_AGENT_NAME,
+#     name="python_runner",
+#     label="Run Python",
+#     description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",
+#     tags=["data", "python", "runner", "workspace"],
+#     group="data_analysis",
+#     icon="python_brand",
+# )
 def python_runner(
     code: str,
     workspace_dir: str | None = None,

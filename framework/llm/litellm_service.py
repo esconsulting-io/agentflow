@@ -56,7 +56,7 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
 
 
 # ============================================================================
-# PROMPT CACHING UTILITIES
+# USAGE/COST UTILITIES
 # ============================================================================
 
 def _create_usage_object(input_tokens: int, output_tokens: int, model: str) -> Any:
@@ -70,34 +70,6 @@ def _create_usage_object(input_tokens: int, output_tokens: int, model: str) -> A
     )
     
     return SimpleNamespace(usage=usage)
-
-
-def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
-    """
-    Mark system prompts and tool definitions as cacheable for LiteLLM prompt caching.
-    This helps reduce latency for repeated requests with the same system context.
-    """
-    if not messages:
-        return messages
-
-    enhanced_messages = []
-    for i, message in enumerate(messages):
-        enhanced_msg = message.copy()
-        role = message.get("role")
-        if hasattr(role, "value"):
-            role = role.value  # type: ignore
-
-        # Mark ONLY the first system message as cacheable.
-        if i == 0 and role == "system":
-            enhanced_msg["cache_control"] = {"type": "ephemeral"}
-
-        # Mark tool definitions as cacheable
-        elif role == "user" and i == 0 and "tools" in str(message.get("content", "")).lower():
-            enhanced_msg["cache_control"] = {"type": "ephemeral"}
-
-        enhanced_messages.append(enhanced_msg)
-
-    return enhanced_messages
 
 
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
@@ -137,7 +109,6 @@ class LiteLLMService:
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
         request_timeout: int = 60,
-        enable_prompt_caching: bool = True,
         enable_overhead_monitoring: bool = True,
     ):
         """
@@ -149,7 +120,6 @@ class LiteLLMService:
             enable_token_counting: Enable token counting
             enable_cost_tracking: Enable cost tracking
             request_timeout: Request timeout in seconds
-            enable_prompt_caching: Enable LiteLLM prompt caching for system prompts
             enable_overhead_monitoring: Enable monitoring of LiteLLM processing overhead
         """
         self.default_model = default_model
@@ -179,20 +149,9 @@ class LiteLLMService:
         self.total_cost = 0.0
         self.total_cost_requests = 0
 
-        # Prompt caching configuration
-        self.enable_prompt_caching = enable_prompt_caching
-        
         # Tenant LLM service for multi-tenant API key management
         # Lazy initialization (only created when tenant_id is provided)
         self._tenant_llm_service = None
-        
-        if enable_prompt_caching:
-            cache_cls = getattr(_litellm_any, "Cache", None)
-            if callable(cache_cls):
-                _litellm_any.cache = cache_cls()
-            logger.info("Prompt caching enabled via LiteLLM")
-        else:
-            logger.info("Prompt caching disabled")
         
         # Semantic caching configuration (for completions, embeddings, rerank)
         enable_semantic_cache = os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
@@ -490,7 +449,6 @@ class LiteLLMService:
 
         Features:
         - Multi-tenant API key management
-        - Prompt caching for system prompts and tool definitions
         - Token counting and cost tracking
         - Performance monitoring with overhead tracking
 
@@ -506,14 +464,10 @@ class LiteLLMService:
         if not target_model:
             raise ValueError("Model must be specified either as parameter or as default_model in LiteLLMCompletionService")
 
-        # Handle JSON response_format BEFORE caching (inject system message first so it's cached)
+        # Handle JSON response_format first by prepending a strict JSON guardrail.
         working_messages = list(messages)
         if response_format and response_format.get("type") == "json_object":
             working_messages.insert(0, {"role": "system", "content": "Return ONLY valid JSON."})
-
-        # Apply prompt caching to messages (mark system prompts as cacheable)
-        if self.enable_prompt_caching:
-            working_messages = _mark_cacheable_messages(working_messages)
 
         # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
         normalized_messages: list[dict[str, Any]] = []
@@ -722,10 +676,6 @@ class LiteLLMService:
     def get_cache_stats(self) -> Dict[str, Any]:
         """Get cache statistics."""
         return {
-            "prompt_caching": {
-                "status": "enabled" if self.enable_prompt_caching else "disabled",
-                "description": "LiteLLM native caching for system prompts and tool definitions"
-            },
             "overhead_monitoring": {
                 "status": "enabled" if self.enable_overhead_monitoring else "disabled",
                 "description": "Basic overhead tracking via response headers"

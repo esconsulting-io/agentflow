@@ -74,6 +74,27 @@ class ToolExample(BaseModel):
 # === Enhanced Helper Functions ===
 
 
+def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
+    """Normalize decorator agent targeting to a stable list."""
+    if agent is None:
+        return None
+    if isinstance(agent, str):
+        normalized = [agent.strip()] if agent.strip() else []
+    elif isinstance(agent, list):
+        normalized = [
+            value.strip()
+            for value in agent
+            if isinstance(value, str) and value.strip()
+        ]
+    else:
+        raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
+
+    # Preserve first-seen order while removing duplicates.
+    if not normalized:
+        return None
+    return list(dict.fromkeys(normalized))
+
+
 def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
     """
     Map a Python return annotation to an OpenAI-friendly JSON Schema base type string.
@@ -283,7 +304,7 @@ class DecoratedToolFunction:
         self,
         func: Callable[P, R],
         tool_instance: Tool,
-        target_agent: str | None = None,
+        target_agent: str | list[str] | None = None,
         retry_config: Any | None = None,
         inject_context_on_error: bool = False,
     ):
@@ -352,7 +373,7 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | None = None,
+    agent: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -373,7 +394,7 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | None = None,
+    agent: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -401,7 +422,7 @@ def tool(
         name: Tool name (defaults to function name)
         label: UI-friendly display label (defaults to tool name)
         description: Tool description (defaults to first line of docstring)
-        agent: Target agent name (optional, for targeting specific agents)
+        agent: Target agent name(s) (optional, for targeting specific agents)
         tags: Tags for categorization
         group: Group for organization
         icon: Icon identifier for UI display
@@ -515,6 +536,7 @@ def tool(
 
         # Process approval configuration
         approval_config = _process_approval_config(require_approval, func_name)
+        target_agents = _normalize_target_agents(agent)
 
         # Check if tool already exists in global registry
         existing_tool = global_tool_registry.get_tool(func_name)
@@ -538,6 +560,8 @@ def tool(
             except Exception:
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
+            # Keep global target-agent mapping in sync for re-decorated tools.
+            tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(
@@ -558,7 +582,6 @@ def tool(
             )
 
             # Register with global registry
-            target_agents = [agent] if agent else None
             tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
 
             logger.debug(

@@ -18,7 +18,7 @@ from framework.batch.job_store import (
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.database.connection import get_database
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventType
+from framework.models.executable import Event, EventType, HUMAN_INTERACTION_EVENT_TYPES
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.llm.task_executor import execute_operation
@@ -29,16 +29,6 @@ if TYPE_CHECKING:
     from app.endpoints.completions import CompletionRequest
 
 logger = get_logger()
-_APPROVAL_EVENT_TYPES: set[EventType] = {
-    EventType.APPROVAL_REQUIRED,
-    EventType.APPROVAL_PENDING,
-    EventType.APPROVAL_APPROVED,
-    EventType.APPROVAL_DENIED,
-    EventType.APPROVAL_MODIFIED,
-    EventType.APPROVAL_TIMEOUT,
-    EventType.APPROVAL_BYPASSED,
-    EventType.APPROVAL_ESCALATED,
-}
 
 
 async def process_batch_job(
@@ -532,7 +522,7 @@ async def _persist_background_approval_event(
     root_call_id: str | None,
     event: Event,
 ) -> None:
-    if event.type not in _APPROVAL_EVENT_TYPES:
+    if event.type not in HUMAN_INTERACTION_EVENT_TYPES:
         return
     approval_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
     approval_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
@@ -562,7 +552,7 @@ async def _consume_background_runner_events(
 ) -> Any:
     background_result: Any = None
     async for event in runner:
-        if conversation_id and event.type in _APPROVAL_EVENT_TYPES:
+        if conversation_id and event.type in HUMAN_INTERACTION_EVENT_TYPES:
             try:
                 await _persist_background_approval_event(
                     conversation_id=conversation_id,

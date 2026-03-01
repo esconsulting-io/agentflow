@@ -36,6 +36,7 @@ from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router, router as kb_router
+from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
 from framework.logging.enhanced_logger import LogEventType, get_logger
@@ -127,6 +128,7 @@ app.include_router(emails_router)
 app.include_router(prompts_router)
 app.include_router(s3_management_router)
 app.include_router(approval_router)
+app.include_router(questions_router)
 app.include_router(llm_router)
 app.include_router(completions_router)
 app.include_router(batches_router)
