@@ -310,17 +310,24 @@ def _build_timeline_from_parts(
             for child in sorted(children_by_parent[ep.call_id], key=_child_sort_key):
                 child_extra = getattr(child, "extra_metadata", None) or {}
                 interaction_event_type = child_extra.get("interaction_event_type")
+                if not isinstance(interaction_event_type, str) or not interaction_event_type:
+                    # Backward compatibility for pre-rename persisted records.
+                    interaction_event_type = child_extra.get("approval_event_type")
                 if (
                     child.part_type == "agent"
                     and isinstance(interaction_event_type, str)
                     and interaction_event_type
                 ):
+                    interaction_payload = child_extra.get("interaction_payload")
+                    if interaction_payload is None:
+                        # Backward compatibility for pre-rename persisted records.
+                        interaction_payload = child_extra.get("approval_payload")
                     events.append({
                         "type": interaction_event_type,
                         "call_id": ep.call_id,
                         "parent_call_id": ep.parent_call_id,
                         "root_call_id": ep.root_call_id or ep.call_id,
-                        "content": child_extra.get("interaction_payload") or {},
+                        "content": interaction_payload or {},
                         "timestamp": child.started_at.isoformat() if child.started_at else None,
                         "call_type": call_type,
                         "call_name": ep.tool_name,
