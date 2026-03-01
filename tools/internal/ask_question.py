@@ -21,7 +21,7 @@ from framework.services.question_manager import get_question_manager
 logger = get_logger()
 
 _BASE_METADATA = EventMetadata(
-    icon="chat_bubble_left_right",
+    icon="document_text",
     display_name="ask_question",
     label="Ask Question",
     content_type="question",
@@ -69,7 +69,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     label="Ask Question",
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",
-    icon="chat_bubble_left_right",
+    icon="document_text",
     description=(
         "Ask the user one or more structured multiple-choice questions and wait for a response."
     ),

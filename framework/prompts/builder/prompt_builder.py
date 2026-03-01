@@ -54,6 +54,7 @@ def build_prompt(
         blocks = blocks + ["datetime"]
     
     context = context or {}
+    context.setdefault("agent_name", agent_name)
     block_overrides = block_overrides or {}
     
     prompt = Prompt()

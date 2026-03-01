@@ -20,6 +20,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "constitution",
         "communication",
         "tool_guidance",
+        "available_skills",
         "error_handling",
         "knowledge_bases",
         "ui",
