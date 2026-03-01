@@ -393,20 +393,32 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
         properties = _inline_local_refs(schema.get("properties", {}), defs)
         required = schema.get("required", [])
 
-        # Remove Pydantic-specific fields
-        def _strip_pydantic_metadata(value: Any) -> Any:
+        # Remove Pydantic-specific fields while preserving actual property names.
+        # Keys like "title" are valid parameter names inside a properties mapping.
+        def _strip_pydantic_metadata(value: Any, *, in_properties_map: bool = False) -> Any:
             if isinstance(value, list):
                 return [_strip_pydantic_metadata(item) for item in value]
             if not isinstance(value, dict):
                 return value
-            cleaned = {
-                key: _strip_pydantic_metadata(item)
-                for key, item in value.items()
-                if key not in {"title", "examples", "$defs"}
-            }
+
+            cleaned: dict[str, Any] = {}
+            for key, item in value.items():
+                if in_properties_map:
+                    cleaned[key] = _strip_pydantic_metadata(item)
+                    continue
+
+                if key in {"title", "examples", "$defs"}:
+                    continue
+
+                if key == "properties" and isinstance(item, dict):
+                    cleaned[key] = _strip_pydantic_metadata(item, in_properties_map=True)
+                    continue
+
+                cleaned[key] = _strip_pydantic_metadata(item)
+
             return cleaned
 
-        properties = _strip_pydantic_metadata(properties)
+        properties = _strip_pydantic_metadata(properties, in_properties_map=True)
 
         return {"type": "object", "properties": properties, "required": required}
 
