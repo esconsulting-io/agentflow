@@ -66,8 +66,8 @@ def test_timeline_projects_async_tool_approval_event():
             parent_call_id="t1",
             root_call_id="a1",
             extra_metadata={
-                "approval_event_type": "approval_required",
-                "approval_payload": {
+                "interaction_event_type": "approval_required",
+                "interaction_payload": {
                     "id": "appr_1",
                     "tool_name": "sendEmail",
                     "arguments": {"to": "x@example.com"},

@@ -385,7 +385,7 @@ def tool(
     inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
-    show_in_timeline: bool = False,
+    show_in_timeline: bool | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 
@@ -407,7 +407,7 @@ def tool(
     inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
-    show_in_timeline: bool = False,
+    show_in_timeline: bool | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
     Decorator to create a Tool from a function with enhanced type safety and method binding.
@@ -556,7 +556,8 @@ def tool(
                 if source_type is not None:
                     tool_instance.source_type = source_type
                     logger.debug(f"Updated source_type for existing tool '{func_name}'")
-                tool_instance.show_in_timeline = show_in_timeline
+                if show_in_timeline is not None:
+                    tool_instance.show_in_timeline = show_in_timeline
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
@@ -582,7 +583,7 @@ def tool(
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
                 source_type=source_type,
-                show_in_timeline=show_in_timeline,
+                show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else False,
             )
 
             # Register with global registry

@@ -516,7 +516,7 @@ async def _trigger_scheduled_sleep_followup(
     )
 
 
-async def _persist_background_approval_event(
+async def _persist_background_interaction_event(
     *,
     conversation_id: str,
     root_call_id: str | None,
@@ -524,21 +524,21 @@ async def _persist_background_approval_event(
 ) -> None:
     if event.type not in HUMAN_INTERACTION_EVENT_TYPES:
         return
-    approval_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-    approval_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
+    interaction_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    interaction_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
     await ExecutionService.record_text_segment(
         conversation_id=conversation_id,
         call_id=event.call_id,
         parent_call_id=event.call_id,
         root_call_id=root_call_id,
         content="",
-        seq=approval_seq,
+        seq=interaction_seq,
         extra_metadata={
-            "approval_event_type": event.type.value,
-            "approval_payload": approval_payload,
+            "interaction_event_type": event.type.value,
+            "interaction_payload": interaction_payload,
             "background": True,
         },
-        part_id=f"bg_appr_{event.call_id}_{approval_seq}",
+        part_id=f"bg_interaction_{event.call_id}_{interaction_seq}",
     )
 
 
@@ -554,14 +554,14 @@ async def _consume_background_runner_events(
     async for event in runner:
         if conversation_id and event.type in HUMAN_INTERACTION_EVENT_TYPES:
             try:
-                await _persist_background_approval_event(
+                await _persist_background_interaction_event(
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
                     event=event,
                 )
             except Exception as exc:
                 logger.error(
-                    "Failed to persist background %s approval event",
+                    "Failed to persist background %s interaction event",
                     role,
                     extra={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                 )

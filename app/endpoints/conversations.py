@@ -309,18 +309,18 @@ def _build_timeline_from_parts(
         if ep.call_id and ep.call_id in children_by_parent:
             for child in sorted(children_by_parent[ep.call_id], key=_child_sort_key):
                 child_extra = getattr(child, "extra_metadata", None) or {}
-                approval_event_type = child_extra.get("approval_event_type")
+                interaction_event_type = child_extra.get("interaction_event_type")
                 if (
                     child.part_type == "agent"
-                    and isinstance(approval_event_type, str)
-                    and approval_event_type
+                    and isinstance(interaction_event_type, str)
+                    and interaction_event_type
                 ):
                     events.append({
-                        "type": approval_event_type,
+                        "type": interaction_event_type,
                         "call_id": ep.call_id,
                         "parent_call_id": ep.parent_call_id,
                         "root_call_id": ep.root_call_id or ep.call_id,
-                        "content": child_extra.get("approval_payload") or {},
+                        "content": child_extra.get("interaction_payload") or {},
                         "timestamp": child.started_at.isoformat() if child.started_at else None,
                         "call_type": call_type,
                         "call_name": ep.tool_name,

@@ -30,14 +30,14 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
 }
 
 
-def _inline_local_refs(node: Any, defs: dict[str, Any]) -> Any:
+def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ...] = ()) -> Any:
     """
     Inline local JSON Schema refs (e.g. "#/$defs/Foo") into the node.
 
     OpenAI tool schemas are more reliable when nested refs are expanded inline.
     """
     if isinstance(node, list):
-        return [_inline_local_refs(item, defs) for item in node]
+        return [_inline_local_refs(item, defs, ref_stack) for item in node]
 
     if not isinstance(node, dict):
         return node
@@ -47,12 +47,21 @@ def _inline_local_refs(node: Any, defs: dict[str, Any]) -> Any:
         def_name = ref.removeprefix("#/$defs/")
         target = defs.get(def_name)
         if isinstance(target, dict):
+            if def_name in ref_stack:
+                # Break recursive schema cycles (e.g., self-referential tree nodes).
+                # Preserve local overrides when present; otherwise fall back to a
+                # permissive object shape instead of recursing indefinitely.
+                overrides = {k: v for k, v in node.items() if k != "$ref"}
+                if not overrides:
+                    return {"type": "object"}
+                return {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
+
             # Preserve non-$ref keys on the referencing node as overrides.
             overrides = {k: v for k, v in node.items() if k != "$ref"}
             merged = {**target, **overrides}
-            return _inline_local_refs(merged, defs)
+            return _inline_local_refs(merged, defs, ref_stack + (def_name,))
 
-    return {key: _inline_local_refs(value, defs) for key, value in node.items()}
+    return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
 
 
 def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> Any:

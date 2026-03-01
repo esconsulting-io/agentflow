@@ -534,7 +534,7 @@ class ToolExecutor:
                         # Persist interaction events before call_id rewrite so they
                         # store under the tool's original call_id. _tool_events in
                         # conversations.py reconstructs them on refresh via this
-                        # same child-part structure used by _persist_background_approval_event.
+                        # same child-part structure used by _persist_background_interaction_event.
                         if is_human_interaction_event and context.conversation_id:
                             try:
                                 payload = event_with_seq.content if isinstance(event_with_seq.content, dict) else {"value": event_with_seq.content}
@@ -546,10 +546,10 @@ class ToolExecutor:
                                     content="",
                                     seq=event_with_seq.seq,
                                     extra_metadata={
-                                        "approval_event_type": event_with_seq.type.value,
-                                        "approval_payload": payload,
+                                        "interaction_event_type": event_with_seq.type.value,
+                                        "interaction_payload": payload,
                                     },
-                                    part_id=f"fg_evt_{event_with_seq.call_id}_{event_with_seq.seq}",
+                                    part_id=f"fg_interaction_{event_with_seq.call_id}_{event_with_seq.seq}",
                                 )
                             except Exception:
                                 logger.warning("Failed to persist foreground interaction event", exc_info=True)
