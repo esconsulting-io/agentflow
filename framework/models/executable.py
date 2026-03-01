@@ -34,7 +34,6 @@ class EventType(str, Enum):
     APPROVAL_PENDING = "approval_pending"
     APPROVAL_APPROVED = "approval_approved"
     APPROVAL_DENIED = "approval_denied"
-    APPROVAL_MODIFIED = "approval_modified"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_BYPASSED = "approval_bypassed"
     APPROVAL_ESCALATED = "approval_escalated"
@@ -50,7 +49,6 @@ HUMAN_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
     EventType.APPROVAL_PENDING,
     EventType.APPROVAL_APPROVED,
     EventType.APPROVAL_DENIED,
-    EventType.APPROVAL_MODIFIED,
     EventType.APPROVAL_TIMEOUT,
     EventType.APPROVAL_BYPASSED,
     EventType.APPROVAL_ESCALATED,
@@ -70,6 +68,7 @@ class EventMetadata:
     content_type: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
+    show_in_timeline: bool = False
     additional_data: dict[str, Any] = field(default_factory=dict)
 
     def with_content_type(self, content_type: str) -> "EventMetadata":

@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
+from typing_extensions import NotRequired, TypedDict
 
 from config.settings import MASTER_AGENT_NAME
 from framework import tool
@@ -24,10 +25,24 @@ _BASE_METADATA = EventMetadata(
     display_name="ask_question",
     label="Ask Question",
     content_type="question",
+    show_in_timeline=True,
 )
 
 
-def _validate_questions(raw_questions: list[dict[str, Any]]) -> list[QuestionItem]:
+class QuestionOptionPayload(TypedDict):
+    id: str
+    label: str
+
+
+class QuestionPayload(TypedDict):
+    id: str
+    prompt: str
+    options: list[QuestionOptionPayload]
+    allow_multiple: NotRequired[bool]
+    allow_freeform: NotRequired[bool]
+
+
+def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
     if not isinstance(raw_questions, list) or not raw_questions:
         raise ToolError(
             tool_name="ask_question",
@@ -58,9 +73,10 @@ def _validate_questions(raw_questions: list[dict[str, Any]]) -> list[QuestionIte
     description=(
         "Ask the user one or more structured multiple-choice questions and wait for a response."
     ),
+    show_in_timeline=True,
 )
 async def ask_question(
-    questions: list[dict[str, Any]],
+    questions: list[QuestionPayload],
     timeout_seconds: int = 300,
     **kwargs,
 ) -> AsyncGenerator[Any, None]:
@@ -75,6 +91,7 @@ async def ask_question(
             - options: list of {id, label}
             - allow_multiple: optional bool
             - allow_freeform: optional bool
+            Never call this tool without the `questions` array.
         timeout_seconds: Maximum time to wait for user response.
 
     Remaining kwargs are framework-injected (call_id, conversation_id, etc.).

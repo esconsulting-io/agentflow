@@ -30,6 +30,31 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
 }
 
 
+def _inline_local_refs(node: Any, defs: dict[str, Any]) -> Any:
+    """
+    Inline local JSON Schema refs (e.g. "#/$defs/Foo") into the node.
+
+    OpenAI tool schemas are more reliable when nested refs are expanded inline.
+    """
+    if isinstance(node, list):
+        return [_inline_local_refs(item, defs) for item in node]
+
+    if not isinstance(node, dict):
+        return node
+
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        def_name = ref.removeprefix("#/$defs/")
+        target = defs.get(def_name)
+        if isinstance(target, dict):
+            # Preserve non-$ref keys on the referencing node as overrides.
+            overrides = {k: v for k, v in node.items() if k != "$ref"}
+            merged = {**target, **overrides}
+            return _inline_local_refs(merged, defs)
+
+    return {key: _inline_local_refs(value, defs) for key, value in node.items()}
+
+
 def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> Any:
     """
     Map a limited JSON-schema property definition to a Python type.
@@ -353,16 +378,26 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
     """
     try:
         schema = param_model.model_json_schema()
+        defs = schema.get("$defs", {}) if isinstance(schema.get("$defs"), dict) else {}
 
         # Clean up the schema for OpenAI
-        properties = schema.get("properties", {})
+        properties = _inline_local_refs(schema.get("properties", {}), defs)
         required = schema.get("required", [])
 
         # Remove Pydantic-specific fields
-        for _prop_name, prop_def in properties.items():
-            # Remove title, examples, etc.
-            prop_def.pop("title", None)
-            prop_def.pop("examples", None)
+        def _strip_pydantic_metadata(value: Any) -> Any:
+            if isinstance(value, list):
+                return [_strip_pydantic_metadata(item) for item in value]
+            if not isinstance(value, dict):
+                return value
+            cleaned = {
+                key: _strip_pydantic_metadata(item)
+                for key, item in value.items()
+                if key not in {"title", "examples", "$defs"}
+            }
+            return cleaned
+
+        properties = _strip_pydantic_metadata(properties)
 
         return {"type": "object", "properties": properties, "required": required}
 

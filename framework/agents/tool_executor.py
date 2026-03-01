@@ -268,6 +268,7 @@ class ToolExecutor:
                                 "label": getattr(display_obj, "label", None) or getattr(display_obj, "name", tool_name),
                                 "description": getattr(display_obj, "description", None),
                                 "source_type": getattr(display_obj, "source_type", None),
+                                "show_in_timeline": getattr(display_obj, "show_in_timeline", False),
                             }
                         tool_seq = context.next_seq()
                         tool_part_seqs[tool_call_id] = tool_seq
@@ -529,6 +530,30 @@ class ToolExecutor:
                         event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
                         is_human_interaction_event = event_with_seq.type in HUMAN_INTERACTION_EVENT_TYPES
+
+                        # Persist interaction events before call_id rewrite so they
+                        # store under the tool's original call_id. _tool_events in
+                        # conversations.py reconstructs them on refresh via this
+                        # same child-part structure used by _persist_background_approval_event.
+                        if is_human_interaction_event and context.conversation_id:
+                            try:
+                                payload = event_with_seq.content if isinstance(event_with_seq.content, dict) else {"value": event_with_seq.content}
+                                await ExecutionService.record_text_segment(
+                                    conversation_id=context.conversation_id,
+                                    call_id=event_with_seq.call_id,
+                                    parent_call_id=event_with_seq.call_id,
+                                    root_call_id=context.root_call_id,
+                                    content="",
+                                    seq=event_with_seq.seq,
+                                    extra_metadata={
+                                        "approval_event_type": event_with_seq.type.value,
+                                        "approval_payload": payload,
+                                    },
+                                    part_id=f"fg_evt_{event_with_seq.call_id}_{event_with_seq.seq}",
+                                )
+                            except Exception:
+                                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+
                         # When verbose=False, nested events are suppressed, but
                         # human-interaction events (approvals, questions) must
                         # always reach the client. Re-attach to the parent call_id

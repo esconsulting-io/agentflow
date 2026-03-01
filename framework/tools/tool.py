@@ -109,6 +109,8 @@ class Tool(Executable):
         approval_config: Optional["ApprovalConfig"] = None,
         # Source type for UI sidebar derivation
         source_type: str | None = None,
+        # Promote human interaction events to the main conversation timeline
+        show_in_timeline: bool = False,
         **kwargs,
     ):
         """
@@ -183,6 +185,8 @@ class Tool(Executable):
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
         self.source_type = source_type
+
+        self.show_in_timeline = show_in_timeline
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -480,6 +484,7 @@ class Tool(Executable):
                 description=self.description,
                 content_type=self.inferred_content_type,
                 icon_color=self.icon_color,
+                show_in_timeline=self.show_in_timeline,
             )
 
         # Call the parent run method with enhanced metadata
@@ -880,6 +885,7 @@ class Tool(Executable):
                 label=self.label or self.name,
                 description="Waiting for approval…",
                 content_type="approval",
+                show_in_timeline=self.show_in_timeline,
             ),
             seq=context.next_seq(),
         )
@@ -924,6 +930,7 @@ class Tool(Executable):
                         label=self.label or self.name,
                         description="Approval denied",
                         content_type="approval",
+                        show_in_timeline=self.show_in_timeline,
                     ),
                     seq=context.next_seq(),
                 )
@@ -970,6 +977,7 @@ class Tool(Executable):
                         label=self.label or self.name,
                         description="Approval granted",
                         content_type="approval",
+                        show_in_timeline=self.show_in_timeline,
                     ),
                     seq=context.next_seq(),
                 )
@@ -1092,6 +1100,7 @@ class Tool(Executable):
             "retry_strategy": getattr(self, "retry_strategy", None),
             "max_retries": getattr(self, "max_retries", 3),
             "source_type": getattr(self, "source_type", None),
+            "show_in_timeline": getattr(self, "show_in_timeline", False),
         }
 
 

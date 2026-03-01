@@ -140,7 +140,6 @@ class ApprovalResponse(BaseModel):
     status: ApprovalStatus
     approver: str
     reason: str | None = None
-    modified_arguments: dict[str, Any] | None = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
     # Response metadata

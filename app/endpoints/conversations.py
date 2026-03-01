@@ -288,6 +288,7 @@ def _build_timeline_from_parts(
                 "content_type": dm.get("content_type"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                "show_in_timeline": dm.get("show_in_timeline", False),
             },
             "timestamp": ep.started_at.isoformat() if ep.started_at else None,
             "call_type": call_type,
