@@ -36,7 +36,6 @@ class EventType(str, Enum):
     APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_BYPASSED = "approval_bypassed"
-    APPROVAL_ESCALATED = "approval_escalated"
 
     # Structured question workflow events
     QUESTION_REQUIRED = "question_required"
@@ -51,7 +50,6 @@ HUMAN_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
     EventType.APPROVAL_DENIED,
     EventType.APPROVAL_TIMEOUT,
     EventType.APPROVAL_BYPASSED,
-    EventType.APPROVAL_ESCALATED,
     EventType.QUESTION_REQUIRED,
     EventType.QUESTION_ANSWERED,
     EventType.QUESTION_TIMEOUT,

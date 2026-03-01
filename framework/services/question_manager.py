@@ -51,15 +51,23 @@ class QuestionManager:
 
         normalized_answers = self._validate_answers(request, answers)
 
-        if not future.done():
-            future.set_result(
-                QuestionResponse(
-                    request_id=request_id,
-                    responder=responder,
-                    answers=normalized_answers,
-                )
+        if future.done():
+            logger.info(
+                "Ignoring late answer for resolved question %s from %s",
+                request_id,
+                responder,
             )
-            logger.info("Question %s answered by %s", request_id, responder)
+            await self._cleanup_request(request_id)
+            return False
+
+        future.set_result(
+            QuestionResponse(
+                request_id=request_id,
+                responder=responder,
+                answers=normalized_answers,
+            )
+        )
+        logger.info("Question %s answered by %s", request_id, responder)
         await self._cleanup_request(request_id)
         return True
 
