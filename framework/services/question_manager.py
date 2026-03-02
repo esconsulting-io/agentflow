@@ -45,10 +45,6 @@ class QuestionManager:
         if request is None or future is None:
             return False
 
-        if request.is_expired():
-            await self._cleanup_request(request_id)
-            return False
-
         normalized_answers = self._validate_answers(request, answers)
 
         if future.done():

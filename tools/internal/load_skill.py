@@ -39,9 +39,5 @@ async def load_skill(skill_name: str, file_path: str | None = None) -> str:
             inputs={"skill_name": skill_name, "file_path": file_path},
         ) from e
 
-    if file_path:
-        return content
-
-    skill = global_skill_registry.get_skill(skill_name)
-    return f"Base Path: {skill.root}\n\n{content}"
+    return content
 
