@@ -54,7 +54,7 @@ def build_prompt(
         blocks = blocks + ["datetime"]
     
     context = context or {}
-    context.setdefault("agent_name", agent_name)
+    context["agent_name"] = agent_name
     block_overrides = block_overrides or {}
     
     prompt = Prompt()
@@ -368,6 +368,7 @@ class PromptBuilder:
         context = dict(self.context_data)
         if additional_context:
             context.update(additional_context)
+        context["agent_name"] = self.agent_name
         
         enabled_blocks = [b for b in self.blocks.values() if b.enabled]
         

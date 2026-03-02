@@ -17,6 +17,7 @@ from framework.skills import global_skill_registry
         "Use when a task matches a skill listed in the available skills catalog."
     ),
     source_type="skill",
+    show_in_timeline=False,
 )
 async def load_skill(skill_name: str, file_path: str | None = None) -> str:
     """

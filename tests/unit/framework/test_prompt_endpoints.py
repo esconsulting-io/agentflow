@@ -278,6 +278,75 @@ class TestPromptConfigurationEndpoints:
             assert result == mock_preview_data
 
     @pytest.mark.asyncio
+    async def test_get_prompt_preview_filters_available_skills_per_agent(self):
+        from pathlib import Path
+
+        from framework.skills import global_skill_registry
+        from framework.skills.registry import Skill
+
+        original_skills = dict(global_skill_registry._skills)
+        global_skill_registry._skills = {
+            "general-skill": Skill(
+                name="general-skill",
+                description="Available to all agents",
+                root=Path("/tmp/general-skill"),
+                body="General skill body",
+                agents=[],
+            ),
+            "main-only-skill": Skill(
+                name="main-only-skill",
+                description="Only for MainAgent",
+                root=Path("/tmp/main-only-skill"),
+                body="Main only skill body",
+                agents=["MainAgent"],
+            ),
+            "salesforce-only-skill": Skill(
+                name="salesforce-only-skill",
+                description="Only for SalesforceAgent",
+                root=Path("/tmp/salesforce-only-skill"),
+                body="Salesforce only skill body",
+                agents=["SalesforceAgent"],
+            ),
+        }
+
+        try:
+            main_agent = AsyncMock()
+            main_agent.name = "MainAgent"
+            main_agent.get_sub_agent.return_value = None
+
+            salesforce_agent = AsyncMock()
+            salesforce_agent.name = "SalesforceAgent"
+            salesforce_agent.get_sub_agent.return_value = None
+
+            request = PromptConfigurationRequest(
+                selected_blocks=["available_skills"],
+                include_datetime=False,
+            )
+
+            with (
+                patch(
+                    "app.endpoints.prompts.get_agent_by_id",
+                    side_effect=[main_agent, salesforce_agent],
+                ),
+                patch(
+                    "framework.prompts.builder.prompt_builder.get_agent_blocks",
+                    side_effect=lambda _agent_name: ["available_skills"],
+                ),
+            ):
+                main_preview = await get_prompt_preview("agent-main", request)
+                salesforce_preview = await get_prompt_preview("agent-salesforce", request)
+
+            assert "<name>general-skill</name>" in main_preview["preview"]
+            assert "<name>main-only-skill</name>" in main_preview["preview"]
+            assert "<name>salesforce-only-skill</name>" not in main_preview["preview"]
+
+            assert "<name>general-skill</name>" in salesforce_preview["preview"]
+            assert "<name>salesforce-only-skill</name>" in salesforce_preview["preview"]
+            assert "<name>main-only-skill</name>" not in salesforce_preview["preview"]
+        finally:
+            global_skill_registry._skills = original_skills
+
+    @pytest.mark.asyncio
     async def test_subagent_prompt_blocks_success(self, mock_agent, mock_sub_agent, sample_blocks_data):
         with (
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,

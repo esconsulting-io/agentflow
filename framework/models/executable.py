@@ -66,7 +66,8 @@ class EventMetadata:
     content_type: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
-    show_in_timeline: bool = False
+    show_prompt_to_user: bool = False
+    show_in_timeline: bool = True
     additional_data: dict[str, Any] = field(default_factory=dict)
 
     def with_content_type(self, content_type: str) -> "EventMetadata":

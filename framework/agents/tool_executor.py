@@ -160,6 +160,8 @@ class ToolExecutor:
                         label=(display_metadata or {}).get("label"),
                         description=(display_metadata or {}).get("description"),
                         content_type=(display_metadata or {}).get("content_type") or "json",
+                        show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),
+                        show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
                         additional_data={
                             "non_blocking": True,
                             "execution_status": execution_status,
@@ -268,7 +270,8 @@ class ToolExecutor:
                                 "label": getattr(display_obj, "label", None) or getattr(display_obj, "name", tool_name),
                                 "description": getattr(display_obj, "description", None),
                                 "source_type": getattr(display_obj, "source_type", None),
-                                "show_in_timeline": getattr(display_obj, "show_in_timeline", False),
+                                "show_prompt_to_user": getattr(display_obj, "show_prompt_to_user", False),
+                                "show_in_timeline": getattr(display_obj, "show_in_timeline", True),
                             }
                         tool_seq = context.next_seq()
                         tool_part_seqs[tool_call_id] = tool_seq

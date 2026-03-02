@@ -385,6 +385,7 @@ def tool(
     inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
+    show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
@@ -407,6 +408,7 @@ def tool(
     inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
+    show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
@@ -437,6 +439,9 @@ def tool(
         require_approval: Whether tool requires human approval before execution.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
+        show_prompt_to_user: Whether human-interaction prompt events from this tool
+            are promoted to users in the timeline.
+        show_in_timeline: Whether this tool's container appears in the timeline.
 
     Returns:
         DecoratedToolFunction that maintains type safety and supports method binding
@@ -556,6 +561,8 @@ def tool(
                 if source_type is not None:
                     tool_instance.source_type = source_type
                     logger.debug(f"Updated source_type for existing tool '{func_name}'")
+                if show_prompt_to_user is not None:
+                    tool_instance.show_prompt_to_user = show_prompt_to_user
                 if show_in_timeline is not None:
                     tool_instance.show_in_timeline = show_in_timeline
                 if label is not None:
@@ -583,7 +590,8 @@ def tool(
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
                 source_type=source_type,
-                show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else False,
+                show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
+                show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
             )
 
             # Register with global registry

@@ -93,9 +93,10 @@ class SkillRegistry:
 
     def get_catalog(self, agent_name: str | None = None) -> list[Skill]:
         """Return discovered skills, sorted by name. Filters by agent when provided."""
+        normalized_agent_name = agent_name.strip() if isinstance(agent_name, str) else None
         skills = self._skills.values()
-        if agent_name:
-            skills = [s for s in skills if not s.agents or agent_name in s.agents]
+        if normalized_agent_name:
+            skills = [s for s in skills if not s.agents or normalized_agent_name in s.agents]
         return sorted(skills, key=lambda skill: skill.name)
 
     def get_skill(self, name: str) -> Skill | None:
@@ -144,7 +145,7 @@ class SkillRegistry:
         name = unicodedata.normalize("NFKC", str(metadata["name"]).strip())
         description = str(metadata["description"]).strip()
         raw_agents = metadata.get("agents") or []
-        agents = [str(a).strip() for a in raw_agents if str(a).strip()]
+        agents = list(dict.fromkeys(str(a).strip() for a in raw_agents if str(a).strip()))
         return Skill(
             name=name,
             description=description,
