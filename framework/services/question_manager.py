@@ -97,7 +97,7 @@ class QuestionManager:
         self.pending_requests.pop(request_id, None)
         self.response_futures.pop(request_id, None)
         timeout_task = self.timeout_tasks.pop(request_id, None)
-        if timeout_task and not timeout_task.done():
+        if timeout_task and not timeout_task.done() and timeout_task is not asyncio.current_task():
             timeout_task.cancel()
 
     @staticmethod
