@@ -53,7 +53,7 @@ def build_prompt(
     if include_datetime and "datetime" not in blocks:
         blocks = blocks + ["datetime"]
     
-    context = context or {}
+    context = dict(context) if context else {}
     context["agent_name"] = agent_name
     block_overrides = block_overrides or {}
     

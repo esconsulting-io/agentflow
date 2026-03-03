@@ -538,7 +538,7 @@ class ToolExecutor:
                         # store under the tool's original call_id. _tool_events in
                         # conversations.py reconstructs them on refresh via this
                         # same child-part structure used by _persist_background_interaction_event.
-                        if is_human_interaction_event and context.conversation_id:
+                        if is_human_interaction_event and context.conversation_id and not is_sub_agent:
                             try:
                                 payload = event_with_seq.content if isinstance(event_with_seq.content, dict) else {"value": event_with_seq.content}
                                 await ExecutionService.record_text_segment(
