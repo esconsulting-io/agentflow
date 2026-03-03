@@ -182,7 +182,7 @@ async def get_approval_request(
             raise HTTPException(status_code=404, detail="Approval request not found")
 
         # Check if user can view this approval
-        if approval.allowed_approvers and current_user.auth0_user_id not in approval.allowed_approvers:
+        if approval.user_id and approval.user_id != current_user.auth0_user_id:
             raise HTTPException(status_code=403, detail="Not authorized to view this approval")
 
         return approval

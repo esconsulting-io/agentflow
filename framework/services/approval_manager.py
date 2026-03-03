@@ -135,10 +135,13 @@ class ApprovalManager:
 
     async def get_pending_approvals(self, approver_id: str | None = None, include_expired: bool = False) -> list[ApprovalRequest]:
         """Get pending approval requests, optionally filtered by approver."""
-        pending = [
-            req for req in self.pending_requests.values()
-            if (include_expired or not req.is_expired())
-        ]
+        pending: list[ApprovalRequest] = []
+        for req in self.pending_requests.values():
+            if not include_expired and req.is_expired():
+                continue
+            if approver_id and req.user_id and req.user_id != approver_id:
+                continue
+            pending.append(req)
         return sorted(pending, key=lambda r: r.timestamp, reverse=True)
 
     async def cancel_approval(self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system") -> bool:

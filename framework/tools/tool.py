@@ -979,8 +979,6 @@ class Tool(Executable):
         """Convert execution result to events."""
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
-            string_chunks = []
-            final_object = None
             timeout_seconds = float(self.timeout)
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
@@ -1011,15 +1009,6 @@ class Tool(Executable):
                             # generic tool async-generator timeout.
                             user_interaction_observed = True
 
-                        # Capture result from END events for final_content.
-                        if chunk.type == EventType.END and isinstance(chunk.content, dict):
-                            inner_result = chunk.content.get("result")
-                            if inner_result is not None:
-                                if isinstance(inner_result, (dict, list)):
-                                    final_object = inner_result
-                                else:
-                                    string_chunks.append(str(inner_result))
-
                         # Forward tool-emitted Event chunks as first-class events.
                         # Normalize sequencing and context linkage so downstream timeline
                         # consumers can order and render them consistently.
@@ -1037,11 +1026,6 @@ class Tool(Executable):
                         )
                     else:
                         # Otherwise, wrap raw content in Event.delta
-                        if isinstance(chunk, (dict, list)):
-                            final_object = chunk  # Store the final object
-                        else:
-                            string_chunks.append(str(chunk))
-
                         yield Event.delta(
                             call_id=context.call_id,
                             content=tool_result_to_jsonable(chunk),
