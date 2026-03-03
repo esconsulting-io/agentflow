@@ -292,7 +292,6 @@ Size: {len(f"Test file content {i}")} characters
             timeout_seconds=timeout_seconds,
             auto_approve_after_success=auto_approve_after_success,
             escalate_on_timeout=False,
-            require_reason_on_denial=True,
         )
 
         manager = ApprovalManager()

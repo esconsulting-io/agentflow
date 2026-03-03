@@ -567,7 +567,7 @@ async def generate_tool_code(
         spec = request.specification.strip()
         name_hint = f"\nDesired name: {request.name}" if request.name else ""
         desc_hint = f"\nDesired description: {request.description}" if request.description else ""
-        approval_hint = "\nThis tool requires human approval before execution." if request.require_approval else ""
+        approval_hint = "\nThis tool requires user approval before execution." if request.require_approval else ""
         inputs_hint = f"\nInputs (JSON): {request.inputs}" if request.inputs else ""
         output_hint = (
             f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""

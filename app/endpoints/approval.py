@@ -1,7 +1,7 @@
 """
 Enhanced Approval API Endpoints
 
-FastAPI endpoints for managing human approval workflows in tool execution.
+FastAPI endpoints for managing user approval workflows in tool execution.
 Provides comprehensive approval management with better error handling.
 """
 
@@ -15,7 +15,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.approval_models import (
     ApprovalNotFoundError,
-    ApprovalPermissionError,
     ApprovalRequest,
     ApprovalStatus,
 )
@@ -38,6 +37,7 @@ class ApprovalResponseRequest(BaseModel):
 
     status: ApprovalStatus = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for the decision")
+    modified_arguments: dict[str, Any] | None = Field(None, description="Modified tool arguments")
 
 
 class BulkApprovalRequest(BaseModel):
@@ -221,6 +221,7 @@ async def respond_to_approval(
             status=response_data.status,
             approver_id=current_user.auth0_user_id,
             reason=response_data.reason,
+            modified_arguments=response_data.modified_arguments,
         )
 
         if not success:
@@ -239,8 +240,6 @@ async def respond_to_approval(
 
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail="Approval request not found") from None
-    except ApprovalPermissionError:
-        raise HTTPException(status_code=403, detail="Not authorized to approve this request") from None
     except Exception as e:
         logger.error(f"Failed to respond to approval {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

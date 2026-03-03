@@ -33,6 +33,7 @@ class EventType(str, Enum):
     APPROVAL_REQUIRED = "approval_required"
     APPROVAL_PENDING = "approval_pending"
     APPROVAL_APPROVED = "approval_approved"
+    APPROVAL_MODIFIED = "approval_modified"
     APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_BYPASSED = "approval_bypassed"
@@ -43,10 +44,11 @@ class EventType(str, Enum):
     QUESTION_TIMEOUT = "question_timeout"
 
 
-HUMAN_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
+USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
     EventType.APPROVAL_REQUIRED,
     EventType.APPROVAL_PENDING,
     EventType.APPROVAL_APPROVED,
+    EventType.APPROVAL_MODIFIED,
     EventType.APPROVAL_DENIED,
     EventType.APPROVAL_TIMEOUT,
     EventType.APPROVAL_BYPASSED,
@@ -458,12 +460,12 @@ class Executable(ABC):
                 is_nested_call = event.call_id != call_id
                 is_this_call = not is_nested_call
                 
-                is_human_interaction_event = event.type in HUMAN_INTERACTION_EVENT_TYPES
+                is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
                 
                 # Determine if this event should be yielded to the client
                 should_yield = False
                 
-                if is_human_interaction_event:
+                if is_user_interaction_event:
                     # Approval/question events always emit
                     should_yield = True
                 elif is_nested_call:

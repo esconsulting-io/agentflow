@@ -436,10 +436,10 @@ def tool(
         examples: Usage examples
         retry_config: Retry configuration for error handling
         inject_context_on_error: Whether to inject context on errors
-        require_approval: Whether tool requires human approval before execution.
+        require_approval: Whether tool requires user approval before execution.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
-        show_prompt_to_user: Whether human-interaction prompt events from this tool
+        show_prompt_to_user: Whether user-interaction prompt events from this tool
             are promoted to users in the timeline.
         show_in_timeline: Whether this tool's container appears in the timeline.
 
@@ -482,7 +482,7 @@ def tool(
         @tool(require_approval=True)
         def send_email(to: str, subject: str, body: str) -> str:
             '''Send an email to a customer.'''
-            # This will require human approval before execution
+            # This will require user approval before execution
             return f"Email sent to {to}"
         ```
     """
@@ -644,7 +644,6 @@ def _process_approval_config(require_approval: bool, tool_name: str) -> Optional
         timeout_seconds=300,  # 5 minutes default
         auto_approve_after_success=0,  # No auto-approval by default
         escalate_on_timeout=False,
-        require_reason_on_denial=True,
     )
 
 

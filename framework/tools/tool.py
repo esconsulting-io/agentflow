@@ -9,7 +9,6 @@ import ast
 import asyncio
 import contextlib
 import inspect
-import json
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -28,7 +27,6 @@ from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,
     ApprovalStatus,
-    RiskLevel,
 )
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
@@ -37,6 +35,7 @@ from framework.models.executable import (
     EventType,
     Executable,
     ExecutionContext,
+    USER_INTERACTION_EVENT_TYPES,
 )
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.clean_validation import (
@@ -110,7 +109,7 @@ class Tool(Executable):
         approval_config: Optional["ApprovalConfig"] = None,
         # Source type for UI sidebar derivation
         source_type: str | None = None,
-        # Promote human-interaction prompts from this tool to users
+        # Promote user-interaction prompts from this tool to users
         show_prompt_to_user: bool = False,
         # Control visibility of this tool's container in the timeline
         show_in_timeline: bool = True,
@@ -142,10 +141,10 @@ class Tool(Executable):
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: Specific exceptions that trigger retries
             max_retry_time: Maximum total time to spend retrying
-            approval_config: Configuration for human approval requirements
+            approval_config: Configuration for user approval requirements
             source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
                 Used by the conversation timeline builder to derive sources from tool outputs.
-            show_prompt_to_user: Whether human-interaction prompt events from this tool
+            show_prompt_to_user: Whether user-interaction prompt events from this tool
                 are promoted to users in the timeline.
             show_in_timeline: Whether this tool's container appears in the timeline.
             **kwargs: Additional arguments passed to Executable
@@ -755,66 +754,6 @@ class Tool(Executable):
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}")
 
-    def _assess_risk_level(self, validated_args: dict[str, Any]) -> "RiskLevel":
-        """
-        Assess the risk level of tool execution based on arguments.
-
-        This is a basic implementation that can be extended with more sophisticated
-        risk assessment logic.
-
-        Args:
-            validated_args: Tool arguments
-
-        Returns:
-            Risk level as RiskLevel enum
-        """
-        # Enhanced risk assessment
-        high_risk_keywords = [
-            "delete",
-            "remove",
-            "drop",
-            "destroy",
-            "kill",
-            "terminate",
-            "truncate",
-            "admin",
-            "root",
-            "sudo",
-            "production",
-            "deploy",
-            "execute",
-            "exec",
-        ]
-        medium_risk_keywords = [
-            "update",
-            "modify",
-            "change",
-            "alter",
-            "send",
-            "post",
-            "put",
-            "write",
-            "save",
-            "upload",
-            "download",
-            "api",
-            "request",
-            "file",
-        ]
-
-        # Check tool name, description, and arguments for risk keywords
-        tool_text = f"{self.name} {self.description or ''} {json.dumps(validated_args)}".lower()
-
-        for keyword in high_risk_keywords:
-            if keyword in tool_text:
-                return RiskLevel.HIGH
-
-        for keyword in medium_risk_keywords:
-            if keyword in tool_text:
-                return RiskLevel.MEDIUM
-
-        return RiskLevel.LOW
-
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
@@ -853,15 +792,12 @@ class Tool(Executable):
             tool_name=self.name,
             arguments=validated_args,
             description=self.description,
-            risk_level=self._assess_risk_level(validated_args),
             conversation_id=context.conversation_id,
             user_id=getattr(context, "user_id", None),
             agent_name=getattr(context, "agent_name", None),
             call_id=context.call_id,
             session_id=getattr(context, "session_id", None),
             timeout_seconds=timeout,
-            allowed_approvers=getattr(self.approval_config, "allowed_approvers", None),
-            require_reason=getattr(self.approval_config, "require_reason_on_denial", True),
         )
 
         mgr.pending_requests[approval_request.id] = approval_request
@@ -930,7 +866,6 @@ class Tool(Executable):
                     content={
                         "id": approval_request.id,
                         "tool_name": self.name,
-                        "reason": getattr(response, "reason", "Approval denied"),
                         "approver": getattr(response, "approver", "Unknown"),
                     },
                     metadata=EventMetadata(
@@ -954,7 +889,6 @@ class Tool(Executable):
                 details={
                     "approval_request_id": approval_request.id,
                     "approver": getattr(response, "approver", "Unknown"),
-                    "reason": getattr(response, "reason", None),
                 },
             )
         elif response.status == ApprovalStatus.TIMEOUT:
@@ -969,6 +903,51 @@ class Tool(Executable):
             )
         else:
             # Approved / bypassed
+            modified_arguments = getattr(response, "modified_arguments", None)
+            if modified_arguments is not None and not isinstance(modified_arguments, dict):
+                raise ToolExecutionError(
+                    message="Approval response modified_arguments must be an object.",
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=context.call_id,
+                    is_retryable=False,
+                    error_type="APPROVAL_MODIFIED_INVALID",
+                    details={"approval_request_id": approval_request.id},
+                )
+
+            applied_modified_arguments: dict[str, Any] | None = None
+            if isinstance(modified_arguments, dict) and modified_arguments:
+                merged_args = {**validated_args, **modified_arguments}
+                if self._has_params:
+                    merged_args = self.validate_parameters(merged_args)
+                validated_args.clear()
+                validated_args.update(merged_args)
+                applied_modified_arguments = dict(modified_arguments)
+
+                with contextlib.suppress(Exception):
+                    yield Event(
+                        type=EventType.APPROVAL_MODIFIED,
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content={
+                            "id": approval_request.id,
+                            "tool_name": self.name,
+                            "approver": getattr(response, "approver", "System"),
+                            "modified_arguments": applied_modified_arguments,
+                        },
+                        metadata=EventMetadata(
+                            icon=self.icon or getattr(self, "_default_icon", None),
+                            display_name=f"{self.name}",
+                            label=self.label or self.name,
+                            description="Approval arguments updated",
+                            content_type="approval",
+                            show_prompt_to_user=self.show_prompt_to_user,
+                            show_in_timeline=self.show_in_timeline,
+                        ),
+                        seq=context.next_seq(),
+                    )
+
             with contextlib.suppress(Exception):
                 yield Event(
                     type=EventType.APPROVAL_APPROVED,
@@ -980,6 +959,7 @@ class Tool(Executable):
                         "tool_name": self.name,
                         "approver": getattr(response, "approver", "System"),
                         "auto_approved": getattr(response, "auto_approved", False),
+                        "modified_arguments": applied_modified_arguments,
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
@@ -1004,20 +984,33 @@ class Tool(Executable):
             timeout_seconds = float(self.timeout)
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
+            user_interaction_observed = False
             try:
                 while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise asyncio.TimeoutError()
-
                     try:
-                        chunk = await asyncio.wait_for(result.__anext__(), timeout=remaining)
+                        if user_interaction_observed:
+                            chunk = await result.__anext__()
+                        else:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise asyncio.TimeoutError()
+                            chunk = await asyncio.wait_for(result.__anext__(), timeout=remaining)
                     except StopAsyncIteration:
                         generator_exhausted = True
                         break
 
                     # If the chunk is already an Event, forward it directly
                     if isinstance(chunk, Event):
+                        chunk_type = chunk.type
+                        if not isinstance(chunk_type, EventType):
+                            with contextlib.suppress(Exception):
+                                chunk_type = EventType(chunk_type)
+                        if isinstance(chunk_type, EventType) and chunk_type in USER_INTERACTION_EVENT_TYPES:
+                            # User-interaction tools (for example ask_question) have their own
+                            # request-level timeout semantics and should not be pre-empted by the
+                            # generic tool async-generator timeout.
+                            user_interaction_observed = True
+
                         # Capture result from END events for final_content.
                         if chunk.type == EventType.END and isinstance(chunk.content, dict):
                             inner_result = chunk.content.get("result")

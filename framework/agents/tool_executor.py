@@ -13,7 +13,7 @@ from framework.batch.processor import process_sub_agent_job, process_tool_job
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext, HUMAN_INTERACTION_EVENT_TYPES
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext, USER_INTERACTION_EVENT_TYPES
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -532,13 +532,13 @@ class ToolExecutor:
                         # By reassigning seq here, all events have monotonically increasing values.
                         event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
-                        is_human_interaction_event = event_with_seq.type in HUMAN_INTERACTION_EVENT_TYPES
+                        is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
 
                         # Persist interaction events before call_id rewrite so they
                         # store under the tool's original call_id. _tool_events in
                         # conversations.py reconstructs them on refresh via this
                         # same child-part structure used by _persist_background_interaction_event.
-                        if is_human_interaction_event and context.conversation_id and not is_sub_agent:
+                        if is_user_interaction_event and context.conversation_id and not is_sub_agent:
                             try:
                                 payload = event_with_seq.content if isinstance(event_with_seq.content, dict) else {"value": event_with_seq.content}
                                 await ExecutionService.record_text_segment(
@@ -558,17 +558,17 @@ class ToolExecutor:
                                 logger.warning("Failed to persist foreground interaction event", exc_info=True)
 
                         # When verbose=False, nested events are suppressed, but
-                        # human-interaction events (approvals, questions) must
+                        # user-interaction events (approvals, questions) must
                         # always reach the client. Re-attach to the parent call_id
                         # so they render in the visible container.
-                        if is_human_interaction_event and not context.verbose:
+                        if is_user_interaction_event and not context.verbose:
                             event_with_seq = dataclasses.replace(
                                 event_with_seq,
                                 call_id=context.call_id,
                                 parent_call_id=context.parent_call_id,
                                 root_call_id=context.root_call_id,
                             )
-                        if context.verbose or is_human_interaction_event:
+                        if context.verbose or is_user_interaction_event:
                             await event_queue.put(event_with_seq)
 
                         if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):

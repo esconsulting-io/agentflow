@@ -1,5 +1,5 @@
 """
-Approval manager for human approval workflows in tool calling.
+Approval manager for user approval workflows in tool calling.
 """
 import asyncio
 import time
@@ -10,7 +10,6 @@ from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalDeniedError,
     ApprovalNotFoundError,
-    ApprovalPermissionError,
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStats,
@@ -112,6 +111,7 @@ class ApprovalManager:
         status: ApprovalStatus,
         approver_id: str,
         reason: str | None = None,
+        modified_arguments: dict[str, Any] | None = None,
     ) -> bool:
         """Respond to an approval request."""
         if request_id not in self.response_futures:
@@ -119,14 +119,13 @@ class ApprovalManager:
         request = self.pending_requests.get(request_id)
         if not request:
             raise ApprovalNotFoundError(request_id)
-        if request.allowed_approvers and approver_id not in request.allowed_approvers:
-            raise ApprovalPermissionError(approver_id, request_id)
 
         response = ApprovalResponse(
             request_id=request_id,
             status=status,
             approver=approver_id,
             reason=reason,
+            modified_arguments=modified_arguments,
         )
         future = self.response_futures[request_id]
         if not future.done():
@@ -139,7 +138,6 @@ class ApprovalManager:
         pending = [
             req for req in self.pending_requests.values()
             if (include_expired or not req.is_expired())
-            and (not approver_id or not req.allowed_approvers or approver_id in req.allowed_approvers)
         ]
         return sorted(pending, key=lambda r: r.timestamp, reverse=True)
 

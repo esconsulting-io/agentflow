@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import uuid
 
 import pytest
@@ -170,6 +171,69 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
         and e.content.get("status") == "answered"
         for e in events
     )
+
+
+@pytest.mark.asyncio
+async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            response_future = asyncio.get_running_loop().create_future()
+
+            async def _resolve():
+                await asyncio.sleep(0.1)
+                response_future.set_result(
+                    ask_question_module.QuestionResponse(
+                        request_id=request.id,
+                        responder="unit-test",
+                        answers={"q1": "a"},
+                    )
+                )
+
+            asyncio.create_task(_resolve())
+            return response_future
+
+        async def cancel_request(self, request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    original_timeout = ask_question_tool.timeout
+    ask_question_tool.timeout = 0.05
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    try:
+        events = []
+        started_at = time.monotonic()
+        async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+            events.append(event)
+        elapsed = time.monotonic() - started_at
+    finally:
+        ask_question_tool.timeout = original_timeout
+
+    assert elapsed >= 0.09
+    assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
+    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    assert not any(e.type == EventType.ERROR for e in events)
 
 
 def test_inline_local_refs_unresolved_ref_falls_back_without_ref_leak():

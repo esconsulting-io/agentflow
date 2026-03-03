@@ -192,10 +192,9 @@ async def _build_sfdc_user_context_block() -> str:
         sfdc_user_id = await _resolve_sfdc_user_id(user_email) if user_email else None
         if not sfdc_user_id:
             logger.warning(
-                "Could not resolve SFDC User.Id for email=%s (auth0_id=%s); "
-                "SFDC context will be incomplete.",
-                user_email,
-                user_id,
+                "Could not resolve SFDC User.Id; SFDC context will be incomplete.",
+                event="sfdc_user_resolution_failed",
+                data={"email": user_email, "auth0_id": user_id},
             )
 
         owned = await gql.execute(
