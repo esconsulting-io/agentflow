@@ -70,6 +70,7 @@ class Tool(Executable):
         Tools may return any of these types:
         - JSON-serializable value (dict, list, str, int, float, bool, None)
         - AsyncGenerator yielding JSON-serializable values (for streaming)
+        - AsyncGenerator yielding Event objects (forwarded directly as typed events)
         - Pydantic BaseModel (automatically serialized via model_dump)
 
         All returns are serialized via tool_result_to_jsonable() before
@@ -1003,11 +1004,7 @@ class Tool(Executable):
             async for chunk in result:
                 # If the chunk is already an Event, forward it directly
                 if isinstance(chunk, Event):
-                    # For sub-agent wrappers, the sub-agent now uses the wrapper's call_id
-                    # directly, so events with call_id == context.call_id are the sub-agent's
-                    # own content (DELTAs). Nested tool events have different call_ids.
-
-                    # Capture result from END events for final_content
+                    # Capture result from END events for final_content.
                     if chunk.type == EventType.END and isinstance(chunk.content, dict):
                         inner_result = chunk.content.get("result")
                         if inner_result is not None:
@@ -1016,10 +1013,20 @@ class Tool(Executable):
                             else:
                                 string_chunks.append(str(inner_result))
 
-                    # Forward events, ensuring root_call_id consistency
+                    # Forward tool-emitted Event chunks as first-class events.
+                    # Normalize sequencing and context linkage so downstream timeline
+                    # consumers can order and render them consistently.
+                    normalized_parent_call_id = (
+                        chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
+                    )
+                    normalized_metadata = chunk.metadata or context.metadata
+                    normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
                     yield replace(
                         chunk,
+                        parent_call_id=normalized_parent_call_id,
                         root_call_id=context.root_call_id,
+                        metadata=normalized_metadata,
+                        seq=normalized_seq,
                     )
                 else:
                     # Otherwise, wrap raw content in Event.delta

@@ -5,7 +5,7 @@ import uuid
 import pytest
 
 from framework.exceptions import ToolValidationError
-from framework.models.executable import EventType
+from framework.models.executable import Event, EventType
 from framework.tools.tool import Tool
 from framework.tools.clean_validation import parse_tool_input_to_args
 
@@ -65,5 +65,110 @@ async def test_cancelled_error_propagates_out_of_run():
 
     with pytest.raises(asyncio.CancelledError):
         await consume()
+
+
+@pytest.mark.asyncio
+async def test_async_generator_tool_forwards_event_chunks_directly():
+    async def question_stream():
+        yield Event(
+            type=EventType.QUESTION_REQUIRED,
+            call_id="question_call",
+            content={"id": "q1", "tool_name": "ask_question"},
+        )
+        yield {"status": "answered"}
+
+    tool = Tool(
+        name=f"question_stream_{uuid.uuid4().hex}",
+        description="emit typed question events from generator",
+        func=question_stream,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
+    assert len(required) == 1
+    assert required[0].content == {"id": "q1", "tool_name": "ask_question"}
+    assert required[0].seq is not None
+
+    # Ensure question event is not wrapped as a DELTA payload.
+    assert not any(
+        e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("id") == "q1"
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="unit-test",
+                    answers={"q1": "a"},
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    events = []
+    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+        events.append(event)
+
+    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
+    answered = [e for e in events if e.type == EventType.QUESTION_ANSWERED]
+    assert len(required) == 1
+    assert len(answered) == 1
+    assert required[0].content["tool_name"] == "ask_question"
+    assert answered[0].content["answers"] == {"q1": "a"}
+
+    wrapped_question_types = {
+        EventType.QUESTION_REQUIRED.value,
+        EventType.QUESTION_ANSWERED.value,
+        EventType.QUESTION_TIMEOUT.value,
+    }
+
+    def _is_wrapped_question_delta(event: Event) -> bool:
+        if event.type != EventType.DELTA or not isinstance(event.content, dict):
+            return False
+        delta_type = event.content.get("type")
+        if isinstance(delta_type, EventType):
+            delta_type = delta_type.value
+        return delta_type in wrapped_question_types
+
+    assert not any(_is_wrapped_question_delta(e) for e in events)
+    assert any(
+        e.type == EventType.DELTA
+        and isinstance(e.content, dict)
+        and e.content.get("status") == "answered"
+        for e in events
+    )
 
 
