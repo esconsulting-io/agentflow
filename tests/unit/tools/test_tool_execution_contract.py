@@ -7,7 +7,7 @@ import pytest
 from framework.exceptions import ToolValidationError
 from framework.models.executable import Event, EventType
 from framework.tools.tool import Tool
-from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.clean_validation import _inline_local_refs, parse_tool_input_to_args
 
 
 @pytest.mark.asyncio
@@ -170,5 +170,47 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
         and e.content.get("status") == "answered"
         for e in events
     )
+
+
+def test_inline_local_refs_unresolved_ref_falls_back_without_ref_leak():
+    schema_node = {"$ref": "#/$defs/Missing"}
+    inlined = _inline_local_refs(schema_node, defs={})
+    assert inlined == {"type": "object"}
+
+    schema_with_overrides = {
+        "$ref": "#/$defs/Missing",
+        "description": "payload",
+        "additionalProperties": False,
+    }
+    inlined_with_overrides = _inline_local_refs(schema_with_overrides, defs={})
+    assert "$ref" not in inlined_with_overrides
+    assert inlined_with_overrides["type"] == "object"
+    assert inlined_with_overrides["description"] == "payload"
+    assert inlined_with_overrides["additionalProperties"] is False
+
+
+@pytest.mark.asyncio
+async def test_async_generator_tool_timeout_is_enforced():
+    async def slow_stream():
+        await asyncio.sleep(0.2)
+        yield {"status": "late"}
+
+    tool = Tool(
+        name=f"slow_stream_{uuid.uuid4().hex}",
+        description="slow async generator",
+        func=slow_stream,
+    )
+    tool.timeout = 0.05
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    content = error_events[0].content
+    assert isinstance(content, dict)
+    assert content.get("error_type") == "ToolExecutionError"
+    assert "timed out" in str(content.get("error_message", "")).lower()
 
 

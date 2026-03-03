@@ -61,6 +61,18 @@ def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ..
             merged = {**target, **overrides}
             return _inline_local_refs(merged, defs, ref_stack + (def_name,))
 
+        logger.warning(
+            "Unresolved local JSON schema ref '#/$defs/%s'; falling back to object schema.",
+            def_name,
+        )
+        overrides = {k: v for k, v in node.items() if k != "$ref"}
+        fallback: dict[str, Any] = {"type": "object"}
+        if overrides:
+            fallback.update(
+                {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
+            )
+        return fallback
+
     return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
 
 

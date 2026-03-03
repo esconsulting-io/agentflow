@@ -1001,48 +1001,76 @@ class Tool(Executable):
         if inspect.isasyncgen(result):
             string_chunks = []
             final_object = None
-            async for chunk in result:
-                # If the chunk is already an Event, forward it directly
-                if isinstance(chunk, Event):
-                    # Capture result from END events for final_content.
-                    if chunk.type == EventType.END and isinstance(chunk.content, dict):
-                        inner_result = chunk.content.get("result")
-                        if inner_result is not None:
-                            if isinstance(inner_result, (dict, list)):
-                                final_object = inner_result
-                            else:
-                                string_chunks.append(str(inner_result))
+            timeout_seconds = float(self.timeout)
+            deadline = time.monotonic() + timeout_seconds
+            generator_exhausted = False
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError()
 
-                    # Forward tool-emitted Event chunks as first-class events.
-                    # Normalize sequencing and context linkage so downstream timeline
-                    # consumers can order and render them consistently.
-                    normalized_parent_call_id = (
-                        chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
-                    )
-                    normalized_metadata = chunk.metadata or context.metadata
-                    normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
-                    yield replace(
-                        chunk,
-                        parent_call_id=normalized_parent_call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=normalized_metadata,
-                        seq=normalized_seq,
-                    )
-                else:
-                    # Otherwise, wrap raw content in Event.delta
-                    if isinstance(chunk, (dict, list)):
-                        final_object = chunk  # Store the final object
+                    try:
+                        chunk = await asyncio.wait_for(result.__anext__(), timeout=remaining)
+                    except StopAsyncIteration:
+                        generator_exhausted = True
+                        break
+
+                    # If the chunk is already an Event, forward it directly
+                    if isinstance(chunk, Event):
+                        # Capture result from END events for final_content.
+                        if chunk.type == EventType.END and isinstance(chunk.content, dict):
+                            inner_result = chunk.content.get("result")
+                            if inner_result is not None:
+                                if isinstance(inner_result, (dict, list)):
+                                    final_object = inner_result
+                                else:
+                                    string_chunks.append(str(inner_result))
+
+                        # Forward tool-emitted Event chunks as first-class events.
+                        # Normalize sequencing and context linkage so downstream timeline
+                        # consumers can order and render them consistently.
+                        normalized_parent_call_id = (
+                            chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
+                        )
+                        normalized_metadata = chunk.metadata or context.metadata
+                        normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
+                        yield replace(
+                            chunk,
+                            parent_call_id=normalized_parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=normalized_metadata,
+                            seq=normalized_seq,
+                        )
                     else:
-                        string_chunks.append(str(chunk))
+                        # Otherwise, wrap raw content in Event.delta
+                        if isinstance(chunk, (dict, list)):
+                            final_object = chunk  # Store the final object
+                        else:
+                            string_chunks.append(str(chunk))
 
-                    yield Event.delta(
-                        call_id=context.call_id,
-                        content=tool_result_to_jsonable(chunk),
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=context.metadata,
-                        seq=context.next_seq(),
-                    )
+                        yield Event.delta(
+                            call_id=context.call_id,
+                            content=tool_result_to_jsonable(chunk),
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata,
+                            seq=context.next_seq(),
+                        )
+            except asyncio.TimeoutError as e:
+                raise ToolExecutionError(
+                    message=f"Tool execution timed out after {timeout_seconds} seconds",
+                    tool_name=self.name,
+                    inputs={},
+                    execution_id=f"execute_{self.name}",
+                    is_retryable=False,
+                    error_type="TIMEOUT",
+                    details={"timeout_seconds": timeout_seconds},
+                ) from e
+            finally:
+                if not generator_exhausted:
+                    with contextlib.suppress(Exception):
+                        await result.aclose()
         else:
             # Single result - yield it as a single delta
             yield Event.delta(
