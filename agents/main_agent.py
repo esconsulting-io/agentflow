@@ -8,6 +8,12 @@ _prompt_result = build_prompt(agent_name="MainAgent", include_datetime=False)
 MAIN_AGENT_PROMPT = _prompt_result.prompt
 
 
+async def _build_available_skills_block() -> str:
+    from framework.prompts.blocks import get_available_skills_context
+
+    return get_available_skills_context({"agent_name": "MainAgent"})
+
+
 @agent(
     description="""Primary AI assistant that coordinates with specialized sub-agents for:
 - Salesforce CRM operations (accounts, opportunities, contacts)
@@ -26,8 +32,6 @@ MAIN_AGENT_PROMPT = _prompt_result.prompt
     },
 )
 class MainAgent(Agent):
-    """
-    The main agent that coordinates with specialized sub-agents and custom tooling.
-    """
-
-    pass
+    runtime_prompt_block_builders = {
+        "available_skills": _build_available_skills_block,
+    }
