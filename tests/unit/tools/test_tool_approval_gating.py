@@ -110,3 +110,48 @@ async def test_tool_applies_modified_arguments_from_approval_response():
     assert len(modified_events) == 1
     assert modified_events[0].content["modified_arguments"] == {"a": 10, "b": 20}
     assert any(e.type == EventType.DELTA and e.content == 30 for e in events)
+
+
+@pytest.mark.asyncio
+async def test_tool_emits_denial_reason_and_preserves_error_details():
+    t: Tool = _approval_calc.get()
+    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+
+    approval_event = None
+    async for ev in agen:
+        if ev.type == EventType.APPROVAL_REQUIRED:
+            approval_event = ev
+            break
+
+    assert approval_event is not None
+    req_id = approval_event.content.get("id") or approval_event.content.get("request_id")
+    assert req_id is not None
+
+    from framework.models.approval_models import ApprovalStatus
+
+    mgr = get_approval_manager()
+    denial_reason = "User declined execution"
+    await mgr.respond_to_approval(
+        req_id,
+        status=ApprovalStatus.DENIED,  # type: ignore[arg-type]
+        approver_id="tester",
+        reason=denial_reason,
+    )
+
+    events = [approval_event]
+    async for ev in agen:
+        events.append(ev)
+
+    denied_events = [e for e in events if e.type == EventType.APPROVAL_DENIED]
+    assert len(denied_events) == 1
+    assert denied_events[0].content["reason"] == denial_reason
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    error_content = error_events[0].content
+    assert isinstance(error_content, dict)
+    error_info = error_content.get("error_info")
+    assert isinstance(error_info, dict)
+    details = error_info.get("details")
+    assert isinstance(details, dict)
+    assert details.get("reason") == denial_reason

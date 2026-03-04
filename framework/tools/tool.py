@@ -883,6 +883,8 @@ class Tool(Executable):
             )
 
         if response.status == ApprovalStatus.DENIED:
+            denial_reason = getattr(response, "reason", None)
+            approver = getattr(response, "approver", "Unknown")
             with contextlib.suppress(Exception):
                 yield Event(
                     type=EventType.APPROVAL_DENIED,
@@ -892,7 +894,8 @@ class Tool(Executable):
                     content={
                         "id": approval_request.id,
                         "tool_name": self.name,
-                        "approver": getattr(response, "approver", "Unknown"),
+                        "approver": approver,
+                        "reason": denial_reason,
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
@@ -905,8 +908,11 @@ class Tool(Executable):
                     ),
                     seq=context.next_seq(),
                 )
+            message = f"Approval denied for tool '{self.name}' by {approver}"
+            if denial_reason:
+                message = f"{message}: {denial_reason}"
             raise ToolExecutionError(
-                message=f"Approval denied for tool '{self.name}' by {getattr(response, 'approver', 'Unknown')}",
+                message=message,
                 tool_name=self.name,
                 inputs=validated_args,
                 execution_id=context.call_id,
@@ -914,7 +920,8 @@ class Tool(Executable):
                 error_type="APPROVAL_DENIED",
                 details={
                     "approval_request_id": approval_request.id,
-                    "approver": getattr(response, "approver", "Unknown"),
+                    "approver": approver,
+                    "reason": denial_reason,
                 },
             )
         elif response.status == ApprovalStatus.TIMEOUT:
@@ -1078,8 +1085,9 @@ class Tool(Executable):
                     else:
                         # Otherwise, wrap raw content in Event.delta
                         normalized_chunk = tool_result_to_jsonable(chunk)
-                        if normalized_chunk is not None:
-                            emitted_parent_delta = True
+                        if normalized_chunk is None:
+                            continue
+                        emitted_parent_delta = True
                         yield Event.delta(
                             call_id=context.call_id,
                             content=normalized_chunk,

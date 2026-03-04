@@ -130,6 +130,27 @@ async def test_event_only_generator_end_result_is_reflected_in_parent_end():
 
 
 @pytest.mark.asyncio
+async def test_async_generator_skips_none_raw_chunks():
+    async def stream_with_none():
+        yield None
+        yield "ok"
+
+    tool = Tool(
+        name=f"stream_with_none_{uuid.uuid4().hex}",
+        description="stream that emits a None raw chunk",
+        func=stream_with_none,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=True, verbose=False):
+        events.append(event)
+
+    delta_contents = [e.content for e in events if e.type == EventType.DELTA]
+    assert None not in delta_contents
+    assert "ok" in delta_contents
+
+
+@pytest.mark.asyncio
 async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: pytest.MonkeyPatch):
     from tools.internal import ask_question as ask_question_module
 
