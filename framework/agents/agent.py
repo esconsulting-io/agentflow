@@ -1460,6 +1460,7 @@ class Agent(Executable):
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response."""
         tools = self._resolve_selected_tool_definitions(selected_tools)
+        # Never mutate caller-provided message history in place.
         working_messages = list(messages)
 
         system_messages = self._build_system_messages(request_context=request_context)

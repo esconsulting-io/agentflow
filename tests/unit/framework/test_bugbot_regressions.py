@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -14,6 +15,11 @@ pytestmark = [
 @pytest.fixture
 def reset_question_manager_singleton(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(question_manager_module, "_question_manager", None)
+    monkeypatch.setattr(
+        question_manager_module,
+        "_question_managers_by_loop",
+        question_manager_module.WeakKeyDictionary(),
+    )
     monkeypatch.setattr(
         question_manager_module,
         "_question_manager_multi_worker_warning_emitted",
@@ -42,6 +48,22 @@ def test_question_manager_warns_for_multi_worker_config(
     assert question_manager_module._question_manager_multi_worker_warning_emitted is True
 
 
+@pytest.mark.asyncio
+async def test_question_manager_is_scoped_per_event_loop(reset_question_manager_singleton):
+    manager_in_primary_loop = question_manager_module.get_question_manager()
+
+    def _get_manager_id_from_new_loop() -> int:
+        async def _runner() -> int:
+            return id(question_manager_module.get_question_manager())
+
+        return asyncio.run(_runner())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        manager_id_in_other_loop = pool.submit(_get_manager_id_from_new_loop).result(timeout=10)
+
+    assert manager_id_in_other_loop != id(manager_in_primary_loop)
+
+
 def test_approval_escalated_event_type_is_backward_compatible():
     assert EventType("approval_escalated") == EventType.APPROVAL_ESCALATED
     assert EventType.APPROVAL_ESCALATED in USER_INTERACTION_EVENT_TYPES
@@ -53,3 +75,4 @@ def test_salesforce_available_skills_is_registered_for_runtime_injection():
     assert "available_skills" in get_agent_blocks("SalesforceAgent")
     assert "available_skills" not in salesforce_agent_module._salesforce_base_blocks
     assert "available_skills" in salesforce_agent_module.SalesforceAgent.runtime_prompt_block_builders
+    assert "<datetime>" not in salesforce_agent_module.SALESFORCE_PROMPT

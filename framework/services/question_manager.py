@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import os
 from threading import Lock
+from weakref import WeakKeyDictionary
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionPermissionError, QuestionRequest, QuestionResponse
@@ -159,7 +160,9 @@ class QuestionManager:
         return normalized
 
 
+# Fallback singleton for call sites that resolve the manager outside an event loop.
 _question_manager: QuestionManager | None = None
+_question_managers_by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, QuestionManager] = WeakKeyDictionary()
 _question_manager_lock = Lock()
 _question_manager_multi_worker_warning_emitted = False
 
@@ -182,11 +185,31 @@ def _configured_worker_count() -> int:
 def get_question_manager() -> QuestionManager:
     global _question_manager
     global _question_manager_multi_worker_warning_emitted
-    if _question_manager is not None:
-        return _question_manager
+    loop: asyncio.AbstractEventLoop | None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
     with _question_manager_lock:
-        if _question_manager is None:
-            _question_manager = QuestionManager()
+        if loop is None:
+            if _question_manager is None:
+                _question_manager = QuestionManager()
+                worker_count = _configured_worker_count()
+                if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
+                    logger.warning(
+                        "QuestionManager is process-local and not shared across worker processes "
+                        "(configured_workers=%s). Use a single worker or a shared backend for "
+                        "cross-worker question response handling.",
+                        worker_count,
+                    )
+                    _question_manager_multi_worker_warning_emitted = True
+            return _question_manager
+
+        manager = _question_managers_by_loop.get(loop)
+        if manager is None:
+            manager = QuestionManager()
+            _question_managers_by_loop[loop] = manager
             worker_count = _configured_worker_count()
             if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
                 logger.warning(
@@ -196,4 +219,4 @@ def get_question_manager() -> QuestionManager:
                     worker_count,
                 )
                 _question_manager_multi_worker_warning_emitted = True
-    return _question_manager
+        return manager
