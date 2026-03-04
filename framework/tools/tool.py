@@ -16,6 +16,7 @@ from dataclasses import replace
 from functools import cached_property
 from typing import Any, Optional, get_type_hints
 
+from framework.context.tool_context import get_user_id
 from framework.exceptions import (
     ToolError,
     ToolExecutionError,
@@ -50,6 +51,23 @@ from framework.tools.secure_executor import SecureExecutor
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
+
+_INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset({
+    EventType.APPROVAL_REQUIRED,
+    EventType.APPROVAL_PENDING,
+    EventType.QUESTION_REQUIRED,
+})
+
+_INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset({
+    EventType.APPROVAL_APPROVED,
+    EventType.APPROVAL_MODIFIED,
+    EventType.APPROVAL_DENIED,
+    EventType.APPROVAL_TIMEOUT,
+    EventType.APPROVAL_ESCALATED,
+    EventType.APPROVAL_BYPASSED,
+    EventType.QUESTION_ANSWERED,
+    EventType.QUESTION_TIMEOUT,
+})
 
 
 class Tool(Executable):
@@ -494,6 +512,13 @@ class Tool(Executable):
                 show_in_timeline=self.show_in_timeline,
             )
 
+        # Ensure request-scoped user identity is available to tools that rely on
+        # hidden framework kwargs (for example ask_question ownership binding).
+        if kwargs.get("user_id") is None:
+            context_user_id = get_user_id()
+            if context_user_id:
+                kwargs["user_id"] = context_user_id
+
         # Call the parent run method with enhanced metadata
         async for event in super().run(
             input=input,
@@ -717,6 +742,7 @@ class Tool(Executable):
                 "call_id": context.call_id,
                 "parent_call_id": context.parent_call_id,
                 "root_call_id": context.root_call_id,
+                "user_id": context.user_id,
                 "verbose": context.verbose,
             }
 
@@ -982,11 +1008,11 @@ class Tool(Executable):
             timeout_seconds = float(self.timeout)
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
-            user_interaction_observed = False
+            interaction_timeout_pause_started_at: float | None = None
             try:
                 while True:
                     try:
-                        if user_interaction_observed:
+                        if interaction_timeout_pause_started_at is not None:
                             chunk = await result.__anext__()
                         else:
                             remaining = deadline - time.monotonic()
@@ -1006,8 +1032,18 @@ class Tool(Executable):
                         if isinstance(chunk_type, EventType) and chunk_type in USER_INTERACTION_EVENT_TYPES:
                             # User-interaction tools (for example ask_question) have their own
                             # request-level timeout semantics and should not be pre-empted by the
-                            # generic tool async-generator timeout.
-                            user_interaction_observed = True
+                            # generic tool async-generator timeout while waiting for user input.
+                            if (
+                                chunk_type in _INTERACTION_TIMEOUT_SUSPEND_START_EVENTS
+                                and interaction_timeout_pause_started_at is None
+                            ):
+                                interaction_timeout_pause_started_at = time.monotonic()
+                            elif (
+                                chunk_type in _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS
+                                and interaction_timeout_pause_started_at is not None
+                            ):
+                                deadline += time.monotonic() - interaction_timeout_pause_started_at
+                                interaction_timeout_pause_started_at = None
 
                         # Forward tool-emitted Event chunks as first-class events.
                         # Normalize sequencing and context linkage so downstream timeline
@@ -1071,6 +1107,12 @@ class Tool(Executable):
         Yields:
             Event.delta with progress updates and final result
         """
+        runtime_user_id = kwargs.get("user_id")
+        if context.user_id is None and isinstance(runtime_user_id, str):
+            normalized_runtime_user_id = runtime_user_id.strip()
+            if normalized_runtime_user_id:
+                context.user_id = normalized_runtime_user_id
+
         # 1. Parse and validate input
         validated_args = self._parse_and_validate_input(input)
 

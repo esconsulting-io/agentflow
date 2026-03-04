@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolValidationError
 from framework.models.executable import Event, EventType
 from framework.tools.tool import Tool
@@ -234,6 +235,108 @@ async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
     assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
     assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
     assert not any(e.type == EventType.ERROR for e in events)
+
+
+@pytest.mark.asyncio
+async def test_user_interaction_generator_timeout_resumes_after_interaction_completion():
+    async def interaction_then_hangs_after_answer():
+        yield Event(
+            type=EventType.QUESTION_REQUIRED,
+            call_id="question_call",
+            content={"id": "q1", "tool_name": "ask_question"},
+        )
+        # This wait simulates user response time and should not consume tool timeout budget.
+        await asyncio.sleep(0.1)
+        yield Event(
+            type=EventType.QUESTION_ANSWERED,
+            call_id="question_call",
+            content={"id": "q1", "tool_name": "ask_question", "answers": {"q1": "a"}},
+        )
+        # After interaction resolves, timeout enforcement should resume.
+        await asyncio.sleep(0.2)
+        yield {"status": "late"}
+
+    tool = Tool(
+        name=f"interaction_resume_timeout_{uuid.uuid4().hex}",
+        description="interaction timeout resumes post-answer",
+        func=interaction_then_hangs_after_answer,
+    )
+    tool.timeout = 0.05
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
+    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    content = error_events[0].content
+    assert isinstance(content, dict)
+    assert content.get("error_type") == "ToolExecutionError"
+    assert "timed out" in str(content.get("error_message", "")).lower()
+
+
+@pytest.mark.asyncio
+async def test_ask_question_tool_populates_request_owner_from_request_context(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from tools.internal import ask_question as ask_question_module
+
+    captured_user_ids: list[str | None] = []
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            captured_user_ids.append(request.user_id)
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="unit-test",
+                    answers={"q1": "a"},
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    set_full_context(
+        bearer_token=None,
+        tenant_id="test-tenant",
+        user_id="auth0|owner-user",
+    )
+    try:
+        async for _ in ask_question_tool.run(
+            input=json.dumps(payload),
+            stream=True,
+            verbose=False,
+        ):
+            pass
+    finally:
+        clear_context()
+
+    assert captured_user_ids == ["auth0|owner-user"]
 
 
 def test_inline_local_refs_unresolved_ref_falls_back_without_ref_leak():
