@@ -82,11 +82,14 @@ def test_approval_escalated_event_type_is_backward_compatible():
 
 def test_salesforce_available_skills_is_registered_for_runtime_injection():
     from agents import salesforce_agent as salesforce_agent_module
+    from agents import research_agent as research_agent_module
 
     assert "available_skills" in get_agent_blocks("SalesforceAgent")
     assert "available_skills" not in salesforce_agent_module._salesforce_base_blocks
     assert "available_skills" in salesforce_agent_module.SalesforceAgent.runtime_prompt_block_builders
     assert "<datetime>" not in salesforce_agent_module.SALESFORCE_PROMPT
+    assert salesforce_agent_module._prompt_result.metadata.get("agent_name") == "SalesforceAgent"
+    assert research_agent_module._prompt_result.metadata.get("agent_name") == "ResearchAgent"
 
 
 @pytest.mark.asyncio

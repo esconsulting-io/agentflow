@@ -3,7 +3,6 @@ SubAgent class - agents that can be called as tools by master agents.
 
 Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
 """
-import json
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
@@ -46,12 +45,7 @@ class SubAgent(Agent):
 
     @cached_property
     def tool_schema(self) -> type[BaseModel]:
-        """Generate Pydantic schema for tool calling."""
-        return self._create_tool_schema
-
-    @cached_property
-    def _create_tool_schema(self) -> type[BaseModel]:
-        """Create tool schema for this sub-agent."""
+        """Pydantic schema for tool calling — rejects unknown fields."""
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
         fields = {
             "message": (
@@ -85,42 +79,26 @@ class SubAgent(Agent):
                 ),
             ),
         }
-        # Hard-break on unknown keys (e.g., removed 'additional_context')
         return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return OpenAI function calling format. API verified: openai v1.x"""
-        try:
-            schema_dict = self.tool_schema.model_json_schema()
-            properties = schema_dict.get("properties", {})
-            for prop_def in properties.values():
-                prop_def.pop("title", None)
-            return {
-                "type": "function",
-                "function": {
-                    "name": self.name,
-                    "description": self.description or f"Sub-agent: {self.name}",
-                    "parameters": {
-                        "type": "object",
-                        "properties": properties,
-                        "required": schema_dict.get("required", []),
-                    },
+        schema_dict = self.tool_schema.model_json_schema()
+        properties = schema_dict.get("properties", {})
+        for prop_def in properties.values():
+            prop_def.pop("title", None)
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description or f"Sub-agent: {self.name}",
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": schema_dict.get("required", []),
                 },
-            }
-        except Exception as e:
-            logger.error(f"Failed to generate tool definition for '{self.name}': {e}")
-            return {
-                "type": "function",
-                "function": {
-                    "name": self.name,
-                    "description": self.description or f"Sub-agent: {self.name}",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {"message": {"type": "string", "description": "Message to send"}},
-                        "required": ["message"],
-                    },
-                },
-            }
+            },
+        }
 
     async def execute_as_tool(self, message: str, conversation_id: str | None = None,
                               model: str | None = None, temperature: float | None = None, blocking: bool = True, reasoning_effort: str | None = None,
@@ -143,12 +121,10 @@ class SubAgent(Agent):
                     f"Supported models: {sorted(supported_models)}"
                 )
         kwargs["blocking"] = blocking
-        # Use provided call_id (from wrapper) or generate one as fallback
         if call_id is None:
             call_id = build_call_id("sub_agent")
-        request = message
         async for event in self.run(
-            input=request,
+            input=message,
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=kwargs.get("root_call_id", call_id),
@@ -185,11 +161,6 @@ class SubAgent(Agent):
         if isinstance(input, str):
             args = safe_json_loads(input, fallback=None, context="sub_agent_input")
             if isinstance(args, dict):
-                if "additional_context" in args:
-                    raise ValueError(
-                        "Sub-agent calls no longer support 'additional_context'. "
-                        "Include any context inside the 'message' field instead."
-                    )
                 message = args.get("message", "")
 
         async for event in super()._do(message, context, **kwargs):
@@ -197,15 +168,11 @@ class SubAgent(Agent):
 
     def to_dict(self) -> dict[str, Any]:
         """Convert sub-agent to dictionary."""
-        try:
-            tool_definition = self.get_tool_definition()
-        except Exception:
-            tool_definition = {}
         return {
             **super().to_dict(),
             "id": self.id,
             "master_agent_name": self.master_agent_name,
-            "tool_definition": tool_definition,
+            "tool_definition": self.get_tool_definition(),
             "registration_metadata": self._registration_metadata or {},
             "sub_agent_type": "sub_agent",
         }

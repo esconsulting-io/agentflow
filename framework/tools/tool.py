@@ -952,12 +952,19 @@ class Tool(Executable):
                 )
 
     async def _emit_result_events(
-        self, result: Any, context: ExecutionContext
+        self,
+        result: Any,
+        context: ExecutionContext,
+        timeout_seconds: float | None = None,
     ) -> AsyncIterator[Event]:
         """Convert execution result to events."""
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
-            timeout_seconds = float(self.timeout)
+            timeout_seconds = (
+                float(self.timeout)
+                if timeout_seconds is None
+                else max(0.0, float(timeout_seconds))
+            )
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
             interaction_timeout_pause_started_at: float | None = None
@@ -1096,6 +1103,7 @@ class Tool(Executable):
             yield event
 
         # 3. Execute with retry
+        execution_started_at = time.monotonic()
         try:
             result = await self._execute_with_retry(
                 validated_args,
@@ -1107,7 +1115,17 @@ class Tool(Executable):
             raise
 
         # 4. Emit result events
-        async for event in self._emit_result_events(result, context):
+        # Share a single timeout budget across execution + async-generator consumption.
+        stream_timeout_seconds: float | None = None
+        if inspect.isasyncgen(result):
+            execution_elapsed = time.monotonic() - execution_started_at
+            stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
+
+        async for event in self._emit_result_events(
+            result,
+            context,
+            timeout_seconds=stream_timeout_seconds,
+        ):
             yield event
 
     def to_dict(self) -> dict[str, Any]:

@@ -430,3 +430,36 @@ async def test_async_generator_tool_timeout_is_enforced():
     assert "timed out" in str(content.get("error_message", "")).lower()
 
 
+@pytest.mark.asyncio
+async def test_async_generator_uses_remaining_timeout_after_execution_phase():
+    async def staged_stream():
+        await asyncio.sleep(0.03)
+
+        async def _stream():
+            await asyncio.sleep(0.05)
+            yield {"status": "late"}
+
+        return _stream()
+
+    tool = Tool(
+        name=f"staged_stream_{uuid.uuid4().hex}",
+        description="async generator with delayed setup and delayed first chunk",
+        func=staged_stream,
+    )
+    tool.timeout = 0.07
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    # Execution phase consumed part of the timeout budget, so stream consumption
+    # should use only the remaining time and fail before yielding a delta.
+    assert not any(e.type == EventType.DELTA for e in events)
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    content = error_events[0].content
+    assert isinstance(content, dict)
+    assert content.get("error_type") == "ToolExecutionError"
+    assert "timed out" in str(content.get("error_message", "")).lower()
+
+

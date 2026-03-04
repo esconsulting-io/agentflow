@@ -18,6 +18,7 @@ Never fabricate facts, URLs, IDs, dates, or metrics."""
 
 _prompt_result = build_prompt(
     blocks=["role", "sub_agent_context", "error_handling"],
+    agent_name="ResearchAgent",
     block_overrides={"role": {"content": RESEARCH_ROLE}},
     include_datetime=False,
 )
