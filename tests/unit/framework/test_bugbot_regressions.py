@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, Executable
 from framework.models.executable import EventType, USER_INTERACTION_EVENT_TYPES
 from framework.prompts.registry import get_agent_blocks
 from framework.services import question_manager as question_manager_module
@@ -10,6 +12,15 @@ from framework.services import question_manager as question_manager_module
 pytestmark = [
     pytest.mark.unit,
 ]
+
+
+class _UserContextProbeExecutable(Executable):
+    @property
+    def role(self):
+        return ExecutionType.TOOL
+
+    async def _do(self, input, context, **kwargs):  # type: ignore[override]
+        yield Event.delta(call_id=context.call_id, content=context.user_id)
 
 
 @pytest.fixture
@@ -76,3 +87,15 @@ def test_salesforce_available_skills_is_registered_for_runtime_injection():
     assert "available_skills" not in salesforce_agent_module._salesforce_base_blocks
     assert "available_skills" in salesforce_agent_module.SalesforceAgent.runtime_prompt_block_builders
     assert "<datetime>" not in salesforce_agent_module.SALESFORCE_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_executable_run_propagates_user_id_into_context():
+    probe = _UserContextProbeExecutable(name="user-context-probe")
+    events = []
+    async for event in probe.run("hello", stream=True, verbose=False, user_id="auth0|probe-user"):
+        events.append(event)
+
+    delta_events = [event for event in events if event.type == EventType.DELTA]
+    assert delta_events
+    assert delta_events[0].content == "auth0|probe-user"

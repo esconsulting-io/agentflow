@@ -1143,12 +1143,6 @@ class Tool(Executable):
         Yields:
             Event.delta with progress updates and final result
         """
-        runtime_user_id = kwargs.get("user_id")
-        if context.user_id is None and isinstance(runtime_user_id, str):
-            normalized_runtime_user_id = runtime_user_id.strip()
-            if normalized_runtime_user_id:
-                context.user_id = normalized_runtime_user_id
-
         # 1. Parse and validate input
         validated_args = self._parse_and_validate_input(input)
 

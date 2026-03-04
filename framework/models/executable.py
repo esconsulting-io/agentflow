@@ -422,6 +422,7 @@ class Executable(ABC):
             message_id=message_id,
             conversation_history=conversation_history,
             cancellation_token=cancellation_token,
+            user_id=kwargs.get("user_id"),
             initial_seq=initial_seq,
         )
 
