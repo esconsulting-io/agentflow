@@ -113,6 +113,12 @@ def get_available_skills_context(context: dict[str, Any] | None = None) -> str:
     lines.append("</available_skills>")
     return "\n".join(lines)
 
+
+async def build_available_skills_runtime_block(agent_name: str) -> str:
+    """Async runtime builder wrapper for available_skills prompt block."""
+    return get_available_skills_context({"agent_name": agent_name})
+
+
 # Block dictionaries for easy lookup
 BLOCKS: dict[str, str] = {
     "soul": SOUL,
@@ -199,6 +205,7 @@ __all__ = [
     "get_custom_context",
     "get_knowledge_bases_context",
     "get_available_skills_context",
+    "build_available_skills_runtime_block",
     "get_salesforce_agent_context",
     "get_salesforce_mappings_context",
     "get_salesforce_user_summary_context",

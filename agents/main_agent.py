@@ -1,6 +1,9 @@
+from functools import partial
+
 from framework.agents.agent import Agent
 from framework.decorators import agent
 from framework.prompts import build_prompt
+from framework.prompts.blocks import build_available_skills_runtime_block
 from framework.prompts.registry import get_agent_blocks
 
 
@@ -14,11 +17,7 @@ _prompt_result = build_prompt(
 )
 MAIN_AGENT_PROMPT = _prompt_result.prompt
 
-
-async def _build_available_skills_block() -> str:
-    from framework.prompts.blocks import get_available_skills_context
-
-    return get_available_skills_context({"agent_name": "MainAgent"})
+_build_main_available_skills_block = partial(build_available_skills_runtime_block, "MainAgent")
 
 
 @agent(
@@ -40,5 +39,5 @@ async def _build_available_skills_block() -> str:
 )
 class MainAgent(Agent):
     runtime_prompt_block_builders = {
-        "available_skills": _build_available_skills_block,
+        "available_skills": _build_main_available_skills_block,
     }
