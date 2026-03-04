@@ -146,11 +146,6 @@ def get_registered_tools() -> list[dict[str, Any]]:
                 "timeout": getattr(approval_config, "timeout_seconds", 300),
             }
         
-        # Get examples if present
-        examples = getattr(tool, "examples", None)
-        if examples:
-            config["examples"] = examples
-
         config = _ensure_jsonable(config)
         
         tool_data.append({

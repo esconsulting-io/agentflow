@@ -4,7 +4,9 @@ Prompt blocks for agent system prompts.
 Contains modular prompt blocks that can be composed to create system prompts.
 """
 
+from html import escape
 from typing import Any
+
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Core blocks
@@ -92,6 +94,31 @@ def get_knowledge_bases_context(context: dict[str, Any] | None = None) -> str:
     lines.append("Use retrieval/search to query these knowledge bases by name or id.")
     return "\n".join(lines).strip()
 
+
+def get_available_skills_context(context: dict[str, Any] | None = None) -> str:
+    """Render discovered skills as XML metadata for low-cost prompt injection."""
+    from framework.skills import global_skill_registry
+
+    agent_name = (context or {}).get("agent_name")
+    catalog = global_skill_registry.get_catalog(agent_name=agent_name)
+    if not catalog:
+        return ""
+
+    lines = ["<available_skills>"]
+    for skill in catalog:
+        lines.append("  <skill>")
+        lines.append(f"    <name>{escape(skill.name)}</name>")
+        lines.append(f"    <description>{escape(skill.description)}</description>")
+        lines.append("  </skill>")
+    lines.append("</available_skills>")
+    return "\n".join(lines)
+
+
+async def build_available_skills_runtime_block(agent_name: str) -> str:
+    """Async runtime builder wrapper for available_skills prompt block."""
+    return get_available_skills_context({"agent_name": agent_name})
+
+
 # Block dictionaries for easy lookup
 BLOCKS: dict[str, str] = {
     "soul": SOUL,
@@ -117,6 +144,7 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
     "examples": get_examples_context,
     "custom": get_custom_context,
     "knowledge_bases": get_knowledge_bases_context,
+    "available_skills": get_available_skills_context,
     "salesforce_mappings": get_salesforce_mappings_context,
     "salesforce_user_summary": get_salesforce_user_summary_context,
     "salesforce_fiscal_quarters": get_salesforce_fiscal_quarters_context,
@@ -137,6 +165,7 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "examples": "context",
     "custom": "context",
     "knowledge_bases": "context",
+    "available_skills": "context",
     "salesforce_mappings": "context",
     "salesforce_user_summary": "context",
     "salesforce_fiscal_quarters": "context",
@@ -175,6 +204,8 @@ __all__ = [
     "get_examples_context",
     "get_custom_context",
     "get_knowledge_bases_context",
+    "get_available_skills_context",
+    "build_available_skills_runtime_block",
     "get_salesforce_agent_context",
     "get_salesforce_mappings_context",
     "get_salesforce_user_summary_context",

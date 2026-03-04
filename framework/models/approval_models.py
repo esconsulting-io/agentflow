@@ -1,7 +1,7 @@
 """
 Enhanced Approval Models
 
-This module defines improved data models for the human approval system in tool calling.
+This module defines improved data models for the user approval system in tool calling.
 Includes better validation, cleaner logic, and enhanced error handling.
 """
 
@@ -55,8 +55,6 @@ class ApprovalConfig(BaseModel):
     timeout_seconds: int = Field(300, ge=30, le=3600)  # 30 seconds to 1 hour
     auto_approve_after_success: int = Field(0, ge=0)  # Auto-approve after N successful runs
     escalate_on_timeout: bool = False
-    allowed_approvers: list[str] | None = None
-    require_reason_on_denial: bool = True
 
     model_config = ConfigDict(frozen=True)
 
@@ -72,7 +70,7 @@ class ApprovalConfig(BaseModel):
 
 
 class ApprovalRequest(BaseModel):
-    """Enhanced request for human approval of a tool call."""
+    """Enhanced request for user approval of a tool call."""
 
     # Core identifiers
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -82,7 +80,6 @@ class ApprovalRequest(BaseModel):
     # Request details
     arguments: dict[str, Any]
     description: str | None = None
-    risk_level: RiskLevel = RiskLevel.MEDIUM
 
     # Context information
     conversation_id: str | None = None
@@ -95,10 +92,6 @@ class ApprovalRequest(BaseModel):
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     timeout_seconds: int = 300
     expires_at: datetime | None = None
-
-    # Approval configuration
-    allowed_approvers: list[str] | None = None
-    require_reason: bool = True
 
     # Internal flags (not exposed to UI) - using private fields
     bypass_reason_internal: str | None = Field(None, alias="bypass_reason")
@@ -140,21 +133,12 @@ class ApprovalResponse(BaseModel):
     status: ApprovalStatus
     approver: str
     reason: str | None = None
-    modified_arguments: dict[str, Any] | None = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
     # Response metadata
     response_time_seconds: float | None = None
     auto_approved: bool = False
     escalated: bool = False
-
-    @field_validator("reason")
-    @classmethod
-    def validate_reason_for_denial(cls, v, info):
-        """Require reason for denied requests."""
-        if hasattr(info, "data") and info.data and info.data.get("status") == ApprovalStatus.DENIED and not v:
-            raise ValueError("Reason is required for denied approvals")
-        return v
 
 
 class BypassContext(BaseModel):
@@ -286,12 +270,14 @@ class ApprovalNotFoundError(ApprovalError):
 
 
 class ApprovalPermissionError(ApprovalError):
-    """Raised when a user lacks permission to approve a request."""
+    """Raised when a user is not allowed to respond to an approval."""
 
-    def __init__(self, user_id: str, request_id: str):
-        self.user_id = user_id
+    def __init__(self, approver_id: str, request_id: str):
+        self.approver_id = approver_id
         self.request_id = request_id
-        super().__init__(f"User {user_id} is not authorized to approve request {request_id}")
+        super().__init__(
+            f"User '{approver_id}' is not authorized to respond to approval request '{request_id}'"
+        )
 
 
 # Event types for approval workflow
@@ -313,7 +299,6 @@ class ApprovalRequestEvent(BaseModel):
     tool_id: str
     tool_name: str
     arguments: dict[str, Any]
-    risk_level: RiskLevel
     timeout_seconds: int
     time_remaining: int
     conversation_id: str | None = None
@@ -339,7 +324,6 @@ class ApprovalContext(BaseModel):
     agent_name: str | None = None
     session_id: str | None = None
     environment: str | None = None
-    risk_level: RiskLevel = RiskLevel.MEDIUM
     force_bypass: bool = False
     bypass_interactive_check: bool = False
 

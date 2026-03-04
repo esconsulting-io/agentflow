@@ -36,15 +36,7 @@ class ApprovalSubAgent(SubAgent):
             content={"id": "appr_1", "tool_name": "calc", "arguments": {"a": 1}},
             metadata=EventMetadata(content_type="approval"),
         )
-        # Simulate pending/approved
-        yield Event(
-            type=EventType.APPROVAL_PENDING,
-            call_id=context.call_id,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            content={"id": "appr_1"},
-            metadata=EventMetadata(content_type="approval"),
-        )
+        # Simulate approved
         yield Event(
             type=EventType.APPROVAL_APPROVED,
             call_id=context.call_id,
@@ -104,7 +96,6 @@ async def test_approval_events_visible_when_verbose_false():
         if e.type
         in (
             EventType.APPROVAL_REQUIRED,
-            EventType.APPROVAL_PENDING,
             EventType.APPROVAL_APPROVED,
             EventType.APPROVAL_DENIED,
             EventType.APPROVAL_TIMEOUT,

@@ -35,7 +35,6 @@ class ToolInfoResponse(BaseModel):
     description: str
     agent_name: str
     parameters: dict = {}
-    examples: list = []
 
 
 class HistoryMessage(BaseModel):

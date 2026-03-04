@@ -1,0 +1,119 @@
+"""
+Unit tests for per-agent skill targeting.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from framework.prompts import build_prompt
+from framework.prompts.builder import PromptBuilder
+from framework.skills import global_skill_registry
+from framework.skills.registry import Skill, SkillRegistry
+
+pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
+
+
+def _build_test_skills() -> dict[str, Skill]:
+    return {
+        "general-skill": Skill(
+            name="general-skill",
+            description="Available to all agents",
+            root=Path("/tmp/general-skill"),
+            body="General skill body",
+            agents=[],
+        ),
+        "main-only-skill": Skill(
+            name="main-only-skill",
+            description="Only for MainAgent",
+            root=Path("/tmp/main-only-skill"),
+            body="Main only skill body",
+            agents=["MainAgent"],
+        ),
+        "salesforce-only-skill": Skill(
+            name="salesforce-only-skill",
+            description="Only for SalesforceAgent",
+            root=Path("/tmp/salesforce-only-skill"),
+            body="Salesforce only skill body",
+            agents=["SalesforceAgent"],
+        ),
+    }
+
+
+@pytest.fixture
+def seeded_global_skills():
+    """Seed global skill registry with deterministic in-memory skills."""
+    original = dict(global_skill_registry._skills)
+    global_skill_registry._skills = _build_test_skills()
+    try:
+        yield
+    finally:
+        global_skill_registry._skills = original
+
+
+class TestSkillRegistryTargeting:
+    def test_get_catalog_filters_by_agent_name(self):
+        registry = SkillRegistry()
+        registry._skills = _build_test_skills()
+
+        main_catalog = [s.name for s in registry.get_catalog(agent_name="  MainAgent  ")]
+        assert main_catalog == ["general-skill", "main-only-skill"]
+
+        all_catalog = [s.name for s in registry.get_catalog()]
+        assert all_catalog == ["general-skill", "main-only-skill", "salesforce-only-skill"]
+
+    def test_discover_dedupes_and_normalizes_agents(self, tmp_path):
+        skills_root = tmp_path / "skills"
+        skill_dir = skills_root / "targeted-skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            """---
+name: targeted-skill
+description: Targeted skill used for tests.
+agents:
+  - MainAgent
+  - " MainAgent "
+  - SalesforceAgent
+  - SalesforceAgent
+---
+
+# Targeted Skill
+
+Test body.
+""",
+            encoding="utf-8",
+        )
+
+        registry = SkillRegistry()
+        registry.discover([skills_root])
+
+        skill = registry.get_skill("targeted-skill")
+        assert skill is not None
+        assert skill.agents == ["MainAgent", "SalesforceAgent"]
+
+
+class TestPromptSkillTargeting:
+    def test_build_prompt_uses_agent_name_for_skill_filtering(self, seeded_global_skills):
+        result = build_prompt(
+            blocks=["available_skills"],
+            agent_name="MainAgent",
+            context={"agent_name": "SalesforceAgent"},  # should be overridden
+            include_datetime=False,
+        )
+
+        assert "<name>general-skill</name>" in result.prompt
+        assert "<name>main-only-skill</name>" in result.prompt
+        assert "<name>salesforce-only-skill</name>" not in result.prompt
+
+    def test_prompt_builder_build_uses_agent_name_for_skill_filtering(self, seeded_global_skills):
+        builder = PromptBuilder("MainAgent")
+        for block_id in builder.blocks:
+            builder.blocks[block_id].enabled = block_id == "available_skills"
+
+        result = builder.build(
+            additional_context={"agent_name": "SalesforceAgent"}  # should be overridden
+        )
+
+        assert "<name>general-skill</name>" in result.prompt
+        assert "<name>main-only-skill</name>" in result.prompt
+        assert "<name>salesforce-only-skill</name>" not in result.prompt

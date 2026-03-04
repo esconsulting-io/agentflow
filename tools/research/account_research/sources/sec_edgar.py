@@ -11,7 +11,6 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -22,7 +21,7 @@ SEC_BASE_URL = "https://data.sec.gov"
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="ResearchAgent",
     label="Fetch SEC Filings",
     tags=["research", "sec", "edgar", "filings", "financials", "10-k", "10-q"],
     group="Account Research",

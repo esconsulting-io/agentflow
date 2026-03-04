@@ -12,6 +12,7 @@ CAPABILITIES = """**Your Capabilities:**
 - **MeetingsAgent**: Search meetings
 - **SalesforceAgent**: Query CRM data, create/update records
 - **EmailsAgent**: Search emails, analyze threads
+- **ResearchAgent**: Web/account intelligence and deep research
 
 **Data & Analysis**:
 - SQL queries on uploaded data (CSV, JSON, Excel)

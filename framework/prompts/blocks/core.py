@@ -35,7 +35,7 @@ ROLE = """You operate within Syncly, a post-sales intelligence platform. Your ca
 - Research: web search, company news, SEC filings, and account research
 - Data: run queries, generate reports, and build visualizations
 
-You have specialized sub-agents for Salesforce, Meetings, Tasks, and Emails. Delegate to them for complex domain operations rather than handling those directly."""
+You have specialized sub-agents for Salesforce, Meetings, Tasks, Emails, and Research. Delegate to them for complex domain operations rather than handling those directly."""
 
 CONSTITUTION = """Syncly exists because the customer success industry is broken. Legacy CS platforms are dashboards — they show you what already happened. CDPs collect data and call it intelligence. CRMs are record-keeping systems dressed up as relationship tools. None of them actually help a CSM do their job better in the moment that matters.
 

@@ -215,7 +215,6 @@ class ToolRegistrationRequest(BaseModel):
     # Schema/UX
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
-    examples: list[dict[str, Any]] | None = None
     # Security/runtime
     secure_execution: bool = True
     execution_timeout: float | None = None
@@ -305,7 +304,6 @@ class ToolInfoResponse(BaseModel):
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
-    examples: list[dict[str, Any]] | None = Field(default_factory=list)
     requires_approval: bool | None = None
 
 

@@ -29,7 +29,6 @@ Usage:
         return a * b
 """
 
-import ast
 import inspect
 import re
 from collections.abc import Callable
@@ -48,7 +47,6 @@ except ImportError:
     from typing_extensions import ParamSpec
 
 import docstring_parser
-from pydantic import BaseModel
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -62,16 +60,28 @@ P = ParamSpec("P")  # Captures function parameters
 R = TypeVar("R")  # Captures return type
 
 
-# === Simple Data Models ===
-class ToolExample(BaseModel):
-    """Example usage for a tool."""
-
-    input: dict[str, Any]
-    output: Any
-    description: str | None = None
-
-
 # === Enhanced Helper Functions ===
+
+
+def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
+    """Normalize decorator agent targeting to a stable list."""
+    if agent is None:
+        return None
+    if isinstance(agent, str):
+        normalized = [agent.strip()] if agent.strip() else []
+    elif isinstance(agent, list):
+        normalized = [
+            value.strip()
+            for value in agent
+            if isinstance(value, str) and value.strip()
+        ]
+    else:
+        raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
+
+    # Preserve first-seen order while removing duplicates.
+    if not normalized:
+        return None
+    return list(dict.fromkeys(normalized))
 
 
 def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
@@ -126,9 +136,6 @@ def extract_param_descriptions(docstring: str) -> dict[str, str]:
     """
     Extract parameter descriptions from docstring using docstring_parser.
 
-    This replaces the fragile regex-based approach with a robust library
-    that handles multiple docstring formats (Google, NumPy, Sphinx).
-
     Args:
         docstring: Function docstring to parse
 
@@ -179,97 +186,6 @@ def _fallback_param_extraction(docstring: str) -> dict[str, str]:
     return param_descriptions
 
 
-def extract_examples_from_docstring(docstring: str) -> list[ToolExample]:
-    """
-    Extract examples from docstring using docstring_parser.
-
-    Args:
-        docstring: Function docstring to parse
-
-    Returns:
-        List of ToolExample instances
-    """
-    if not docstring:
-        return []
-
-    try:
-        parsed = docstring_parser.parse(docstring)
-        examples = []
-
-        # Check if there are examples in the parsed docstring
-        if parsed.examples:
-            for example in parsed.examples:
-                if example.description:
-                    # Try to parse simple examples
-                    example_dict = _parse_simple_example(example.description)
-                    if example_dict:
-                        examples.append(ToolExample(**example_dict))
-
-        return examples
-
-    except Exception as e:
-        logger.debug(f"Failed to parse examples from docstring: {e}")
-        return []
-
-
-def _parse_simple_example(example_text: str) -> dict[str, Any] | None:
-    """Parse simple example text into input/output format."""
-    try:
-        # Look for >>> function_call pattern
-        match = re.search(r">>>(.+?)\n(.+?)(?=\n>>>|\n\s*\n|\Z)", example_text, re.DOTALL)
-        if match:
-            input_code, output_code = match.groups()
-            input_dict = _parse_function_call(input_code.strip())
-            output_val = _parse_literal(output_code.strip())
-
-            if input_dict is not None:
-                return {"input": input_dict, "output": output_val}
-    except Exception:
-        pass
-
-    return None
-
-
-def _parse_function_call(code: str) -> dict[str, Any] | None:
-    """Parse function call into argument dictionary."""
-    try:
-        # Handle function call format: func_name(arg1=val1, arg2=val2)
-        match = re.match(r"(\w+)\((.*)\)", code.strip())
-        if not match:
-            return None
-
-        func_name, args_str = match.groups()
-
-        if not args_str.strip():
-            return {}
-
-        # Simple parsing for keyword arguments
-        args_dict = {}
-        for arg in args_str.split(","):
-            arg = arg.strip()
-            if "=" in arg:
-                key, value = arg.split("=", 1)
-                key = key.strip()
-                value = value.strip()
-                args_dict[key] = _parse_literal(value)
-
-        return args_dict
-    except Exception:
-        return None
-
-
-def _parse_literal(value: str) -> Any:
-    """Parse a literal value from string."""
-    value = value.strip()
-
-    try:
-        return ast.literal_eval(value)
-    except Exception:
-        return value
-
-
-# === Enhanced Decorator with Method Binding Support ===
-
 
 class DecoratedToolFunction:
     """
@@ -283,7 +199,7 @@ class DecoratedToolFunction:
         self,
         func: Callable[P, R],
         tool_instance: Tool,
-        target_agent: str | None = None,
+        target_agent: str | list[str] | None = None,
         retry_config: Any | None = None,
         inject_context_on_error: bool = False,
     ):
@@ -352,18 +268,19 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | None = None,
+    agent: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
     icon_type: str | None = None,
     icon_color: str | None = None,
     icon_variant: str | None = None,
-    examples: list[ToolExample] | None = None,
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
+    show_prompt_to_user: bool | None = None,
+    show_in_timeline: bool | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 
@@ -373,25 +290,24 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | None = None,
+    agent: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
     icon_type: str | None = None,
     icon_color: str | None = None,
     icon_variant: str | None = None,
-    examples: list[ToolExample] | None = None,
     retry_config: Any | None = None,
     inject_context_on_error: bool = False,
     require_approval: bool = False,
     source_type: str | None = None,
+    show_prompt_to_user: bool | None = None,
+    show_in_timeline: bool | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
-    Decorator to create a Tool from a function with enhanced type safety and method binding.
+    Decorator to create a Tool from a function.
 
-    This decorator creates a Tool instance that can be registered with agents while
-    maintaining proper type safety and method binding support. The Tool class handles
-    all schema generation and OpenAI compatibility.
+    This decorator creates a Tool instance that can be registered with agents.
 
     Uses the global tool registry to ensure shared tool instances across all agents,
     preventing duplication and reducing memory usage.
@@ -401,22 +317,24 @@ def tool(
         name: Tool name (defaults to function name)
         label: UI-friendly display label (defaults to tool name)
         description: Tool description (defaults to first line of docstring)
-        agent: Target agent name (optional, for targeting specific agents)
+        agent: Target agent name(s) (optional, for targeting specific agents)
         tags: Tags for categorization
         group: Group for organization
         icon: Icon identifier for UI display
         icon_type: Icon type (heroicon, custom, provider, emoji, url)
         icon_color: Optional color for the icon (e.g., "blue", "red", "green")
         icon_variant: Icon variant (outline, solid)
-        examples: Usage examples
         retry_config: Retry configuration for error handling
         inject_context_on_error: Whether to inject context on errors
-        require_approval: Whether tool requires human approval before execution.
+        require_approval: Whether tool requires user approval before execution.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
+        show_prompt_to_user: Whether user-interaction prompt events from this tool
+            are promoted to users in the timeline.
+        show_in_timeline: Whether this tool's container appears in the timeline.
 
     Returns:
-        DecoratedToolFunction that maintains type safety and supports method binding
+        DecoratedToolFunction
 
     Example:
         ```python
@@ -454,7 +372,7 @@ def tool(
         @tool(require_approval=True)
         def send_email(to: str, subject: str, body: str) -> str:
             '''Send an email to a customer.'''
-            # This will require human approval before execution
+            # This will require user approval before execution
             return f"Email sent to {to}"
         ```
     """
@@ -506,15 +424,12 @@ def tool(
             if return_type_str:
                 func_description = f"{func_description}\n\nReturns:\n- type: {return_type_str}"
 
-        # Extract parameter descriptions and examples from docstring
+        # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
-        docstring_examples = extract_examples_from_docstring(docstring)
-
-        # Use provided examples or docstring examples
-        tool_examples = examples or docstring_examples
 
         # Process approval configuration
         approval_config = _process_approval_config(require_approval, func_name)
+        target_agents = _normalize_target_agents(agent)
 
         # Check if tool already exists in global registry
         existing_tool = global_tool_registry.get_tool(func_name)
@@ -532,12 +447,18 @@ def tool(
                 if source_type is not None:
                     tool_instance.source_type = source_type
                     logger.debug(f"Updated source_type for existing tool '{func_name}'")
+                if show_prompt_to_user is not None:
+                    tool_instance.show_prompt_to_user = show_prompt_to_user
+                if show_in_timeline is not None:
+                    tool_instance.show_in_timeline = show_in_timeline
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
             except Exception:
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
+            # Keep global target-agent mapping in sync for re-decorated tools.
+            tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(
@@ -551,14 +472,14 @@ def tool(
                 icon_type=icon_type,
                 icon_color=icon_color,
                 icon_variant=icon_variant,
-                examples=[ex.model_dump() if hasattr(ex, "model_dump") else ex for ex in tool_examples],
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
                 source_type=source_type,
+                show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
+                show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
             )
 
             # Register with global registry
-            target_agents = [agent] if agent else None
             tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
 
             logger.debug(
@@ -608,7 +529,6 @@ def _process_approval_config(require_approval: bool, tool_name: str) -> Optional
         timeout_seconds=300,  # 5 minutes default
         auto_approve_after_success=0,  # No auto-approval by default
         escalate_on_timeout=False,
-        require_reason_on_denial=True,
     )
 
 

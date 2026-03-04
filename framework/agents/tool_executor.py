@@ -13,7 +13,7 @@ from framework.batch.processor import process_sub_agent_job, process_tool_job
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext, USER_INTERACTION_EVENT_TYPES
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -160,6 +160,8 @@ class ToolExecutor:
                         label=(display_metadata or {}).get("label"),
                         description=(display_metadata or {}).get("description"),
                         content_type=(display_metadata or {}).get("content_type") or "json",
+                        show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),
+                        show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
                         additional_data={
                             "non_blocking": True,
                             "execution_status": execution_status,
@@ -268,6 +270,8 @@ class ToolExecutor:
                                 "label": getattr(display_obj, "label", None) or getattr(display_obj, "name", tool_name),
                                 "description": getattr(display_obj, "description", None),
                                 "source_type": getattr(display_obj, "source_type", None),
+                                "show_prompt_to_user": getattr(display_obj, "show_prompt_to_user", False),
+                                "show_in_timeline": getattr(display_obj, "show_in_timeline", True),
                             }
                         tool_seq = context.next_seq()
                         tool_part_seqs[tool_call_id] = tool_seq
@@ -528,28 +532,43 @@ class ToolExecutor:
                         # By reassigning seq here, all events have monotonically increasing values.
                         event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
-                        # Approval events always pass through
-                        is_approval_event = event_with_seq.type in (
-                            EventType.APPROVAL_REQUIRED,
-                            EventType.APPROVAL_PENDING,
-                            EventType.APPROVAL_APPROVED,
-                            EventType.APPROVAL_DENIED,
-                            EventType.APPROVAL_MODIFIED,
-                            EventType.APPROVAL_TIMEOUT,
-                            EventType.APPROVAL_BYPASSED,
-                            EventType.APPROVAL_ESCALATED,
-                        )
-                        # If verbose=False, nested START/END events are suppressed, but approval events
-                        # must still be visible to the user. Re-attach approvals to the parent call_id
+                        is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
+
+                        # Persist interaction events before call_id rewrite so they
+                        # store under the tool's original call_id. _tool_events in
+                        # conversations.py reconstructs them on refresh via this
+                        # same child-part structure used by _persist_background_interaction_event.
+                        if is_user_interaction_event and context.conversation_id and not is_sub_agent:
+                            try:
+                                payload = event_with_seq.content if isinstance(event_with_seq.content, dict) else {"value": event_with_seq.content}
+                                await ExecutionService.record_text_segment(
+                                    conversation_id=context.conversation_id,
+                                    call_id=event_with_seq.call_id,
+                                    parent_call_id=event_with_seq.call_id,
+                                    root_call_id=context.root_call_id,
+                                    content="",
+                                    seq=event_with_seq.seq,
+                                    extra_metadata={
+                                        "interaction_event_type": event_with_seq.type.value,
+                                        "interaction_payload": payload,
+                                    },
+                                    part_id=f"fg_interaction_{event_with_seq.call_id}_{event_with_seq.seq}",
+                                )
+                            except Exception:
+                                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+
+                        # When verbose=False, nested events are suppressed, but
+                        # user-interaction events (approvals, questions) must
+                        # always reach the client. Re-attach to the parent call_id
                         # so they render in the visible container.
-                        if is_approval_event and not context.verbose:
+                        if is_user_interaction_event and not context.verbose:
                             event_with_seq = dataclasses.replace(
                                 event_with_seq,
                                 call_id=context.call_id,
                                 parent_call_id=context.parent_call_id,
                                 root_call_id=context.root_call_id,
                             )
-                        if context.verbose or is_approval_event:
+                        if context.verbose or is_user_interaction_event:
                             await event_queue.put(event_with_seq)
 
                         if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):

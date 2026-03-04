@@ -1,13 +1,15 @@
 import asyncio
 import json
+import time
 import uuid
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolValidationError
-from framework.models.executable import EventType
+from framework.models.executable import Event, EventType
 from framework.tools.tool import Tool
-from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.clean_validation import _inline_local_refs, parse_tool_input_to_args
 
 
 @pytest.mark.asyncio
@@ -65,5 +67,366 @@ async def test_cancelled_error_propagates_out_of_run():
 
     with pytest.raises(asyncio.CancelledError):
         await consume()
+
+
+@pytest.mark.asyncio
+async def test_async_generator_tool_forwards_event_chunks_directly():
+    async def question_stream():
+        yield Event(
+            type=EventType.QUESTION_REQUIRED,
+            call_id="question_call",
+            content={"id": "q1", "tool_name": "ask_question"},
+        )
+        yield {"status": "answered"}
+
+    tool = Tool(
+        name=f"question_stream_{uuid.uuid4().hex}",
+        description="emit typed question events from generator",
+        func=question_stream,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
+    assert len(required) == 1
+    assert required[0].content == {"id": "q1", "tool_name": "ask_question"}
+    assert required[0].seq is not None
+
+    # Ensure question event is not wrapped as a DELTA payload.
+    assert not any(
+        e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("id") == "q1"
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_event_only_generator_end_result_is_reflected_in_parent_end():
+    async def event_only_stream():
+        yield Event.delta(
+            call_id="child_call",
+            content={"phase": "done"},
+        )
+        yield Event.end(
+            call_id="child_call",
+            result={"status": "ok", "value": 42},
+        )
+
+    tool = Tool(
+        name=f"event_only_stream_{uuid.uuid4().hex}",
+        description="event-only stream should still set parent result",
+        func=event_only_stream,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    assert events
+    assert events[-1].type == EventType.END
+    assert isinstance(events[-1].content, dict)
+    assert events[-1].content.get("result") == {"status": "ok", "value": 42}
+
+
+@pytest.mark.asyncio
+async def test_async_generator_skips_none_raw_chunks():
+    async def stream_with_none():
+        yield None
+        yield "ok"
+
+    tool = Tool(
+        name=f"stream_with_none_{uuid.uuid4().hex}",
+        description="stream that emits a None raw chunk",
+        func=stream_with_none,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=True, verbose=False):
+        events.append(event)
+
+    delta_contents = [e.content for e in events if e.type == EventType.DELTA]
+    assert None not in delta_contents
+    assert "ok" in delta_contents
+
+
+@pytest.mark.asyncio
+async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="unit-test",
+                    answers={"q1": "a"},
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    events = []
+    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+        events.append(event)
+
+    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
+    answered = [e for e in events if e.type == EventType.QUESTION_ANSWERED]
+    assert len(required) == 1
+    assert len(answered) == 1
+    assert required[0].content["tool_name"] == "ask_question"
+    assert answered[0].content["answers"] == {"q1": "a"}
+
+    wrapped_question_types = {
+        EventType.QUESTION_REQUIRED.value,
+        EventType.QUESTION_ANSWERED.value,
+        EventType.QUESTION_TIMEOUT.value,
+    }
+
+    def _is_wrapped_question_delta(event: Event) -> bool:
+        if event.type != EventType.DELTA or not isinstance(event.content, dict):
+            return False
+        delta_type = event.content.get("type")
+        if isinstance(delta_type, EventType):
+            delta_type = delta_type.value
+        return delta_type in wrapped_question_types
+
+    assert not any(_is_wrapped_question_delta(e) for e in events)
+    assert any(
+        e.type == EventType.DELTA
+        and isinstance(e.content, dict)
+        and e.content.get("status") == "answered"
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            response_future = asyncio.get_running_loop().create_future()
+
+            async def _resolve():
+                await asyncio.sleep(0.1)
+                response_future.set_result(
+                    ask_question_module.QuestionResponse(
+                        request_id=request.id,
+                        responder="unit-test",
+                        answers={"q1": "a"},
+                    )
+                )
+
+            asyncio.create_task(_resolve())
+            return response_future
+
+        async def cancel_request(self, request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    original_timeout = ask_question_tool.timeout
+    ask_question_tool.timeout = 0.05
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    try:
+        events = []
+        started_at = time.monotonic()
+        async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+            events.append(event)
+        elapsed = time.monotonic() - started_at
+    finally:
+        ask_question_tool.timeout = original_timeout
+
+    assert elapsed >= 0.09
+    assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
+    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    assert not any(e.type == EventType.ERROR for e in events)
+
+
+@pytest.mark.asyncio
+async def test_user_interaction_generator_timeout_resumes_after_interaction_completion():
+    async def interaction_then_hangs_after_answer():
+        yield Event(
+            type=EventType.QUESTION_REQUIRED,
+            call_id="question_call",
+            content={"id": "q1", "tool_name": "ask_question"},
+        )
+        # This wait simulates user response time and should not consume tool timeout budget.
+        await asyncio.sleep(0.1)
+        yield Event(
+            type=EventType.QUESTION_ANSWERED,
+            call_id="question_call",
+            content={"id": "q1", "tool_name": "ask_question", "answers": {"q1": "a"}},
+        )
+        # After interaction resolves, timeout enforcement should resume.
+        await asyncio.sleep(0.2)
+        yield {"status": "late"}
+
+    tool = Tool(
+        name=f"interaction_resume_timeout_{uuid.uuid4().hex}",
+        description="interaction timeout resumes post-answer",
+        func=interaction_then_hangs_after_answer,
+    )
+    tool.timeout = 0.05
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
+    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    content = error_events[0].content
+    assert isinstance(content, dict)
+    assert content.get("error_type") == "ToolExecutionError"
+    assert "timed out" in str(content.get("error_message", "")).lower()
+
+
+@pytest.mark.asyncio
+async def test_ask_question_tool_populates_request_owner_from_request_context(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from tools.internal import ask_question as ask_question_module
+
+    captured_user_ids: list[str | None] = []
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            captured_user_ids.append(request.user_id)
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="unit-test",
+                    answers={"q1": "a"},
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [
+                    {"id": "a", "label": "Option A"},
+                    {"id": "b", "label": "Option B"},
+                ],
+            }
+        ]
+    }
+
+    set_full_context(
+        bearer_token=None,
+        tenant_id="test-tenant",
+        user_id="auth0|owner-user",
+    )
+    try:
+        async for _ in ask_question_tool.run(
+            input=json.dumps(payload),
+            stream=True,
+            verbose=False,
+        ):
+            pass
+    finally:
+        clear_context()
+
+    assert captured_user_ids == ["auth0|owner-user"]
+
+
+def test_inline_local_refs_unresolved_ref_falls_back_without_ref_leak():
+    schema_node = {"$ref": "#/$defs/Missing"}
+    inlined = _inline_local_refs(schema_node, defs={})
+    assert inlined == {"type": "object"}
+
+    schema_with_overrides = {
+        "$ref": "#/$defs/Missing",
+        "description": "payload",
+        "additionalProperties": False,
+    }
+    inlined_with_overrides = _inline_local_refs(schema_with_overrides, defs={})
+    assert "$ref" not in inlined_with_overrides
+    assert inlined_with_overrides["type"] == "object"
+    assert inlined_with_overrides["description"] == "payload"
+    assert inlined_with_overrides["additionalProperties"] is False
+
+
+@pytest.mark.asyncio
+async def test_async_generator_tool_timeout_is_enforced():
+    async def slow_stream():
+        await asyncio.sleep(0.2)
+        yield {"status": "late"}
+
+    tool = Tool(
+        name=f"slow_stream_{uuid.uuid4().hex}",
+        description="slow async generator",
+        func=slow_stream,
+    )
+    tool.timeout = 0.05
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    content = error_events[0].content
+    assert isinstance(content, dict)
+    assert content.get("error_type") == "ToolExecutionError"
+    assert "timed out" in str(content.get("error_message", "")).lower()
 
 

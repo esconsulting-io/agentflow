@@ -9,7 +9,6 @@ import ast
 import asyncio
 import contextlib
 import inspect
-import json
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -17,6 +16,7 @@ from dataclasses import replace
 from functools import cached_property
 from typing import Any, Optional, get_type_hints
 
+from framework.context.tool_context import get_user_id
 from framework.exceptions import (
     ToolError,
     ToolExecutionError,
@@ -28,7 +28,6 @@ from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,
     ApprovalStatus,
-    RiskLevel,
 )
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
@@ -37,6 +36,7 @@ from framework.models.executable import (
     EventType,
     Executable,
     ExecutionContext,
+    USER_INTERACTION_EVENT_TYPES,
 )
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.clean_validation import (
@@ -51,6 +51,21 @@ from framework.tools.secure_executor import SecureExecutor
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
+
+_INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset({
+    EventType.APPROVAL_REQUIRED,
+    EventType.QUESTION_REQUIRED,
+})
+
+_INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset({
+    EventType.APPROVAL_APPROVED,
+    EventType.APPROVAL_DENIED,
+    EventType.APPROVAL_TIMEOUT,
+    EventType.APPROVAL_ESCALATED,
+    EventType.APPROVAL_BYPASSED,
+    EventType.QUESTION_ANSWERED,
+    EventType.QUESTION_TIMEOUT,
+})
 
 
 class Tool(Executable):
@@ -70,6 +85,7 @@ class Tool(Executable):
         Tools may return any of these types:
         - JSON-serializable value (dict, list, str, int, float, bool, None)
         - AsyncGenerator yielding JSON-serializable values (for streaming)
+        - AsyncGenerator yielding Event objects (forwarded directly as typed events)
         - Pydantic BaseModel (automatically serialized via model_dump)
 
         All returns are serialized via tool_result_to_jsonable() before
@@ -93,7 +109,6 @@ class Tool(Executable):
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        examples: list[dict[str, Any]] | None = None,
         param_descriptions: dict[str, str] | None = None,
         # Security options
         secure_execution: bool = True,
@@ -109,6 +124,10 @@ class Tool(Executable):
         approval_config: Optional["ApprovalConfig"] = None,
         # Source type for UI sidebar derivation
         source_type: str | None = None,
+        # Promote user-interaction prompts from this tool to users
+        show_prompt_to_user: bool = False,
+        # Control visibility of this tool's container in the timeline
+        show_in_timeline: bool = True,
         **kwargs,
     ):
         """
@@ -127,7 +146,6 @@ class Tool(Executable):
             icon_color: Optional color for the icon (e.g., "blue", "red", "green")
             icon_variant: Icon variant (outline, solid)
             animation_type: Optional animation type for the icon
-            examples: Usage examples
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
             execution_timeout: Timeout for secure execution
@@ -137,9 +155,12 @@ class Tool(Executable):
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: Specific exceptions that trigger retries
             max_retry_time: Maximum total time to spend retrying
-            approval_config: Configuration for human approval requirements
+            approval_config: Configuration for user approval requirements
             source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
                 Used by the conversation timeline builder to derive sources from tool outputs.
+            show_prompt_to_user: Whether user-interaction prompt events from this tool
+                are promoted to users in the timeline.
+            show_in_timeline: Whether this tool's container appears in the timeline.
             **kwargs: Additional arguments passed to Executable
         """
         # Extract tool-specific kwargs before passing to parent
@@ -162,7 +183,6 @@ class Tool(Executable):
         self.icon_color = icon_color
         self.icon_variant = icon_variant
         self.animation_type = animation_type
-        self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
 
         # Security configuration
@@ -183,6 +203,9 @@ class Tool(Executable):
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
         self.source_type = source_type
+
+        self.show_prompt_to_user = show_prompt_to_user
+        self.show_in_timeline = show_in_timeline
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -396,10 +419,6 @@ class Tool(Executable):
             },
         }
 
-    def get_examples(self) -> list[dict[str, Any]]:
-        """Return examples of using this tool."""
-        return self.examples
-
     @cached_property
     def _openai_parameters_schema(self) -> dict[str, Any]:
         """Single source of truth for OpenAI parameter schema (cached)."""
@@ -480,7 +499,16 @@ class Tool(Executable):
                 description=self.description,
                 content_type=self.inferred_content_type,
                 icon_color=self.icon_color,
+                show_prompt_to_user=self.show_prompt_to_user,
+                show_in_timeline=self.show_in_timeline,
             )
+
+        # Ensure request-scoped user identity is available to tools that rely on
+        # hidden framework kwargs (for example ask_question ownership binding).
+        if kwargs.get("user_id") is None:
+            context_user_id = get_user_id()
+            if context_user_id:
+                kwargs["user_id"] = context_user_id
 
         # Call the parent run method with enhanced metadata
         async for event in super().run(
@@ -705,6 +733,7 @@ class Tool(Executable):
                 "call_id": context.call_id,
                 "parent_call_id": context.parent_call_id,
                 "root_call_id": context.root_call_id,
+                "user_id": context.user_id,
                 "verbose": context.verbose,
             }
 
@@ -741,66 +770,6 @@ class Tool(Executable):
             raise ValueError("No function definition found in code")
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}")
-
-    def _assess_risk_level(self, validated_args: dict[str, Any]) -> "RiskLevel":
-        """
-        Assess the risk level of tool execution based on arguments.
-
-        This is a basic implementation that can be extended with more sophisticated
-        risk assessment logic.
-
-        Args:
-            validated_args: Tool arguments
-
-        Returns:
-            Risk level as RiskLevel enum
-        """
-        # Enhanced risk assessment
-        high_risk_keywords = [
-            "delete",
-            "remove",
-            "drop",
-            "destroy",
-            "kill",
-            "terminate",
-            "truncate",
-            "admin",
-            "root",
-            "sudo",
-            "production",
-            "deploy",
-            "execute",
-            "exec",
-        ]
-        medium_risk_keywords = [
-            "update",
-            "modify",
-            "change",
-            "alter",
-            "send",
-            "post",
-            "put",
-            "write",
-            "save",
-            "upload",
-            "download",
-            "api",
-            "request",
-            "file",
-        ]
-
-        # Check tool name, description, and arguments for risk keywords
-        tool_text = f"{self.name} {self.description or ''} {json.dumps(validated_args)}".lower()
-
-        for keyword in high_risk_keywords:
-            if keyword in tool_text:
-                return RiskLevel.HIGH
-
-        for keyword in medium_risk_keywords:
-            if keyword in tool_text:
-                return RiskLevel.MEDIUM
-
-        return RiskLevel.LOW
 
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""
@@ -840,15 +809,12 @@ class Tool(Executable):
             tool_name=self.name,
             arguments=validated_args,
             description=self.description,
-            risk_level=self._assess_risk_level(validated_args),
             conversation_id=context.conversation_id,
             user_id=getattr(context, "user_id", None),
             agent_name=getattr(context, "agent_name", None),
             call_id=context.call_id,
             session_id=getattr(context, "session_id", None),
             timeout_seconds=timeout,
-            allowed_approvers=getattr(self.approval_config, "allowed_approvers", None),
-            require_reason=getattr(self.approval_config, "require_reason_on_denial", True),
         )
 
         mgr.pending_requests[approval_request.id] = approval_request
@@ -880,6 +846,8 @@ class Tool(Executable):
                 label=self.label or self.name,
                 description="Waiting for approval…",
                 content_type="approval",
+                show_prompt_to_user=self.show_prompt_to_user,
+                show_in_timeline=self.show_in_timeline,
             ),
             seq=context.next_seq(),
         )
@@ -906,6 +874,8 @@ class Tool(Executable):
             )
 
         if response.status == ApprovalStatus.DENIED:
+            denial_reason = getattr(response, "reason", None)
+            approver = getattr(response, "approver", "Unknown")
             with contextlib.suppress(Exception):
                 yield Event(
                     type=EventType.APPROVAL_DENIED,
@@ -915,8 +885,8 @@ class Tool(Executable):
                     content={
                         "id": approval_request.id,
                         "tool_name": self.name,
-                        "reason": getattr(response, "reason", "Approval denied"),
-                        "approver": getattr(response, "approver", "Unknown"),
+                        "approver": approver,
+                        "reason": denial_reason,
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
@@ -924,11 +894,16 @@ class Tool(Executable):
                         label=self.label or self.name,
                         description="Approval denied",
                         content_type="approval",
+                        show_prompt_to_user=self.show_prompt_to_user,
+                        show_in_timeline=self.show_in_timeline,
                     ),
                     seq=context.next_seq(),
                 )
+            message = f"Approval denied for tool '{self.name}' by {approver}"
+            if denial_reason:
+                message = f"{message}: {denial_reason}"
             raise ToolExecutionError(
-                message=f"Approval denied for tool '{self.name}' by {getattr(response, 'approver', 'Unknown')}",
+                message=message,
                 tool_name=self.name,
                 inputs=validated_args,
                 execution_id=context.call_id,
@@ -936,8 +911,8 @@ class Tool(Executable):
                 error_type="APPROVAL_DENIED",
                 details={
                     "approval_request_id": approval_request.id,
-                    "approver": getattr(response, "approver", "Unknown"),
-                    "reason": getattr(response, "reason", None),
+                    "approver": approver,
+                    "reason": denial_reason,
                 },
             )
         elif response.status == ApprovalStatus.TIMEOUT:
@@ -970,6 +945,8 @@ class Tool(Executable):
                         label=self.label or self.name,
                         description="Approval granted",
                         content_type="approval",
+                        show_prompt_to_user=self.show_prompt_to_user,
+                        show_in_timeline=self.show_in_timeline,
                     ),
                     seq=context.next_seq(),
                 )
@@ -980,44 +957,114 @@ class Tool(Executable):
         """Convert execution result to events."""
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
-            string_chunks = []
-            final_object = None
-            async for chunk in result:
-                # If the chunk is already an Event, forward it directly
-                if isinstance(chunk, Event):
-                    # For sub-agent wrappers, the sub-agent now uses the wrapper's call_id
-                    # directly, so events with call_id == context.call_id are the sub-agent's
-                    # own content (DELTAs). Nested tool events have different call_ids.
+            timeout_seconds = float(self.timeout)
+            deadline = time.monotonic() + timeout_seconds
+            generator_exhausted = False
+            interaction_timeout_pause_started_at: float | None = None
+            emitted_parent_delta = False
+            terminal_result_from_events: Any | None = None
+            try:
+                while True:
+                    try:
+                        if interaction_timeout_pause_started_at is not None:
+                            chunk = await result.__anext__()
+                        else:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise asyncio.TimeoutError()
+                            chunk = await asyncio.wait_for(result.__anext__(), timeout=remaining)
+                    except StopAsyncIteration:
+                        generator_exhausted = True
+                        break
 
-                    # Capture result from END events for final_content
-                    if chunk.type == EventType.END and isinstance(chunk.content, dict):
-                        inner_result = chunk.content.get("result")
-                        if inner_result is not None:
-                            if isinstance(inner_result, (dict, list)):
-                                final_object = inner_result
-                            else:
-                                string_chunks.append(str(inner_result))
+                    # If the chunk is already an Event, forward it directly
+                    if isinstance(chunk, Event):
+                        chunk_type = chunk.type
+                        if not isinstance(chunk_type, EventType):
+                            with contextlib.suppress(Exception):
+                                chunk_type = EventType(chunk_type)
+                        if isinstance(chunk_type, EventType) and chunk_type in USER_INTERACTION_EVENT_TYPES:
+                            # User-interaction tools (for example ask_question) have their own
+                            # request-level timeout semantics and should not be pre-empted by the
+                            # generic tool async-generator timeout while waiting for user input.
+                            if (
+                                chunk_type in _INTERACTION_TIMEOUT_SUSPEND_START_EVENTS
+                                and interaction_timeout_pause_started_at is None
+                            ):
+                                interaction_timeout_pause_started_at = time.monotonic()
+                            elif (
+                                chunk_type in _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS
+                                and interaction_timeout_pause_started_at is not None
+                            ):
+                                deadline += time.monotonic() - interaction_timeout_pause_started_at
+                                interaction_timeout_pause_started_at = None
 
-                    # Forward events, ensuring root_call_id consistency
-                    yield replace(
-                        chunk,
-                        root_call_id=context.root_call_id,
-                    )
-                else:
-                    # Otherwise, wrap raw content in Event.delta
-                    if isinstance(chunk, (dict, list)):
-                        final_object = chunk  # Store the final object
+                        if (
+                            chunk_type == EventType.END
+                            and isinstance(chunk.content, dict)
+                            and "result" in chunk.content
+                        ):
+                            terminal_result_from_events = chunk.content.get("result")
+
+                        # Forward tool-emitted Event chunks as first-class events.
+                        # Normalize sequencing and context linkage so downstream timeline
+                        # consumers can order and render them consistently.
+                        normalized_parent_call_id = (
+                            chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
+                        )
+                        normalized_metadata = chunk.metadata or context.metadata
+                        normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
+                        yield replace(
+                            chunk,
+                            parent_call_id=normalized_parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=normalized_metadata,
+                            seq=normalized_seq,
+                        )
+                        if (
+                            chunk_type == EventType.DELTA
+                            and chunk.call_id == context.call_id
+                            and chunk.content is not None
+                        ):
+                            emitted_parent_delta = True
                     else:
-                        string_chunks.append(str(chunk))
+                        # Otherwise, wrap raw content in Event.delta
+                        normalized_chunk = tool_result_to_jsonable(chunk)
+                        if normalized_chunk is None:
+                            continue
+                        emitted_parent_delta = True
+                        yield Event.delta(
+                            call_id=context.call_id,
+                            content=normalized_chunk,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata,
+                            seq=context.next_seq(),
+                        )
 
+                if not emitted_parent_delta and terminal_result_from_events is not None:
                     yield Event.delta(
                         call_id=context.call_id,
-                        content=tool_result_to_jsonable(chunk),
+                        content=tool_result_to_jsonable(terminal_result_from_events),
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
                         seq=context.next_seq(),
                     )
+            except asyncio.TimeoutError as e:
+                raise ToolExecutionError(
+                    message=f"Tool execution timed out after {timeout_seconds} seconds",
+                    tool_name=self.name,
+                    inputs={},
+                    execution_id=f"execute_{self.name}",
+                    is_retryable=False,
+                    error_type="TIMEOUT",
+                    details={"timeout_seconds": timeout_seconds},
+                ) from e
+            finally:
+                if not generator_exhausted:
+                    with contextlib.suppress(Exception):
+                        await result.aclose()
         else:
             # Single result - yield it as a single delta
             yield Event.delta(
@@ -1072,13 +1119,6 @@ class Tool(Executable):
         """
         base_dict = super().to_dict()
 
-        # Get examples safely
-        examples = []
-        try:
-            examples = self.get_examples()
-        except Exception:
-            examples = []
-
         return {
             **base_dict,
             "id": self.id,
@@ -1086,12 +1126,13 @@ class Tool(Executable):
             "parameters": self._openai_parameters_schema,
             "group": getattr(self, "group", None),
             "tags": getattr(self, "tags", []),
-            "examples": examples,
             "secure_execution": getattr(self, "secure_execution", False),
             "execution_timeout": getattr(self, "execution_timeout", 10.0),
             "retry_strategy": getattr(self, "retry_strategy", None),
             "max_retries": getattr(self, "max_retries", 3),
             "source_type": getattr(self, "source_type", None),
+            "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
+            "show_in_timeline": getattr(self, "show_in_timeline", True),
         }
 
 

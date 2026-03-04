@@ -16,7 +16,6 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -26,7 +25,7 @@ GOOGLE_SEARCH_BASE_URL = "https://www.googleapis.com/customsearch/v1"
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="ResearchAgent",
     label="Search Company Web Results",
     tags=["research", "google", "search", "web", "company"],
     group="Account Research",

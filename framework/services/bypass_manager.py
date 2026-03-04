@@ -11,7 +11,6 @@ from framework.models.approval_models import (
     ApprovalRequest,
     BypassContext,
     EnvironmentType,
-    RiskLevel,
 )
 
 logger = get_logger()
@@ -54,13 +53,11 @@ class BypassManager:
             priority=3,
         )
         self.add_rule(
-            name="low_risk_notebook",
+            name="notebook_non_interactive",
             condition=lambda ctx, req: (
-                req.risk_level == RiskLevel.LOW
-                and ctx.environment == EnvironmentType.NOTEBOOK
-                and not ctx.interactive_session
+                ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session
             ),
-            reason="Low risk operation in non-interactive notebook",
+            reason="Non-interactive notebook execution",
             priority=10,
         )
 
@@ -70,9 +67,8 @@ class BypassManager:
             condition=lambda ctx, req: (
                 ctx.environment == EnvironmentType.SCRIPT
                 and not ctx.interactive_session
-                and req.risk_level != RiskLevel.HIGH
             ),
-            reason="Non-interactive script execution (not high risk)",
+            reason="Non-interactive script execution",
             priority=15,
         )
 

@@ -21,7 +21,6 @@ from config.settings import (
     DEFAULT_RESEARCH_PLANNING_LLM_CONFIG,
     DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
     DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG,
-    MASTER_AGENT_NAME,
 )
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
@@ -164,7 +163,7 @@ class ResearchState:
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="ResearchAgent",
     label="Run Deep Research",
     tags=["research", "web", "analysis"],
     group="Research & Analysis",

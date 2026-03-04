@@ -20,6 +20,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "constitution",
         "communication",
         "tool_guidance",
+        "available_skills",
         "error_handling",
         "knowledge_bases",
         "ui",
@@ -28,6 +29,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "salesforce_operations",
+        "available_skills",
         "error_handling",
     ],
     "MeetingsAgent": [
@@ -46,6 +48,11 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "artifact_draft_task",
+        "error_handling",
+    ],
+    "ResearchAgent": [
+        "role",
+        "sub_agent_context",
         "error_handling",
     ],
 }

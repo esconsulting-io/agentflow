@@ -14,7 +14,6 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -24,7 +23,7 @@ NEWSAPI_BASE_URL = "https://newsapi.org/v2"
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent="ResearchAgent",
     label="Fetch Company News",
     tags=["research", "news", "newsapi", "company", "articles"],
     group="Account Research",

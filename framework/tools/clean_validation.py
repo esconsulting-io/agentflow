@@ -30,6 +30,52 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
 }
 
 
+def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ...] = ()) -> Any:
+    """
+    Inline local JSON Schema refs (e.g. "#/$defs/Foo") into the node.
+
+    OpenAI tool schemas are more reliable when nested refs are expanded inline.
+    """
+    if isinstance(node, list):
+        return [_inline_local_refs(item, defs, ref_stack) for item in node]
+
+    if not isinstance(node, dict):
+        return node
+
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        def_name = ref.removeprefix("#/$defs/")
+        target = defs.get(def_name)
+        if isinstance(target, dict):
+            if def_name in ref_stack:
+                # Break recursive schema cycles (e.g., self-referential tree nodes).
+                # Preserve local overrides when present; otherwise fall back to a
+                # permissive object shape instead of recursing indefinitely.
+                overrides = {k: v for k, v in node.items() if k != "$ref"}
+                if not overrides:
+                    return {"type": "object"}
+                return {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
+
+            # Preserve non-$ref keys on the referencing node as overrides.
+            overrides = {k: v for k, v in node.items() if k != "$ref"}
+            merged = {**target, **overrides}
+            return _inline_local_refs(merged, defs, ref_stack + (def_name,))
+
+        logger.warning(
+            "Unresolved local JSON schema ref '#/$defs/%s'; falling back to object schema.",
+            def_name,
+        )
+        overrides = {k: v for k, v in node.items() if k != "$ref"}
+        fallback: dict[str, Any] = {"type": "object"}
+        if overrides:
+            fallback.update(
+                {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
+            )
+        return fallback
+
+    return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
+
+
 def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> Any:
     """
     Map a limited JSON-schema property definition to a Python type.
@@ -353,16 +399,38 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
     """
     try:
         schema = param_model.model_json_schema()
+        defs = schema.get("$defs", {}) if isinstance(schema.get("$defs"), dict) else {}
 
         # Clean up the schema for OpenAI
-        properties = schema.get("properties", {})
+        properties = _inline_local_refs(schema.get("properties", {}), defs)
         required = schema.get("required", [])
 
-        # Remove Pydantic-specific fields
-        for _prop_name, prop_def in properties.items():
-            # Remove title, examples, etc.
-            prop_def.pop("title", None)
-            prop_def.pop("examples", None)
+        # Remove Pydantic-specific fields while preserving actual property names.
+        # Keys like "title" are valid parameter names inside a properties mapping.
+        def _strip_pydantic_metadata(value: Any, *, in_properties_map: bool = False) -> Any:
+            if isinstance(value, list):
+                return [_strip_pydantic_metadata(item) for item in value]
+            if not isinstance(value, dict):
+                return value
+
+            cleaned: dict[str, Any] = {}
+            for key, item in value.items():
+                if in_properties_map:
+                    cleaned[key] = _strip_pydantic_metadata(item)
+                    continue
+
+                if key in {"title", "examples", "$defs"}:
+                    continue
+
+                if key == "properties" and isinstance(item, dict):
+                    cleaned[key] = _strip_pydantic_metadata(item, in_properties_map=True)
+                    continue
+
+                cleaned[key] = _strip_pydantic_metadata(item)
+
+            return cleaned
+
+        properties = _strip_pydantic_metadata(properties, in_properties_map=True)
 
         return {"type": "object", "properties": properties, "required": required}
 

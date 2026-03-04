@@ -88,7 +88,7 @@ def sub_agent(
         enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
         knowledge_bases: List of knowledge base configs for retrieval
-        require_approval: Whether sub-agent requires human approval before execution.
+        require_approval: Whether sub-agent requires user approval before execution.
 
     Returns:
         The decorated class with _agent_config attribute (AgentConfig instance)

@@ -9,8 +9,6 @@ import ast
 import json
 from typing import Any
 
-from config.settings import MASTER_AGENT_NAME
-from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.secure_executor import SecureExecutor
 from tools.data.load_data import get_duckdb_connection
@@ -46,15 +44,15 @@ ALLOWED_IMPORTS = [
 ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
 
 
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="python_analysis",
-    label="Python Analysis",
-    description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
-    tags=["data", "python", "analysis", "sandbox"],
-    group="data_analysis",
-    icon="python_brand",
-)
+# @tool(
+#     agent=MASTER_AGENT_NAME,
+#     name="python_analysis",
+#     label="Python Analysis",
+#     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
+#     tags=["data", "python", "analysis", "sandbox"],
+#     group="data_analysis",
+#     icon="python_brand",
+# )
 def python_analysis(
     code: str,
     table_name: str | None = None,
@@ -377,15 +375,15 @@ print(json.dumps(result, default=str))
     return setup_code
 
 
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="python_stats",
-    label="Python Statistics",
-    description="Generate comprehensive statistical analysis of a dataset using Python.",
-    tags=["data", "statistics", "python", "analysis"],
-    group="data_analysis",
-    icon="python_brand",
-)
+# @tool(
+#     agent=MASTER_AGENT_NAME,
+#     name="python_stats",
+#     label="Python Statistics",
+#     description="Generate comprehensive statistical analysis of a dataset using Python.",
+#     tags=["data", "statistics", "python", "analysis"],
+#     group="data_analysis",
+#     icon="python_brand",
+# )
 def python_stats(
     table_name: str, columns: list[str] | None = None, include_correlations: bool = True
 ) -> dict[str, Any]:

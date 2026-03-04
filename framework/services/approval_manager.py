@@ -1,5 +1,5 @@
 """
-Approval manager for human approval workflows in tool calling.
+Approval manager for user approval workflows in tool calling.
 """
 import asyncio
 import time
@@ -106,15 +106,20 @@ class ApprovalManager:
             # Always cleanup resources
             await self._cleanup_request(request.id)
 
-    async def respond_to_approval(self, request_id: str, status: ApprovalStatus, approver_id: str,
-                                  reason: str | None = None, modified_arguments: dict[str, Any] | None = None) -> bool:
+    async def respond_to_approval(
+        self,
+        request_id: str,
+        status: ApprovalStatus,
+        approver_id: str,
+        reason: str | None = None,
+    ) -> bool:
         """Respond to an approval request."""
         if request_id not in self.response_futures:
             raise ApprovalNotFoundError(request_id)
         request = self.pending_requests.get(request_id)
         if not request:
             raise ApprovalNotFoundError(request_id)
-        if request.allowed_approvers and approver_id not in request.allowed_approvers:
+        if request.user_id and approver_id != request.user_id:
             raise ApprovalPermissionError(approver_id, request_id)
 
         response = ApprovalResponse(
@@ -122,7 +127,6 @@ class ApprovalManager:
             status=status,
             approver=approver_id,
             reason=reason,
-            modified_arguments=modified_arguments,
         )
         future = self.response_futures[request_id]
         if not future.done():
@@ -132,11 +136,13 @@ class ApprovalManager:
 
     async def get_pending_approvals(self, approver_id: str | None = None, include_expired: bool = False) -> list[ApprovalRequest]:
         """Get pending approval requests, optionally filtered by approver."""
-        pending = [
-            req for req in self.pending_requests.values()
-            if (include_expired or not req.is_expired())
-            and (not approver_id or not req.allowed_approvers or approver_id in req.allowed_approvers)
-        ]
+        pending: list[ApprovalRequest] = []
+        for req in self.pending_requests.values():
+            if not include_expired and req.is_expired():
+                continue
+            if approver_id and req.user_id and req.user_id != approver_id:
+                continue
+            pending.append(req)
         return sorted(pending, key=lambda r: r.timestamp, reverse=True)
 
     async def cancel_approval(self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system") -> bool:

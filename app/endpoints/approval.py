@@ -1,7 +1,7 @@
 """
 Enhanced Approval API Endpoints
 
-FastAPI endpoints for managing human approval workflows in tool execution.
+FastAPI endpoints for managing user approval workflows in tool execution.
 Provides comprehensive approval management with better error handling.
 """
 
@@ -38,7 +38,6 @@ class ApprovalResponseRequest(BaseModel):
 
     status: ApprovalStatus = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for the decision")
-    modified_arguments: dict[str, Any] | None = Field(None, description="Modified tool arguments")
 
 
 class BulkApprovalRequest(BaseModel):
@@ -183,7 +182,7 @@ async def get_approval_request(
             raise HTTPException(status_code=404, detail="Approval request not found")
 
         # Check if user can view this approval
-        if approval.allowed_approvers and current_user.auth0_user_id not in approval.allowed_approvers:
+        if approval.user_id and approval.user_id != current_user.auth0_user_id:
             raise HTTPException(status_code=403, detail="Not authorized to view this approval")
 
         return approval
@@ -222,7 +221,6 @@ async def respond_to_approval(
             status=response_data.status,
             approver_id=current_user.auth0_user_id,
             reason=response_data.reason,
-            modified_arguments=response_data.modified_arguments,
         )
 
         if not success:
@@ -242,7 +240,9 @@ async def respond_to_approval(
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail="Approval request not found") from None
     except ApprovalPermissionError:
-        raise HTTPException(status_code=403, detail="Not authorized to approve this request") from None
+        raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to respond to approval {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

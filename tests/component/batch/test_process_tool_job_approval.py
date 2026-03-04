@@ -66,7 +66,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
     calls = record_text_segment.await_args_list
     assert calls, "Expected approval/completion timeline persistence calls"
     has_approval_segment = any(
-        (kwargs.get("extra_metadata") or {}).get("approval_event_type") == "approval_required"
+        (kwargs.get("extra_metadata") or {}).get("interaction_event_type") == "approval_required"
         for _, kwargs in calls
     )
     assert has_approval_segment, "Expected persisted approval_required segment for background tool"

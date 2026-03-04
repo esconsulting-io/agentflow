@@ -12,6 +12,7 @@ Startup is split into two phases:
 """
 
 import os
+from pathlib import Path
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -83,6 +84,11 @@ class Application:
         logger.info("Loading application tools...")
         await self._load_application_tools()
         logger.info("Application tools loaded")
+
+        # Step 3b: Discover filesystem skills (global)
+        logger.info("Discovering agent skills...")
+        await self._discover_skills()
+        logger.info("Agent skills discovery complete")
 
         # Step 4: Create registry instance (empty — per-tenant data loads lazily)
         self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
@@ -171,12 +177,10 @@ class Application:
 
         default_model = DEFAULT_AGENT_LLM_MODEL
         request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
-        enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
 
         self.llm_service = LiteLLMService(
             default_model=default_model,
             request_timeout=request_timeout,
-            enable_prompt_caching=enable_prompt_caching,
         )
 
         ServiceRegistry.register("llm_service", self.llm_service)
@@ -213,6 +217,16 @@ class Application:
 
         except Exception as e:
             logger.warning(f"Error loading code-based tools: {e}")
+
+    async def _discover_skills(self) -> None:
+        """Discover filesystem skills and populate the global skill registry."""
+        try:
+            from framework.skills import global_skill_registry
+
+            skill_dirs = [Path(__file__).resolve().parent.parent / "skills"]
+            global_skill_registry.discover(skill_dirs)
+        except Exception as e:
+            logger.warning(f"Error discovering skills: {e}")
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""
