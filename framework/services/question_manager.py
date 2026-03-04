@@ -5,6 +5,8 @@ Question manager for structured ask_question workflows.
 from __future__ import annotations
 
 import asyncio
+import os
+from threading import Lock
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionPermissionError, QuestionRequest, QuestionResponse
@@ -158,10 +160,40 @@ class QuestionManager:
 
 
 _question_manager: QuestionManager | None = None
+_question_manager_lock = Lock()
+_question_manager_multi_worker_warning_emitted = False
+
+
+def _configured_worker_count() -> int:
+    """Best-effort worker count from common deployment env vars."""
+    for key in ("UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS"):
+        raw = os.getenv(key)
+        if not raw:
+            continue
+        try:
+            parsed = int(raw.strip())
+        except ValueError:
+            continue
+        if parsed > 0:
+            return parsed
+    return 1
 
 
 def get_question_manager() -> QuestionManager:
     global _question_manager
-    if _question_manager is None:
-        _question_manager = QuestionManager()
+    global _question_manager_multi_worker_warning_emitted
+    if _question_manager is not None:
+        return _question_manager
+    with _question_manager_lock:
+        if _question_manager is None:
+            _question_manager = QuestionManager()
+            worker_count = _configured_worker_count()
+            if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
+                logger.warning(
+                    "QuestionManager is process-local and not shared across worker processes "
+                    "(configured_workers=%s). Use a single worker or a shared backend for "
+                    "cross-worker question response handling.",
+                    worker_count,
+                )
+                _question_manager_multi_worker_warning_emitted = True
     return _question_manager

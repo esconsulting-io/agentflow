@@ -29,6 +29,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "salesforce_operations",
+        "available_skills",
         "error_handling",
     ],
     "MeetingsAgent": [
