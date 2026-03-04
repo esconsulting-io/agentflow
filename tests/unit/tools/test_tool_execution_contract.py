@@ -102,6 +102,34 @@ async def test_async_generator_tool_forwards_event_chunks_directly():
 
 
 @pytest.mark.asyncio
+async def test_event_only_generator_end_result_is_reflected_in_parent_end():
+    async def event_only_stream():
+        yield Event.delta(
+            call_id="child_call",
+            content={"phase": "done"},
+        )
+        yield Event.end(
+            call_id="child_call",
+            result={"status": "ok", "value": 42},
+        )
+
+    tool = Tool(
+        name=f"event_only_stream_{uuid.uuid4().hex}",
+        description="event-only stream should still set parent result",
+        func=event_only_stream,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        events.append(event)
+
+    assert events
+    assert events[-1].type == EventType.END
+    assert isinstance(events[-1].content, dict)
+    assert events[-1].content.get("result") == {"status": "ok", "value": 42}
+
+
+@pytest.mark.asyncio
 async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: pytest.MonkeyPatch):
     from tools.internal import ask_question as ask_question_module
 

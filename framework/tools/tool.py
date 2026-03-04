@@ -1009,6 +1009,8 @@ class Tool(Executable):
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
             interaction_timeout_pause_started_at: float | None = None
+            emitted_parent_delta = False
+            terminal_result_from_events: Any | None = None
             try:
                 while True:
                     try:
@@ -1045,6 +1047,13 @@ class Tool(Executable):
                                 deadline += time.monotonic() - interaction_timeout_pause_started_at
                                 interaction_timeout_pause_started_at = None
 
+                        if (
+                            chunk_type == EventType.END
+                            and isinstance(chunk.content, dict)
+                            and "result" in chunk.content
+                        ):
+                            terminal_result_from_events = chunk.content.get("result")
+
                         # Forward tool-emitted Event chunks as first-class events.
                         # Normalize sequencing and context linkage so downstream timeline
                         # consumers can order and render them consistently.
@@ -1060,16 +1069,35 @@ class Tool(Executable):
                             metadata=normalized_metadata,
                             seq=normalized_seq,
                         )
+                        if (
+                            chunk_type == EventType.DELTA
+                            and chunk.call_id == context.call_id
+                            and chunk.content is not None
+                        ):
+                            emitted_parent_delta = True
                     else:
                         # Otherwise, wrap raw content in Event.delta
+                        normalized_chunk = tool_result_to_jsonable(chunk)
+                        if normalized_chunk is not None:
+                            emitted_parent_delta = True
                         yield Event.delta(
                             call_id=context.call_id,
-                            content=tool_result_to_jsonable(chunk),
+                            content=normalized_chunk,
                             parent_call_id=context.parent_call_id,
                             root_call_id=context.root_call_id,
                             metadata=context.metadata,
                             seq=context.next_seq(),
                         )
+
+                if not emitted_parent_delta and terminal_result_from_events is not None:
+                    yield Event.delta(
+                        call_id=context.call_id,
+                        content=tool_result_to_jsonable(terminal_result_from_events),
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
+                    )
             except asyncio.TimeoutError as e:
                 raise ToolExecutionError(
                     message=f"Tool execution timed out after {timeout_seconds} seconds",
