@@ -31,9 +31,7 @@ class EventType(str, Enum):
 
     # Approval workflow events
     APPROVAL_REQUIRED = "approval_required"
-    APPROVAL_PENDING = "approval_pending"
     APPROVAL_APPROVED = "approval_approved"
-    APPROVAL_MODIFIED = "approval_modified"
     APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_ESCALATED = "approval_escalated"
@@ -47,9 +45,7 @@ class EventType(str, Enum):
 
 USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
     EventType.APPROVAL_REQUIRED,
-    EventType.APPROVAL_PENDING,
     EventType.APPROVAL_APPROVED,
-    EventType.APPROVAL_MODIFIED,
     EventType.APPROVAL_DENIED,
     EventType.APPROVAL_TIMEOUT,
     EventType.APPROVAL_ESCALATED,

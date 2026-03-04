@@ -133,7 +133,6 @@ class ApprovalResponse(BaseModel):
     status: ApprovalStatus
     approver: str
     reason: str | None = None
-    modified_arguments: dict[str, Any] | None = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
     # Response metadata
@@ -287,7 +286,6 @@ class ApprovalEventType:
 
     APPROVAL_REQUIRED = "approval_required"
     APPROVAL_APPROVED = "approval_approved"
-    APPROVAL_MODIFIED = "approval_modified"
     APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_BYPASSED = "approval_bypassed"

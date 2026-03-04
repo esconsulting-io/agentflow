@@ -112,7 +112,6 @@ class ApprovalManager:
         status: ApprovalStatus,
         approver_id: str,
         reason: str | None = None,
-        modified_arguments: dict[str, Any] | None = None,
     ) -> bool:
         """Respond to an approval request."""
         if request_id not in self.response_futures:
@@ -128,7 +127,6 @@ class ApprovalManager:
             status=status,
             approver=approver_id,
             reason=reason,
-            modified_arguments=modified_arguments,
         )
         future = self.response_futures[request_id]
         if not future.done():

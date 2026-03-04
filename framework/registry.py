@@ -107,7 +107,6 @@ class TenantToolState:
                             approval_config=approval_cfg,
                             args_schema=config.get('args_schema'),
                             param_descriptions=config.get('param_descriptions'),
-                            examples=config.get('examples'),
                         )
 
                         self._user_tools[tool.name] = tool

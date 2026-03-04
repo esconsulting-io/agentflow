@@ -142,7 +142,6 @@ class Tool:
         icon_color: str | None = None,
         args_schema: dict[str, Any] | None = None,
         param_descriptions: dict[str, str] | None = None,
-        examples: list[dict[str, Any]] | None = None,
         require_approval: bool = False,
         secure_execution: bool = True,
         execution_timeout: float | None = None,
@@ -163,7 +162,6 @@ class Tool:
             icon_color: Icon color
             args_schema: JSON schema for tool arguments
             param_descriptions: Descriptions for each parameter
-            examples: Usage examples
             require_approval: Whether tool requires approval before execution
             secure_execution: Whether to run in sandbox
             execution_timeout: Timeout in seconds
@@ -185,7 +183,6 @@ class Tool:
             "icon_color": icon_color,
             "args_schema": args_schema,
             "param_descriptions": param_descriptions,
-            "examples": examples,
             "require_approval": require_approval,
             "secure_execution": secure_execution,
             "execution_timeout": execution_timeout,

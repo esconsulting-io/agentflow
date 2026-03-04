@@ -49,7 +49,7 @@ class ToolService:
                           tags: list[str] | None = None, group: str | None = None, icon: str | None = None,
                           icon_type: str | None = None, icon_color: str | None = None, icon_variant: str | None = None, animation_type: str | None = None,
                           args_schema: dict[str, Any] | None = None, param_descriptions: dict[str, str] | None = None,
-                          examples: list[dict[str, Any]] | None = None, secure_execution: bool = True,
+                          secure_execution: bool = True,
                           execution_timeout: float | None = None, llm_usage: dict[str, Any] | None = None,
                           credentials: dict[str, Any] | None = None, require_approval: bool = False,
                           tool_type: str = 'custom') -> ToolData:
@@ -68,7 +68,6 @@ class ToolService:
             'animation_type': animation_type,
             'args_schema': args_schema,
             'param_descriptions': param_descriptions,
-            'examples': examples or [],
             'secure_execution': secure_execution,
             'execution_timeout': execution_timeout,
             'llm_usage': llm_usage,

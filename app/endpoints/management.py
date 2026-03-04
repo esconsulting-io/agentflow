@@ -392,7 +392,6 @@ async def get_tool_info(
             parameters=parameters,
             group=getattr(tool, "group", None),
             tags=getattr(tool, "tags", []),
-            examples=tool.get_examples(),
             requires_approval=(bool(tool.requires_approval()) if hasattr(tool, "requires_approval") else None),
         )
     except HTTPException:
@@ -465,7 +464,6 @@ async def register_tool(
             icon_variant=request.icon_variant,
             args_schema=request.args_schema,
             param_descriptions=request.param_descriptions,
-            examples=request.examples,
             secure_execution=request.secure_execution,
             execution_timeout=request.execution_timeout,
             llm_usage=request.llm_usage,
@@ -486,8 +484,6 @@ async def register_tool(
             tool_kwargs["args_schema"] = request.args_schema
         if request.param_descriptions is not None:
             tool_kwargs["param_descriptions"] = request.param_descriptions
-        if request.examples is not None:
-            tool_kwargs["examples"] = request.examples
         if request.execution_timeout is not None:
             tool_kwargs["execution_timeout"] = request.execution_timeout
             

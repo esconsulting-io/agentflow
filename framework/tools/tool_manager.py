@@ -43,7 +43,6 @@ class ToolManager:
             "icon_variant": getattr(tool, "icon_variant", None),
             "icon_color": getattr(tool, "icon_color", None),
             "animation_type": getattr(tool, "animation_type", None),
-            "examples": getattr(tool, "examples", []),
         }
         if include_role:
             result["role"] = tool.role.value if hasattr(tool.role, "value") else str(tool.role)

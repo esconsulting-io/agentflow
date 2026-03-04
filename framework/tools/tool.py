@@ -54,13 +54,11 @@ logger = get_logger()
 
 _INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset({
     EventType.APPROVAL_REQUIRED,
-    EventType.APPROVAL_PENDING,
     EventType.QUESTION_REQUIRED,
 })
 
 _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset({
     EventType.APPROVAL_APPROVED,
-    EventType.APPROVAL_MODIFIED,
     EventType.APPROVAL_DENIED,
     EventType.APPROVAL_TIMEOUT,
     EventType.APPROVAL_ESCALATED,
@@ -111,7 +109,6 @@ class Tool(Executable):
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        examples: list[dict[str, Any]] | None = None,
         param_descriptions: dict[str, str] | None = None,
         # Security options
         secure_execution: bool = True,
@@ -149,7 +146,6 @@ class Tool(Executable):
             icon_color: Optional color for the icon (e.g., "blue", "red", "green")
             icon_variant: Icon variant (outline, solid)
             animation_type: Optional animation type for the icon
-            examples: Usage examples
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
             execution_timeout: Timeout for secure execution
@@ -187,7 +183,6 @@ class Tool(Executable):
         self.icon_color = icon_color
         self.icon_variant = icon_variant
         self.animation_type = animation_type
-        self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
 
         # Security configuration
@@ -423,10 +418,6 @@ class Tool(Executable):
                 "execution_timeout": self.execution_timeout,
             },
         }
-
-    def get_examples(self) -> list[dict[str, Any]]:
-        """Return examples of using this tool."""
-        return self.examples
 
     @cached_property
     def _openai_parameters_schema(self) -> dict[str, Any]:
@@ -936,51 +927,6 @@ class Tool(Executable):
             )
         else:
             # Approved / bypassed
-            modified_arguments = getattr(response, "modified_arguments", None)
-            if modified_arguments is not None and not isinstance(modified_arguments, dict):
-                raise ToolExecutionError(
-                    message="Approval response modified_arguments must be an object.",
-                    tool_name=self.name,
-                    inputs=validated_args,
-                    execution_id=context.call_id,
-                    is_retryable=False,
-                    error_type="APPROVAL_MODIFIED_INVALID",
-                    details={"approval_request_id": approval_request.id},
-                )
-
-            applied_modified_arguments: dict[str, Any] | None = None
-            if isinstance(modified_arguments, dict) and modified_arguments:
-                merged_args = {**validated_args, **modified_arguments}
-                if self._has_params:
-                    merged_args = self.validate_parameters(merged_args)
-                validated_args.clear()
-                validated_args.update(merged_args)
-                applied_modified_arguments = dict(modified_arguments)
-
-                with contextlib.suppress(Exception):
-                    yield Event(
-                        type=EventType.APPROVAL_MODIFIED,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content={
-                            "id": approval_request.id,
-                            "tool_name": self.name,
-                            "approver": getattr(response, "approver", "System"),
-                            "modified_arguments": applied_modified_arguments,
-                        },
-                        metadata=EventMetadata(
-                            icon=self.icon or getattr(self, "_default_icon", None),
-                            display_name=f"{self.name}",
-                            label=self.label or self.name,
-                            description="Approval arguments updated",
-                            content_type="approval",
-                            show_prompt_to_user=self.show_prompt_to_user,
-                            show_in_timeline=self.show_in_timeline,
-                        ),
-                        seq=context.next_seq(),
-                    )
-
             with contextlib.suppress(Exception):
                 yield Event(
                     type=EventType.APPROVAL_APPROVED,
@@ -992,7 +938,6 @@ class Tool(Executable):
                         "tool_name": self.name,
                         "approver": getattr(response, "approver", "System"),
                         "auto_approved": getattr(response, "auto_approved", False),
-                        "modified_arguments": applied_modified_arguments,
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
@@ -1174,13 +1119,6 @@ class Tool(Executable):
         """
         base_dict = super().to_dict()
 
-        # Get examples safely
-        examples = []
-        try:
-            examples = self.get_examples()
-        except Exception:
-            examples = []
-
         return {
             **base_dict,
             "id": self.id,
@@ -1188,7 +1126,6 @@ class Tool(Executable):
             "parameters": self._openai_parameters_schema,
             "group": getattr(self, "group", None),
             "tags": getattr(self, "tags", []),
-            "examples": examples,
             "secure_execution": getattr(self, "secure_execution", False),
             "execution_timeout": getattr(self, "execution_timeout", 10.0),
             "retry_strategy": getattr(self, "retry_strategy", None),
