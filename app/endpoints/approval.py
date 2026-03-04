@@ -15,6 +15,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.approval_models import (
     ApprovalNotFoundError,
+    ApprovalPermissionError,
     ApprovalRequest,
     ApprovalStatus,
 )
@@ -240,6 +241,10 @@ async def respond_to_approval(
 
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail="Approval request not found") from None
+    except ApprovalPermissionError:
+        raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to respond to approval {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e

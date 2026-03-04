@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.models.question_models import QuestionPermissionError
 from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
@@ -49,6 +50,8 @@ async def respond_to_question(
             responder=current_user.auth0_user_id,
             answers=response_data.answers,
         )
+    except QuestionPermissionError:
+        raise HTTPException(status_code=403, detail="Not authorized to respond to this question") from None
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:

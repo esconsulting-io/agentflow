@@ -10,6 +10,7 @@ from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalDeniedError,
     ApprovalNotFoundError,
+    ApprovalPermissionError,
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStats,
@@ -119,6 +120,8 @@ class ApprovalManager:
         request = self.pending_requests.get(request_id)
         if not request:
             raise ApprovalNotFoundError(request_id)
+        if request.user_id and approver_id != request.user_id:
+            raise ApprovalPermissionError(approver_id, request_id)
 
         response = ApprovalResponse(
             request_id=request_id,

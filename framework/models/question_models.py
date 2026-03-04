@@ -73,3 +73,14 @@ class QuestionResponse(BaseModel):
     responder: str
     answers: dict[str, QuestionAnswer]
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class QuestionPermissionError(Exception):
+    """Raised when a user is not authorized to answer a question request."""
+
+    def __init__(self, responder: str, request_id: str):
+        self.responder = responder
+        self.request_id = request_id
+        super().__init__(
+            f"User '{responder}' is not authorized to respond to question request '{request_id}'"
+        )

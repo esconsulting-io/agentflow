@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.question_models import QuestionRequest, QuestionResponse
+from framework.models.question_models import QuestionPermissionError, QuestionRequest, QuestionResponse
 
 logger = get_logger()
 
@@ -44,6 +44,8 @@ class QuestionManager:
         future = self.response_futures.get(request_id)
         if request is None or future is None:
             return False
+        if request.user_id and responder != request.user_id:
+            raise QuestionPermissionError(responder, request_id)
 
         normalized_answers = self._validate_answers(request, answers)
 
