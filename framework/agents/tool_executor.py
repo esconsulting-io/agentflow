@@ -67,6 +67,7 @@ class ToolExecutor:
         context: ExecutionContext,
         *,
         content: str = "",
+        reasoning_content: str = "",
         model_override: str | None = None,
         temperature_override: float | None = None,
         max_tokens_override: int | None = None,
@@ -210,15 +211,17 @@ class ToolExecutor:
             }
             return [seq_by_message_id.get(id(message)) for message in pruned_history]
 
-        # Add assistant message with tool calls to history
+        # Include reasoning_content so Anthropic's stateless thinking API
+        # can replay it on the next turn (LiteLLM handles the passback).
+        assistant_msg: dict[str, Any] = {
+            "role": MessageRole.ASSISTANT,
+            "content": content,
+            "tool_calls": tool_calls,
+        }
+        if reasoning_content:
+            assistant_msg["reasoning_content"] = reasoning_content
         assistant_tool_turn_index = len(context.conversation_history)
-        _append_history_message(
-            {
-                "role": MessageRole.ASSISTANT,
-                "content": content,
-                "tool_calls": tool_calls,
-            }
-        )
+        _append_history_message(assistant_msg)
         
         # Set up concurrent execution infrastructure
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)

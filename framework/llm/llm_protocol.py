@@ -11,8 +11,22 @@ from abc import abstractmethod
 from typing import (
     Any,
     Protocol,
+    TypedDict,
     runtime_checkable,
 )
+
+
+class ResponseMetadata(TypedDict, total=False):
+    """
+    Per-turn response metadata shared between Agent and LLM service.
+
+    Input keys are read by create_response(); output keys are populated by
+    create_response() as the stream is consumed.
+    """
+
+    previous_response_id: str
+    response_id: str
+    reasoning_summary: str
 
 
 @runtime_checkable
@@ -40,6 +54,36 @@ class LLMService(Protocol):
         tenant_id: str | None = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
+        pass
+
+    @abstractmethod
+    async def create_response(
+        self,
+        messages: list[dict],
+        model: str,
+        temperature: float,
+        stream: bool = True,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        response_format: dict[str, str] | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
+        context: Any | None = None,
+        reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
+        response_metadata: ResponseMetadata | None = None,
+    ) -> Any:
+        """Create a response via litellm.aresponses() for all providers.
+
+        LiteLLM handles provider dispatch internally. The mutable
+        *response_metadata* dict may include:
+        - input: previous_response_id
+        - output: response_id, reasoning_summary
+        """
         pass
 
     @abstractmethod

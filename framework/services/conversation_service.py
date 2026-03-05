@@ -18,6 +18,7 @@ class ConversationService:
 
     DEFAULT_SEQ_BLOCK_SIZE = 65536
     MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
+    LAST_RESPONSE_ID_METADATA_KEY = "llm_last_response_id"
 
     @staticmethod
     async def create_conversation(user_id: str | None = None, conversation_id: str | None = None,
@@ -228,3 +229,25 @@ class ConversationService:
 
         await ConversationService.set_memory_checkpoint(conversation_id, checkpoint)
         return True
+
+    @staticmethod
+    async def get_last_response_id(conversation_id: str) -> str | None:
+        """Get the last persisted Responses API response_id for a conversation."""
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            return None
+        metadata = conversation.metadata or {}
+        value = metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return value
+
+    @staticmethod
+    async def set_last_response_id(conversation_id: str, response_id: str) -> None:
+        """Persist the latest Responses API response_id for a conversation."""
+        if not isinstance(response_id, str) or not response_id.strip():
+            raise ValueError("response_id must be a non-empty string")
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: response_id},
+        )

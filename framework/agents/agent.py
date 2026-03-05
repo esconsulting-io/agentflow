@@ -23,7 +23,7 @@ from config.settings import (
 )
 
 from ..llm.litellm_service import LiteLLMService
-from ..llm.llm_protocol import LLMService
+from ..llm.llm_protocol import LLMService, ResponseMetadata
 from ..llm.retry_manager import RetryManager
 from ..logging.enhanced_logger import get_logger
 from ..models.agent_models import AgentConfig
@@ -1471,8 +1471,12 @@ class Agent(Executable):
         self._validate_llm_config(llm_config)
 
         tool_choice = "auto" if tools else "none"
+        response_metadata: ResponseMetadata = {}
+        last_response_id = context.custom_metrics.get("last_response_id")
+        if isinstance(last_response_id, str) and last_response_id.strip():
+            response_metadata["previous_response_id"] = last_response_id
         stream_generator = await asyncio.wait_for(
-            self.llm_service.create_chat_completion(
+            self.llm_service.create_response(
                 messages=working_messages,
                 model=llm_config["model"],
                 temperature=llm_config["temperature"],
@@ -1485,6 +1489,7 @@ class Agent(Executable):
                 frequency_penalty=frequency_penalty_override,
                 presence_penalty=presence_penalty_override,
                 reasoning_effort=reasoning_effort,
+                response_metadata=response_metadata,
             ),
             timeout=self._llm_timeout,
         )
@@ -1492,6 +1497,7 @@ class Agent(Executable):
         content_buffer = ""  # Raw LLM output (for logging/debugging)
         processed_buffer = ""  # Processed output with artifact markers
         tool_calls_buffer = {}
+        reasoning_content_buffer = ""
         
         # Create artifact middleware for processing artifact XML during streaming.
         # Clients receive structured artifact markers instead of raw XML.
@@ -1541,6 +1547,10 @@ class Agent(Executable):
                         seq=context.next_seq(),
                     )
 
+            # Accumulate reasoning content
+            if getattr(delta, "reasoning_content", None):
+                reasoning_content_buffer += delta.reasoning_content
+
             if getattr(delta, "tool_calls", None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
 
@@ -1564,7 +1574,39 @@ class Agent(Executable):
             for tc in tool_calls_buffer.values()
             if tc.get("id") and tc.get("function", {}).get("name")
         ]
-        
+
+        reasoning_summary = response_metadata.get("reasoning_summary") or reasoning_content_buffer or None
+        if reasoning_summary:
+            reasoning_metadata = EventMetadata(
+                content_type="reasoning",
+                show_in_timeline=False,
+            )
+            yield Event.delta(
+                call_id=context.call_id,
+                content=reasoning_summary,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=reasoning_metadata,
+                seq=context.next_seq(),
+            )
+
+        # Store response_id for cross-turn chaining on native Responses API models.
+        resp_id = response_metadata.get("response_id")
+        if resp_id:
+            context.add_custom_metric("last_response_id", resp_id)
+            if context.conversation_id and not context.parent_call_id:
+                try:
+                    await ConversationService.set_last_response_id(
+                        context.conversation_id,
+                        resp_id,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "Failed to persist last_response_id for conversation '%s': %s",
+                        context.conversation_id,
+                        e,
+                    )
+
         # Use processed_buffer (with artifact markers) as the final response
         # This ensures database storage and client see consistent content
         yield Event.delta(
@@ -1572,6 +1614,7 @@ class Agent(Executable):
             content={
                 "final_response": processed_buffer,
                 "tool_calls": tool_calls_list,
+                "reasoning_summary": reasoning_summary,
             },
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
@@ -1681,6 +1724,21 @@ class Agent(Executable):
                 f"conversation_history length (seq_map={len(history_seq_map)}, "
                 f"history={len(context.conversation_history)})"
             )
+        if context.conversation_id and not context.parent_call_id:
+            existing_response_id = context.custom_metrics.get("last_response_id")
+            if not isinstance(existing_response_id, str) or not existing_response_id.strip():
+                try:
+                    persisted_response_id = await ConversationService.get_last_response_id(
+                        context.conversation_id
+                    )
+                    if persisted_response_id:
+                        context.add_custom_metric("last_response_id", persisted_response_id)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to load last_response_id for conversation '%s': %s",
+                        context.conversation_id,
+                        e,
+                    )
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
             if history_seq_map is not None:
@@ -1771,6 +1829,7 @@ class Agent(Executable):
             content_buffer = ""
             content_segment_start_seq: int = 0
             tool_calls = []
+            turn_reasoning = ""
             async for event in self.chat(
                 messages=context.conversation_history.copy(),
                 context=context,
@@ -1832,6 +1891,7 @@ class Agent(Executable):
                             else:
                                 content_buffer = final_response
                         tool_calls = event.content.get("tool_calls", []) or []
+                        turn_reasoning = event.content.get("reasoning_summary") or ""
                         break
                     elif isinstance(event.content, str):
                         if not content_buffer:
@@ -1869,6 +1929,7 @@ class Agent(Executable):
                     tool_calls=tool_calls,
                     context=context,
                     content=content_buffer,
+                    reasoning_content=turn_reasoning,
                     model_override=model_override,
                     temperature_override=temperature_override,
                     max_tokens_override=max_tokens_override,

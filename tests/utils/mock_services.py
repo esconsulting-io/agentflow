@@ -216,6 +216,46 @@ class MockLLMService:
         response_index = self.call_count % len(self.default_responses)
         return self.default_responses[response_index], None
 
+    async def create_response(
+        self,
+        messages: list[dict],
+        model: str,
+        temperature: float,
+        stream: bool = True,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        response_format: dict[str, str] | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
+        context: Any | None = None,
+        reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
+        response_metadata: dict[str, Any] | None = None,
+        **kwargs,
+    ):
+        """Mock create_response -- delegates to create_chat_completion."""
+        return await self.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+            context=context,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            stop=stop,
+            seed=seed,
+            **kwargs,
+        )
+
     async def create_chat_completion(
         self,
         messages: list[dict],

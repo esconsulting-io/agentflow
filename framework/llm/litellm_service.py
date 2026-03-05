@@ -21,6 +21,7 @@ from config.settings import (
 )
 from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
+from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import get_model_context_window, map_reasoning_effort_for_model
 from framework.services.tenant_llm_service import TenantLLMService
 from types import SimpleNamespace
@@ -128,6 +129,7 @@ class LiteLLMService:
         # Configure LiteLLM settings
         _litellm_any.num_retries = retry_attempts
         _litellm_any.request_timeout = request_timeout
+        _litellm_any.modify_params = True
         
         # Set budget limits to prevent runaway costs
         _litellm_any.max_budget = LITELLM_MAX_BUDGET
@@ -682,6 +684,386 @@ class LiteLLMService:
             }
         }
     
+    # ========================================================================
+    # RESPONSES API
+    # ========================================================================
+
+    @staticmethod
+    def _supports_previous_response_id(model: str) -> bool:
+        """Check if provider manages conversation state server-side via previous_response_id."""
+        provider = model.split("/")[0] if "/" in model else "openai"
+        return provider in ("openai", "xai")
+
+    @staticmethod
+    def _normalize_message_role(raw_role: Any) -> str:
+        role = raw_role
+        if hasattr(role, "value"):
+            role = role.value
+        return str(role)
+
+    @staticmethod
+    def _latest_user_content(messages: list[dict]) -> Any | None:
+        for msg in reversed(messages):
+            if LiteLLMService._normalize_message_role(msg.get("role")) == "user":
+                return msg.get("content")
+        return None
+
+    @staticmethod
+    def _trailing_tool_outputs(messages: list[dict]) -> list[dict]:
+        """
+        Build continuation input for tool-result turns when using previous_response_id.
+
+        Responses API expects only function_call_output items on tool-continuation
+        requests, not the prior user message.
+        """
+        trailing_tool_messages: list[dict] = []
+        for msg in reversed(messages):
+            if LiteLLMService._normalize_message_role(msg.get("role")) != "tool":
+                break
+            trailing_tool_messages.append(msg)
+
+        if not trailing_tool_messages:
+            return []
+
+        tool_outputs: list[dict] = []
+        for msg in reversed(trailing_tool_messages):
+            call_id = msg.get("tool_call_id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                raise ValueError("Tool continuation message missing required tool_call_id")
+            tool_outputs.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": msg.get("content", ""),
+                }
+            )
+        return tool_outputs
+
+    @staticmethod
+    def _tools_to_responses_format(tools: list[dict]) -> list[dict]:
+        """Convert chat-completions tool definitions to Responses API format.
+
+        Responses API:    {type: "function", name, description, parameters}
+        """
+        converted: list[dict] = []
+        for tool in tools:
+            func = tool.get("function")
+            if func and isinstance(func, dict):
+                converted.append({
+                    "type": "function",
+                    "name": func["name"],
+                    "description": func.get("description", ""),
+                    "parameters": func.get("parameters", {}),
+                })
+            else:
+                converted.append(tool)
+        return converted
+
+    @staticmethod
+    def _messages_to_responses_input(messages: list[dict]) -> list[dict]:
+        """Convert chat-completions messages to Responses API input items."""
+        items: list[Any] = []
+        for msg in messages:
+            role = LiteLLMService._normalize_message_role(msg.get("role"))
+            content = msg.get("content", "")
+
+            if role == "system":
+                items.append({"role": "developer", "content": content})
+            elif role == "user":
+                items.append({"role": role, "content": content})
+            elif role == "assistant":
+                if content is not None and content != "":
+                    items.append({"role": role, "content": content})
+
+                tool_calls = msg.get("tool_calls")
+                if tool_calls:
+                    for tool_call in tool_calls:
+                        function = tool_call.get("function")
+                        call_id = tool_call.get("id")
+                        if not isinstance(function, dict):
+                            raise ValueError("Assistant tool_call missing function payload")
+                        name = function.get("name")
+                        if not isinstance(call_id, str) or not call_id.strip():
+                            raise ValueError("Assistant tool_call missing required id")
+                        if not isinstance(name, str) or not name.strip():
+                            raise ValueError("Assistant tool_call missing required function.name")
+                        arguments = function.get("arguments", "")
+                        items.append(
+                            {
+                                "type": "function_call",
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": arguments,
+                            }
+                        )
+            elif role == "tool":
+                tool_call_id = msg.get("tool_call_id")
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    raise ValueError("Tool message missing required tool_call_id")
+                items.append({
+                    "type": "function_call_output",
+                    "call_id": tool_call_id,
+                    "output": content,
+                })
+            # Skip other roles (e.g. function) -- not used in our codebase
+        return items
+
+    async def _adapt_responses_stream(
+        self, stream, response_metadata: ResponseMetadata,
+    ):
+        """
+        Normalize Responses API streaming events to chat-completion-compatible chunks.
+
+        Handles events from both native providers (OpenAI, XAI) and LiteLLM's
+        internal bridge for non-native providers (Anthropic, Gemini, etc.).
+
+        Populates *response_metadata* with response_id and reasoning_summary
+        as the stream is consumed.
+        """
+        tool_calls_by_index: dict[int, dict[str, Any]] = {}
+
+        async for event in stream:
+            raw_type = getattr(event, "type", "")
+            et = raw_type.value if hasattr(raw_type, "value") else str(raw_type)
+
+            # --- Text deltas ---
+            if "output_text.delta" in et:
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        delta=SimpleNamespace(content=event.delta, tool_calls=None, reasoning_content=None),
+                        finish_reason=None,
+                    )]
+                )
+
+            # --- Reasoning deltas (bridge emits these for providers like Anthropic) ---
+            elif "reasoning_summary_text.delta" in et or "reasoning.delta" in et:
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        delta=SimpleNamespace(content=None, tool_calls=None, reasoning_content=event.delta),
+                        finish_reason=None,
+                    )]
+                )
+
+            # --- Function-call argument deltas ---
+            elif "function_call_arguments.delta" in et:
+                idx = getattr(event, "output_index", 0)
+                if idx not in tool_calls_by_index:
+                    tool_calls_by_index[idx] = {
+                        "id": getattr(event, "item_id", ""),
+                        "function": {"name": "", "arguments": ""},
+                    }
+                tool_calls_by_index[idx]["function"]["arguments"] += event.delta
+
+            # --- New output item (capture tool call name + call_id) ---
+            elif "output_item.added" in et:
+                item = getattr(event, "item", None)
+                if item and getattr(item, "type", "") == "function_call":
+                    idx = getattr(event, "output_index", 0)
+                    item_dict = item if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
+                    tool_calls_by_index[idx] = {
+                        "id": item_dict.get("call_id", item_dict.get("id", "")),
+                        "function": {
+                            "name": item_dict.get("name", ""),
+                            "arguments": item_dict.get("arguments", ""),
+                        },
+                    }
+
+            # --- Function-call arguments done (finalize name) ---
+            elif "function_call_arguments.done" in et:
+                idx = getattr(event, "output_index", 0)
+                if idx in tool_calls_by_index:
+                    tool_calls_by_index[idx]["function"]["arguments"] = event.arguments
+
+            # --- Response completed (capture metadata) ---
+            elif "response.completed" in et:
+                resp = getattr(event, "response", None)
+                if resp:
+                    response_metadata["response_id"] = resp.id
+                    self._extract_reasoning_from_output(resp.output or [], response_metadata)
+
+        # After stream exhaustion, emit accumulated tool calls as a final chunk
+        # so Agent.chat() can process them with the same logic it uses today.
+        if tool_calls_by_index:
+            tc_list = [
+                SimpleNamespace(
+                    index=idx,
+                    id=tc["id"],
+                    type="function",
+                    function=SimpleNamespace(
+                        name=tc["function"]["name"],
+                        arguments=tc["function"]["arguments"],
+                    ),
+                )
+                for idx, tc in sorted(tool_calls_by_index.items())
+            ]
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=None, tool_calls=tc_list, reasoning_content=None),
+                    finish_reason="tool_calls",
+                )]
+            )
+
+    @staticmethod
+    def _extract_reasoning_from_output(
+        output_items: list, response_metadata: ResponseMetadata,
+    ) -> None:
+        """Extract reasoning summary from response output items.
+
+        Native providers use summary[].text; the LiteLLM bridge uses content[].text.
+        """
+        for output_item in output_items:
+            if getattr(output_item, "type", "") != "reasoning":
+                continue
+            # Native format: summary list with .text fields
+            summary_list = getattr(output_item, "summary", None) or []
+            texts = [s.text for s in summary_list if hasattr(s, "text") and s.text]
+            if texts:
+                response_metadata["reasoning_summary"] = "\n".join(texts)
+                return
+            # Bridge format: content list with .text fields
+            content_list = getattr(output_item, "content", None) or []
+            texts = [c.text for c in content_list if hasattr(c, "text") and c.text]
+            if texts:
+                response_metadata["reasoning_summary"] = "\n".join(texts)
+                return
+
+    async def create_response(
+        self,
+        messages: list[dict],
+        model: str,
+        temperature: float,
+        stream: bool = True,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        response_format: dict[str, str] | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
+        context: Any | None = None,
+        reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
+        response_metadata: ResponseMetadata | None = None,
+    ) -> Any:
+        """
+        Create a response via litellm.aresponses() for all providers.
+
+        LiteLLM handles provider dispatch internally: native Responses API for
+        providers that support it, internal bridge to chat-completions for others.
+
+        When previous_response_id is available and the provider manages
+        server-side state (OpenAI, XAI), only the minimal continuation input
+        is sent. Otherwise the full message history is converted.
+
+        The caller passes a mutable *response_metadata* dict.
+        - Input key: previous_response_id
+        - Output keys: response_id, reasoning_summary
+        """
+        target_model = model or self.default_model
+        if not target_model:
+            raise ValueError("Model must be specified")
+        if response_metadata is None:
+            response_metadata = {}
+        previous_response_id = response_metadata.get("previous_response_id")
+
+        # Build input: minimal continuation for server-side state, full history otherwise
+        use_previous = (
+            previous_response_id
+            and self._supports_previous_response_id(target_model)
+        )
+        if use_previous:
+            continuation_tool_outputs = self._trailing_tool_outputs(messages)
+            if continuation_tool_outputs:
+                api_input: Any = continuation_tool_outputs
+            else:
+                latest_user_content = self._latest_user_content(messages)
+                if latest_user_content is None:
+                    raise ValueError(
+                        "previous_response_id requires either trailing tool outputs or a latest user message"
+                    )
+                api_input = latest_user_content
+        else:
+            api_input = self._messages_to_responses_input(messages)
+
+        params: dict[str, Any] = {
+            "model": target_model,
+            "input": api_input,
+            "stream": stream,
+            "temperature": temperature,
+            "timeout": self.request_timeout,
+        }
+
+        if use_previous:
+            params["previous_response_id"] = previous_response_id
+
+        if tools:
+            params["tools"] = self._tools_to_responses_format(tools)
+            if tool_choice:
+                params["tool_choice"] = tool_choice
+
+        if max_tokens is not None:
+            params["max_output_tokens"] = max_tokens
+        if top_p is not None:
+            params["top_p"] = top_p
+        if frequency_penalty is not None:
+            params["frequency_penalty"] = frequency_penalty
+        if presence_penalty is not None:
+            params["presence_penalty"] = presence_penalty
+        if stop is not None:
+            params["stop"] = stop
+        if seed is not None:
+            params["seed"] = seed
+
+        # Only send reasoning params when explicitly requested by the caller.
+        # Each model has its own default (e.g. GPT-5.2 defaults to "none").
+        # LiteLLM translates reasoning_effort to each provider's native format
+        # (OpenAI → reasoning dict, Anthropic → output_config, Gemini → thinkingLevel).
+        # We also pass `reasoning` for OpenAI summary control.
+        if reasoning_effort is not None:
+            mapped = map_reasoning_effort_for_model(reasoning_effort, target_model)
+            if mapped is not None:
+                params["reasoning"] = {"effort": mapped, "summary": "concise"}
+                params["reasoning_effort"] = mapped
+
+        if tenant_id:
+            if self._tenant_llm_service is None:
+                self._tenant_llm_service = TenantLLMService()
+            provider = target_model.split("/")[0] if "/" in target_model else "openai"
+            api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
+            if api_key:
+                params["api_key"] = api_key
+
+        params["drop_params"] = True
+
+        request_start = time.perf_counter()
+        logger.info(
+            "Starting responses-api request to '%s' (previous_response_id=%s)",
+            target_model, bool(previous_response_id),
+        )
+
+        try:
+            raw_stream = await _litellm_any.aresponses(**params)
+            request_duration = time.perf_counter() - request_start
+            logger.info(
+                "Responses API stream opened for '%s' in %.3fs",
+                target_model, request_duration,
+            )
+
+            adapted = self._adapt_responses_stream(raw_stream, response_metadata)
+            return self._wrap_stream_with_metrics(
+                adapted,
+                messages,
+                target_model,
+                context,
+                request_start,
+                reasoning_effort=reasoning_effort,
+            )
+        except Exception as e:
+            logger.error("Responses API request failed for '%s': %s", target_model, e)
+            raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+
     async def create_batch_completion(
         self,
         message_sets: list[list[dict]],

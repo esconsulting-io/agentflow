@@ -38,8 +38,7 @@ DEFAULT_SETTINGS = {
     "general": {
         "streamingEnabled": True,
         "verboseEnabled": True,
-        # Default model is openai/gpt-5.2 which does NOT support "minimal".
-        "reasoningEffort": "none",
+        "reasoningEffort": "low",
         "titleRegenerationInterval": 10,
     },
     "personalization": {
