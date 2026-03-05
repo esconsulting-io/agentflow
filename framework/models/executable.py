@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, TypedDict
 
+from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.exceptions import FrameworkError
 from framework.models.enums import ExecutionType, MessageRole
@@ -205,7 +206,7 @@ class ExecutionMetrics:
     context_window_size: int | None = None
     context_usage_percentage: float | None = None
     custom_metrics: dict[str, Any] | None = None
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self):
         if self.models_used is None:
@@ -326,7 +327,7 @@ class Executable(ABC):
         self.icon = icon or getattr(self.__class__, "_default_icon", None)
         self.icon_type = icon_type or getattr(self, "icon_type", "heroicon")
         self.verbose = verbose
-        self.timeout = 300 if timeout is None else timeout
+        self.timeout = DEFAULT_EXECUTABLE_TIMEOUT if timeout is None else timeout
         self.enable_metrics = enable_metrics
 
         self.request_count = 0
@@ -679,13 +680,13 @@ class Executable(ABC):
 
             if success:
                 has_error = isinstance(final_result, dict) and "error_message" in final_result
-                result = success and not has_error
+                was_successful = not has_error
 
                 if self.enable_metrics:
                     llm_metrics = context.get_llm_metrics()
                     metrics = ExecutionMetrics(
                         duration=duration,
-                        success=result,
+                        success=was_successful,
                         error_type="ToolError" if has_error else None,
                         error_message=str(final_result.get("error_message", "")) if has_error and isinstance(final_result, dict) else None,
                         total_tokens=llm_metrics["total_tokens"],

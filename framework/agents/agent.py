@@ -12,9 +12,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, Union, cast
 from zoneinfo import ZoneInfo
 
-if TYPE_CHECKING:
-    from ..llm.llm_protocol import LLMService
-
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
@@ -287,8 +284,6 @@ class Agent(Executable):
         except Exception as e:
             logger.warning(f"Failed to reload tools for '{self.name}': {e}")
             return 0
-
-    # Note: self.config is now set directly in __init__ using AgentConfig.merge()
 
     @cached_property
     def tool_manager(self) -> ToolManager:
@@ -826,12 +821,8 @@ class Agent(Executable):
 
     def list_tools(self) -> list[str]:
         """List all registered tool names."""
-        try:
-            self._ensure_initialized()
-            return self.tool_manager.list_tools(format="names")
-        except Exception as e:
-            logger.warning(f"Failed to list tools for '{self.name}': {e}")
-            return []
+        self._ensure_initialized()
+        return self.tool_manager.list_tools(format="names")
 
     def list_sub_agents(self) -> list[str]:
         """List all registered sub-agent names."""
@@ -899,18 +890,17 @@ class Agent(Executable):
         """
         return self._sub_agent_ids.copy()
 
-    @cached_property
-    def get_tool_definitions(self) -> list[dict[str, Any]]:
+    @property
+    def tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
-        tools = self.tool_manager.get_openai_tools()
-        return tools
+        return self.tool_manager.get_openai_tools()
 
     def get_capabilities(self) -> dict[str, bool]:
         """Get agent capabilities."""
         return {
-            "retrieval": getattr(self.config, "enable_retrieval", False),
-            "planning": getattr(self.config, "enable_planning", False),
-            "reflection": getattr(self.config, "enable_reflection", False),
+            "retrieval": self.config.enable_retrieval,
+            "planning": self.config.enable_planning,
+            "reflection": self.config.enable_reflection,
         }
 
     async def register_knowledge_base(self, knowledge_base) -> None:
@@ -924,12 +914,7 @@ class Agent(Executable):
 
     def list_knowledge_bases(self) -> list[str]:
         """List available knowledge bases."""
-        if self._registered_knowledge_bases:
-            return self._registered_knowledge_bases.copy()
-        try:
-            return [kb.name for kb in KnowledgeBase.list() if hasattr(kb, "name")]
-        except (ImportError, Exception):
-            return []
+        return self._registered_knowledge_bases.copy()
 
     async def plan(self, query: str, conversation_history: list[dict[str, Any]] | None = None,
                    call_id: str | None = None, verbose: bool | None = None, parent_call_id: str | None = None,
@@ -1407,9 +1392,9 @@ class Agent(Executable):
             if not selected_tools:
                 return []
             if "all" in selected_tools:
-                return self.get_tool_definitions
+                return self.tool_definitions
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
-        return self.get_tool_definitions
+        return self.tool_definitions
 
     async def _record_text_segment_safe(
         self,
@@ -1627,8 +1612,6 @@ class Agent(Executable):
             except Exception as e:
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
-
-    # Tool execution is now handled by ToolExecutor class (framework/agents/tool_executor.py)
 
     async def _do(self, input: str, context: ExecutionContext, max_turns: int | None = None,
                   model_override: str | None = None, temperature_override: float | None = None,
@@ -1943,10 +1926,6 @@ class Agent(Executable):
                             if context.conversation_history_seq_map is not None:
                                 context.conversation_history_seq_map.append(None)
                         continue
-
-                # Note: Artifact processing (detecting <artifact_type> XML, creating records,
-                # replacing with structured artifact markers) is now done during streaming
-                # in _call_model_streaming. The content_buffer already contains processed content.
 
                 # Persist this final text segment to conversation_parts
                 text_parent = context.call_id if context.parent_call_id else None
