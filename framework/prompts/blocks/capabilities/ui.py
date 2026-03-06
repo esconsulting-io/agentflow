@@ -81,6 +81,12 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
   `- **Created:** 2025-02-13`
 - Do not use markdown backticks for business metadata like IDs, names, or tags
 - Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
+- For markdown code fences, ALWAYS include an explicit language when known:
+  ` ```typescript `, ` ```python `, ` ```json `, ` ```sql `, ` ```bash `, etc.
+- If you use `<code>`, ALWAYS include a `language="..."` attribute when known, for example:
+  `<code language="typescript">const x = 1</code>`
+- Prefer these language ids when applicable: `typescript`, `javascript`, `python`, `json`,
+  `sql`, `bash`, `html`, `css`, `scss`, `yaml`, `xml`, `vue`, `tsx`, `jsx`, `markdown`, `diff`.
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
 - Activity timeline UI → Use `<activity_timeline>` for unified activity timelines (email, meeting, and future event types)

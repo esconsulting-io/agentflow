@@ -760,7 +760,34 @@ class LiteLLMService:
         return converted
 
     @staticmethod
-    def _messages_to_responses_input(messages: list[dict]) -> list[dict]:
+    def _assistant_content_for_responses_input(
+        content: Any,
+        *,
+        reasoning_content: Any,
+        model: str | None,
+    ) -> Any:
+        if not isinstance(reasoning_content, str) or not reasoning_content.strip():
+            return content
+
+        provider = model.split("/")[0] if isinstance(model, str) and "/" in model else None
+        if provider != "anthropic":
+            return content
+
+        # LiteLLM's Responses bridge drops assistant.reasoning_content for Anthropic,
+        # so fold it into the assistant text using Anthropic's expected thinking tags.
+        tagged_reasoning = f"<thinking>{reasoning_content}</thinking>"
+        if isinstance(content, str) and content:
+            return f"{tagged_reasoning}\n\n{content}"
+        if content in (None, ""):
+            return tagged_reasoning
+        return content
+
+    @staticmethod
+    def _messages_to_responses_input(
+        messages: list[dict],
+        *,
+        model: str | None = None,
+    ) -> list[dict]:
         """Convert chat-completions messages to Responses API input items."""
         items: list[Any] = []
         for msg in messages:
@@ -772,8 +799,13 @@ class LiteLLMService:
             elif role == "user":
                 items.append({"role": role, "content": content})
             elif role == "assistant":
-                if content is not None and content != "":
-                    items.append({"role": role, "content": content})
+                assistant_content = LiteLLMService._assistant_content_for_responses_input(
+                    content,
+                    reasoning_content=msg.get("reasoning_content"),
+                    model=model,
+                )
+                if assistant_content is not None and assistant_content != "":
+                    items.append({"role": role, "content": assistant_content})
 
                 tool_calls = msg.get("tool_calls")
                 if tool_calls:
@@ -991,7 +1023,7 @@ class LiteLLMService:
                     )
                 api_input = latest_user_content
         else:
-            api_input = self._messages_to_responses_input(messages)
+            api_input = self._messages_to_responses_input(messages, model=target_model)
 
         params: dict[str, Any] = {
             "model": target_model,
@@ -1027,9 +1059,7 @@ class LiteLLMService:
             params["seed"] = seed
 
         # Only send reasoning params when explicitly requested by the caller.
-        # Each model has its own default (e.g. GPT-5.2 defaults to "none").
-        # LiteLLM translates reasoning_effort to each provider's native format
-        # (OpenAI → reasoning dict, Anthropic → output_config, Gemini → thinkingLevel).
+        # Each model has its own default
         # We also pass `reasoning` for OpenAI summary control.
         if reasoning_effort is not None:
             mapped = map_reasoning_effort_for_model(reasoning_effort, target_model)

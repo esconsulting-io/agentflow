@@ -1603,7 +1603,10 @@ class Agent(Executable):
                 content=completed_summary,
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
-                metadata=EventMetadata(content_type="reasoning", show_in_timeline=False),
+                metadata=EventMetadata(
+                    content_type="reasoning",
+                    show_in_timeline=bool(context.parent_call_id),
+                ),
                 seq=context.next_seq(),
             )
 

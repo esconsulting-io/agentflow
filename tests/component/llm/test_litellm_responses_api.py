@@ -102,6 +102,42 @@ class TestMessagesToResponsesInput:
         )
         assert result == [{"role": "user", "content": "test"}]
 
+    def test_anthropic_reasoning_content_preserved_in_assistant_input(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "Need to inspect Salesforce before querying.",
+                    "tool_calls": [
+                        {
+                            "id": "call_salesforce_1",
+                            "type": "function",
+                            "function": {
+                                "name": "query_salesforce",
+                                "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+                            },
+                        }
+                    ],
+                }
+            ],
+            model="anthropic/claude-sonnet-4-20250514",
+        )
+        assert result == [
+            {
+                "role": "assistant",
+                "content": (
+                    "<thinking>Need to inspect Salesforce before querying.</thinking>"
+                ),
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_salesforce_1",
+                "name": "query_salesforce",
+                "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+            },
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Tool format conversion (chat-completions -> Responses API)
@@ -361,6 +397,66 @@ class TestCreateResponse:
             assert call_kwargs["stop"] == ["STOP"]
             assert call_kwargs["seed"] == 123
             assert content == "hello"
+
+    @pytest.mark.asyncio
+    async def test_anthropic_bridge_request_keeps_assistant_reasoning_history(self):
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_reasoning_history", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_content": "I should inspect Salesforce before querying.",
+                        "tool_calls": [
+                            {
+                                "id": "call_salesforce_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "query_salesforce",
+                                    "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+                                },
+                            }
+                        ],
+                    }
+                ],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["input"] == [
+                {
+                    "role": "assistant",
+                    "content": (
+                        "<thinking>I should inspect Salesforce before querying.</thinking>"
+                    ),
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_salesforce_1",
+                    "name": "query_salesforce",
+                    "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+                },
+            ]
 
     @pytest.mark.asyncio
     async def test_openai_calls_aresponses(self):

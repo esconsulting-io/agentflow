@@ -153,6 +153,36 @@ class TestReasoningEventEmission:
         assert reasoning_events[0].content == "The user asked about basic arithmetic."
 
     @pytest.mark.asyncio
+    async def test_completed_reasoning_summary_stays_visible_for_sub_agents(self, isolated_registry):
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_summary="I should inspect Salesforce before replying.",
+            responses=["Done."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        context = ExecutionContext(
+            call_id="test_subagent_reasoning",
+            parent_call_id="parent_call",
+            root_call_id="root_call",
+        )
+        events = []
+        async for event in agent.chat(
+            messages=[{"role": "user", "content": "Run the sub-agent"}],
+            context=context,
+        ):
+            events.append(event)
+
+        reasoning_events = [
+            e for e in events
+            if e.type == EventType.DELTA
+            and isinstance(e.metadata, EventMetadata)
+            and e.metadata.content_type == "reasoning"
+        ]
+        assert len(reasoning_events) == 1
+        assert reasoning_events[0].metadata.show_in_timeline is True
+
+    @pytest.mark.asyncio
     async def test_no_reasoning_summary_emits_no_reasoning_event(self, isolated_registry):
         """When LLM returns no reasoning, no reasoning delta is emitted."""
         mock_llm = MockLLMServiceWithReasoning(responses=["Hello."])
