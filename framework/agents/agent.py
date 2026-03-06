@@ -1431,6 +1431,34 @@ class Agent(Executable):
                 exc_info=True,
             )
 
+    async def _record_reasoning_segment_safe(
+        self,
+        *,
+        context: ExecutionContext,
+        parent_call_id: str | None,
+        content: str,
+        seq: int | None,
+        fallback_content_seq: int | None,
+        phase: str,
+    ) -> None:
+        """Persist reasoning text with the same metadata contract everywhere."""
+        if not content:
+            return
+        reasoning_seq = seq
+        if reasoning_seq is None:
+            reasoning_seq = max(fallback_content_seq - 1, 0) if fallback_content_seq else 0
+        await self._record_text_segment_safe(
+            context=context,
+            parent_call_id=parent_call_id,
+            content=content,
+            seq=reasoning_seq,
+            phase=phase,
+            extra_metadata={
+                "content_type": "reasoning",
+                "show_in_timeline": bool(parent_call_id),
+            },
+        )
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -1939,21 +1967,14 @@ class Agent(Executable):
                 # the text appears inside the sub-agent container alongside tool calls.
                 # For the root agent, parent_call_id is None (root-level).
                 text_parent = context.call_id if context.parent_call_id else None
-                if turn_reasoning:
-                    reasoning_seq = reasoning_segment_start_seq
-                    if reasoning_seq is None:
-                        reasoning_seq = max(content_segment_start_seq - 1, 0) if content_segment_start_seq else 0
-                    await self._record_text_segment_safe(
-                        context=context,
-                        parent_call_id=text_parent,
-                        content=turn_reasoning,
-                        seq=reasoning_seq,
-                        phase="pre-tool-reasoning",
-                        extra_metadata={
-                            "content_type": "reasoning",
-                            "show_in_timeline": bool(text_parent),
-                        },
-                    )
+                await self._record_reasoning_segment_safe(
+                    context=context,
+                    parent_call_id=text_parent,
+                    content=turn_reasoning,
+                    seq=reasoning_segment_start_seq,
+                    fallback_content_seq=content_segment_start_seq,
+                    phase="pre-tool-reasoning",
+                )
                 if content_buffer:
                     await self._record_text_segment_safe(
                         context=context,
@@ -2035,21 +2056,14 @@ class Agent(Executable):
 
                 # Persist this final text segment to conversation_parts
                 text_parent = context.call_id if context.parent_call_id else None
-                if turn_reasoning:
-                    reasoning_seq = reasoning_segment_start_seq
-                    if reasoning_seq is None:
-                        reasoning_seq = max(content_segment_start_seq - 1, 0) if content_segment_start_seq else 0
-                    await self._record_text_segment_safe(
-                        context=context,
-                        parent_call_id=text_parent,
-                        content=turn_reasoning,
-                        seq=reasoning_seq,
-                        phase="final_reasoning",
-                        extra_metadata={
-                            "content_type": "reasoning",
-                            "show_in_timeline": bool(text_parent),
-                        },
-                    )
+                await self._record_reasoning_segment_safe(
+                    context=context,
+                    parent_call_id=text_parent,
+                    content=turn_reasoning,
+                    seq=reasoning_segment_start_seq,
+                    fallback_content_seq=content_segment_start_seq,
+                    phase="final_reasoning",
+                )
                 if content_buffer:
                     await self._record_text_segment_safe(
                         context=context,
@@ -2173,25 +2187,14 @@ class Agent(Executable):
                 raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
 
             text_parent = context.call_id if context.parent_call_id else None
-            if forced_turn_reasoning:
-                reasoning_seq = forced_reasoning_segment_start_seq
-                if reasoning_seq is None:
-                    reasoning_seq = (
-                        max(forced_content_segment_start_seq - 1, 0)
-                        if forced_content_segment_start_seq
-                        else 0
-                    )
-                await self._record_text_segment_safe(
-                    context=context,
-                    parent_call_id=text_parent,
-                    content=forced_turn_reasoning,
-                    seq=reasoning_seq,
-                    phase="final_no_tools_reasoning",
-                    extra_metadata={
-                        "content_type": "reasoning",
-                        "show_in_timeline": bool(text_parent),
-                    },
-                )
+            await self._record_reasoning_segment_safe(
+                context=context,
+                parent_call_id=text_parent,
+                content=forced_turn_reasoning,
+                seq=forced_reasoning_segment_start_seq,
+                fallback_content_seq=forced_content_segment_start_seq,
+                phase="final_no_tools_reasoning",
+            )
             await self._record_text_segment_safe(
                 context=context,
                 parent_call_id=text_parent,
