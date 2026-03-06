@@ -517,12 +517,14 @@ ENVIRONMENT=development
 OPENAI_API_KEY=your_openai_api_key_here
 PERPLEXITY_API_KEY=your_perplexity_key_here
 
-# Salesforce configuration (Optional)
-SALESFORCE_ACCESS_TOKEN=xxx
-SALESFORCE_REFRESH_TOKEN=xxx
-SALESFORCE_INSTANCE_URL=xxx
-SFDC_CLIENT_ID=xxx
-SFDC_CLIENT_SECRET=xxx
+# Syncly API internal auth (Optional)
+# Required only when agentflow needs trusted backend access to tenant-global integrations.
+# In local monorepo development this is auto-discovered from ../api/.env when present.
+# INTERNAL_API_TOKEN=your-syncly-internal-api-token
+
+# Salesforce access
+# Salesforce credentials are resolved from Syncly API integration records.
+# No local Salesforce access/refresh tokens are required for normal local development.
 
 # Logging Configuration (Optional)
 LOG_LEVEL=INFO

@@ -1404,6 +1404,7 @@ class Agent(Executable):
         content: str,
         seq: int | None,
         phase: str,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> None:
         """Persist assistant text segment and continue on persistence failure."""
         if not context.conversation_id:
@@ -1416,6 +1417,7 @@ class Agent(Executable):
                 root_call_id=context.root_call_id,
                 content=content,
                 seq=seq,
+                extra_metadata=extra_metadata,
             )
         except Exception as e:
             logger.error(
@@ -1547,9 +1549,26 @@ class Agent(Executable):
                         seq=context.next_seq(),
                     )
 
-            # Accumulate reasoning content
+            # Stream reasoning content to the client as it arrives
             if getattr(delta, "reasoning_content", None):
+                reasoning_metadata: dict[str, Any] = {}
+                if getattr(delta, "reasoning_summary_index", None) is not None:
+                    reasoning_metadata["reasoning_summary_index"] = delta.reasoning_summary_index
+                if getattr(delta, "reasoning_item_id", None):
+                    reasoning_metadata["reasoning_item_id"] = delta.reasoning_item_id
                 reasoning_content_buffer += delta.reasoning_content
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content=delta.reasoning_content,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=EventMetadata(
+                        content_type="reasoning",
+                        show_in_timeline=bool(context.parent_call_id),
+                        additional_data=reasoning_metadata,
+                    ),
+                    seq=context.next_seq(),
+                )
 
             if getattr(delta, "tool_calls", None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
@@ -1575,20 +1594,20 @@ class Agent(Executable):
             if tc.get("id") and tc.get("function", {}).get("name")
         ]
 
-        reasoning_summary = response_metadata.get("reasoning_summary") or reasoning_content_buffer or None
-        if reasoning_summary:
-            reasoning_metadata = EventMetadata(
-                content_type="reasoning",
-                show_in_timeline=False,
-            )
+        # If the completed event carried a structured summary that wasn't already
+        # streamed via reasoning deltas, emit it now (covers bridge providers).
+        completed_summary = response_metadata.get("reasoning_summary")
+        if completed_summary and not reasoning_content_buffer:
             yield Event.delta(
                 call_id=context.call_id,
-                content=reasoning_summary,
+                content=completed_summary,
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
-                metadata=reasoning_metadata,
+                metadata=EventMetadata(content_type="reasoning", show_in_timeline=False),
                 seq=context.next_seq(),
             )
+
+        reasoning_summary = completed_summary or reasoning_content_buffer or None
 
         # Store response_id for cross-turn chaining on native Responses API models.
         resp_id = response_metadata.get("response_id")
@@ -1828,6 +1847,7 @@ class Agent(Executable):
 
             content_buffer = ""
             content_segment_start_seq: int = 0
+            reasoning_segment_start_seq: int | None = None
             tool_calls = []
             turn_reasoning = ""
             async for event in self.chat(
@@ -1894,6 +1914,13 @@ class Agent(Executable):
                         turn_reasoning = event.content.get("reasoning_summary") or ""
                         break
                     elif isinstance(event.content, str):
+                        if getattr(event.metadata, "content_type", None) == "reasoning":
+                            if reasoning_segment_start_seq is None:
+                                reasoning_segment_start_seq = (
+                                    event.seq if isinstance(event.seq, int) else context.next_seq()
+                                )
+                            yield event
+                            continue
                         if not content_buffer:
                             content_segment_start_seq = event.seq
                         content_buffer += event.content
@@ -1909,6 +1936,21 @@ class Agent(Executable):
                 # the text appears inside the sub-agent container alongside tool calls.
                 # For the root agent, parent_call_id is None (root-level).
                 text_parent = context.call_id if context.parent_call_id else None
+                if turn_reasoning:
+                    reasoning_seq = reasoning_segment_start_seq
+                    if reasoning_seq is None:
+                        reasoning_seq = max(content_segment_start_seq - 1, 0) if content_segment_start_seq else 0
+                    await self._record_text_segment_safe(
+                        context=context,
+                        parent_call_id=text_parent,
+                        content=turn_reasoning,
+                        seq=reasoning_seq,
+                        phase="pre-tool-reasoning",
+                        extra_metadata={
+                            "content_type": "reasoning",
+                            "show_in_timeline": bool(text_parent),
+                        },
+                    )
                 if content_buffer:
                     await self._record_text_segment_safe(
                         context=context,
@@ -1990,6 +2032,21 @@ class Agent(Executable):
 
                 # Persist this final text segment to conversation_parts
                 text_parent = context.call_id if context.parent_call_id else None
+                if turn_reasoning:
+                    reasoning_seq = reasoning_segment_start_seq
+                    if reasoning_seq is None:
+                        reasoning_seq = max(content_segment_start_seq - 1, 0) if content_segment_start_seq else 0
+                    await self._record_text_segment_safe(
+                        context=context,
+                        parent_call_id=text_parent,
+                        content=turn_reasoning,
+                        seq=reasoning_seq,
+                        phase="final_reasoning",
+                        extra_metadata={
+                            "content_type": "reasoning",
+                            "show_in_timeline": bool(text_parent),
+                        },
+                    )
                 if content_buffer:
                     await self._record_text_segment_safe(
                         context=context,
@@ -2024,7 +2081,9 @@ class Agent(Executable):
         if not completed and turn >= max_turns:
             forced_content_buffer = ""
             forced_content_segment_start_seq: int = 0
+            forced_reasoning_segment_start_seq: int | None = None
             forced_tool_calls: list[dict[str, Any]] = []
+            forced_turn_reasoning = ""
             async for event in self.chat(
                 messages=context.conversation_history.copy(),
                 context=context,
@@ -2081,8 +2140,16 @@ class Agent(Executable):
                                     "preserving streamed buffer to keep rendered and persisted text consistent."
                                 )
                         forced_tool_calls = event.content.get("tool_calls", []) or []
+                        forced_turn_reasoning = event.content.get("reasoning_summary") or ""
                         break
                     elif isinstance(event.content, str):
+                        if getattr(event.metadata, "content_type", None) == "reasoning":
+                            if forced_reasoning_segment_start_seq is None:
+                                forced_reasoning_segment_start_seq = (
+                                    event.seq if isinstance(event.seq, int) else context.next_seq()
+                                )
+                            yield event
+                            continue
                         if not forced_content_buffer:
                             forced_content_segment_start_seq = (
                                 event.seq if isinstance(event.seq, int) else context.next_seq()
@@ -2103,6 +2170,25 @@ class Agent(Executable):
                 raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
 
             text_parent = context.call_id if context.parent_call_id else None
+            if forced_turn_reasoning:
+                reasoning_seq = forced_reasoning_segment_start_seq
+                if reasoning_seq is None:
+                    reasoning_seq = (
+                        max(forced_content_segment_start_seq - 1, 0)
+                        if forced_content_segment_start_seq
+                        else 0
+                    )
+                await self._record_text_segment_safe(
+                    context=context,
+                    parent_call_id=text_parent,
+                    content=forced_turn_reasoning,
+                    seq=reasoning_seq,
+                    phase="final_no_tools_reasoning",
+                    extra_metadata={
+                        "content_type": "reasoning",
+                        "show_in_timeline": bool(text_parent),
+                    },
+                )
             await self._record_text_segment_safe(
                 context=context,
                 parent_call_id=text_parent,

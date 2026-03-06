@@ -3,6 +3,7 @@ Tests for reasoning continuity: reasoning event emission, response_id chaining,
 and reasoning_content passback in conversation history during tool-use.
 """
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -18,10 +19,17 @@ from tests.utils.mock_services import MockLLMService
 class MockLLMServiceWithReasoning(MockLLMService):
     """MockLLMService that supports create_response() with reasoning metadata."""
 
-    def __init__(self, reasoning_summary: str | None = None, response_id: str | None = None, **kwargs):
+    def __init__(
+        self,
+        reasoning_summary: str | None = None,
+        response_id: str | None = None,
+        reasoning_deltas: list[str] | None = None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self._reasoning_summary = reasoning_summary
         self._response_id = response_id
+        self._reasoning_deltas = reasoning_deltas
         self._last_previous_response_id: str | None = None
 
     async def create_response(
@@ -58,6 +66,9 @@ class MockLLMServiceWithReasoning(MockLLMService):
             if self._response_id:
                 response_metadata["response_id"] = self._response_id
 
+        if self._reasoning_deltas and stream:
+            return self._stream_with_reasoning(messages)
+
         return await self.create_chat_completion(
             messages=messages,
             model=model,
@@ -74,6 +85,30 @@ class MockLLMServiceWithReasoning(MockLLMService):
             stop=stop,
             seed=seed,
             **kwargs,
+        )
+
+    async def _stream_with_reasoning(self, messages: list[dict]):
+        """Yield reasoning_content deltas followed by text deltas."""
+        for delta_text in self._reasoning_deltas:
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(reasoning_content=delta_text, content=None),
+                    finish_reason=None,
+                )]
+            )
+        response_text = self.responses[0] if self.responses else "Done."
+        for word in response_text.split():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=word + " ", reasoning_content=None),
+                    finish_reason=None,
+                )]
+            )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(content=None, reasoning_content=None),
+                finish_reason="stop",
+            )]
         )
 
 
@@ -139,6 +174,66 @@ class TestReasoningEventEmission:
             and getattr(e.metadata, "content_type", None) == "reasoning"
         ]
         assert len(reasoning_events) == 0
+
+    @pytest.mark.asyncio
+    async def test_streaming_reasoning_deltas_emitted_individually(self, isolated_registry):
+        """Each reasoning_content delta from the LLM stream is yielded as a separate
+        Event.delta with content_type='reasoning', not buffered until completion."""
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_deltas=["Analyzing ", "the ", "problem."],
+            responses=["Four."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        context = ExecutionContext(call_id="test_streaming_reasoning")
+        events = []
+        async for event in agent.chat(
+            messages=[{"role": "user", "content": "What is 2+2?"}],
+            context=context,
+        ):
+            events.append(event)
+
+        reasoning_events = [
+            e for e in events
+            if e.type == EventType.DELTA
+            and isinstance(e.metadata, EventMetadata)
+            and e.metadata.content_type == "reasoning"
+        ]
+        assert len(reasoning_events) == 3
+        assert reasoning_events[0].content == "Analyzing "
+        assert reasoning_events[1].content == "the "
+        assert reasoning_events[2].content == "problem."
+
+    @pytest.mark.asyncio
+    async def test_streaming_reasoning_not_duplicated_by_completed_summary(self, isolated_registry):
+        """When reasoning was already streamed via deltas, a completed summary
+        in response_metadata must NOT emit a second reasoning event."""
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_deltas=["Step ", "by ", "step."],
+            reasoning_summary="Step by step.",
+            responses=["Result."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        context = ExecutionContext(call_id="test_no_dup")
+        events = []
+        async for event in agent.chat(
+            messages=[{"role": "user", "content": "Solve this."}],
+            context=context,
+        ):
+            events.append(event)
+
+        reasoning_events = [
+            e for e in events
+            if e.type == EventType.DELTA
+            and isinstance(e.metadata, EventMetadata)
+            and e.metadata.content_type == "reasoning"
+        ]
+        assert len(reasoning_events) == 3, (
+            "Should have 3 streamed deltas, not 4 (no duplicate from completed summary)"
+        )
 
     @pytest.mark.asyncio
     async def test_reasoning_summary_included_in_final_delta(self, isolated_registry):
@@ -392,3 +487,66 @@ class TestReasoningContentPassback:
         ]
         assert len(assistant_msgs) >= 1
         assert "reasoning_content" not in assistant_msgs[0]
+
+
+class TestReasoningPersistence:
+
+    @pytest.mark.asyncio
+    async def test_reasoning_summary_persisted_separately_from_final_text(self, isolated_registry):
+        """Reasoning is persisted as its own typed text segment instead of being mixed into the result."""
+        mock_llm = MockLLMServiceWithReasoning(
+            reasoning_deltas=["**Analyzing**", "\n\nThinking through the plan."],
+            reasoning_summary="**Analyzing**\n\nThinking through the plan.",
+            responses=["Final answer."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        agent.memory_manager.manage_conversation_history = AsyncMock(
+            side_effect=lambda history, **kwargs: history
+        )
+
+        context = ExecutionContext(
+            call_id="test_reasoning_persist",
+            conversation_id="conv_reasoning_persist",
+            conversation_history=[{"role": MessageRole.USER, "content": "Solve this."}],
+        )
+
+        with (
+            patch(
+                "framework.agents.agent.ConversationService.get_last_response_id",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "framework.agents.agent.ExecutionService.record_text_segment",
+                new=AsyncMock(),
+            ) as mock_record_text_segment,
+            patch(
+                "framework.agents.agent.ExecutionService.log_execution_metrics",
+                new=AsyncMock(),
+            ),
+        ):
+            async for _ in agent._do(
+                "Solve this.",
+                context,
+                enable_retrieval=False,
+                enable_planning=False,
+                enable_reflection=False,
+            ):
+                pass
+
+        calls = mock_record_text_segment.await_args_list
+        reasoning_calls = [
+            call for call in calls
+            if (call.kwargs.get("extra_metadata") or {}).get("content_type") == "reasoning"
+        ]
+        text_calls = [
+            call for call in calls
+            if call.kwargs.get("extra_metadata") is None
+        ]
+
+        assert len(reasoning_calls) == 1
+        assert reasoning_calls[0].kwargs["content"] == "**Analyzing**\n\nThinking through the plan."
+        assert len(text_calls) == 1
+        assert text_calls[0].kwargs["content"].strip() == "Final answer."
+        assert reasoning_calls[0].kwargs["seq"] < text_calls[0].kwargs["seq"]

@@ -4,15 +4,47 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 from framework.exceptions import ToolError
 from framework.base_client import BaseClientSingleton, client
 
 logger = logging.getLogger(__name__)
+
+
+def _get_local_api_env_path() -> Path:
+    return Path(__file__).resolve().parents[4] / "api" / ".env"
+
+
+def get_internal_api_token() -> str:
+    token = (os.getenv("INTERNAL_API_TOKEN") or "").strip()
+    if token:
+        return token
+
+    # Local monorepo dev keeps the trusted API token in the sibling api/.env.
+    api_env_path = _get_local_api_env_path()
+    if not api_env_path.is_file():
+        return ""
+
+    try:
+        api_env = dotenv_values(api_env_path)
+    except Exception:
+        return ""
+
+    token_value = api_env.get("INTERNAL_API_TOKEN")
+    if not isinstance(token_value, str):
+        return ""
+
+    token = token_value.strip()
+    if not token:
+        return ""
+
+    os.environ["INTERNAL_API_TOKEN"] = token
+    return token
 
 
 @dataclass
@@ -76,6 +108,7 @@ class GraphQLClient:
         *,
         profile: str | None = None,
         bearer_token_override: str | None = None,
+        prefer_internal_auth: bool = False,
         extra_headers: dict[str, str] | None = None,
         timeout: float = 30.0,
     ) -> dict[str, Any]:
@@ -124,7 +157,7 @@ class GraphQLClient:
             if isinstance(context_bearer, str) and context_bearer.strip()
             else None
         )
-        internal_api_token = (os.getenv("INTERNAL_API_TOKEN") or "").strip()
+        internal_api_token = get_internal_api_token()
         has_internal_context = (
             isinstance(tenant_id, str)
             and bool(tenant_id.strip())
@@ -133,11 +166,7 @@ class GraphQLClient:
         )
         use_internal_proxy = False
 
-        token = token_override or context_bearer_token or prof.bearer_token
-
-        # Journey/internal runs must not silently fall back to profile bearer tokens.
-        # If we have tenant+user context but no bearer, require internal proxy auth.
-        if has_internal_context and not token_override and not context_bearer_token:
+        if prefer_internal_auth and has_internal_context:
             if not internal_api_token:
                 raise ToolError(
                     message="INTERNAL_API_TOKEN is required for GraphQL internal proxy auth",
@@ -152,6 +181,26 @@ class GraphQLClient:
                 )
             token = internal_api_token
             use_internal_proxy = True
+        else:
+            token = token_override or context_bearer_token or prof.bearer_token
+
+            # Journey/internal runs must not silently fall back to profile bearer tokens.
+            # If we have tenant+user context but no bearer, require internal proxy auth.
+            if has_internal_context and not token_override and not context_bearer_token:
+                if not internal_api_token:
+                    raise ToolError(
+                        message="INTERNAL_API_TOKEN is required for GraphQL internal proxy auth",
+                        tool_name="graphql_client",
+                        details={
+                            "operation": operation_name,
+                            "profile": profile or "default",
+                            "url": prof.base_url,
+                        },
+                        is_retryable=False,
+                        error_type="GRAPHQL_AUTH_ERROR",
+                    )
+                token = internal_api_token
+                use_internal_proxy = True
 
         if not isinstance(token, str) or not token.strip():
             raise ToolError(
@@ -385,4 +434,4 @@ async def get_graphql_client() -> GraphQLClient | None:
     return await get_client("graphql")
 
 
-__all__ = ["get_graphql_client", "GraphQLClient"]
+__all__ = ["get_graphql_client", "GraphQLClient", "get_internal_api_token"]

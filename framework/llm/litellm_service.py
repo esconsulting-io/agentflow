@@ -22,7 +22,7 @@ from config.settings import (
 from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
 from framework.llm.llm_protocol import ResponseMetadata
-from framework.llm.model_registry import get_model_context_window, map_reasoning_effort_for_model
+from framework.llm.model_registry import get_model_context_window, get_model_spec, map_reasoning_effort_for_model
 from framework.services.tenant_llm_service import TenantLLMService
 from types import SimpleNamespace
 
@@ -835,11 +835,17 @@ class LiteLLMService:
                     )]
                 )
 
-            # --- Reasoning deltas (bridge emits these for providers like Anthropic) ---
+            # --- Reasoning summary deltas ---
             elif "reasoning_summary_text.delta" in et or "reasoning.delta" in et:
                 yield SimpleNamespace(
                     choices=[SimpleNamespace(
-                        delta=SimpleNamespace(content=None, tool_calls=None, reasoning_content=event.delta),
+                        delta=SimpleNamespace(
+                            content=None,
+                            tool_calls=None,
+                            reasoning_content=event.delta,
+                            reasoning_summary_index=getattr(event, "summary_index", None),
+                            reasoning_item_id=getattr(event, "item_id", None),
+                        ),
                         finish_reason=None,
                     )]
                 )
@@ -991,9 +997,13 @@ class LiteLLMService:
             "model": target_model,
             "input": api_input,
             "stream": stream,
-            "temperature": temperature,
             "timeout": self.request_timeout,
         }
+
+        spec = get_model_spec(target_model)
+        has_variable_temperature = spec is None or spec.min_temperature != spec.max_temperature
+        if has_variable_temperature:
+            params["temperature"] = temperature
 
         if use_previous:
             params["previous_response_id"] = previous_response_id
@@ -1038,17 +1048,18 @@ class LiteLLMService:
         params["drop_params"] = True
 
         request_start = time.perf_counter()
+        reasoning_param = params.get("reasoning")
         logger.info(
-            "Starting responses-api request to '%s' (previous_response_id=%s)",
-            target_model, bool(previous_response_id),
+            f"Starting responses-api request to '{target_model}' "
+            f"(previous_response_id={'yes' if previous_response_id else 'no'}, "
+            f"reasoning={reasoning_param})",
         )
 
         try:
             raw_stream = await _litellm_any.aresponses(**params)
             request_duration = time.perf_counter() - request_start
             logger.info(
-                "Responses API stream opened for '%s' in %.3fs",
-                target_model, request_duration,
+                f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
             )
 
             adapted = self._adapt_responses_stream(raw_stream, response_metadata)
@@ -1061,7 +1072,7 @@ class LiteLLMService:
                 reasoning_effort=reasoning_effort,
             )
         except Exception as e:
-            logger.error("Responses API request failed for '%s': %s", target_model, e)
+            logger.error(f"Responses API request failed for '{target_model}': {e}")
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
 
     async def create_batch_completion(
