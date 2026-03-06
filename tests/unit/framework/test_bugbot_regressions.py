@@ -92,6 +92,15 @@ def test_salesforce_available_skills_is_registered_for_runtime_injection():
     assert research_agent_module._prompt_result.metadata.get("agent_name") == "ResearchAgent"
 
 
+def test_meetings_available_skills_is_registered_for_runtime_injection():
+    from agents import meetings_agent as meetings_agent_module
+
+    assert "available_skills" in get_agent_blocks("MeetingsAgent")
+    assert "available_skills" not in meetings_agent_module._meetings_base_blocks
+    assert "available_skills" in meetings_agent_module.MeetingsAgent.runtime_prompt_block_builders
+    assert meetings_agent_module._prompt_result.metadata.get("agent_name") == "MeetingsAgent"
+
+
 @pytest.mark.asyncio
 async def test_executable_run_propagates_user_id_into_context():
     probe = _UserContextProbeExecutable(name="user-context-probe")

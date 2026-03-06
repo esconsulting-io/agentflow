@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from tools.graphql import client_singleton as gql_client
 
@@ -12,6 +13,13 @@ def test_get_internal_api_token_prefers_existing_env(monkeypatch, tmp_path):
     )
 
     assert gql_client.get_internal_api_token() == "env-token"
+
+
+def test_get_local_api_env_path_points_to_monorepo_api_env():
+    agentflow_root = Path(gql_client.__file__).resolve().parents[2]
+    expected = agentflow_root.parent.parent / "api" / ".env"
+
+    assert gql_client._get_local_api_env_path() == expected
 
 
 def test_get_internal_api_token_reads_sibling_api_env(monkeypatch, tmp_path):
