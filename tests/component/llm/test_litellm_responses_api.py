@@ -1,0 +1,886 @@
+"""
+Tests for LiteLLMService.create_response() -- single aresponses() path for all providers,
+stream adapter, and reasoning capture.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.llm.litellm_service import LiteLLMService
+from framework.models.executable import ExecutionContext
+
+
+# ---------------------------------------------------------------------------
+# previous_response_id support detection
+# ---------------------------------------------------------------------------
+
+class TestPreviousResponseIdSupport:
+
+    def test_openai_supports(self):
+        assert LiteLLMService._supports_previous_response_id("openai/gpt-5.2") is True
+
+    def test_xai_supports(self):
+        assert LiteLLMService._supports_previous_response_id("xai/grok-4") is True
+
+    def test_anthropic_does_not_support(self):
+        assert LiteLLMService._supports_previous_response_id("anthropic/claude-sonnet-4-20250514") is False
+
+    def test_gemini_does_not_support(self):
+        assert LiteLLMService._supports_previous_response_id("gemini/gemini-2.5-flash") is False
+
+    def test_bare_model_defaults_to_openai(self):
+        assert LiteLLMService._supports_previous_response_id("gpt-5.2") is True
+
+
+# ---------------------------------------------------------------------------
+# Message conversion (chat-completions -> Responses API input)
+# ---------------------------------------------------------------------------
+
+class TestMessagesToResponsesInput:
+
+    def test_system_becomes_developer(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [{"role": "system", "content": "You are helpful."}]
+        )
+        assert result == [{"role": "developer", "content": "You are helpful."}]
+
+    def test_user_and_assistant_passthrough(self):
+        result = LiteLLMService._messages_to_responses_input([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ])
+        assert result == [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ]
+
+    def test_assistant_tool_calls_become_function_call_items(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "assistant", "content": "Checking weather..."},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_weather_1",
+                            "type": "function",
+                            "function": {
+                                "name": "get_weather",
+                                "arguments": '{"city":"Paris"}',
+                            },
+                        }
+                    ],
+                },
+            ]
+        )
+        assert result == [
+            {"role": "assistant", "content": "Checking weather..."},
+            {
+                "type": "function_call",
+                "call_id": "call_weather_1",
+                "name": "get_weather",
+                "arguments": '{"city":"Paris"}',
+            },
+        ]
+
+    def test_tool_message_to_function_call_output(self):
+        result = LiteLLMService._messages_to_responses_input([
+            {"role": "tool", "content": '{"temp": 72}', "tool_call_id": "call_abc"},
+        ])
+        assert result == [
+            {"type": "function_call_output", "call_id": "call_abc", "output": '{"temp": 72}'},
+        ]
+
+    def test_enum_role_converted(self):
+        class FakeRole:
+            value = "user"
+        result = LiteLLMService._messages_to_responses_input(
+            [{"role": FakeRole(), "content": "test"}]
+        )
+        assert result == [{"role": "user", "content": "test"}]
+
+    def test_anthropic_reasoning_content_preserved_in_assistant_input(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "Need to inspect Salesforce before querying.",
+                    "tool_calls": [
+                        {
+                            "id": "call_salesforce_1",
+                            "type": "function",
+                            "function": {
+                                "name": "query_salesforce",
+                                "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+                            },
+                        }
+                    ],
+                }
+            ],
+            model="anthropic/claude-sonnet-4-20250514",
+        )
+        assert result == [
+            {
+                "role": "assistant",
+                "content": (
+                    "<thinking>Need to inspect Salesforce before querying.</thinking>"
+                ),
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_salesforce_1",
+                "name": "query_salesforce",
+                "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+            },
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Tool format conversion (chat-completions -> Responses API)
+# ---------------------------------------------------------------------------
+
+class TestToolsToResponsesFormat:
+
+    def test_converts_chat_completions_format(self):
+        tools = [
+            {"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}},
+        ]
+        result = LiteLLMService._tools_to_responses_format(tools)
+        assert result == [
+            {"type": "function", "name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}},
+        ]
+
+    def test_passes_through_already_flat_format(self):
+        tools = [
+            {"type": "function", "name": "get_weather", "description": "Get weather", "parameters": {}},
+        ]
+        result = LiteLLMService._tools_to_responses_format(tools)
+        assert result == tools
+
+    def test_empty_list(self):
+        assert LiteLLMService._tools_to_responses_format([]) == []
+
+
+# ---------------------------------------------------------------------------
+# Stream adapter (Responses API events -> chat-completion chunks)
+# ---------------------------------------------------------------------------
+
+class TestStreamAdapter:
+
+    @pytest.mark.asyncio
+    async def test_text_deltas_normalized(self):
+        """Text deltas appear as chunk.choices[0].delta.content."""
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="Hello ")
+            yield SimpleNamespace(type="response.output_text.delta", delta="world")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_123",
+                    output=[],
+                    usage=SimpleNamespace(input_tokens=5, output_tokens=2, total_tokens=7),
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert len(chunks) == 2
+        assert chunks[0].choices[0].delta.content == "Hello "
+        assert chunks[1].choices[0].delta.content == "world"
+        assert meta["response_id"] == "resp_123"
+
+    @pytest.mark.asyncio
+    async def test_tool_calls_emitted_as_final_chunk(self):
+        """Tool calls are accumulated and emitted as one chunk after stream ends."""
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_item.added",
+                output_index=0,
+                item=SimpleNamespace(
+                    type="function_call",
+                    call_id="call_abc",
+                    id="fc_123",
+                    name="get_weather",
+                    arguments="",
+                    model_dump=lambda: {
+                        "type": "function_call",
+                        "call_id": "call_abc",
+                        "id": "fc_123",
+                        "name": "get_weather",
+                        "arguments": "",
+                    },
+                ),
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=0,
+                item_id="fc_123",
+                delta='{"city":',
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=0,
+                item_id="fc_123",
+                delta='"Paris"}',
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.done",
+                output_index=0,
+                item_id="fc_123",
+                arguments='{"city":"Paris"}',
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_456",
+                    output=[],
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert len(chunks) == 1
+        tc_chunk = chunks[0]
+        assert tc_chunk.choices[0].finish_reason == "tool_calls"
+        tc = tc_chunk.choices[0].delta.tool_calls[0]
+        assert tc.id == "call_abc"
+        assert tc.function.name == "get_weather"
+        assert tc.function.arguments == '{"city":"Paris"}'
+
+    @pytest.mark.asyncio
+    async def test_reasoning_summary_from_native_format(self):
+        """Native providers surface reasoning as summary[].text in response.completed."""
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="Four")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_789",
+                    output=[
+                        SimpleNamespace(
+                            type="reasoning",
+                            summary=[SimpleNamespace(text="This is simple arithmetic.")],
+                            content=[],
+                        ),
+                        SimpleNamespace(type="message", content=[]),
+                    ],
+                    usage=SimpleNamespace(input_tokens=5, output_tokens=1, total_tokens=6),
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        async for _ in service._adapt_responses_stream(fake_stream(), meta):
+            pass
+
+        assert meta["reasoning_summary"] == "This is simple arithmetic."
+
+    @pytest.mark.asyncio
+    async def test_reasoning_summary_from_bridge_format(self):
+        """LiteLLM bridge surfaces reasoning as content[].text (not summary)."""
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="Four")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_bridge",
+                    output=[
+                        SimpleNamespace(
+                            type="reasoning",
+                            content=[SimpleNamespace(type="output_text", text="Step by step: 2+2=4.")],
+                        ),
+                        SimpleNamespace(type="message", content=[]),
+                    ],
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        async for _ in service._adapt_responses_stream(fake_stream(), meta):
+            pass
+
+        assert meta["reasoning_summary"] == "Step by step: 2+2=4."
+
+    @pytest.mark.asyncio
+    async def test_reasoning_deltas_surfaced_as_reasoning_content(self):
+        """Bridge emits reasoning_summary_text.delta events as delta.reasoning_content."""
+        async def fake_stream():
+            yield SimpleNamespace(type="response.reasoning_summary_text.delta", delta="Think")
+            yield SimpleNamespace(type="response.reasoning_summary_text.delta", delta="ing...")
+            yield SimpleNamespace(
+                type="response.output_text.delta", delta="Answer",
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_reason", output=[]),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert chunks[0].choices[0].delta.reasoning_content == "Think"
+        assert chunks[1].choices[0].delta.reasoning_content == "ing..."
+        assert chunks[2].choices[0].delta.content == "Answer"
+
+
+# ---------------------------------------------------------------------------
+# create_response() -- all providers go through aresponses()
+# ---------------------------------------------------------------------------
+
+class TestCreateResponse:
+
+    @pytest.mark.asyncio
+    async def test_anthropic_calls_aresponses(self):
+        """Anthropic models now go through aresponses() (LiteLLM bridges internally)."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="hello")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_anthro", output=[]),
+            )
+
+        meta: dict = {}
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                max_tokens=200,
+                top_p=0.8,
+                frequency_penalty=0.1,
+                presence_penalty=0.2,
+                stop=["STOP"],
+                seed=123,
+                response_metadata=meta,
+            )
+
+            content = ""
+            async for chunk in stream:
+                if hasattr(chunk, "choices") and chunk.choices:
+                    delta_content = getattr(chunk.choices[0].delta, "content", None)
+                    if delta_content:
+                        content += delta_content
+
+            mock_litellm.aresponses.assert_called_once()
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["model"] == "anthropic/claude-sonnet-4-20250514"
+            assert call_kwargs["max_output_tokens"] == 200
+            assert call_kwargs["top_p"] == 0.8
+            assert call_kwargs["frequency_penalty"] == 0.1
+            assert call_kwargs["presence_penalty"] == 0.2
+            assert call_kwargs["stop"] == ["STOP"]
+            assert call_kwargs["seed"] == 123
+            assert content == "hello"
+
+    @pytest.mark.asyncio
+    async def test_anthropic_bridge_request_keeps_assistant_reasoning_history(self):
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_reasoning_history", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_content": "I should inspect Salesforce before querying.",
+                        "tool_calls": [
+                            {
+                                "id": "call_salesforce_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "query_salesforce",
+                                    "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+                                },
+                            }
+                        ],
+                    }
+                ],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["input"] == [
+                {
+                    "role": "assistant",
+                    "content": (
+                        "<thinking>I should inspect Salesforce before querying.</thinking>"
+                    ),
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_salesforce_1",
+                    "name": "query_salesforce",
+                    "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
+                },
+            ]
+
+    @pytest.mark.asyncio
+    async def test_openai_calls_aresponses(self):
+        """OpenAI models also call aresponses()."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="ok")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_test",
+                    output=[],
+                ),
+            )
+
+        meta: dict = {}
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                response_metadata=meta,
+            )
+            chunks = []
+            async for chunk in stream:
+                chunks.append(chunk)
+
+            mock_litellm.aresponses.assert_called_once()
+            assert any(
+                getattr(c.choices[0].delta, "content", None) == "ok"
+                for c in chunks
+                if hasattr(c, "choices") and c.choices
+            )
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_with_user_follow_up_sends_latest_user(self):
+        """User follow-up with previous_response_id sends only the latest user content."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_chain", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "system", "content": "Be helpful"},
+                    {"role": "user", "content": "first question"},
+                    {"role": "assistant", "content": "first answer"},
+                    {"role": "user", "content": "follow-up"},
+                ],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["input"] == "follow-up"
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_ignored_for_non_native_provider(self):
+        """Anthropic ignores previous_response_id; full history is sent instead."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_anthro", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "first question"},
+                    {"role": "assistant", "content": "first answer"},
+                    {"role": "user", "content": "follow-up"},
+                ],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "previous_response_id" not in call_kwargs
+            assert isinstance(call_kwargs["input"], list)
+            assert len(call_kwargs["input"]) == 3
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_with_tool_results_sends_function_call_outputs(self):
+        """Tool-continuation turns send trailing tool outputs as function_call_output items."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_chain", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "What is weather in Paris?"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_weather_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": '{"city":"Paris"}',
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_weather_1",
+                        "name": "get_weather",
+                        "content": '{"city":"Paris","temp_f":72}',
+                    },
+                ],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["input"] == [
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_weather_1",
+                    "output": '{"city":"Paris","temp_f":72}',
+                }
+            ]
+
+    @pytest.mark.asyncio
+    async def test_tools_converted_to_responses_api_format(self):
+        """Tools in chat-completions format are flattened to Responses API format before calling aresponses()."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_tools", output=[]),
+            )
+
+        chat_completions_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "Get weather for a city",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}},
+                        "required": ["city"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "search",
+                    "description": "Search the web",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                    },
+                },
+            },
+        ]
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "What is the weather in Paris?"}],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                tools=chat_completions_tools,
+                tool_choice="auto",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+
+            sent_tools = call_kwargs["tools"]
+            assert len(sent_tools) == 2
+            for tool in sent_tools:
+                assert "function" not in tool, "Nested 'function' key must not be sent to Responses API"
+                assert tool["type"] == "function"
+                assert "name" in tool
+                assert "description" in tool
+                assert "parameters" in tool
+
+            assert sent_tools[0]["name"] == "get_weather"
+            assert sent_tools[1]["name"] == "search"
+            assert call_kwargs["tool_choice"] == "auto"
+
+    @pytest.mark.asyncio
+    async def test_no_tools_omits_tools_param(self):
+        """When no tools are provided, tools key is absent from aresponses() kwargs."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_notool", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "tools" not in call_kwargs
+            assert "tool_choice" not in call_kwargs
+
+    @pytest.mark.asyncio
+    async def test_reasoning_params_passed_in_both_formats(self):
+        """Both reasoning (Responses API) and reasoning_effort (chat-completions) are passed."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_reason", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "think about this"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                reasoning_effort="low",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "reasoning" in call_kwargs
+            assert "reasoning_effort" in call_kwargs
+
+    @pytest.mark.asyncio
+    async def test_reasoning_effort_none_is_sent(self):
+        """'none' is a valid Responses API value (GPT-5.2 default) and must be sent."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_none", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            with patch("framework.llm.litellm_service.map_reasoning_effort_for_model", return_value="none"):
+                stream = await service.create_response(
+                    messages=[{"role": "user", "content": "Hi"}],
+                    model="openai/gpt-5.2",
+                    temperature=0.7,
+                    stream=True,
+                    reasoning_effort="none",
+                )
+                async for _ in stream:
+                    pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["reasoning"] == {"effort": "none", "summary": "concise"}
+            assert call_kwargs["reasoning_effort"] == "none"
+
+    @pytest.mark.asyncio
+    async def test_no_reasoning_effort_omits_reasoning_params(self):
+        """When reasoning_effort is not passed, no reasoning params are sent.
+
+        Each model has its own default (GPT-5.2 defaults to 'none', GPT-5 to 'medium').
+        We let models use their built-in defaults rather than overriding them.
+        """
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_default", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "reasoning" not in call_kwargs
+            assert "reasoning_effort" not in call_kwargs
+
+    @pytest.mark.asyncio
+    async def test_basic_prompt_no_tools_no_reasoning_succeeds(self):
+        """Simplest possible prompt: no tools, no explicit reasoning. Must not crash."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="Hello!")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_basic", output=[]),
+            )
+
+        meta: dict = {}
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                response_metadata=meta,
+            )
+
+            content = ""
+            async for chunk in stream:
+                if hasattr(chunk, "choices") and chunk.choices:
+                    delta_content = getattr(chunk.choices[0].delta, "content", None)
+                    if delta_content:
+                        content += delta_content
+
+            assert content == "Hello!"
+            assert meta["response_id"] == "resp_basic"
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "tools" not in call_kwargs
+            assert "tool_choice" not in call_kwargs

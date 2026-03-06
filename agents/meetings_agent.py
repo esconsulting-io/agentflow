@@ -1,6 +1,12 @@
+from functools import partial
+
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 from framework.prompts import build_prompt
+from framework.prompts.blocks import build_available_skills_runtime_block
+from framework.prompts.registry import get_agent_blocks
+
+_build_meetings_available_skills_block = partial(build_available_skills_runtime_block, "MeetingsAgent")
 
 MEETINGS_ROLE = """You are a fast, precise meetings assistant. Answer in one tool call when possible. Infer reasonable defaults (today, this week, user's timezone) when not specified.
 
@@ -11,8 +17,10 @@ MEETINGS_ROLE = """You are a fast, precise meetings assistant. Answer in one too
 - UUIDs must come from tool results — never fabricate
 </meetings_output>"""
 
+_meetings_base_blocks = [b for b in get_agent_blocks("MeetingsAgent") if b != "available_skills"]
 _prompt_result = build_prompt(
-    blocks=["role", "sub_agent_context", "artifact_draft_meeting_invite", "error_handling"],
+    blocks=_meetings_base_blocks,
+    agent_name="MeetingsAgent",
     block_overrides={"role": {"content": MEETINGS_ROLE}},
 )
 MEETINGS_PROMPT = _prompt_result.prompt
@@ -28,4 +36,6 @@ MEETINGS_PROMPT = _prompt_result.prompt
 class MeetingsAgent(SubAgent):
     """Handles calendar scheduling, meeting lookup, and transcript workflows."""
 
-    pass
+    runtime_prompt_block_builders = {
+        "available_skills": _build_meetings_available_skills_block,
+    }

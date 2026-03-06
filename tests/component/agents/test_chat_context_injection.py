@@ -14,32 +14,7 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-# Pre-stub heavy/optional modules before importing anything that may transitively load them
-sys.modules.setdefault("fitz", types.SimpleNamespace())  # PyMuPDF
-sys.modules.setdefault("sentence_transformers", types.SimpleNamespace(SentenceTransformer=object))
-sys.modules.setdefault(
-    "framework.knowledge.chunking",
-    types.SimpleNamespace(
-        ChunkingConfig=object,
-        ChunkingStrategy=object,
-    ),
-)
-sys.modules.setdefault("framework.knowledge.embedders.sentence_transformer", types.SimpleNamespace())
-sys.modules.setdefault(
-    "framework.knowledge.embedders",
-    types.SimpleNamespace(
-        SentenceTransformerEmbedder=object,
-    ),
-)
-try:
-    from framework.knowledge.knowledge_base import (
-        KnowledgeBase as _RealKB,  # noqa: F401
-    )
-except Exception:
-    sys.modules.setdefault(
-        "framework.knowledge.knowledge_base",
-        types.SimpleNamespace(KnowledgeBase=type("KB", (), {})),
-    )
+from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
 
 
 # Utilities

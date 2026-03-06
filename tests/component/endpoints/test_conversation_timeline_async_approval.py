@@ -173,3 +173,84 @@ def test_timeline_treats_naive_datetimes_as_utc():
         if hasattr(time, "tzset"):
             time.tzset()
 
+
+@pytest.mark.core
+def test_timeline_rehydrates_root_and_nested_reasoning_separately():
+    parts = [
+        _part("user", 0, content="Pull the first Salesforce account"),
+        _part(
+            "agent",
+            1,
+            content="**Handling missing Salesforce connection**",
+            call_id="a_reason",
+            extra_metadata={
+                "content_type": "reasoning",
+                "show_in_timeline": False,
+            },
+        ),
+        _part(
+            "sub_agent",
+            2,
+            call_id="salesforce_sub",
+            parent_call_id="a_reason",
+            root_call_id="a_reason",
+            tool_name="Salesforce",
+            status="completed",
+            input_data={"message": "Run the SOQL query"},
+            completed_at=utc_now_naive(),
+        ),
+        _part(
+            "agent",
+            3,
+            content="**Preparing task creation and SOQL query**",
+            call_id="salesforce_sub",
+            parent_call_id="salesforce_sub",
+            root_call_id="a_reason",
+            extra_metadata={
+                "content_type": "reasoning",
+                "show_in_timeline": True,
+            },
+        ),
+        _part(
+            "agent",
+            4,
+            content="I can't execute the query right now because Salesforce isn't connected.",
+            call_id="salesforce_sub",
+            parent_call_id="salesforce_sub",
+            root_call_id="a_reason",
+        ),
+        _part(
+            "agent",
+            5,
+            content="Here's the exact SOQL I'll run once Salesforce is connected.",
+            call_id="a_reason",
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_reason")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    assistant = assistant_messages[0]
+    assert assistant.get("reasoningSummary") == "**Handling missing Salesforce connection**"
+    assert assistant.get("content") == "Here's the exact SOQL I'll run once Salesforce is connected."
+
+    events = assistant.get("unifiedEvents") or []
+    assert not any(
+        e.get("call_id") == "a_reason" and (e.get("metadata") or {}).get("content_type") == "reasoning"
+        for e in events
+    )
+
+    nested_reasoning = next(
+        e for e in events
+        if e.get("call_id") == "salesforce_sub" and (e.get("metadata") or {}).get("content_type") == "reasoning"
+    )
+    nested_result = next(
+        e for e in events
+        if e.get("call_id") == "salesforce_sub"
+        and e.get("content") == "I can't execute the query right now because Salesforce isn't connected."
+    )
+
+    assert nested_reasoning["content"] == "**Preparing task creation and SOQL query**"
+    assert nested_reasoning["seq"] < nested_result["seq"]
+

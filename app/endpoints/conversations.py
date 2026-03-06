@@ -339,12 +339,18 @@ def _build_timeline_from_parts(
                     # Lift sub-agent text segments into the visible container.
                     # For DB storage, sub-agent text segments use parent_call_id=self.call_id,
                     # but streaming emits them with parent_call_id=ep.parent_call_id.
+                    child_metadata: dict[str, Any] = {}
+                    if child_extra.get("content_type"):
+                        child_metadata["content_type"] = child_extra.get("content_type")
+                    if "show_in_timeline" in child_extra:
+                        child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
                     events.append({
                         "type": "delta",
                         "call_id": ep.call_id,
                         "parent_call_id": ep.parent_call_id,
                         "root_call_id": ep.root_call_id or ep.call_id,
                         "content": child.content,
+                        "metadata": child_metadata or None,
                         "timestamp": child.started_at.isoformat() if child.started_at else None,
                         "call_type": call_type,
                         "call_name": ep.tool_name,
@@ -434,7 +440,17 @@ def _build_timeline_from_parts(
 
     for turn_parts in turns:
         user_part = turn_parts[0] if turn_parts and turn_parts[0].part_type == "user" else None
-        agent_parts = [p for p in turn_parts if p.part_type == "agent"]
+        all_agent_parts = [p for p in turn_parts if p.part_type == "agent"]
+        reasoning_agent_parts = [
+            p
+            for p in all_agent_parts
+            if ((getattr(p, "extra_metadata", None) or {}).get("content_type") == "reasoning")
+        ]
+        agent_parts = [
+            p
+            for p in all_agent_parts
+            if ((getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning")
+        ]
 
         # Emit user message
         if user_part:
@@ -479,21 +495,22 @@ def _build_timeline_from_parts(
                 ui_messages.append(user_msg)
 
         # Build assistant message with unifiedEvents
-        if not agent_parts:
+        if not all_agent_parts:
             continue
 
-        root_call_id = agent_parts[0].call_id
+        root_call_id = all_agent_parts[0].call_id
         metric = metrics_by_call_id.get(root_call_id) if root_call_id else None
         full_content = "\n\n".join(p.content for p in agent_parts if p.content)
-        last_agent = agent_parts[-1]
+        reasoning_summary = "\n\n".join(p.content for p in reasoning_agent_parts if p.content)
+        last_agent = all_agent_parts[-1]
         ts_ms = _to_timestamp_ms(
             last_agent.started_at,
             last_agent.completed_at,
             getattr(metric, "timestamp", None),
         )
 
-        has_background_agent = any(_is_background_agent_part(ap) for ap in agent_parts)
-        is_cancelled_root = any((ap.status or "") == "cancelled" for ap in agent_parts)
+        has_background_agent = any(_is_background_agent_part(ap) for ap in all_agent_parts)
+        is_cancelled_root = any((ap.status or "") == "cancelled" for ap in all_agent_parts)
 
         # Collect tool/sub-agent execution parts that are direct children of this agent.
         # These have parent_call_id = root_call_id (the agent's call_id).
@@ -508,13 +525,13 @@ def _build_timeline_from_parts(
 
         # Agent start event (only when there are tool calls or multiple text segments)
         has_execution = bool(exec_parts)
-        if root_call_id and (has_execution or len(agent_parts) > 1):
-            first_part = agent_parts[0]
+        if root_call_id and (has_execution or len(all_agent_parts) > 1):
+            first_part = all_agent_parts[0]
             # Compute the earliest seq across ALL events (text segments + execution parts).
             # When the LLM calls tools without generating text first, the first text segment
             # has a high seq (from a later iteration) while execution parts have a low seq.
             # The agent START must precede everything.
-            all_seqs = [ap.seq for ap in agent_parts if ap.seq is not None]
+            all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
             all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
             min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
             agent_start_seq = min_seq - 1 if min_seq > 0 else 0
@@ -554,7 +571,7 @@ def _build_timeline_from_parts(
         # Agent terminal event - seq must come after ALL events (text + execution).
         # Cancelled roots may have no text/tool events, but must still emit a terminal event
         # so the UI preserves the assistant turn as a first-class cancelled response.
-        should_emit_terminal = bool(root_call_id and (has_execution or len(agent_parts) > 1 or is_cancelled_root))
+        should_emit_terminal = bool(root_call_id and (has_execution or len(all_agent_parts) > 1 or is_cancelled_root))
         if should_emit_terminal:
             max_seq = 0
             for ev in unified_events:
@@ -615,6 +632,8 @@ def _build_timeline_from_parts(
             "metadata": asst_metadata,
             "unifiedEvents": unified_events,
         }
+        if reasoning_summary:
+            asst_msg["reasoningSummary"] = reasoning_summary
         ui_messages.append(asst_msg)
 
     ui_messages.sort(
