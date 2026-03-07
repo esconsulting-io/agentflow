@@ -72,7 +72,8 @@ class TestTagRegistries:
         assert "draft_email" in ARTIFACT_TYPES
         assert "draft_meeting_invite" in ARTIFACT_TYPES
         assert "draft_plan" in ARTIFACT_TYPES
-        assert len(ARTIFACT_TYPES) >= 3
+        assert "draft_scheduled_task" in ARTIFACT_TYPES
+        assert len(ARTIFACT_TYPES) >= 4
 
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
@@ -116,6 +117,7 @@ class TestTagRegistries:
             "slack_thread_history",
             "draft_plan",
             "draft_task",
+            "draft_scheduled_task",
             "draft_account_summary",
             "account_summary",
             "company_news",
@@ -625,6 +627,7 @@ class TestStreamingArtifacts:
                 4,
             ),
             ("draft_plan", "<title>Pipeline plan</title>", 1),
+            ("draft_scheduled_task", "<name>Follow up</name>", 1),
             ("account_summary", "<summary>Account snapshot</summary>", 1),
             ("company_news", "<summary>Company momentum</summary>", 1),
         ],

@@ -2,6 +2,7 @@
 Internal Journey webhook endpoint for third-party journey nodes.
 """
 
+import hashlib
 import os
 import re
 import uuid
@@ -13,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
-from framework.context.tool_context import set_full_context
+from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -49,6 +50,20 @@ class NodeExecutionResponse(BaseModel):
     nextNodeKey: str | None = None
 
 
+class ScheduledTaskExecutionPayload(BaseModel):
+    tenantName: str
+    conversationId: str
+    scheduledTaskId: str
+    requestedByUserId: str
+    executionKey: str
+    taskName: str
+    instructions: str
+    scheduledFor: str
+    scheduleKind: str
+    schedule: str | None = None
+    timezone: str | None = None
+
+
 def _require_internal_auth(credentials: HTTPAuthorizationCredentials | None) -> None:
     expected = os.getenv("JOURNEY_WEBHOOK_BEARER_TOKEN", "").strip()
     if not expected:
@@ -75,6 +90,52 @@ def _render_template(template: str, context: dict[str, Any]) -> str:
         return "" if value is None else str(value)
 
     return TEMPLATE_PATTERN.sub(_replace, template).strip()
+
+
+def _scheduled_task_digest(execution_key: str) -> str:
+    return hashlib.sha256(execution_key.encode("utf-8")).hexdigest()[:24]
+
+
+def _scheduled_task_call_id(execution_key: str) -> str:
+    return f"scheduled_task_{_scheduled_task_digest(execution_key)}"
+
+
+def _scheduled_task_part_id(execution_key: str) -> str:
+    return f"msg_schedtask_{_scheduled_task_digest(execution_key)}"
+
+
+def _is_duplicate_part_error(exc: Exception) -> bool:
+    cursor: Exception | None = exc
+    while cursor is not None:
+        message = str(cursor).lower()
+        if (
+            "duplicate key value violates unique constraint" in message
+            and "conversation_parts" in message
+        ):
+            return True
+        if "unique constraint failed: conversation_parts.part_id" in message:
+            return True
+        if "conversation_parts_pkey" in message:
+            return True
+        next_cause = cursor.__cause__
+        cursor = next_cause if isinstance(next_cause, Exception) else None
+    return False
+
+
+def _build_scheduled_task_prompt(payload: ScheduledTaskExecutionPayload) -> str:
+    lines = [
+        "A scheduled task is due.",
+        f"- task_id: {payload.scheduledTaskId}",
+        f"- name: {payload.taskName}",
+        f"- scheduled_for: {payload.scheduledFor}",
+        f"- schedule_kind: {payload.scheduleKind}",
+    ]
+    if payload.schedule:
+        lines.append(f"- schedule: {payload.schedule}")
+    if payload.timezone:
+        lines.append(f"- timezone: {payload.timezone}")
+    lines.extend(["", "Follow these instructions exactly:", payload.instructions])
+    return "\n".join(lines).strip()
 
 
 @router.post("/chat", response_model=NodeExecutionResponse)
@@ -237,4 +298,149 @@ async def execute_journey_agentflow_chat(
         )
         return NodeExecutionResponse(success=False, error=str(exc))
     finally:
+        clear_context()
+        set_current_tenant(None)
+
+
+@router.post("/scheduled-task", response_model=NodeExecutionResponse)
+async def execute_scheduled_task(
+    payload: ScheduledTaskExecutionPayload,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    _require_internal_auth(credentials)
+
+    tenant_name = str(payload.tenantName or "").strip()
+    conversation_id = str(payload.conversationId or "").strip()
+    scheduled_task_id = str(payload.scheduledTaskId or "").strip()
+    requested_by_user_id = str(payload.requestedByUserId or "").strip()
+    execution_key = str(payload.executionKey or "").strip()
+    task_name = str(payload.taskName or "").strip()
+    instructions = str(payload.instructions or "").strip()
+
+    if not tenant_name:
+        return NodeExecutionResponse(success=False, error="Missing tenantName")
+    if not conversation_id:
+        return NodeExecutionResponse(success=False, error="Missing conversationId")
+    if not scheduled_task_id:
+        return NodeExecutionResponse(success=False, error="Missing scheduledTaskId")
+    if not requested_by_user_id:
+        return NodeExecutionResponse(success=False, error="Missing requestedByUserId")
+    if not execution_key:
+        return NodeExecutionResponse(success=False, error="Missing executionKey")
+    if not task_name:
+        return NodeExecutionResponse(success=False, error="Missing taskName")
+    if not instructions:
+        return NodeExecutionResponse(success=False, error="Missing instructions")
+
+    prompt = _build_scheduled_task_prompt(payload)
+    call_id = _scheduled_task_call_id(execution_key)
+    seed_part_id = _scheduled_task_part_id(execution_key)
+
+    try:
+        set_current_tenant(tenant_name)
+        set_full_context(
+            bearer_token=None,
+            tenant_id=tenant_name,
+            user_id=requested_by_user_id,
+        )
+
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            return NodeExecutionResponse(
+                success=False,
+                error=f"Conversation {conversation_id} not found",
+            )
+        if not conversation.agent_id:
+            return NodeExecutionResponse(
+                success=False,
+                error=f"Conversation {conversation_id} is missing an agent_id",
+            )
+
+        db = await get_database()
+        existing_execution_parts = await db.get_parts_by_call_id(call_id)
+        if existing_execution_parts:
+            return NodeExecutionResponse(
+                success=True,
+                result={
+                    "conversation_id": conversation_id,
+                    "scheduled_task_id": scheduled_task_id,
+                    "execution_key": execution_key,
+                    "already_processed": True,
+                    "call_id": call_id,
+                },
+            )
+
+        from framework.agents.agent import Agent
+        from framework.agents.agent_factory import AgentFactory
+
+        agent = await AgentFactory.create_from_db(conversation.agent_id)
+        if not agent:
+            return NodeExecutionResponse(
+                success=False,
+                error=f"Agent {conversation.agent_id} not found",
+            )
+
+        initial_seq = await ConversationService.reserve_seq_block(
+            conversation_id,
+            block_size=2,
+        )
+        try:
+            await ConversationService.add_user_message_part(
+                conversation_id=conversation_id,
+                content=prompt,
+                seq=initial_seq,
+                part_id=seed_part_id,
+                extra_metadata={
+                    "ui_hidden": True,
+                    "trigger_type": "scheduled_task",
+                    "trigger_display": f"Scheduled task: {task_name}",
+                    "scheduled_task_id": scheduled_task_id,
+                    "execution_key": execution_key,
+                },
+            )
+        except Exception as exc:
+            if not _is_duplicate_part_error(exc):
+                raise
+
+        history = await Agent._rebuild_llm_history_from_parts(
+            conversation_id,
+            parent_call_id=None,
+        )
+
+        event_stream = agent.run(
+            input=prompt,
+            stream=False,
+            verbose=False,
+            call_id=call_id,
+            conversation_id=conversation_id,
+            message_id=seed_part_id,
+            conversation_history=history,
+            initial_seq=initial_seq + 1,
+        )
+        async for _event in event_stream:
+            pass
+
+        return NodeExecutionResponse(
+            success=True,
+            result={
+                "conversation_id": conversation_id,
+                "scheduled_task_id": scheduled_task_id,
+                "execution_key": execution_key,
+                "already_processed": False,
+                "call_id": call_id,
+                "seed_part_id": seed_part_id,
+            },
+        )
+    except Exception as exc:
+        logger.error(
+            "Scheduled task execution failed conversation=%s task=%s execution_key=%s error=%s",
+            conversation_id,
+            scheduled_task_id,
+            execution_key,
+            str(exc),
+            exc_info=True,
+        )
+        return NodeExecutionResponse(success=False, error=str(exc))
+    finally:
+        clear_context()
         set_current_tenant(None)

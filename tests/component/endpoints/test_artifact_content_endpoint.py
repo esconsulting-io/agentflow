@@ -326,3 +326,201 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
         and update.get("creating") is False
         for update in state_updates
     )
+
+
+def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_sched_new",
+        artifact_type="draft_scheduled_task",
+        content={"name": "Follow up", "instructions": "Check pipeline health."},
+        state={},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=draft),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state",
+        new=AsyncMock(return_value=draft),
+    ) as update_state_mock, patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(
+            return_value={
+                "upsertAgentScheduledTask": {
+                    "uuid": "sched_abc123",
+                    "name": "Follow up",
+                    "instructions": "Check pipeline health.",
+                    "scheduleKind": "RECURRING",
+                    "schedule": "0 9 * * 1-5",
+                    "timezone": "America/New_York",
+                    "active": True,
+                    "lastRunAt": None,
+                    "nextRunAt": "2026-03-09T13:00:00Z",
+                    "lastError": None,
+                    "updatedAt": "2026-03-07T12:00:00Z",
+                }
+            }
+        ),
+    ) as execute_graphql_mock:
+        response = client.post(
+            "/artifacts/art_sched_new/scheduled-task",
+            json={
+                "name": "Follow up",
+                "instructions": "Check pipeline health.",
+                "scheduleKind": "RECURRING",
+                "schedule": "0 9 * * 1-5",
+                "timezone": "America/New_York",
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["scheduled_task_uuid"] == "sched_abc123"
+    execute_graphql_mock.assert_awaited_once()
+    graphql_input = execute_graphql_mock.await_args.args[2]["input"]
+    assert graphql_input == {
+        "conversationId": "conv_123",
+        "name": "Follow up",
+        "instructions": "Check pipeline health.",
+        "scheduleKind": "RECURRING",
+        "schedule": "0 9 * * 1-5",
+        "timezone": "America/New_York",
+    }
+    update_state_mock.assert_awaited_once_with(
+        "art_sched_new",
+        {
+            "scheduled": True,
+            "deleted": False,
+            "scheduled_task_uuid": "sched_abc123",
+            "active": True,
+            "last_run_at": None,
+            "next_run_at": "2026-03-09T13:00:00Z",
+            "last_error": None,
+            "schedule_kind": "RECURRING",
+            "scheduled_task_updated_at": "2026-03-07T12:00:00Z",
+        },
+    )
+
+
+def test_toggle_scheduled_task_from_artifact_updates_active_state():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_sched_toggle",
+        artifact_type="draft_scheduled_task",
+        content={"name": "Follow up", "instructions": "Check pipeline health."},
+        state={"scheduled_task_uuid": "sched_toggle_123", "active": True},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=draft),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state",
+        new=AsyncMock(return_value=draft),
+    ) as update_state_mock, patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(
+            return_value={
+                "toggleAgentScheduledTaskActive": {
+                    "uuid": "sched_toggle_123",
+                    "name": "Follow up",
+                    "instructions": "Check pipeline health.",
+                    "scheduleKind": "RECURRING",
+                    "schedule": "0 9 * * 1-5",
+                    "timezone": "America/New_York",
+                    "active": False,
+                    "lastRunAt": None,
+                    "nextRunAt": "2026-03-09T13:00:00Z",
+                    "lastError": None,
+                    "updatedAt": "2026-03-07T12:05:00Z",
+                }
+            }
+        ),
+    ) as execute_graphql_mock:
+        response = client.post(
+            "/artifacts/art_sched_toggle/scheduled-task/active",
+            json={"active": False},
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["active"] is False
+    execute_graphql_mock.assert_awaited_once_with(
+        "ToggleAgentScheduledTaskActive",
+        artifacts.TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
+        {"uuid": "sched_toggle_123", "active": False},
+        tool_name="toggle_scheduled_task_from_artifact",
+    )
+    update_state_mock.assert_awaited_once()
+    assert update_state_mock.await_args.args[1]["active"] is False
+
+
+def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_sched_delete",
+        artifact_type="draft_scheduled_task",
+        content={"name": "Follow up", "instructions": "Check pipeline health."},
+        state={"scheduled_task_uuid": "sched_delete_123", "active": True},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=draft),
+    ), patch.object(
+        artifacts,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ), patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state",
+        new=AsyncMock(return_value=draft),
+    ) as update_state_mock, patch.object(
+        artifacts,
+        "execute_graphql",
+        new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
+    ) as execute_graphql_mock:
+        response = client.delete("/artifacts/art_sched_delete/scheduled-task")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    execute_graphql_mock.assert_awaited_once_with(
+        "DeleteAgentScheduledTask",
+        artifacts.DELETE_AGENT_SCHEDULED_TASK_MUTATION,
+        {"uuid": "sched_delete_123"},
+        tool_name="delete_scheduled_task_from_artifact",
+    )
+    update_state_mock.assert_awaited_once_with(
+        "art_sched_delete",
+        {
+            "scheduled": False,
+            "deleted": True,
+            "active": False,
+            "scheduled_task_uuid": None,
+            "last_run_at": None,
+            "next_run_at": None,
+            "last_error": None,
+        },
+    )
