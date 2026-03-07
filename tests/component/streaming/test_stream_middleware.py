@@ -616,12 +616,12 @@ class TestStreamingArtifacts:
             ("draft_slack_message", "<text>Status update</text>", 1),
             (
                 "slack_channel_history",
-                '{"conversation_id":"C123","messages":[{"ts":"1737678000.123456","thread_ts":null,"text":"hello","user":"U123","subtype":null,"bot_id":null}]}',
+                '{"conversation_id":"C123","thread_ts":null,"messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
                 2,
             ),
             (
                 "slack_thread_history",
-                '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null}]}',
+                '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
                 3,
             ),
             ("draft_plan", "<title>Pipeline plan</title>", 1),
@@ -734,6 +734,13 @@ class TestStreamingArtifacts:
         assert any(s["state"].get("stream_status") == "executing" for s in updated_states)
         assert any(s["state"].get("stream_status") == "complete" for s in updated_states)
         assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
+        if artifact_type in {"slack_channel_history", "slack_thread_history"}:
+            message = updated_contents[0]["content"]["messages"][0]
+            assert message["parent_user_id"] == "U456"
+            assert message["reply_count"] == 2
+            assert message["latest_reply"] == "1737678001.123456"
+            assert updated_contents[0]["content"]["has_more"] is False
+            assert updated_contents[0]["content"]["next_cursor"] is None
 
     @pytest.mark.asyncio
     async def test_draft_plan_emits_incremental_executing_markers(self, middleware, monkeypatch):

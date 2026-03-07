@@ -43,6 +43,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "artifact_draft_email",
+        "available_skills",
         "error_handling",
     ],
     "TasksAgent": [

@@ -15,8 +15,9 @@ def test_parse_slack_history_json_with_angle_brackets_in_message_text() -> None:
         '<slack_channel_history id="art_123">'
         '{"conversation_id":"D010NNCG8TD","messages":['
         '{"ts":"1772209677.883789","thread_ts":null,"text":"<https://www.ambient.us/>",'
-        '"user":"U01127N1XUP","subtype":null,"bot_id":null}'
-        ']}'
+        '"user":"U01127N1XUP","subtype":null,"bot_id":null,'
+        '"parent_user_id":"U0999999999","reply_count":2,"latest_reply":"1772209777.000001"}],'
+        '"has_more":false,"next_cursor":null}'
         "</slack_channel_history>"
     )
 
@@ -26,6 +27,11 @@ def test_parse_slack_history_json_with_angle_brackets_in_message_text() -> None:
     assert isinstance(parsed["messages"], list)
     assert len(parsed["messages"]) == 1
     assert parsed["messages"][0]["text"] == "<https://www.ambient.us/>"
+    assert parsed["messages"][0]["parent_user_id"] == "U0999999999"
+    assert parsed["messages"][0]["reply_count"] == 2
+    assert parsed["messages"][0]["latest_reply"] == "1772209777.000001"
+    assert parsed["has_more"] is False
+    assert parsed["next_cursor"] is None
 
 
 def test_parse_xml_field_based_artifact_remains_supported() -> None:

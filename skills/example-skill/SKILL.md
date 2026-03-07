@@ -1,8 +1,8 @@
 ---
 name: example-skill
-description: Demonstrates the Agent Skills format and loading flow. Use when validating skill discovery, activation, and support-file loading.
+description: Internal validation skill for testing skill discovery, activation, and support-file loading. Not intended for production agent workflows.
 agents:
-  - MainAgent
+  - ExampleSkillTestAgent
 ---
 
 # Example Skill
