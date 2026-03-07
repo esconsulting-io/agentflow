@@ -101,6 +101,9 @@ query SlackChannelHistory(
       parent_user_id
       reply_count
       latest_reply
+      files
+      attachments
+      blocks
     }
   }
 }
@@ -137,6 +140,9 @@ query SlackThreadReplies(
       parent_user_id
       reply_count
       latest_reply
+      files
+      attachments
+      blocks
     }
   }
 }

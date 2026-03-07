@@ -10,7 +10,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import create_scheduled_wakeup
@@ -32,23 +31,23 @@ def _validate_sleep_seconds(seconds: int) -> None:
         )
 
 
-@tool(
-    name="sleep",
-    label="Sleep",
-    description=(
-        "Schedule a pause for the specified number of seconds. "
-        "Use when you need to wait for a reply, a process, or a future time to act. "
-        "You are stateless between turns - you have no memory beyond the conversation "
-        "history. You may leave a note for yourself; after the time elapses it will "
-        "appear in the conversation as a prompt for your next turn. "
-        "After calling sleep, send your final message to the user. "
-        "Do not call additional tools after sleep."
-    ),
-    tags=["scheduling", "sleep", "wait"],
-    group="Scheduling",
-    icon="moon",
-    icon_type="heroicon",
-)
+# @tool(
+#     name="sleep",
+#     label="Sleep",
+#     description=(
+#         "Schedule a pause for the specified number of seconds. "
+#         "Use when you need to wait for a reply, a process, or a future time to act. "
+#         "You are stateless between turns - you have no memory beyond the conversation "
+#         "history. You may leave a note for yourself; after the time elapses it will "
+#         "appear in the conversation as a prompt for your next turn. "
+#         "After calling sleep, send your final message to the user. "
+#         "Do not call additional tools after sleep."
+#     ),
+#     tags=["scheduling", "sleep", "wait"],
+#     group="Scheduling",
+#     icon="moon",
+#     icon_type="heroicon",
+# )
 async def sleep(seconds: int, note: str = "", **kwargs: Any) -> dict[str, Any]:
     """
     Schedule a pause on the current conversation.
