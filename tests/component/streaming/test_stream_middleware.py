@@ -617,12 +617,12 @@ class TestStreamingArtifacts:
             (
                 "slack_channel_history",
                 '{"conversation_id":"C123","thread_ts":null,"messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
-                2,
+                3,
             ),
             (
                 "slack_thread_history",
                 '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
-                3,
+                4,
             ),
             ("draft_plan", "<title>Pipeline plan</title>", 1),
             ("account_summary", "<summary>Account snapshot</summary>", 1),
