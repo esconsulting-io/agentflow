@@ -1397,15 +1397,19 @@ async def _search_records_impl(
     )
 
     merged_records: list[dict[str, Any]] = []
-    counts_by_object: dict[str, int] = {}
     for result in results:
-        result_records = result["records"]
-        counts_by_object[result["object_type"]] = len(result_records)
-        merged_records.extend(result_records)
+        merged_records.extend(result["records"])
+
+    truncated = merged_records[:normalized_limit]
+
+    counts_by_object: dict[str, int] = {}
+    for record in truncated:
+        obj_type = record.get("object_type", "unknown")
+        counts_by_object[obj_type] = counts_by_object.get(obj_type, 0) + 1
 
     return {
-        "records": merged_records[:normalized_limit],
-        "count": min(len(merged_records), normalized_limit),
+        "records": truncated,
+        "count": len(truncated),
         "counts_by_object": counts_by_object,
     }
 
