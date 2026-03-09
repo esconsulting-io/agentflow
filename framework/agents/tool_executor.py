@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import JobMetadata, create_job, get_status
 from framework.batch.processor import process_sub_agent_job, process_tool_job
-from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext, USER_INTERACTION_EVENT_TYPES
@@ -98,6 +98,10 @@ class ToolExecutor:
         """
         if not tool_calls:
             return
+
+        # Prime a mutable request-scoped cache in the parent execution context so
+        # sibling tool tasks can share per-request state via contextvars.
+        ensure_request_cache()
         
         def _record_context_error(op: str, exc: Exception) -> None:
             errors = context.get_custom_metrics().get("persistence_errors", [])

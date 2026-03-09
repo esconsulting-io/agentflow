@@ -29,8 +29,13 @@ class TestRecordsAgentSimple:
         assert "accounts" in system_prompt.lower()
         assert "opportunities" in system_prompt.lower()
         assert "contacts" in system_prompt.lower()
-        assert "search_syncly_records" in system_prompt
+        assert "search_records" in system_prompt
+        assert "list_records" in system_prompt
+        assert "get_record" in system_prompt
         assert "get_record_fields" in system_prompt
+        assert "list_views" in system_prompt
+        assert "get_view" in system_prompt
+        assert "healthFlag" in system_prompt
 
     @pytest.mark.asyncio
     async def test_records_agent_master_agent_integration(self, records_agent):

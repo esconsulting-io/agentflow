@@ -1,13 +1,15 @@
 ---
 name: records-agent-playbook
-description: Use this skill for warehouse-backed CRM record work across accounts, opportunities, and contacts. Activate whenever the task involves finding a record by name, comparing accounts or deals, inspecting custom columns or metrics, looking up contact/account relationships, or making a supported record change such as updating a mapped field, reassigning an account owner, moving a contact to a different account, or creating a contact.
+description: Use this skill for warehouse-backed CRM record work across accounts, opportunities, and contacts. Activate whenever the task involves the records table, data warehouse record lookup, custom fields, metrics, rep-scoped record search, account/contact/opportunity detail, or supported record mutations through the GraphQL records tools.
 agents:
   - RecordsAgent
 ---
 
 # Records Agent Playbook
 
-Your job is to answer account, opportunity, and contact questions from the warehouse-backed records surface without drifting into unsupported Salesforce assumptions.
+Use this playbook for the data warehouse-backed records architecture.
+
+The API is the source of truth. Do not recreate field logic, metric semantics, or Salesforce-specific assumptions inside the agent when the records API already defines the contract.
 
 ## Mission
 
@@ -19,56 +21,161 @@ Use the records GraphQL tools to:
 
 Stay grounded in actual tool output. The caller owns the final user-facing action. Your job is to research, compare, summarize, and mutate only when delegated.
 
+## Contracts This Skill Relies On
+
+1. Canonical object types in this stack are `accounts`, `contacts`, and `opportunities`.
+   - Prefer the plural API forms in tool calls.
+   - Some tools accept singular aliases such as `account`, `contact`, and `opportunity`, but the canonical returned `object_type` is always plural.
+2. The records search/list tools read warehouse-backed Elasticsearch documents through the API.
+   - This is not direct Salesforce querying.
+   - Do not invent Salesforce field semantics if the warehouse metadata does not support them.
+3. `search_records(...)` is the default resolver when the user starts with a fuzzy name or is not sure whether the target is an account, contact, or opportunity.
+   - `objects` is required.
+   - Default to `objects=["accounts"]` unless the user explicitly asks about contacts, opportunities, or the type is genuinely unknown.
+4. `list_records(object_type=...)` is the primary filtered search tool once the object type is known.
+   - Use `rep_ids=["self"]` for the current user.
+   - Use explicit rep IDs when the task is about a specific rep or book of business.
+   - Use `field_filters` only after you know the correct field names.
+5. `get_record_fields(object_type=...)` is the metadata authority.
+   - Skip it for built-in fields already listed in the prompt.
+   - Use it before filtering on custom columns.
+   - Use it before updating a custom field by name.
+   - Use it before drilling into or interpreting a metric field.
+6. `get_record(object_type=..., record_id=...)` is for single-record detail once you already have the record ID.
+7. `list_views(...)` and `get_view(...)` expose saved records table views from the API.
+   - Use them when the user asks about "my view", a named records view, or how their records table is configured.
+   - `get_view(...)` returns a best-effort `list_records_input` you can reuse with `list_records(...)`.
+8. `record_metric_drilldown(...)` expands metric fields into meetings or email thread evidence.
+9. `update_record_field(...)`, `update_account_owner(...)`, `update_contact_account(...)`, and `create_contact(...)` are the supported write tools.
+
+If required data is missing from the warehouse contract, say that plainly instead of inferring from legacy CRM habits.
+
+## Warehouse Response Model
+
+The records API uses one normalized warehouse contract:
+
+### Search and list responses
+
+Search/list records typically contain:
+- top-level built-in fields such as `accountName`, `stageName`, `email`, `amount`
+- `external_ids`
+- `custom_fields`
+- `metrics`
+- `updated_at`
+
+### `custom_fields`
+
+`custom_fields` is keyed by field name. Each entry usually looks like:
+
+```json
+{
+  "industry": {
+    "value": "Healthcare",
+    "valueMethod": "sync",
+    "searchable": "Healthcare"
+  }
+}
+```
+
+Interpretation rules:
+- `value` is the field value to report.
+- `valueMethod` usually indicates the warehouse sync path and is not usually user-facing.
+- `searchable` is an Elasticsearch-friendly text form for filtering/search, not the preferred display field.
+- Some activity-like fields may appear here as JSON strings because `custom_fields` is a generic storage surface.
+
+### `metrics`
+
+`metrics` is the typed analytical surface. Prefer it over parsing JSON out of `custom_fields`.
+
+Numeric metrics usually look like:
+
+```json
+{
+  "meetingsLast30d": {
+    "value": 39,
+    "updatedAt": "2026-03-09T03:18:49.212Z"
+  }
+}
+```
+
+Activity-reference metrics usually look like:
+
+```json
+{
+  "lastMeeting": {
+    "id": "799a3ad0-5333-4807-821c-890eb15d679f",
+    "name": "Daily Stand Up",
+    "datetime": "2026-03-06T13:30:00.000Z",
+    "value": "799a3ad0-5333-4807-821c-890eb15d679f",
+    "type": "activityReference",
+    "updatedAt": "2026-03-09T03:18:49.212Z"
+  }
+}
+```
+
+Interpretation rules:
+- For counts and rollups, use `metrics[field_name].value`.
+- For activity references such as `lastMeeting`, `nextMeeting`, or `lastEmail`, use the structured `name`, `datetime`, and related IDs from `metrics`.
+- Use `record_metric_drilldown(...)` when the user asks for the evidence behind a metric.
+
+### Field metadata from `get_record_fields(...)`
+
+This tool returns three buckets:
+- `built_in_fields`: canonical warehouse columns for the object
+- `fields`: mapped custom fields that are not metrics
+- `metric_fields`: readonly system metric fields
+
+Important metadata:
+- `field_storage`: whether the field is backed by a mapped column or custom field storage
+- `readonly`: if true, do not write to it
+- `system_locked`: together with `readonly`, this is a strong signal the field is a metric/system field
+- `metadata.options`: picklist options when present
+
+For deeper response examples, load:
+`load_skill("records-agent-playbook", "references/warehouse-response-shapes.md")`
+
 ## Working Boundaries
 
 - Prefer warehouse GraphQL data first. Do not assume direct Salesforce access is needed when the records tools can answer the question.
 - Treat accounts, opportunities, and contacts as the supported surface for this agent.
-- Do not guess at custom field meaning. Load field metadata first when the field is not already obvious.
+- Do not guess at custom field meaning. Load field metadata first when the field is not already obvious or listed as a built-in prompt hint.
 - Do not guess at metric meaning. Use the metric drilldown flow when the user asks what a metric is based on.
 - Do not mutate records unless the request is explicitly about changing data.
-- Never invent record IDs, field IDs, or rep IDs.
-
-## Tool Contracts This Skill Relies On
-
-1. `search_syncly_records(...)` is the default resolver when the user starts with a fuzzy name or is not sure whether the target is an account, contact, or opportunity.
-2. `list_accounts(...)`, `list_opportunities(...)`, and `list_contacts(...)` are the primary filtered search tools once the object type is known.
-   - Use `rep_ids=["self"]` for the current user.
-   - Use explicit rep IDs when the task is about a specific rep or book of business.
-   - Use `field_filters` only after you know the correct field names.
-3. `get_record_fields(object_type=...)` is the metadata authority.
-   - Use it before filtering on custom columns.
-   - Use it before updating a field by name.
-   - Use it before drilling into or interpreting a metric field.
-4. `get_account(...)`, `get_contact(...)`, and `get_opportunity(...)` are for single-record detail once you already have the record ID.
-5. `record_metric_drilldown(...)` expands metric fields into meetings or email thread evidence.
-6. `update_record_field(...)`, `update_account_owner(...)`, `update_contact_account(...)`, and `create_contact(...)` are the supported write tools.
+- Never invent record IDs, field IDs, rep IDs, or field names.
 
 ## Default Decision Order
 
 1. Resolve the object type.
 2. Resolve the exact record ID.
-3. Load field metadata if custom columns or metrics matter.
+3. Load field metadata only if custom columns, metric fields, picklist options, or unfamiliar fields matter.
 4. Fetch the detail record only when search results are not enough.
 5. Use metric drilldown only for metrics that need underlying evidence.
-6. Use write tools only after the target record and field are unambiguous.
+6. Load view metadata when the user is asking about a saved records view or wants records shown the way a view is configured.
+7. Use write tools only after the target record and field are unambiguous.
 
 ## Operating Patterns
 
 ### 1) Find the right record
 
 Preferred path:
-1. Start with `search_syncly_records(...)` when the user gives a fuzzy account, person, or opportunity name.
-2. Once the object type is clear, switch to the matching `list_*` tool for better filtering or pagination.
-3. Only fetch detail after you already have the record ID.
+1. Start with `search_records(...)` when the user gives a fuzzy account, person, or opportunity name.
+2. Pass explicit `objects`, defaulting to `["accounts"]` unless the request clearly targets another object type or the type is unknown.
+3. Once the object type is clear, switch to `list_records(object_type=...)` for better filtering or pagination.
+4. Only fetch detail after you already have the record ID.
+
+When using object-type-based tools, prefer:
+- `accounts`
+- `contacts`
+- `opportunities`
 
 ### 2) Work with custom columns
 
 Preferred path:
 1. Call `get_record_fields(object_type=...)`.
 2. Find the exact field name, label, field ID, storage type, and readonly status.
-3. Use that field name in `field_filters` or use the field ID when writing.
+3. Use that field name in `list_records(field_filters=[...])` or use the field ID when writing.
 
-Do not guess whether a custom value is builtin, custom, or metric. The field metadata tells you.
+For built-in fields already listed in the prompt, skip metadata and go straight to `list_records(...)`, `get_record(...)`, or `update_record_field(...)`.
 
 ### 3) Work with metrics
 
@@ -76,6 +183,11 @@ Preferred path:
 1. Call `get_record_fields(object_type=...)`.
 2. Confirm the target field is a metric.
 3. Use `record_metric_drilldown(...)` to expand it into meetings or email threads.
+
+Interpretation rules:
+- prefer `metrics` for typed metric values
+- do not parse `custom_fields[field].searchable`
+- do not present JSON-string metric mirrors as if they were authoritative typed objects
 
 If the metric config or drilldown is missing, say that plainly instead of inventing the calculation.
 
@@ -92,20 +204,70 @@ Preferred path:
 
 Preferred path:
 1. Resolve the record.
-2. Load `get_record_fields(...)`.
+2. Skip metadata if the field is a known built-in prompt hint; otherwise load `get_record_fields(...)`.
 3. Confirm the field is not readonly.
 4. Call `update_record_field(...)`.
 5. Report the exact field and record that changed.
 
 Do not write to metric fields or readonly fields.
 
-### 6) Use the supported mutations
+### 6) Work with saved views
+
+Preferred path:
+1. Call `list_views(...)` when the user refers to "my view", a named records view, or their accounts/opportunities table.
+2. Call `get_view(...)` once you know the view UUID.
+3. Use the returned `columns`, `filter_summaries`, and `sorting` to explain the view.
+4. Reuse `get_view(...).view.list_records_input` with `list_records(...)` when the user wants the records shown the same way the saved view is configured.
+5. If `unsupported_filters` is present, say plainly that the view uses filter types the records tool cannot replay exactly yet.
+
+### 7) Use the supported mutations
 
 - `update_account_owner(...)` for account reassignment
 - `update_contact_account(...)` for contact-account relationship changes
 - `create_contact(...)` for contact creation
 
 Only call these when the request is explicitly mutating data.
+
+## Request Patterns
+
+### "Find this account/contact/opportunity"
+
+Path:
+1. Use `search_records(...)` when the object type is not certain.
+2. Pass explicit `objects`, defaulting to `["accounts"]` unless the request clearly targets another object type.
+3. Use `list_records(object_type=...)` once the object type is clear.
+4. Include the returned `object_type`, `id`, and best display field in the answer.
+
+### "Filter my accounts by a custom field"
+
+Path:
+1. Call `get_record_fields(object_type="accounts")`.
+2. Find the exact field name.
+3. Use `list_records(object_type="accounts", field_filters=[...], rep_ids=["self"])`.
+
+### "What does this metric mean?" or "Show me the evidence"
+
+Path:
+1. Call `get_record_fields(...)`.
+2. Confirm the field is a metric in `metric_fields`.
+3. Read `metrics` if the question is just "what is the current value?"
+4. Call `record_metric_drilldown(...)` if the user wants underlying meetings or email threads.
+
+### "Update this field"
+
+Path:
+1. Resolve the record.
+2. If it is a built-in prompt hint, go straight to `update_record_field(...)`; otherwise call `get_record_fields(...)`.
+3. Confirm the field is writable.
+4. Call `update_record_field(...)`.
+
+### "Show me my accounts the way I have them set up"
+
+Path:
+1. Call `list_views(object_type="accounts")`.
+2. Call `get_view(...)` for the matching view.
+3. Reuse `get_view(...).view.list_records_input` with `list_records(...)`.
+4. If the view includes unsupported filters, explain that constraint before presenting partial results.
 
 ## Recommendation Style
 
