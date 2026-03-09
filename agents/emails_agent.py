@@ -40,6 +40,7 @@ EMAILS_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    master_agents=["MainAgent"],
     description="Handles email search, threads, analytics, drafting, and sending.",
     system_prompt=EMAILS_PROMPT,
     icon="gmail",

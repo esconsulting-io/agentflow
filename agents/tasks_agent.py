@@ -22,6 +22,7 @@ TASKS_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    master_agents=["MainAgent"],
     description="Handles task creation, listing, assignment, status updates, and due-date tracking.",
     system_prompt=TASKS_PROMPT,
     icon="clipboard-document-check",

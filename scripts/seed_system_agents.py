@@ -39,6 +39,7 @@ AGENT_IDS = {
     "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
     "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
     "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
+    "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
     "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
 }
@@ -57,6 +58,7 @@ DEFAULT_ICONS = {
     "SalesforceAgent": "salesforce",
     "WordOfTheDayAgent": "book-open",
     "EmailsAgent": "gmail",
+    "RecordsAgent": "table_cells",
     "TasksAgent": "clipboard-document-check",
     "ResearchAgent": "magnifying_glass",
 }
@@ -596,12 +598,17 @@ async def seed_agents(
 
     if sync_relationships:
         try:
-            # Only include actual SubAgent classes as children
+            # Only link sub-agents that explicitly target MainAgent.
             from framework.agents.sub_agent import SubAgent
             child_names = [
-                build_agent_data(cls, cfg)["name"] 
-                for _, cls, cfg in discovered 
+                build_agent_data(cls, cfg)["name"]
+                for _, cls, cfg in discovered
                 if issubclass(cls, SubAgent)
+                and "MainAgent" in (
+                    getattr(cls, "_sub_agent_registration", {}).get(
+                        "target_master_agent_names", []
+                    )
+                )
             ]
             rel_stats = await _sync_mainagent_relationships(
                 db=db,

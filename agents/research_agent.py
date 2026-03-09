@@ -26,6 +26,7 @@ RESEARCH_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    master_agents=["MainAgent"],
     description="Handles web and account intelligence research tasks.",
     system_prompt=RESEARCH_PROMPT,
     icon="magnifying_glass",

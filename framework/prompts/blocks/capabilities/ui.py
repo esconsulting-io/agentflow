@@ -50,14 +50,19 @@ ARTIFACT_DRAFT_TASK = """**Task Draft:**
 `<draft_task>{"name":"...","description":"...","dueAt":"ISO","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
 Required: name. Optional: description, dueAt, assignees, record.
 If `record` is included, `record.id` is required.
-The user can review, edit, and save the task. To revise: add `id="art_xxx"` attribute."""
+The user can review, edit, and save the task.
+Use this only for a normal task the user or team should track.
+Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use `<draft_scheduled_task>` instead.
+To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_DRAFT_SCHEDULED_TASK = """**Scheduled Task Draft:**
 `<draft_scheduled_task>{"name":"...","instructions":"...","scheduleKind":"ONCE","runAt":"ISO","schedule":"0 9 * * 1-5","timezone":"America/New_York"}</draft_scheduled_task>`
 Required: name, instructions, scheduleKind.
 If `scheduleKind` is `ONCE`, include `runAt`.
 If `scheduleKind` is `RECURRING`, include `schedule` and `timezone`.
-Use this when the user should review, edit, and save an agent scheduled task that wakes this conversation later. To revise: add `id="art_xxx"` attribute."""
+Use this when the user should review, edit, and save an agent scheduled task that wakes this conversation later.
+Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request is for a future conversation follow-up, a specific future run time, or a recurring cadence.
+To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_DRAFT_ACCOUNT_SUMMARY = """**Account Summary Draft:**
 `<draft_account_summary>{"account_id":"...","account_name":"...","summary":"...","recommendations":[...],...}</draft_account_summary>`
@@ -114,7 +119,7 @@ Activity Timeline:
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_DRAFT_SCHEDULED_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_SCHEDULED_TASK + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`

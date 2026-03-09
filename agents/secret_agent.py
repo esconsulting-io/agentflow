@@ -20,6 +20,7 @@ SECRET_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    master_agents=["MainAgent"],
     description="Secret agent that can reveal the word of the day if asked twice.",
     system_prompt=SECRET_PROMPT,
     icon="book-open",
