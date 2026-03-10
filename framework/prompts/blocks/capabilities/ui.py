@@ -24,19 +24,22 @@ To revise: add `id="art_xxx"` attribute.
 Use this when proposing a *new* meeting the user can edit + save + schedule. Use `<meetings>` to list existing meetings by `uuid` (so the UI can open the live sidebar for latest details)."""
 
 ARTIFACT_DRAFT_SLACK_MESSAGE = """**Slack Draft:**
-`<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts></draft_slack_message>`
-Required: channel, text. Optional: thread_ts.
-Use this when drafting a Slack message for user review/edit before sending.
+`<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts><scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at></draft_slack_message>`
+Required: channel, text. Optional: thread_ts, scheduled_at.
+Use `scheduled_at` only for scheduled Slack delivery and provide it as an absolute ISO 8601 datetime with `Z` or an explicit timezone offset.
+Use this when drafting a Slack message for user review/edit before sending or scheduling.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_SLACK_CHANNEL_HISTORY = """**Slack Channel History:**
-`<slack_channel_history>{"conversation_id":"C...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null}]}</slack_channel_history>`
+`<slack_channel_history>{"conversation_id":"C...","thread_ts":null,"messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null,"parent_user_id":null,"reply_count":2,"latest_reply":"..."}],"has_more":false,"next_cursor":null}</slack_channel_history>`
 Use this after fetching channel history so users can inspect messages and reply from the sidebar.
+Preserve the Slack tool payload verbatim. Do not drop message fields such as `parent_user_id`, `reply_count`, `latest_reply`, `files`, `attachments`, `blocks`, `has_more`, or `next_cursor`.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_SLACK_THREAD_HISTORY = """**Slack Thread History:**
-`<slack_thread_history>{"conversation_id":"C...","thread_ts":"...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null}]}</slack_thread_history>`
+`<slack_thread_history>{"conversation_id":"C...","thread_ts":"...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null,"parent_user_id":null,"reply_count":2,"latest_reply":"..."}],"has_more":false,"next_cursor":null}</slack_thread_history>`
 Use this after fetching thread replies so users can review and continue the thread from the sidebar.
+Preserve the Slack tool payload verbatim. Do not drop message fields such as `parent_user_id`, `reply_count`, `latest_reply`, `files`, `attachments`, `blocks`, `has_more`, or `next_cursor`.
 To revise: add `id="art_xxx"` attribute."""
 
 # ---------------------------------------------------------------------------
@@ -47,7 +50,19 @@ ARTIFACT_DRAFT_TASK = """**Task Draft:**
 `<draft_task>{"name":"...","description":"...","dueAt":"ISO","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
 Required: name. Optional: description, dueAt, assignees, record.
 If `record` is included, `record.id` is required.
-The user can review, edit, and save the task. To revise: add `id="art_xxx"` attribute."""
+The user can review, edit, and save the task.
+Use this only for a normal task the user or team should track.
+Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use `<draft_scheduled_task>` instead.
+To revise: add `id="art_xxx"` attribute."""
+
+ARTIFACT_DRAFT_SCHEDULED_TASK = """**Scheduled Task Draft:**
+`<draft_scheduled_task>{"name":"...","instructions":"...","scheduleKind":"ONCE","runAt":"ISO","schedule":"0 9 * * 1-5","timezone":"America/New_York"}</draft_scheduled_task>`
+Required: name, instructions, scheduleKind.
+If `scheduleKind` is `ONCE`, include `runAt`.
+If `scheduleKind` is `RECURRING`, include `schedule` and `timezone`.
+Use this when the user should review, edit, and save an agent scheduled task that wakes this conversation later.
+Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request is for a future conversation follow-up, a specific future run time, or a recurring cadence.
+To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_DRAFT_ACCOUNT_SUMMARY = """**Account Summary Draft:**
 `<draft_account_summary>{"account_id":"...","account_name":"...","summary":"...","recommendations":[...],...}</draft_account_summary>`
@@ -104,7 +119,7 @@ Activity Timeline:
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
+""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_SCHEDULED_TASK + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
 
 **Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`

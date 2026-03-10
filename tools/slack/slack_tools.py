@@ -5,6 +5,7 @@ GraphQL-based tools for interacting with Slack via the Syncly API.
 These tools interact with the Slack endpoints defined in the API's GraphQL schema.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 import logging
 
@@ -14,6 +15,31 @@ from framework.exceptions import ToolError
 from tools.internal.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_scheduled_at(value: str, *, tool_name: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        raise ToolError(
+            "scheduled_at must be a non-empty ISO 8601 datetime",
+            tool_name=tool_name,
+        )
+
+    try:
+        parsed = datetime.fromisoformat(trimmed.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ToolError(
+            "scheduled_at must be a valid ISO 8601 datetime",
+            tool_name=tool_name,
+        ) from exc
+
+    if parsed.tzinfo is None:
+        raise ToolError(
+            "scheduled_at must include a timezone offset or Z",
+            tool_name=tool_name,
+        )
+
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 # ---------- GraphQL Documents ----------
 
@@ -75,6 +101,9 @@ query SlackChannelHistory(
       parent_user_id
       reply_count
       latest_reply
+      files
+      attachments
+      blocks
     }
   }
 }
@@ -111,6 +140,9 @@ query SlackThreadReplies(
       parent_user_id
       reply_count
       latest_reply
+      files
+      attachments
+      blocks
     }
   }
 }
@@ -127,13 +159,15 @@ mutation PostNoteToSlack($input: PostNoteToSlackInput!) {
 }
 """
 
-# This mutation will be added to Syncly API in extend-slack-api phase
 SEND_SLACK_MESSAGE_MUTATION = """
 mutation SendSlackMessage($input: SendSlackMessageInput!) {
   sendSlackMessage(input: $input) {
     ok
     ts
     channel
+    scheduled
+    scheduled_message_id
+    scheduledAt
     error
   }
 }
@@ -598,6 +632,7 @@ async def _send_slack_message_via_graphql(
     channel: str,
     text: str,
     thread_ts: str | None,
+    scheduled_at: str | None,
     tool_name: str,
 ) -> dict[str, Any]:
     variables: dict[str, Any] = {
@@ -608,6 +643,8 @@ async def _send_slack_message_via_graphql(
     }
     if thread_ts:
         variables["input"]["thread_ts"] = thread_ts
+    if scheduled_at:
+        variables["input"]["scheduledAt"] = scheduled_at
 
     try:
         data = await execute_graphql(
@@ -630,6 +667,9 @@ async def _send_slack_message_via_graphql(
             "ts": result.get("ts"),
             "channel": result.get("channel"),
             "text": text,
+            "scheduled": bool(result.get("scheduled")),
+            "scheduled_message_id": result.get("scheduled_message_id"),
+            "scheduled_at": result.get("scheduledAt"),
             "thread_ts": variables["input"].get("thread_ts"),
         }
     except ToolError:
@@ -653,7 +693,7 @@ async def _send_slack_message_via_graphql(
     name="send_slack_message",
     label="Send Slack Message",
     description=(
-        "Send a Slack message to a channel, conversation ID, or user ID (U.../W...) for 1:1 DM. "
+        "Send or schedule a Slack message to a channel, conversation ID, or user ID (U.../W...) for 1:1 DM. "
         "For person-name requests, use find_slack_users first, then pass the resolved user id."
     ),
     tags=["slack", "message", "send", "dm", "graphql"],
@@ -666,14 +706,18 @@ async def send_slack_message(
     channel: str,
     text: str,
     thread_ts: str | None = None,
+    scheduled_at: str | None = None,
 ) -> dict[str, Any]:
     """
-    Send a message to Slack.
+    Send or schedule a message to Slack.
 
     `channel` accepts:
       - channel names (e.g. "#general", "general")
       - conversation IDs (C..., D..., G...)
       - user IDs for 1:1 DM (U..., W...)
+
+    `scheduled_at` is an optional absolute ISO 8601 datetime for future delivery,
+    e.g. `2026-02-13T14:00:00Z` or `2026-02-13T09:00:00-05:00`.
     """
     if not channel or not channel.strip():
         raise ToolError(
@@ -691,9 +735,15 @@ async def send_slack_message(
         channel_value = channel_value[1:]
 
     thread_value = thread_ts.strip() if thread_ts and thread_ts.strip() else None
+    scheduled_at_value = (
+        _normalize_scheduled_at(scheduled_at, tool_name="send_slack_message")
+        if scheduled_at is not None
+        else None
+    )
     return await _send_slack_message_via_graphql(
         channel=channel_value,
         text=text.strip(),
         thread_ts=thread_value,
+        scheduled_at=scheduled_at_value,
         tool_name="send_slack_message",
     )

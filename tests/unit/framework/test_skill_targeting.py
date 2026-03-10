@@ -23,6 +23,13 @@ def _build_test_skills() -> dict[str, Skill]:
             body="General skill body",
             agents=[],
         ),
+        "emails-only-skill": Skill(
+            name="emails-only-skill",
+            description="Only for EmailsAgent",
+            root=Path("/tmp/emails-only-skill"),
+            body="Emails only skill body",
+            agents=["EmailsAgent"],
+        ),
         "main-only-skill": Skill(
             name="main-only-skill",
             description="Only for MainAgent",
@@ -69,8 +76,12 @@ class TestSkillRegistryTargeting:
         meetings_catalog = [s.name for s in registry.get_catalog(agent_name="MeetingsAgent")]
         assert meetings_catalog == ["general-skill", "meetings-only-skill"]
 
+        emails_catalog = [s.name for s in registry.get_catalog(agent_name="EmailsAgent")]
+        assert emails_catalog == ["emails-only-skill", "general-skill"]
+
         all_catalog = [s.name for s in registry.get_catalog()]
         assert all_catalog == [
+            "emails-only-skill",
             "general-skill",
             "main-only-skill",
             "meetings-only-skill",
@@ -144,4 +155,18 @@ class TestPromptSkillTargeting:
         assert "<name>general-skill</name>" in result.prompt
         assert "<name>meetings-only-skill</name>" in result.prompt
         assert "<name>main-only-skill</name>" not in result.prompt
+        assert "<name>salesforce-only-skill</name>" not in result.prompt
+
+    def test_build_prompt_includes_only_emails_agent_skills(self, seeded_global_skills):
+        result = build_prompt(
+            blocks=["available_skills"],
+            agent_name="EmailsAgent",
+            context={"agent_name": "MainAgent"},
+            include_datetime=False,
+        )
+
+        assert "<name>emails-only-skill</name>" in result.prompt
+        assert "<name>general-skill</name>" in result.prompt
+        assert "<name>main-only-skill</name>" not in result.prompt
+        assert "<name>meetings-only-skill</name>" not in result.prompt
         assert "<name>salesforce-only-skill</name>" not in result.prompt

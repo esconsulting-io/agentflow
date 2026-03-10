@@ -72,7 +72,8 @@ class TestTagRegistries:
         assert "draft_email" in ARTIFACT_TYPES
         assert "draft_meeting_invite" in ARTIFACT_TYPES
         assert "draft_plan" in ARTIFACT_TYPES
-        assert len(ARTIFACT_TYPES) >= 3
+        assert "draft_scheduled_task" in ARTIFACT_TYPES
+        assert len(ARTIFACT_TYPES) >= 4
 
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
@@ -116,6 +117,7 @@ class TestTagRegistries:
             "slack_thread_history",
             "draft_plan",
             "draft_task",
+            "draft_scheduled_task",
             "draft_account_summary",
             "account_summary",
             "company_news",
@@ -616,15 +618,16 @@ class TestStreamingArtifacts:
             ("draft_slack_message", "<text>Status update</text>", 1),
             (
                 "slack_channel_history",
-                '{"conversation_id":"C123","messages":[{"ts":"1737678000.123456","thread_ts":null,"text":"hello","user":"U123","subtype":null,"bot_id":null}]}',
-                2,
+                '{"conversation_id":"C123","thread_ts":null,"messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
+                3,
             ),
             (
                 "slack_thread_history",
-                '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null}]}',
-                3,
+                '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
+                4,
             ),
             ("draft_plan", "<title>Pipeline plan</title>", 1),
+            ("draft_scheduled_task", "<name>Follow up</name>", 1),
             ("account_summary", "<summary>Account snapshot</summary>", 1),
             ("company_news", "<summary>Company momentum</summary>", 1),
         ],
@@ -734,6 +737,13 @@ class TestStreamingArtifacts:
         assert any(s["state"].get("stream_status") == "executing" for s in updated_states)
         assert any(s["state"].get("stream_status") == "complete" for s in updated_states)
         assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
+        if artifact_type in {"slack_channel_history", "slack_thread_history"}:
+            message = updated_contents[0]["content"]["messages"][0]
+            assert message["parent_user_id"] == "U456"
+            assert message["reply_count"] == 2
+            assert message["latest_reply"] == "1737678001.123456"
+            assert updated_contents[0]["content"]["has_more"] is False
+            assert updated_contents[0]["content"]["next_cursor"] is None
 
     @pytest.mark.asyncio
     async def test_draft_plan_emits_incremental_executing_markers(self, middleware, monkeypatch):

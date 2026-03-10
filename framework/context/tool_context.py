@@ -8,13 +8,16 @@ Uses Python's contextvars for thread-safe, async-safe context propagation.
 """
 
 from contextvars import ContextVar
-from typing import Tuple
+from typing import Any, Tuple
 
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar('current_bearer_token', default=None)
 current_tenant_id: ContextVar[str | None] = ContextVar('current_tenant_id', default=None)
 current_user_id: ContextVar[str | None] = ContextVar('current_user_id', default=None)
 current_agent_id: ContextVar[str | None] = ContextVar('current_agent_id', default=None)
+current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar(
+    'current_request_cache', default=None
+)
 
 
 def _normalize_optional_context_value(value: str | None, field_name: str) -> str | None:
@@ -140,6 +143,20 @@ def get_agent_id() -> str | None:
     return current_agent_id.get()
 
 
+def ensure_request_cache() -> dict[str, Any]:
+    """
+    Get the mutable request cache for the current execution context.
+
+    The cache is created once per request/task root and then inherited by child
+    tool tasks so tools can share request-scoped state safely.
+    """
+    cache = current_request_cache.get()
+    if cache is None:
+        cache = {}
+        current_request_cache.set(cache)
+    return cache
+
+
 def clear_context() -> None:
     """
     Clear all context variables (useful for testing).
@@ -150,6 +167,7 @@ def clear_context() -> None:
     current_tenant_id.set(None)
     current_user_id.set(None)
     current_agent_id.set(None)
+    current_request_cache.set(None)
 
 
 def set_full_context(

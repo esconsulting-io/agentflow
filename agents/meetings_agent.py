@@ -27,6 +27,7 @@ MEETINGS_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    master_agents=["MainAgent"],
     description="Handles meeting search, scheduling, transcripts, and calendar operations.",
     system_prompt=MEETINGS_PROMPT,
     icon="google_calendar",

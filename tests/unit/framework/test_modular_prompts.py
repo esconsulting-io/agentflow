@@ -43,6 +43,24 @@ class TestBuildPrompt:
         assert "custom_instructions" in result.blocks_used
         assert "Be helpful and concise" in result.prompt
 
+    def test_main_agent_prompt_prefers_scheduled_task_artifact_for_future_followups(self):
+        """Scheduled follow-up asks should steer to the scheduled-task artifact, not task draft."""
+        result = build_prompt(agent_name="MainAgent", include_datetime=False)
+
+        scheduled_task_phrase = (
+            "Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request "
+            "is for a future conversation follow-up, a specific future run time, or a recurring cadence."
+        )
+        task_phrase = (
+            "Do not use `<draft_task>` when the request is for the agent to wake this "
+            "conversation later, follow up at a specific time, or run on a recurring cadence; "
+            "use `<draft_scheduled_task>` instead."
+        )
+
+        assert scheduled_task_phrase in result.prompt
+        assert task_phrase in result.prompt
+        assert result.prompt.index("**Scheduled Task Draft:**") < result.prompt.index("**Task Draft:**")
+
 
 class TestPromptBuilder:
     """Test the PromptBuilder class."""

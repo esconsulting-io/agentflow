@@ -101,6 +101,15 @@ def test_meetings_available_skills_is_registered_for_runtime_injection():
     assert meetings_agent_module._prompt_result.metadata.get("agent_name") == "MeetingsAgent"
 
 
+def test_emails_available_skills_is_registered_for_runtime_injection():
+    from agents import emails_agent as emails_agent_module
+
+    assert "available_skills" in get_agent_blocks("EmailsAgent")
+    assert "available_skills" not in emails_agent_module._emails_base_blocks
+    assert "available_skills" in emails_agent_module.EmailsAgent.runtime_prompt_block_builders
+    assert emails_agent_module._prompt_result.metadata.get("agent_name") == "EmailsAgent"
+
+
 @pytest.mark.asyncio
 async def test_executable_run_propagates_user_id_into_context():
     probe = _UserContextProbeExecutable(name="user-context-probe")

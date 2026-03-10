@@ -32,6 +32,7 @@ from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import (
     ARTIFACT_DRAFT_EMAIL,
     ARTIFACT_DRAFT_MEETING_INVITE,
+    ARTIFACT_DRAFT_SCHEDULED_TASK,
     ARTIFACT_DRAFT_TASK,
     UI,
 )
@@ -134,6 +135,7 @@ BLOCKS: dict[str, str] = {
     "ui": UI,
     "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
     "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
+    "artifact_draft_scheduled_task": ARTIFACT_DRAFT_SCHEDULED_TASK,
     "artifact_draft_task": ARTIFACT_DRAFT_TASK,
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
@@ -196,6 +198,7 @@ __all__ = [
     "UI",
     "ARTIFACT_DRAFT_EMAIL",
     "ARTIFACT_DRAFT_MEETING_INVITE",
+    "ARTIFACT_DRAFT_SCHEDULED_TASK",
     "ARTIFACT_DRAFT_TASK",
     "SALESFORCE_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
