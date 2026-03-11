@@ -136,7 +136,7 @@ class TestRealDataFactoryValidation:
         """Test that our validator actually catches fake/bad test data."""
 
         # Create a fake approval request (the kind we DON'T want)
-        from framework.models.approval_models import ApprovalRequest, RiskLevel
+        from framework.models.approval_models import ApprovalRequest
         from datetime import datetime
 
         fake_request = ApprovalRequest(
@@ -144,7 +144,6 @@ class TestRealDataFactoryValidation:
             tool_id="fake-tool",  # ❌ Fake hardcoded ID
             tool_name="fake_tool",
             arguments={},  # ❌ Empty arguments
-            risk_level=RiskLevel.LOW,
             timestamp=datetime.now(timezone.utc) - timedelta(hours=2),  # ❌ Too old
         )
 

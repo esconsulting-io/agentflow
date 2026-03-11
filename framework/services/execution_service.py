@@ -2,10 +2,15 @@
 Execution service for managing tool calls, agent executions, and metrics.
 """
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
-from framework.database.base import ConversationPartData, ExecutionMetricData
+from framework.database.base import (
+    EXECUTION_REQUEST_PART_TYPES,
+    ConversationPartData,
+    ExecutionMetricData,
+    is_execution_request_part_type,
+    response_part_type_for_request,
+)
 from framework.database.connection import get_database
 from framework.utils.datetime_utils import utc_now_naive
 from framework.logging.enhanced_logger import get_logger
@@ -13,6 +18,10 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext, ExecutionMetrics
 
 logger = get_logger()
+
+
+def _build_execution_response_part_id(call_id: str) -> str:
+    return f"{call_id}__response"
 
 
 class ExecutionService:
@@ -103,67 +112,6 @@ class ExecutionService:
         db = await get_database()
         return await db.get_metrics_summary(conversation_id)
 
-    @staticmethod
-    async def get_execution_stats(conversation_id: str | None = None, start_date: datetime | None = None,
-                                  end_date: datetime | None = None) -> dict[str, Any]:
-        """Get execution statistics with optional filters."""
-        db = await get_database()
-        if start_date and end_date:
-            return await db.get_usage_stats(start_date, end_date)
-
-        if conversation_id:
-            parts = await db.get_conversation_parts(conversation_id, limit=10000)
-            executions = [p for p in parts if p.part_type in ("tool", "sub_agent")]
-            completed = [e for e in executions if e.status == "completed"]
-            completed_with_duration = [e for e in completed if e.duration_ms]
-
-            tool_counts: dict[str, int] = {}
-            for execution in executions:
-                name = execution.tool_name or "unknown"
-                tool_counts[name] = tool_counts.get(name, 0) + 1
-
-            return {
-                "conversation_id": conversation_id,
-                "total_executions": len(executions),
-                "completed_executions": len(completed),
-                "failed_executions": len([e for e in executions if e.status == "failed"]),
-                "running_executions": len([e for e in executions if e.status == "running"]),
-                "success_rate": len(completed) / len(executions) if executions else 0,
-                "avg_duration_ms": sum(e.duration_ms for e in completed_with_duration) / len(completed_with_duration) if completed_with_duration else 0,
-                "tool_usage": tool_counts,
-                "metrics_summary": await db.get_metrics_summary(conversation_id),
-            }
-
-        return {}
-
-    @staticmethod
-    async def cancel_execution(call_id: str) -> bool:
-        """Mark an execution as cancelled."""
-        result = await ExecutionService.complete_execution_part(
-            part_id=call_id,
-            status="cancelled",
-            error_info={"error": "Execution was cancelled by user request"},
-        )
-        return result is not None
-
-    @staticmethod
-    async def fail_execution(
-        call_id: str,
-        error_message: str,
-        error_type: str = "ExecutionError",
-        error_details: dict[str, Any] | None = None,
-    ) -> bool:
-        """Mark an execution as failed with error information."""
-        error_info = {
-            "error": error_message,
-            "error_type": error_type,
-            "details": error_details or {},
-        }
-        result = await ExecutionService.complete_execution_part(
-            part_id=call_id, status="failed", error_info=error_info
-        )
-        return result is not None
-
     # ── conversation_parts write methods ──
 
     @staticmethod
@@ -177,8 +125,11 @@ class ExecutionService:
         root_call_id: str | None = None,
         display_metadata: dict[str, Any] | None = None,
         seq: int = 0,
+        status: str = "running",
     ) -> ConversationPartData:
-        """Write a tool or sub_agent part to conversation_parts with status=running."""
+        """Write an execution request row to conversation_parts with the supplied status."""
+        if part_type not in EXECUTION_REQUEST_PART_TYPES:
+            raise ValueError(f"Unsupported execution request part_type: {part_type}")
         db = await get_database()
         return await db.create_conversation_part(ConversationPartData(
             part_id=call_id,
@@ -190,10 +141,19 @@ class ExecutionService:
             root_call_id=root_call_id or call_id,
             tool_name=tool_name,
             input_data=input_data,
-            status="running",
+            status=status,
             display_metadata=display_metadata,
             started_at=utc_now_naive(),
         ))
+
+    @staticmethod
+    async def update_execution_part_status(
+        part_id: str,
+        status: str,
+    ) -> ConversationPartData | None:
+        """Update only the lifecycle status for an existing execution part."""
+        db = await get_database()
+        return await db.update_conversation_part(part_id, {"status": status})
 
     @staticmethod
     async def complete_execution_part(
@@ -201,25 +161,69 @@ class ExecutionService:
         output_data: dict[str, Any] | None = None,
         error_info: dict[str, Any] | None = None,
         status: str = "completed",
+        seq: int | None = None,
     ) -> ConversationPartData | None:
-        """Update a conversation_part with completion data."""
+        """Finalize an execution request row and persist a terminal response row."""
         db = await get_database()
         completed_at = utc_now_naive()
 
-        # Read the original to compute duration
+        # Read the request row to compute duration and derive the response row shape.
         parts = await db.get_parts_by_call_id(part_id)
         original = next((p for p in parts if p.part_id == part_id), None)
+        if original is None:
+            return None
+        if not is_execution_request_part_type(original.part_type):
+            raise ValueError(
+                f"Execution completion requires a request row, got part_type={original.part_type!r}"
+            )
+
         duration_ms = None
-        if original and original.started_at:
+        if original.started_at:
             duration_ms = int((completed_at - original.started_at).total_seconds() * 1000)
 
-        return await db.update_conversation_part(part_id, {
+        response_part_id = _build_execution_response_part_id(part_id)
+        response_part_type = response_part_type_for_request(original.part_type)
+        response_seq = seq if isinstance(seq, int) else original.seq
+
+        await db.update_conversation_part(
+            part_id,
+            {
+                "status": status,
+                "completed_at": completed_at,
+                "duration_ms": duration_ms,
+            },
+        )
+
+        response_updates = {
+            "seq": response_seq,
             "output_data": output_data,
             "error_info": error_info,
+            "status": status,
             "completed_at": completed_at,
             "duration_ms": duration_ms,
-            "status": status,
-        })
+        }
+        existing_response = next((p for p in parts if p.part_id == response_part_id), None)
+        if existing_response is not None:
+            return await db.update_conversation_part(response_part_id, response_updates)
+
+        return await db.create_conversation_part(
+            ConversationPartData(
+                part_id=response_part_id,
+                conversation_id=original.conversation_id,
+                part_type=response_part_type,
+                seq=response_seq,
+                call_id=original.call_id,
+                parent_call_id=original.parent_call_id,
+                root_call_id=original.root_call_id,
+                tool_name=original.tool_name,
+                output_data=output_data,
+                error_info=error_info,
+                status=status,
+                started_at=completed_at,
+                completed_at=completed_at,
+                duration_ms=duration_ms,
+            )
+        )
 
     @staticmethod
     async def record_text_segment(

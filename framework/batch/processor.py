@@ -4,6 +4,7 @@ Batch job processor.
 Handles background processing of batch jobs submitted via the API.
 """
 from __future__ import annotations
+import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, USER_INTERACTION_EVENT_TYPES
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
     from app.endpoints.completions import CompletionRequest
 
 logger = get_logger()
+BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 
 
 async def process_batch_job(
@@ -109,6 +112,140 @@ async def process_batch_job(
         await mark_failed(job_id, str(exc))
     finally:
         await deregister_call(batch_call_id)
+
+
+def _require_non_empty_str(value: Any, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} is required")
+    return normalized
+
+
+def _normalize_background_timeout_seconds(value: Any) -> float:
+    if value is None:
+        return BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout_seconds must be a positive number when provided")
+    timeout_seconds = float(value)
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be greater than zero")
+    return timeout_seconds
+
+
+async def process_async_job(
+    job_id: str,
+    *,
+    request_payload: dict[str, Any],
+    tenant_id: str | None,
+    user_id: str | None,
+) -> None:
+    """Dispatch a persisted async tool/sub-agent job from worker state."""
+    operation = _require_non_empty_str(request_payload.get("operation"), "operation")
+    conversation_id = request_payload.get("conversation_id")
+    agent_id = request_payload.get("agent_id")
+    resolved_agent_id: str | None = None
+    if isinstance(agent_id, str) and agent_id.strip():
+        resolved_agent_id = agent_id.strip()
+    elif isinstance(conversation_id, str) and conversation_id.strip():
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation or not conversation.agent_id:
+            raise ValueError(
+                f"Conversation '{conversation_id}' is missing an agent_id required for async job dispatch."
+            )
+        resolved_agent_id = str(conversation.agent_id)
+    else:
+        raise ValueError("agent_id or conversation_id is required for async job dispatch")
+
+    resolved_tenant_id = _require_non_empty_str(tenant_id, "tenant_id")
+    resolved_user_id = _require_non_empty_str(user_id, "user_id")
+    set_full_context(
+        bearer_token=None,
+        tenant_id=resolved_tenant_id,
+        user_id=resolved_user_id,
+        agent_id=resolved_agent_id,
+    )
+    try:
+        from framework.agents.agent_factory import AgentFactory
+
+        parent_agent = await AgentFactory.create_from_db(resolved_agent_id)
+        tool_call_id = _require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
+        tool_name = _require_non_empty_str(request_payload.get("tool_name"), "tool_name")
+        raw_args = _require_non_empty_str(request_payload.get("raw_args"), "raw_args")
+        parent_call_id = _require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
+        root_call_id_raw = request_payload.get("root_call_id")
+        root_call_id = _require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
+        timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
+        request_context = request_payload.get("request_context")
+        if request_context is not None and not isinstance(request_context, dict):
+            raise ValueError("request_context must be a dict when provided")
+
+        if operation == "sub_agent_async":
+            sub_agents = getattr(parent_agent, "_sub_agents", None)
+            if not isinstance(sub_agents, dict):
+                raise ValueError("Parent agent is missing loaded sub-agents for async dispatch")
+            sub_agent = sub_agents.get(tool_name)
+            if sub_agent is None:
+                raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
+            scoped_history = request_payload.get("scoped_history")
+            if scoped_history is None:
+                scoped_history = []
+            if not isinstance(scoped_history, list):
+                raise ValueError("scoped_history must be a list when provided")
+            await process_sub_agent_job(
+                job_id=job_id,
+                sub_agent=sub_agent,
+                raw_args=raw_args,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                message_id=request_payload.get("message_id"),
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                scoped_history=scoped_history,
+                initial_seq=request_payload.get("initial_seq"),
+                model_override=request_payload.get("model_override"),
+                temperature_override=request_payload.get("temperature_override"),
+                max_tokens_override=request_payload.get("max_tokens_override"),
+                top_p_override=request_payload.get("top_p_override"),
+                frequency_penalty_override=request_payload.get("frequency_penalty_override"),
+                presence_penalty_override=request_payload.get("presence_penalty_override"),
+                reasoning_effort=request_payload.get("reasoning_effort"),
+                request_context=request_context,
+                timeout_seconds=timeout_seconds,
+            )
+            return
+
+        if operation == "tool_async":
+            tool_obj = parent_agent.tool_manager.get_tool(tool_name)
+            if tool_obj is None:
+                raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
+            await process_tool_job(
+                job_id=job_id,
+                tool_obj=tool_obj,
+                raw_args=raw_args,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                message_id=request_payload.get("message_id"),
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                model_override=request_payload.get("model_override"),
+                temperature_override=request_payload.get("temperature_override"),
+                max_tokens_override=request_payload.get("max_tokens_override"),
+                top_p_override=request_payload.get("top_p_override"),
+                frequency_penalty_override=request_payload.get("frequency_penalty_override"),
+                presence_penalty_override=request_payload.get("presence_penalty_override"),
+                reasoning_effort=request_payload.get("reasoning_effort"),
+                request_context=request_context,
+                timeout_seconds=timeout_seconds,
+            )
+            return
+
+        raise ValueError(f"Unsupported async operation '{operation}'")
+    finally:
+        clear_context()
 
 
 def _coerce_output_data(result: Any) -> dict[str, Any] | None:
@@ -256,9 +393,9 @@ async def _resolve_scheduled_sleep_origin(
     or None if it was called by the root agent.
 
     Uses persisted call graph in conversation_parts:
-    - sleep tool execution part id == tool_call_id
+    - sleep tool request part id == tool_call_id
     - parent marker part id == parent_call_id (if present)
-    - parent marker part_type == "sub_agent" => sub-agent-origin sleep
+    - parent marker part_type == "sub_agent_request" => sub-agent-origin sleep
     """
     db = await get_database()
 
@@ -292,7 +429,7 @@ async def _resolve_scheduled_sleep_origin(
             f"(parent_call_id={parent_call_id}, expected_conversation_id={conversation_id}, "
             f"actual_conversation_id={parent_marker.conversation_id})."
         )
-    if parent_marker.part_type != "sub_agent":
+    if parent_marker.part_type != "sub_agent_request":
         return None
 
     sub_agent_name = str(parent_marker.tool_name or "").strip()
@@ -368,7 +505,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         call_id=sub_agent_call_id,
         conversation_id=conversation_id,
         tool_name=sub_agent_name,
-        part_type="sub_agent",
+        part_type="sub_agent_request",
         input_data={"message": followup_prompt, "source": "scheduled_sleep"},
         parent_call_id=root_call_id,
         root_call_id=root_call_id,
@@ -418,11 +555,13 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         output_data = _coerce_output_data(sub_agent_result)
         is_error = isinstance(sub_agent_result, dict) and "error_message" in sub_agent_result
         if is_error:
+            terminal_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
             await ExecutionService.complete_execution_part(
                 part_id=sub_agent_call_id,
                 output_data=output_data,
                 error_info=output_data,
                 status="failed",
+                seq=terminal_seq,
             )
             part_completed = True
             raise RuntimeError(
@@ -431,23 +570,24 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
                 f"sub_agent={sub_agent_name}): {sub_agent_result}"
             )
 
+        terminal_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
         await ExecutionService.complete_execution_part(
             part_id=sub_agent_call_id,
             output_data=output_data,
             error_info=None,
             status="completed",
+            seq=terminal_seq,
         )
         part_completed = True
 
         response_text = _result_text_for_background_message(sub_agent_result, fallback=followup_prompt)
-        response_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_text_segment(
             conversation_id=conversation_id,
             call_id=root_call_id,
             parent_call_id=None,
             root_call_id=root_call_id,
             content=response_text,
-            seq=response_seq,
+            seq=terminal_seq + 1,
             extra_metadata={
                 "background": True,
                 "trigger_type": "scheduled_sleep",
@@ -460,11 +600,13 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
     except Exception:
         if not part_completed:
             with contextlib.suppress(Exception):
+                terminal_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
                 await ExecutionService.complete_execution_part(
                     part_id=sub_agent_call_id,
                     output_data={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
                     error_info={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
                     status="failed",
+                    seq=terminal_seq,
                 )
         raise
 
@@ -607,19 +749,25 @@ async def _finalize_background_job(
                 extra={"job_id": job_id, "error": str(exc)},
             )
 
-    try:
-        await ExecutionService.complete_execution_part(
-            part_id=tool_call_id,
-            output_data=output_data,
-            error_info=None if (success or is_cancelled) else output_data,
-            status="completed" if success else ("cancelled" if is_cancelled else "failed"),
-        )
-    except Exception as exc:
-        logger.error(
-            "Failed to complete execution part for background %s job",
-            role,
-            extra={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
-        )
+    if conversation_id:
+        try:
+            response_seq = await ConversationService.reserve_seq_block(
+                conversation_id,
+                block_size=1,
+            )
+            await ExecutionService.complete_execution_part(
+                part_id=tool_call_id,
+                output_data=output_data,
+                error_info=None if (success or is_cancelled) else output_data,
+                status="completed" if success else ("cancelled" if is_cancelled else "failed"),
+                seq=response_seq,
+            )
+        except Exception as exc:
+            logger.error(
+                "Failed to complete execution part for background %s job",
+                role,
+                extra={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
+            )
 
     if conversation_id:
         try:
@@ -664,6 +812,7 @@ async def process_sub_agent_job(
     presence_penalty_override: float | None = None,
     reasoning_effort: str | None = None,
     request_context: dict[str, Any] | None = None,
+    timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
     background_result: Any = None
@@ -675,6 +824,8 @@ async def process_sub_agent_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
+    with contextlib.suppress(Exception):
+        await ExecutionService.update_execution_part_status(tool_call_id, "running")
     try:
         runner = sub_agent.run(
             input=raw_args,
@@ -696,17 +847,31 @@ async def process_sub_agent_job(
             reasoning_effort=reasoning_effort,
             request_context=request_context,
         )
-        background_result = await _consume_background_runner_events(
-            runner=runner,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            job_id=job_id,
-            role="sub-agent",
+        background_result = await asyncio.wait_for(
+            _consume_background_runner_events(
+                runner=runner,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                job_id=job_id,
+                role="sub-agent",
+            ),
+            timeout=timeout_seconds,
         )
         success = not (
             isinstance(background_result, dict) and "error_message" in background_result
         )
         await save_results(job_id, _single_result(success, background_result))
+    except asyncio.TimeoutError:
+        background_result = {
+            "error_message": f"Background sub-agent job timed out after {int(timeout_seconds)} seconds",
+            "error_type": "TIMEOUT",
+            "timeout_seconds": timeout_seconds,
+        }
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(False, background_result),
+            )
     except Exception as exc:
         background_result = {
             "error_message": str(exc),
@@ -740,7 +905,15 @@ async def process_tool_job(
     message_id: str | None,
     parent_call_id: str,
     root_call_id: str | None,
+    model_override: str | None = None,
+    temperature_override: float | None = None,
+    max_tokens_override: int | None = None,
+    top_p_override: float | None = None,
+    frequency_penalty_override: float | None = None,
+    presence_penalty_override: float | None = None,
+    reasoning_effort: str | None = None,
     request_context: dict[str, Any] | None = None,
+    timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
     background_result: Any = None
@@ -752,6 +925,8 @@ async def process_tool_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
+    with contextlib.suppress(Exception):
+        await ExecutionService.update_execution_part_status(tool_call_id, "running")
     try:
         runner = tool_obj.run(
             input=raw_args,
@@ -762,19 +937,40 @@ async def process_tool_job(
             verbose=False,
             conversation_id=conversation_id,
             message_id=message_id,
+            model_override=model_override,
+            temperature_override=temperature_override,
+            max_tokens_override=max_tokens_override,
+            top_p_override=top_p_override,
+            frequency_penalty_override=frequency_penalty_override,
+            presence_penalty_override=presence_penalty_override,
+            reasoning_effort=reasoning_effort,
             request_context=request_context,
         )
-        background_result = await _consume_background_runner_events(
-            runner=runner,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            job_id=job_id,
-            role="tool",
+        background_result = await asyncio.wait_for(
+            _consume_background_runner_events(
+                runner=runner,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                job_id=job_id,
+                role="tool",
+            ),
+            timeout=timeout_seconds,
         )
         success = not (
             isinstance(background_result, dict) and "error_message" in background_result
         )
         await save_results(job_id, _single_result(success, background_result))
+    except asyncio.TimeoutError:
+        background_result = {
+            "error_message": f"Background tool job timed out after {int(timeout_seconds)} seconds",
+            "error_type": "TIMEOUT",
+            "timeout_seconds": timeout_seconds,
+        }
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(False, background_result),
+            )
     except Exception as exc:
         background_result = {
             "error_message": str(exc),
@@ -799,6 +995,7 @@ async def process_tool_job(
 
 __all__ = [
     "process_batch_job",
+    "process_async_job",
     "process_sub_agent_job",
     "process_tool_job",
     "_trigger_scheduled_sleep_followup",

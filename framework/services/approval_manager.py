@@ -2,6 +2,7 @@
 Approval manager for user approval workflows in tool calling.
 """
 import asyncio
+import inspect
 import time
 from typing import Any
 
@@ -76,7 +77,13 @@ class ApprovalManager:
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         self.response_futures[request.id] = future
-        self.timeout_tasks[request.id] = asyncio.create_task(self._handle_request_timeout(request.id, request.timeout_seconds))
+        self.timeout_tasks[request.id] = asyncio.create_task(
+            self._handle_request_timeout(
+                request.id,
+                request.timeout_seconds,
+                config.escalate_on_timeout,
+            )
+        )
 
         try:
             response = await future
@@ -189,18 +196,32 @@ class ApprovalManager:
             return True
         return False
 
-    async def _handle_request_timeout(self, request_id: str, timeout_seconds: int):
+    async def _handle_request_timeout(
+        self,
+        request_id: str,
+        timeout_seconds: int,
+        escalate_on_timeout: bool = False,
+    ):
         """Handle timeout for an approval request."""
         try:
             await asyncio.sleep(timeout_seconds)
             if request_id in self.response_futures:
                 future = self.response_futures[request_id]
                 if not future.done():
+                    escalated = False
+                    if escalate_on_timeout:
+                        escalate_timeout = getattr(self, "escalate_timeout", None)
+                        if callable(escalate_timeout):
+                            result = escalate_timeout(request_id)
+                            if inspect.isawaitable(result):
+                                await result
+                            escalated = True
                     future.set_result(ApprovalResponse(
                         request_id=request_id,
                         status=ApprovalStatus.TIMEOUT,
                         approver="system",
                         reason=f"Request timed out after {timeout_seconds} seconds",
+                        escalated=escalated,
                     ))
                     logger.warning(f"Approval {request_id} timed out")
         except asyncio.CancelledError:

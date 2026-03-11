@@ -160,7 +160,7 @@ class TestPostgreSQLIntegration:
             call_id=call_id,
             conversation_id=conversation_id,
             tool_name="test_tool",
-            part_type="tool",
+            part_type="tool_request",
             input_data={"param": "value"},
             parent_call_id=None,
             root_call_id=call_id,
@@ -173,7 +173,10 @@ class TestPostgreSQLIntegration:
 
         # Complete execution part
         completed = await ExecutionService.complete_execution_part(
-            part_id=call_id, output_data={"result": "success"}, status="completed"
+            part_id=call_id,
+            output_data={"result": "success"},
+            status="completed",
+            seq=1,
         )
 
         assert completed is not None
@@ -184,8 +187,12 @@ class TestPostgreSQLIntegration:
         # Retrieve via parts
         db = await get_database()
         parts = await db.get_parts_by_call_id(call_id)
-        assert len(parts) >= 1
-        assert parts[0].tool_name == "test_tool"
+        assert len(parts) == 2
+        request_part = next(p for p in parts if p.part_id == call_id)
+        response_part = next(p for p in parts if p.part_id == f"{call_id}__response")
+        assert request_part.tool_name == "test_tool"
+        assert request_part.seq == 0
+        assert response_part.seq == 1
 
         # Cleanup
         await ConversationService.delete_conversation(conversation_id)
@@ -202,7 +209,7 @@ class TestPostgreSQLIntegration:
             call_id=call_id,
             conversation_id=conversation_id,
             tool_name="test_tool",
-            part_type="tool",
+            part_type="tool_request",
             input_data={},
             parent_call_id=None,
             root_call_id=call_id,

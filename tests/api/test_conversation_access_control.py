@@ -1,0 +1,204 @@
+import pytest
+from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
+
+from app.asgi import app
+from app.endpoints import conversations as conversations_endpoints
+from app.endpoints import execution as execution_endpoints
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
+
+
+@pytest.fixture
+def _auth_override():
+    async def _mock_user():
+        return Auth0User(
+            auth0_user_id="auth0|test-user",
+            email="test@example.com",
+            tenant_name="test-tenant",
+        )
+
+    app.dependency_overrides[get_current_user] = _mock_user
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def _unexpected_async_call(*_args, **_kwargs):
+    raise AssertionError("endpoint touched conversation data before access control")
+
+
+def _unexpected_sync_call(*_args, **_kwargs):
+    raise AssertionError("endpoint started streaming before access control")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "json_body", "patch_blockers"),
+    [
+        (
+            "GET",
+            "/api/conversations/conv-123/llm-format",
+            None,
+            lambda monkeypatch: (
+                monkeypatch.setattr(
+                    conversations_endpoints.ConversationService,
+                    "get_conversation_parts",
+                    _unexpected_async_call,
+                ),
+                monkeypatch.setattr(
+                    conversations_endpoints.Agent,
+                    "_rebuild_llm_history_from_parts",
+                    _unexpected_async_call,
+                ),
+            ),
+        ),
+        (
+            "DELETE",
+            "/api/conversations/conv-123",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints.ConversationService,
+                "delete_conversation",
+                _unexpected_async_call,
+            ),
+        ),
+        (
+            "PUT",
+            "/api/conversations/conv-123",
+            {"title": "Renamed"},
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints.ConversationService,
+                "update_conversation",
+                _unexpected_async_call,
+            ),
+        ),
+    ],
+)
+async def test_conversations_endpoints_require_conversation_access(
+    _auth_override,
+    monkeypatch,
+    method: str,
+    path: str,
+    json_body: dict | None,
+    patch_blockers,
+):
+    access_checks: list[tuple[str, str]] = []
+
+    async def _deny_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    monkeypatch.setattr(conversations_endpoints, "require_conversation_access", _deny_access)
+    patch_blockers(monkeypatch)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Conversation not found"}
+    assert access_checks == [("conv-123", "auth0|test-user")]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "json_body", "patch_blockers"),
+    [
+        (
+            "GET",
+            "/agent/conversations/conv-123/title",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                execution_endpoints.title_service,
+                "get_title",
+                _unexpected_async_call,
+            ),
+        ),
+        (
+            "GET",
+            "/agent/conversations/conv-123",
+            None,
+            lambda monkeypatch: (
+                monkeypatch.setattr(
+                    execution_endpoints.ConversationService,
+                    "get_conversation",
+                    _unexpected_async_call,
+                ),
+                monkeypatch.setattr(
+                    execution_endpoints.ConversationService,
+                    "get_conversation_parts",
+                    _unexpected_async_call,
+                ),
+            ),
+        ),
+        (
+            "PUT",
+            "/agent/conversations/conv-123/title",
+            {"title": "Renamed"},
+            lambda monkeypatch: (
+                monkeypatch.setattr(
+                    execution_endpoints.ConversationService,
+                    "update_conversation",
+                    _unexpected_async_call,
+                ),
+                monkeypatch.setattr(
+                    execution_endpoints.title_service,
+                    "set_title",
+                    _unexpected_async_call,
+                ),
+            ),
+        ),
+        (
+            "POST",
+            "/agent/conversations/conv-123/title/generate",
+            {"seed_message": "Hello"},
+            lambda monkeypatch: (
+                monkeypatch.setattr(
+                    execution_endpoints.title_service,
+                    "get_title",
+                    _unexpected_async_call,
+                ),
+                monkeypatch.setattr(
+                    execution_endpoints.title_service,
+                    "generate_title",
+                    _unexpected_async_call,
+                ),
+            ),
+        ),
+        (
+            "POST",
+            "/agent/test-agent/conversations/conv-123/compress",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                execution_endpoints,
+                "create_sse_response",
+                _unexpected_sync_call,
+            ),
+        ),
+    ],
+)
+async def test_execution_conversation_endpoints_require_conversation_access(
+    _auth_override,
+    monkeypatch,
+    method: str,
+    path: str,
+    json_body: dict | None,
+    patch_blockers,
+):
+    access_checks: list[tuple[str, str]] = []
+
+    async def _deny_access(conversation_id: str, user_id: str):
+        access_checks.append((conversation_id, user_id))
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _deny_access)
+    patch_blockers(monkeypatch)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Conversation not found"}
+    assert access_checks == [("conv-123", "auth0|test-user")]

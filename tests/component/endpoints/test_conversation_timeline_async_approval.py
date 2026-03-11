@@ -16,7 +16,7 @@ from framework.utils.datetime_utils import utc_now_naive
 
 def _part(part_type: str, seq: int, **kwargs) -> ConversationPartData:
     return ConversationPartData(
-        part_id=f"p_{seq}",
+        part_id=kwargs.pop("part_id", f"p_{seq}"),
         conversation_id="conv_test",
         part_type=part_type,
         seq=seq,
@@ -49,7 +49,7 @@ def test_timeline_projects_async_tool_approval_event():
         _part("user", 0, content="Send this email"),
         _part("agent", 1, content="Starting background send.", call_id="a1"),
         _part(
-            "tool",
+            "tool_request",
             2,
             call_id="t1",
             parent_call_id="a1",
@@ -189,7 +189,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             },
         ),
         _part(
-            "sub_agent",
+            "sub_agent_request",
             2,
             call_id="salesforce_sub",
             parent_call_id="a_reason",
@@ -197,11 +197,21 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             tool_name="Salesforce",
             status="completed",
             input_data={"message": "Run the SOQL query"},
+        ),
+        _part(
+            "sub_agent_response",
+            3,
+            part_id="salesforce_sub__response",
+            call_id="salesforce_sub",
+            parent_call_id="a_reason",
+            root_call_id="a_reason",
+            tool_name="Salesforce",
+            status="completed",
             completed_at=utc_now_naive(),
         ),
         _part(
             "agent",
-            3,
+            4,
             content="**Preparing task creation and SOQL query**",
             call_id="salesforce_sub",
             parent_call_id="salesforce_sub",
@@ -213,7 +223,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
         ),
         _part(
             "agent",
-            4,
+            5,
             content="I can't execute the query right now because Salesforce isn't connected.",
             call_id="salesforce_sub",
             parent_call_id="salesforce_sub",
@@ -221,7 +231,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
         ),
         _part(
             "agent",
-            5,
+            6,
             content="Here's the exact SOQL I'll run once Salesforce is connected.",
             call_id="a_reason",
         ),

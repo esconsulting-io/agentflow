@@ -9,7 +9,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Path, Query, Depends
 from pydantic import BaseModel
 
-from framework.database.base import ConversationPartData
+from framework.database.base import (
+    ConversationPartData,
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
@@ -194,15 +198,18 @@ def _build_timeline_from_parts(
 
     # Separate root-level parts (parent_call_id IS NULL) from nested parts.
     # Root-level = user parts + agent text segments.
-    # Nested = tool/sub-agent execution parts (parent_call_id = agent call_id)
-    #          and sub-agent internal parts (parent_call_id = sub-agent call_id).
+    # Nested = execution request/response parts under agent/sub-agent call_ids
+    #          plus sub-agent internal user/agent parts.
     root_parts: list[ConversationPartData] = []
     children_by_parent: dict[str, list[ConversationPartData]] = {}
+    response_parts_by_call_id: dict[str, ConversationPartData] = {}
     for p in parts:
         if p.parent_call_id is None:
             root_parts.append(p)
         else:
             children_by_parent.setdefault(p.parent_call_id, []).append(p)
+        if is_execution_response_part_type(p.part_type) and isinstance(p.call_id, str) and p.call_id.strip():
+            response_parts_by_call_id[p.call_id] = p
 
     system_generated_conversation = bool((conversation_metadata or {}).get("system_generated"))
 
@@ -218,6 +225,13 @@ def _build_timeline_from_parts(
             int(p.started_at.timestamp() * 1000) if p.started_at else 0,
             str(getattr(p, "part_id", "")),
         )
+
+    def _call_type(part_type: str) -> str:
+        if part_type in {"sub_agent_request", "sub_agent_response"}:
+            return "sub_agent"
+        if part_type in {"tool_request", "tool_response"}:
+            return "tool"
+        return part_type
 
     first_user_part_id = next(
         (p.part_id for p in sorted(root_parts, key=_part_sort_key) if p.part_type == "user"),
@@ -245,8 +259,12 @@ def _build_timeline_from_parts(
     if current_turn:
         turns.append(current_turn)
 
-    def _tool_events(ep: ConversationPartData, *, start_seq_override: int | None = None) -> tuple[list[dict[str, Any]], int]:
-        """Build start/delta/end/error events for a tool or sub-agent execution part.
+    def _tool_events(
+        ep: ConversationPartData,
+        *,
+        start_seq_override: int | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Build start/delta/end/error events for an execution request part.
 
         IMPORTANT: Nested tools/sub-agents (inside a sub-agent) persist their own local `seq`
         values starting at 0. On page reload, those raw seq values can cause nested output to
@@ -257,12 +275,17 @@ def _build_timeline_from_parts(
         Returns (events, next_seq_cursor).
         """
         events: list[dict[str, Any]] = []
+        response_part = (
+            response_parts_by_call_id.get(ep.call_id)
+            if isinstance(ep.call_id, str) and ep.call_id.strip()
+            else None
+        )
         dm = ep.display_metadata or {}
         display_label = dm.get("label") or dm.get("display_name") or ep.tool_name
-        call_type = ep.part_type
+        call_type = _call_type(ep.part_type)
         input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}
-        is_non_blocking = call_type in {"sub_agent", "tool"} and input_payload.get("blocking") is False
-        execution_status = ep.status
+        is_non_blocking = input_payload.get("blocking") is False
+        execution_status = response_part.status if response_part is not None else ep.status
 
         # For top-level executions (children of the root agent), ep.seq is already in the root
         # agent's global seq space (assigned from the parent ExecutionContext). For nested executions
@@ -357,7 +380,7 @@ def _build_timeline_from_parts(
                         "seq": seq_cursor,
                     })
                     seq_cursor += 1
-                elif child.part_type in ("tool", "sub_agent"):
+                elif is_execution_request_part_type(child.part_type):
                     nested_events, seq_cursor = _tool_events(child, start_seq_override=seq_cursor)
                     events.extend(nested_events)
 
@@ -365,18 +388,19 @@ def _build_timeline_from_parts(
         end_seq = seq_cursor
         seq_cursor += 1
 
-        if ep.status == "completed" and ep.completed_at:
+        terminal_part = response_part or ep
+        if terminal_part.status == "completed" and terminal_part.completed_at:
             events.append({
                 "type": "end",
                 "call_id": ep.call_id,
                 "parent_call_id": ep.parent_call_id,
                 "root_call_id": ep.root_call_id or ep.call_id,
-                "content": ep.output_data,
+                "content": terminal_part.output_data,
                 "display_config": {
                     "icon": dm.get("icon"),
                     "icon_color": dm.get("icon_color"),
                     "title": display_label,
-                    "duration_ms": ep.duration_ms,
+                    "duration_ms": terminal_part.duration_ms,
                 },
                 "metadata": {
                     "display_name": display_label,
@@ -385,42 +409,48 @@ def _build_timeline_from_parts(
                     "non_blocking": is_non_blocking,
                     "execution_status": execution_status,
                 },
-                "timestamp": ep.completed_at.isoformat(),
+                "timestamp": terminal_part.completed_at.isoformat(),
                 "call_type": call_type,
                 "call_name": ep.tool_name,
                 "seq": end_seq,
             })
-        elif ep.status == "failed" and ep.error_info:
+        elif terminal_part.status == "failed" and terminal_part.error_info:
             events.append({
                 "type": "error",
                 "call_id": ep.call_id,
                 "parent_call_id": ep.parent_call_id,
                 "root_call_id": ep.root_call_id or ep.call_id,
-                "content": ep.error_info,
-                "display_config": {"icon": "exclamation-circle", "title": ep.tool_name, "duration_ms": ep.duration_ms},
+                "content": terminal_part.error_info,
+                "display_config": {
+                    "icon": "exclamation-circle",
+                    "title": ep.tool_name,
+                    "duration_ms": terminal_part.duration_ms,
+                },
                 "metadata": {
                     "display_name": display_label,
                     "label": dm.get("label"),
                     "non_blocking": is_non_blocking,
                     "execution_status": execution_status,
                 },
-                "timestamp": (ep.completed_at or ep.started_at).isoformat() if (ep.completed_at or ep.started_at) else None,
+                "timestamp": (
+                    terminal_part.completed_at or terminal_part.started_at
+                ).isoformat() if (terminal_part.completed_at or terminal_part.started_at) else None,
                 "call_type": call_type,
                 "call_name": ep.tool_name,
                 "seq": end_seq,
             })
-        elif ep.status == "cancelled":
+        elif terminal_part.status == "cancelled":
             events.append({
                 "type": "end",
                 "call_id": ep.call_id,
                 "parent_call_id": ep.parent_call_id,
                 "root_call_id": ep.root_call_id or ep.call_id,
-                "content": ep.output_data or {"cancelled": True},
+                "content": terminal_part.output_data or {"cancelled": True},
                 "display_config": {
                     "icon": dm.get("icon"),
                     "icon_color": dm.get("icon_color"),
                     "title": display_label,
-                    "duration_ms": ep.duration_ms,
+                    "duration_ms": terminal_part.duration_ms,
                 },
                 "metadata": {
                     "display_name": "Cancelled",
@@ -428,7 +458,9 @@ def _build_timeline_from_parts(
                     "non_blocking": is_non_blocking,
                     "execution_status": execution_status,
                 },
-                "timestamp": (ep.completed_at or ep.started_at).isoformat() if (ep.completed_at or ep.started_at) else None,
+                "timestamp": (
+                    terminal_part.completed_at or terminal_part.started_at
+                ).isoformat() if (terminal_part.completed_at or terminal_part.started_at) else None,
                 "call_type": call_type,
                 "call_name": ep.tool_name,
                 "seq": end_seq,
@@ -519,7 +551,7 @@ def _build_timeline_from_parts(
         exec_parts: list[ConversationPartData] = []
         if not has_background_agent:
             exec_parts = children_by_parent.get(root_call_id, []) if root_call_id else []
-            exec_parts = [p for p in exec_parts if p.part_type in ("tool", "sub_agent")]
+            exec_parts = [p for p in exec_parts if is_execution_request_part_type(p.part_type)]
 
         unified_events: list[dict[str, Any]] = []
 
@@ -724,7 +756,10 @@ async def get_conversation_timeline(
         metrics = await db.get_conversation_metrics(conversation_id)
         attachments = await db.get_conversation_attachments(conversation_id)
 
-        conv_parts = await ConversationService.get_conversation_parts(conversation_id)
+        conv_parts = await ConversationService.get_conversation_parts(
+            conversation_id,
+            limit=None,
+        )
         ui_messages = _build_timeline_from_parts(
             parts=conv_parts,
             metrics=metrics,
@@ -780,8 +815,15 @@ async def get_conversation_llm_format(
         - Per-turn context (what was passed to agent for each message)
     """
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
 
-        conv_parts = await ConversationService.get_conversation_parts(conversation_id)
+        conv_parts = await ConversationService.get_conversation_parts(
+            conversation_id,
+            limit=None,
+        )
         llm_history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
         llm_messages = []
         for h in llm_history:
@@ -802,6 +844,7 @@ async def get_conversation_llm_format(
                 "part_type": p.part_type,
                 "seq": p.seq,
                 "content": p.content,
+                "input_data": p.input_data,
                 "call_id": p.call_id,
                 "parent_call_id": p.parent_call_id,
                 "tool_name": p.tool_name,
@@ -956,6 +999,11 @@ async def delete_conversation(
         Success confirmation
     """
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
         success = await ConversationService.delete_conversation(conversation_id)
         
         if not success:
@@ -991,6 +1039,11 @@ async def update_conversation(
         Updated conversation data
     """
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
         if not updates:
             raise HTTPException(status_code=400, detail="No updates provided")
         

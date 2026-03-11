@@ -39,6 +39,7 @@ DEFAULT_SETTINGS = {
         "streamingEnabled": True,
         "verboseEnabled": True,
         "reasoningEffort": "low",
+        "followUpEnabled": True,
         "titleRegenerationInterval": 10,
     },
     "personalization": {
@@ -63,7 +64,7 @@ DEFAULT_SETTINGS = {
     "model": {
         "selectedModel": "openai/gpt-5.2",
         "pinnedDefaultModel": None,
-        "backgroundModel": "openai/gpt-5-nano",
+        "backgroundModel": "openai/gpt-5.2",
     },
     "tools": {
         "selectedTools": []

@@ -29,6 +29,11 @@ from ..logging.enhanced_logger import get_logger
 from ..models.agent_models import AgentConfig
 from ..models.core_models import RetryStrategy
 from ..models.enums import ExecutionType, MessageRole
+from framework.database.base import (
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+)
+
 from framework.registry import global_tool_registry
 from ..models.executable import (
     Event,
@@ -43,6 +48,10 @@ from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 from framework.prompts import PromptBuilder, build_prompt
+from framework.prompts.context_aggregation import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    extract_turn_input_content,
+)
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services.conversation_service import ConversationService
@@ -796,10 +805,7 @@ class Agent(Executable):
                     yield final_result
 
             tool_schema = cast(Any, getattr(agent, "tool_schema", None))
-            approval_config = None
-            if hasattr(agent.__class__, "_agent_config"):
-                agent_config = getattr(agent.__class__, "_agent_config")
-                approval_config = getattr(agent_config, "approval_config", None)
+            approval_config = getattr(agent.__class__, "_approval_config", None)
 
             sub_agent_tool = Tool(
                 func=sub_agent_tool_wrapper,
@@ -1061,7 +1067,10 @@ class Agent(Executable):
         """
         # Fetch all parts and build a parent lookup so we can include
         # tool results that are children of root-level agent call_ids.
-        all_parts = await ConversationService.get_conversation_parts(conversation_id)
+        all_parts = await ConversationService.get_conversation_parts(
+            conversation_id,
+            limit=None,
+        )
         if not all_parts:
             return ([], []) if include_seq_map else []
 
@@ -1081,7 +1090,10 @@ class Agent(Executable):
             scoped_parts = list(root_parts)
             for call_id in root_agent_call_ids:
                 for child in children_by_parent.get(call_id, []):
-                    if child.part_type in ("tool", "sub_agent"):
+                    if (
+                        is_execution_request_part_type(child.part_type)
+                        or is_execution_response_part_type(child.part_type)
+                    ):
                         scoped_parts.append(child)
             scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
         else:
@@ -1098,6 +1110,39 @@ class Agent(Executable):
         history_seq_map: list[int | None] = []
         i = 0
         n = len(scoped_parts)
+        request_parts_by_call_id: dict[str, Any] = {}
+        response_parts_by_call_id: dict[str, Any] = {}
+
+        for scoped_part in scoped_parts:
+            call_id = scoped_part.call_id
+            if not isinstance(call_id, str) or not call_id.strip():
+                continue
+            if is_execution_request_part_type(scoped_part.part_type):
+                existing_request = request_parts_by_call_id.get(call_id)
+                if existing_request is not None and existing_request.part_id != scoped_part.part_id:
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: duplicate execution request rows "
+                        f"for call_id='{call_id}' (conversation_id={conversation_id}, "
+                        f"parent_call_id={parent_call_id})"
+                    )
+                request_parts_by_call_id[call_id] = scoped_part
+            elif is_execution_response_part_type(scoped_part.part_type):
+                existing_response = response_parts_by_call_id.get(call_id)
+                if existing_response is not None and existing_response.part_id != scoped_part.part_id:
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: duplicate execution response rows "
+                        f"for call_id='{call_id}' (conversation_id={conversation_id}, "
+                        f"parent_call_id={parent_call_id})"
+                    )
+                response_parts_by_call_id[call_id] = scoped_part
+
+        for response_call_id in response_parts_by_call_id:
+            if response_call_id not in request_parts_by_call_id:
+                raise ValueError(
+                    "Invariant violation while rebuilding history: orphan execution response "
+                    f"'{response_call_id}' without matching request "
+                    f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
+                )
 
         def _append_history_message(message: dict[str, Any], seq: int | None) -> None:
             history.append(message)
@@ -1133,16 +1178,25 @@ class Agent(Executable):
                 )
             return tool_calls
 
+        def _response_part_for_request(tp: Any) -> Any | None:
+            tool_call_id = tp.call_id
+            if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                return None
+            return response_parts_by_call_id.get(tool_call_id)
+
         def _build_tool_result(tp: Any) -> str:
-            if tp.output_data:
-                return serialize_tool_result(tp.output_data, tp.tool_name)
-            if tp.error_info:
+            response_part = _response_part_for_request(tp)
+            source_part = response_part or tp
+
+            if source_part.output_data:
+                return serialize_tool_result(source_part.output_data, source_part.tool_name)
+            if source_part.error_info:
                 return (
-                    json.dumps(tp.error_info)
-                    if isinstance(tp.error_info, dict)
-                    else str(tp.error_info)
+                    json.dumps(source_part.error_info)
+                    if isinstance(source_part.error_info, dict)
+                    else str(source_part.error_info)
                 )
-            if tp.status in {"running", "queued", "processing"}:
+            if tp.status in {"running", "queued", "processing"} and response_part is None:
                 return json.dumps(
                     {
                         "status": tp.status,
@@ -1150,12 +1204,36 @@ class Agent(Executable):
                         "tool_call_id": tp.call_id,
                     }
                 )
-            if tp.status == "failed":
+            if source_part.status == "cancelled":
+                return json.dumps(
+                    {
+                        "status": "cancelled",
+                        "tool_call_id": tp.call_id,
+                    }
+                )
+            if source_part.status == "failed":
                 return "Tool call failed"
             return ""
 
         def _append_tool_results(tool_parts: list[Any]) -> None:
+            def _tool_result_seq(tp: Any) -> int | None:
+                response_part = _response_part_for_request(tp)
+                seq_source = response_part if response_part is not None else tp
+                return seq_source.seq if isinstance(seq_source.seq, int) else None
+
+            seq_cache: dict[str, int | None] = {}
             for tp in tool_parts:
+                call_id = tp.call_id
+                if isinstance(call_id, str) and call_id.strip():
+                    seq_cache[call_id] = _tool_result_seq(tp)
+
+            for tp in sorted(
+                tool_parts,
+                key=lambda part: (
+                    seq_cache.get(part.call_id, 0) or 0,
+                    str(part.call_id or ""),
+                ),
+            ):
                 tool_call_id = tp.call_id
                 if not isinstance(tool_call_id, str) or not tool_call_id.strip():
                     raise ValueError(
@@ -1171,13 +1249,13 @@ class Agent(Executable):
                         "name": tp.tool_name,
                         "content": result_content or "No output",
                     },
-                    tp.seq if isinstance(tp.seq, int) else None,
+                    seq_cache.get(tool_call_id),
                 )
 
-        def _collect_tool_parts(start_index: int) -> tuple[list[Any], int]:
+        def _collect_tool_request_parts(start_index: int) -> tuple[list[Any], int]:
             tool_parts: list[Any] = []
             idx = start_index
-            while idx < n and scoped_parts[idx].part_type in ("tool", "sub_agent"):
+            while idx < n and is_execution_request_part_type(scoped_parts[idx].part_type):
                 tool_parts.append(scoped_parts[idx])
                 idx += 1
             return tool_parts, idx
@@ -1260,13 +1338,17 @@ class Agent(Executable):
             part = scoped_parts[i]
 
             if part.part_type == "user":
-                # Use the original content as-is for LLM history reconstruction.
-                # The enrichment_data stores metadata only (kb_ids, entity summaries),
-                # not the full enrichment payloads, so we cannot faithfully recompose
-                # the enriched input. The primary code path (execution.py) passes the
-                # pre-enriched conversation_history to the agent directly.
+                try:
+                    enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
+                    replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
+                except ValueError as exc:
+                    raise ValueError(
+                        "Invariant violation while rebuilding history: invalid persisted user turn input "
+                        f"(conversation_id={conversation_id}, part_id={part.part_id})"
+                    ) from exc
+                user_content = replay_content if replay_content is not None else (part.content or "")
                 _append_history_message(
-                    {"role": MessageRole.USER, "content": part.content or ""},
+                    {"role": MessageRole.USER, "content": user_content},
                     part.seq if isinstance(part.seq, int) else None,
                 )
                 i += 1
@@ -1288,7 +1370,7 @@ class Agent(Executable):
                     agent_seqs.append(scoped_parts[i].seq if isinstance(scoped_parts[i].seq, int) else None)
                     i += 1
 
-                tool_parts, i = _collect_tool_parts(i)
+                tool_parts, i = _collect_tool_request_parts(i)
 
                 content = "\n\n".join(agent_texts) if agent_texts else None
 
@@ -1306,12 +1388,14 @@ class Agent(Executable):
                             _max_seq(agent_seqs),
                         )
 
-            elif part.part_type in ("tool", "sub_agent"):
-                tool_parts, i = _collect_tool_parts(i)
+            elif is_execution_request_part_type(part.part_type):
+                tool_parts, i = _collect_tool_request_parts(i)
                 tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
                 # Tool-only legacy turns still need assistant tool-call before tool results.
                 seq_hint = _min_seq(tool_seqs)
                 _append_assistant_tool_turn(tool_parts, force_empty_content=True, seq_hint=seq_hint)
+            elif is_execution_response_part_type(part.part_type):
+                i += 1
             else:
                 i += 1
 
@@ -1990,6 +2074,7 @@ class Agent(Executable):
                     sub_agents=self._sub_agents,
                     memory_manager=self.memory_manager,
                     agent_name=self.name,
+                    agent_id=self._db_agent_id,
                 )
                 async for tool_event in executor.execute(
                     tool_calls=tool_calls,

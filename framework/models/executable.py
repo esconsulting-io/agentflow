@@ -137,12 +137,11 @@ class ExecutionContext:
         }
     )
     custom_metrics: dict[str, Any] = field(default_factory=dict)
-    seq_counter: int = field(default=0)  # Monotonically increasing sequence for ordering
-    initial_seq: int | None = field(default=None)  # Starting seq from DB (if loading existing conversation)
+    seq_counter: int = field(default=0)
+    initial_seq: int | None = field(default=None)
     conversation_history_seq_map: list[int | None] | None = field(default=None)
 
     def __post_init__(self):
-        # Initialize seq_counter from initial_seq if provided (continuing existing conversation)
         if self.initial_seq is not None:
             self.seq_counter = self.initial_seq
         if self.root_call_id is None:
@@ -151,7 +150,12 @@ class ExecutionContext:
             self.conversation_history = []
 
     def next_seq(self) -> int:
-        """Get the next sequence number and increment the counter."""
+        """Get the next sequence number and increment the counter.
+
+        Safe to call from concurrent asyncio tasks sharing the same context:
+        the read-increment is synchronous with no await between read and write,
+        so CPython's single-threaded event loop cannot interleave it.
+        """
         current = self.seq_counter
         self.seq_counter += 1
         return current

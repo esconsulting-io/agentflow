@@ -288,15 +288,7 @@ class TestInitialSeqPropagation:
 
     @pytest.mark.asyncio
     async def test_tool_executor_non_blocking_passes_initial_seq_to_batch_job(self):
-        """ToolExecutor non-blocking path must pass initial_seq to process_sub_agent_job."""
-        captured_initial_seq: dict[str, int | None] = {"value": None}
-        captured_overrides: dict[str, object | None] = {
-            "max_tokens_override": None,
-            "top_p_override": None,
-            "frequency_penalty_override": None,
-            "presence_penalty_override": None,
-            "reasoning_effort": None,
-        }
+        """ToolExecutor non-blocking path must persist the worker dispatch payload."""
 
         class NoopSub(SubAgent):
             async def _do(self, input, context, **kwargs):
@@ -323,11 +315,6 @@ class TestInitialSeqPropagation:
         for _ in range(30):
             context.next_seq()
         parent_seq_before = context.seq_counter
-
-        async def _fake_process_sub_agent_job(job_id: str, **kwargs):
-            captured_initial_seq["value"] = kwargs.get("initial_seq")
-            for key in captured_overrides:
-                captured_overrides[key] = kwargs.get(key)
 
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
@@ -376,11 +363,7 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.create_job",
                 new_callable=AsyncMock,
                 return_value=None,
-            ),
-            patch(
-                "framework.agents.tool_executor.process_sub_agent_job",
-                side_effect=_fake_process_sub_agent_job,
-            ),
+            ) as create_job_mock,
         ):
             async for _ in executor.execute(
                 tool_calls=tool_calls,
@@ -394,17 +377,16 @@ class TestInitialSeqPropagation:
             ):
                 pass
 
-        # Give the scheduled background task a chance to run the patched coroutine.
-        await asyncio.sleep(0.05)
-
         expected_min_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
-        assert captured_initial_seq["value"] is not None
-        assert captured_initial_seq["value"] >= expected_min_initial_seq
-        assert captured_overrides["max_tokens_override"] == 222
-        assert captured_overrides["top_p_override"] == 0.42
-        assert captured_overrides["frequency_penalty_override"] == 0.1
-        assert captured_overrides["presence_penalty_override"] == -0.4
-        assert captured_overrides["reasoning_effort"] == "medium"
+        metadata = create_job_mock.await_args.kwargs["metadata"]
+        payload = metadata.config
+        assert payload["initial_seq"] is not None
+        assert payload["initial_seq"] >= expected_min_initial_seq
+        assert payload["max_tokens_override"] == 222
+        assert payload["top_p_override"] == 0.42
+        assert payload["frequency_penalty_override"] == 0.1
+        assert payload["presence_penalty_override"] == -0.4
+        assert payload["reasoning_effort"] == "medium"
 
     @pytest.mark.asyncio
     async def test_process_sub_agent_job_forwards_initial_seq_to_sub_agent_run(self):

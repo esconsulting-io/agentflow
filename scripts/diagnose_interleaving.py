@@ -138,7 +138,7 @@ async def run(conversation_id: str | None = None) -> None:
 
             root_call_id = agent_parts[0]["call_id"]
             exec_parts = [p for p in children_by_parent.get(root_call_id, [])
-                          if p["part_type"] in ("tool", "sub_agent")]
+                          if p["part_type"] in ("tool_request", "sub_agent_request")]
 
             unified_events = []
 
@@ -189,7 +189,7 @@ async def run(conversation_id: str | None = None) -> None:
                                 "content_len": len(child["content"]),
                                 "label": f"{'  '*depth}{ep_type.upper()}_DELTA({child['content'][:30]}...)",
                             })
-                        elif child["part_type"] in ("tool", "sub_agent"):
+                        elif child["part_type"] in ("tool_request", "sub_agent_request"):
                             events.extend(build_tool_events(child, depth + 1))
 
                 # End event

@@ -19,8 +19,9 @@ from framework.batch.job_store import (
     get_pending_jobs,
     mark_failed,
     mark_processing,
+    recover_stale_async_jobs,
 )
-from framework.batch.processor import process_batch_job
+from framework.batch.processor import process_async_job, process_batch_job
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -49,6 +50,13 @@ class BatchJobWorker(PollingWorker):
     async def poll(self) -> None:
         """Check for and process pending batch jobs."""
         try:
+            recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
+            if recovered_jobs:
+                logger.warning(
+                    "Recovered stale async batch jobs",
+                    extra={"tenant": self.tenant, "recovered_jobs": recovered_jobs},
+                )
+
             # Get pending jobs for this tenant
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant)
             
@@ -86,16 +94,20 @@ class BatchJobWorker(PollingWorker):
             with contextlib.suppress(Exception):
                 metadata = json.loads(metadata)
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
-        if operation in {"sub_agent_async", "tool_async"}:
-            logger.debug(
-                "Skipping async in-process job in generic batch worker",
-                extra={"job_id": job_id, "tenant": self.tenant, "operation": operation},
-            )
-            return
         
         try:
             request_payload = job.get("request_payload", {})
-            await process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
+            if operation in {"sub_agent_async", "tool_async"}:
+                async_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
+                async_request_payload["operation"] = operation
+                await process_async_job(
+                    job_id=job_id,
+                    request_payload=async_request_payload,
+                    tenant_id=self.tenant,
+                    user_id=job.get("created_by_user_id"),
+                )
+            else:
+                await process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         except Exception as exc:
             logger.error(
                 f"Batch job {job_id} failed in worker dispatch: {exc}",

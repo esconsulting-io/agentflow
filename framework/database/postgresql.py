@@ -390,7 +390,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         self,
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
-        limit: int = 1000,
+        limit: int | None = None,
         offset: int = 0,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
@@ -400,7 +400,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             parent_call_id: If "__unset__" (default), return all parts.
                 If None, return only root-level parts (parent_call_id IS NULL).
                 If a string, return parts with that specific parent_call_id.
-            limit: Max number of parts to return.
+            limit: Max number of parts to return. `None` returns all parts.
             offset: Offset for pagination.
         """
         try:
@@ -419,9 +419,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.started_at,
                         ConversationPart.part_id,
                     )
-                    .limit(limit)
-                    .offset(offset)
                 )
+                if limit is not None:
+                    stmt = stmt.limit(limit)
+                if offset:
+                    stmt = stmt.offset(offset)
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
@@ -495,7 +497,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     select(ConversationPart.call_id)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
-                        ConversationPart.part_type == "sub_agent",
+                        ConversationPart.part_type == "sub_agent_request",
                         ConversationPart.tool_name == tool_name,
                         ConversationPart.seq < before_seq,
                     )

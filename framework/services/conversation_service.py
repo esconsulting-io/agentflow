@@ -7,6 +7,10 @@ from typing import Any
 from framework.database.base import ConversationData, ConversationPartData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.context_aggregation import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    extract_turn_input_content,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -117,35 +121,55 @@ class ConversationService:
         content: str,
         seq: int,
         enrichment_data: dict[str, Any] | None = None,
+        turn_input: dict[str, Any] | None = None,
         root_call_id: str | None = None,
         parent_call_id: str | None = None,
         part_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
-        """Add a user message as a conversation_part with optional enrichment."""
+        """Add a user message part with optional internal replay input."""
+        persisted_enrichment_data = dict(enrichment_data) if isinstance(enrichment_data, dict) else {}
+        if turn_input is not None:
+            extract_turn_input_content(turn_input)
+            persisted_enrichment_data[TURN_INPUT_ENRICHMENT_KEY] = turn_input
+        if not persisted_enrichment_data:
+            persisted_enrichment_data = None
+
         db = await get_database()
-        return await db.create_conversation_part(ConversationPartData(
-            part_id=part_id or f"up_{uuid.uuid4().hex[:12]}",
-            conversation_id=conversation_id,
-            part_type="user",
-            seq=seq,
-            content=content,
-            enrichment_data=enrichment_data,
-            root_call_id=root_call_id,
-            parent_call_id=parent_call_id,
-            extra_metadata=extra_metadata,
-            started_at=utc_now_naive(),
-        ))
+        return await db.create_conversation_part(
+            ConversationPartData(
+                part_id=part_id or f"up_{uuid.uuid4().hex[:12]}",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=seq,
+                content=content,
+                enrichment_data=persisted_enrichment_data,
+                root_call_id=root_call_id,
+                parent_call_id=parent_call_id,
+                extra_metadata=extra_metadata,
+                started_at=utc_now_naive(),
+            )
+        )
 
     @staticmethod
     async def get_conversation_parts(
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
-        limit: int = 1000,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[ConversationPartData]:
-        """Get conversation parts, optionally filtered by parent_call_id."""
+        """Get conversation parts, optionally filtered by parent_call_id.
+
+        Canonical replay readers should rely on the unbounded default. Callers that
+        want pagination must pass an explicit `limit` and `offset`.
+        """
         db = await get_database()
-        return await db.get_conversation_parts(conversation_id, parent_call_id=parent_call_id, limit=limit)
+        return await db.get_conversation_parts(
+            conversation_id,
+            parent_call_id=parent_call_id,
+            limit=limit,
+            offset=offset,
+        )
 
     @staticmethod
     async def get_sub_agent_history(
@@ -165,7 +189,7 @@ class ConversationService:
         if not conversation:
             return {}
 
-        parts = await db.get_conversation_parts(conversation_id, limit=10000)
+        parts = await db.get_conversation_parts(conversation_id, limit=None)
         type_counts: dict[str, int] = {}
         for p in parts:
             type_counts[p.part_type] = type_counts.get(p.part_type, 0) + 1

@@ -19,6 +19,7 @@ pytestmark = [
 ]
 
 from framework.agents.sub_agent import SubAgent
+from framework.agents.agent import Agent
 from framework.decorators.sub_agent import sub_agent
 
 
@@ -32,6 +33,18 @@ from framework.decorators.sub_agent import sub_agent
 )
 class TestCapabilitySubAgent(SubAgent):
     """Test sub-agent that should accept capability parameters."""
+
+    pass
+
+
+@sub_agent(
+    name="TestApprovalSubAgent",
+    description="Test sub-agent for approval configuration",
+    master_agents=["MasterAgent"],
+    require_approval=True,
+)
+class TestApprovalSubAgent(SubAgent):
+    """Test sub-agent that requires approval when exposed as a tool."""
 
     pass
 
@@ -94,6 +107,18 @@ class TestSubAgentCapabilityParameters:
         assert sub.config.enable_reflection is False
         assert sub.config.enable_planning is False
         assert sub.config.enable_retrieval is False
+
+    def test_sub_agent_tool_registration_preserves_approval_config(self):
+        """Test that sub-agent tool registration reads class-level approval config."""
+        parent = Agent(name="ParentAgent")
+        sub = TestApprovalSubAgent()
+
+        parent.register_sub_agent(sub)
+
+        matching_tools = [tool for tool in parent.get_tools() if tool.name == sub.name]
+        assert len(matching_tools) == 1
+        assert matching_tools[0].approval_config is not None
+        assert matching_tools[0].approval_config.enabled is True
 
 
 class TestSalesforceAgentSignature:

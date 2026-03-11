@@ -4,6 +4,7 @@ import asyncio
 import os
 from logging.config import fileConfig
 
+from dotenv import load_dotenv
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
@@ -16,9 +17,12 @@ from alembic import context
 import importlib.util
 from pathlib import Path
 
+project_root = Path(__file__).resolve().parents[1]
+load_dotenv(dotenv_path=project_root / ".env")
+
 
 def _load_migration_models_base():
-    module_path = Path(__file__).resolve().parents[1] / "framework" / "database" / "migration_models.py"
+    module_path = project_root / "framework" / "database" / "migration_models.py"
     spec = importlib.util.spec_from_file_location("_agentflow_migration_models", module_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Could not load migration models from {module_path}")

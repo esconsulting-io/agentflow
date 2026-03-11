@@ -84,7 +84,7 @@ async def main():
             print(f"  seq={ap.seq} call_id=...{(ap.call_id or '')[-12:]} content_len={len(ap.content or '')}")
 
         exec_parts = children_by_parent.get(root_call_id, []) if root_call_id else []
-        exec_parts = [p for p in exec_parts if p.part_type in ("tool", "sub_agent")]
+        exec_parts = [p for p in exec_parts if p.part_type in ("tool_request", "sub_agent_request")]
         print(f"\n=== Exec parts (children of root agent) ===")
         for ep in exec_parts:
             print(f"  seq={ep.seq} type={ep.part_type} call_id=...{(ep.call_id or '')[-12:]} tool={ep.tool_name}")
@@ -107,7 +107,7 @@ async def main():
                             "seq": child.seq,
                             "timestamp": child.started_at.isoformat() if child.started_at else None,
                         })
-                    elif child.part_type in ("tool", "sub_agent"):
+                    elif child.part_type in ("tool_request", "sub_agent_request"):
                         events.extend(_tool_events(child))
             if ep.status == "completed" and ep.completed_at:
                 events.append({

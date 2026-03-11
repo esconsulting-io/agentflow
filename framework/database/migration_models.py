@@ -205,8 +205,8 @@ class ConversationPart(Base):
     part_type = Column(String(50), nullable=False)  # user, system, agent, tool, sub_agent
     seq = Column(Integer, nullable=False)
 
-    content = Column(Text)  # Original display content
-    enrichment_data = Column(JSON)  # KB, attachments, entities (user parts; composed with content for LLM)
+    content = Column(Text)  # Transcript text only (user/system/agent)
+    enrichment_data = Column(JSON)  # User-turn enrichment and hidden replay input
 
     call_id = Column(String(255))  # Execution ID (NULL for user/system)
     parent_call_id = Column(String(255))  # Nesting scope (NULL for root-level)
@@ -231,11 +231,21 @@ class ConversationPart(Base):
     # Constraints and indexes
     __table_args__ = (
         CheckConstraint(
-            "part_type IN ('user', 'system', 'agent', 'tool', 'sub_agent')",
+            "part_type IN ("
+            "'user', "
+            "'system', "
+            "'agent', "
+            "'tool', "
+            "'sub_agent', "
+            "'tool_request', "
+            "'tool_response', "
+            "'sub_agent_request', "
+            "'sub_agent_response'"
+            ")",
             name="check_part_type",
         ),
         CheckConstraint(
-            "status IS NULL OR status IN ('running', 'completed', 'failed', 'cancelled')",
+            "status IS NULL OR status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
             name="check_part_status",
         ),
         CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="check_part_duration_positive"),
