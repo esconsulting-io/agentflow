@@ -5,6 +5,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 """
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from functools import cached_property
@@ -1801,6 +1802,7 @@ class Agent(Executable):
                   **kwargs) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
+        execution_start = time.perf_counter()
         
         # Set agent context for KB access filtering in tools
         from framework.context.tool_context import set_agent_id
@@ -2294,9 +2296,8 @@ class Agent(Executable):
                 context.conversation_history_seq_map.append(None)
             completed = True
         if context.conversation_id:
-            duration_ms = context.metrics_collector.get("duration_ms", 0)
             metrics = ExecutionMetrics(
-                duration=duration_ms / 1000.0 if duration_ms else None,
+                duration=time.perf_counter() - execution_start,
                 success=True,
                 total_tokens=context.metrics_collector["total_tokens"],
                 input_tokens=context.metrics_collector["input_tokens"],
