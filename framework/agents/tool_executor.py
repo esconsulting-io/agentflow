@@ -12,7 +12,7 @@ from framework.batch.job_store import JobMetadata, create_job, get_status
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext, USER_INTERACTION_EVENT_TYPES
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -20,11 +20,30 @@ from framework.utils.serialization import serialize_tool_result
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
     from framework.agents.agent import Agent
     from framework.agents.conversation_memory import ConversationMemoryManager
     from framework.tools.tool_manager import ToolManager
 
 logger = get_logger()
+
+
+def remap_history_seq_map(
+    *,
+    prior_history: list[dict[str, Any]],
+    prior_seq_map: list[int | None] | None,
+    pruned_history: list[dict[str, Any]],
+) -> list[int | None] | None:
+    """Re-align a seq_map after history pruning.
+
+    Maps each message in `pruned_history` back to its seq number from
+    `prior_seq_map` by object identity, returning None for messages that
+    have no prior seq (e.g. newly appended messages).
+    """
+    if prior_seq_map is None:
+        return None
+    seq_by_id = {id(msg): seq for msg, seq in zip(prior_history, prior_seq_map, strict=True)}
+    return [seq_by_id.get(id(msg)) for msg in pruned_history]
 
 
 class ToolExecutor:
@@ -37,7 +56,7 @@ class ToolExecutor:
     - Managing conversation history updates
     - Persisting execution records to the database
     """
-    
+
     def __init__(
         self,
         tool_manager: "ToolManager",
@@ -61,7 +80,7 @@ class ToolExecutor:
         self.memory_manager = memory_manager
         self.agent_name = agent_name
         self.agent_id = agent_id
-    
+
     async def execute(
         self,
         tool_calls: list[dict[str, Any]],
@@ -103,7 +122,7 @@ class ToolExecutor:
         # Prime a mutable request-scoped cache in the parent execution context so
         # sibling tool tasks can share per-request state via contextvars.
         ensure_request_cache()
-        
+
         def _record_context_error(op: str, exc: Exception) -> None:
             errors = context.get_custom_metrics().get("persistence_errors", [])
             if not isinstance(errors, list):
@@ -182,7 +201,7 @@ class ToolExecutor:
                     seq=context.next_seq(),
                 )
             )
-        
+
         # Ensure conversation history exists
         if context.conversation_history is None:
             context.conversation_history = []
@@ -208,20 +227,6 @@ class ToolExecutor:
             if isinstance(context.conversation_history_seq_map, list):
                 context.conversation_history_seq_map.append(seq)
 
-        def _remap_history_seq_map(
-            *,
-            prior_history: list[dict[str, Any]],
-            prior_seq_map: list[int | None] | None,
-            pruned_history: list[dict[str, Any]],
-        ) -> list[int | None] | None:
-            if prior_seq_map is None:
-                return None
-            seq_by_message_id = {
-                id(message): seq
-                for message, seq in zip(prior_history, prior_seq_map)
-            }
-            return [seq_by_message_id.get(id(message)) for message in pruned_history]
-
         # Include reasoning_content so Anthropic's stateless thinking API
         # can replay it on the next turn (LiteLLM handles the passback).
         assistant_msg: dict[str, Any] = {
@@ -233,7 +238,7 @@ class ToolExecutor:
             assistant_msg["reasoning_content"] = reasoning_content
         assistant_tool_turn_index = len(context.conversation_history)
         _append_history_message(assistant_msg)
-        
+
         # Set up concurrent execution infrastructure
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
         tool_results: dict[str, dict[str, Any]] = {}
@@ -242,7 +247,7 @@ class ToolExecutor:
         expected_tools = len(tool_calls)
         completed_count = 0
         spawned_tasks: list[asyncio.Task[Any]] = []
-        
+
         async def execute_single_tool(tool_call: dict[str, Any]) -> None:
             nonlocal completed_count
             tool_name = (tool_call.get("function") or {}).get("name")
@@ -253,14 +258,14 @@ class ToolExecutor:
             runner = None
             display_metadata: dict[str, Any] | None = None
             terminal_part_seq: int | None = None
-            
+
             try:
                 if not tool_name or not tool_call_id:
                     raise ValueError("Malformed tool call (missing id or function.name)")
-                
+
                 tool_obj = self.tool_manager.get_tool(tool_name)
                 is_sub_agent = tool_name in self.sub_agents
-                
+
                 tool_args = parse_tool_input_to_args(
                     tool_name=tool_name,
                     raw_input=raw_args,
@@ -271,24 +276,13 @@ class ToolExecutor:
                     raise ValueError(
                         f"Invalid 'blocking' value for '{tool_name}': expected boolean."
                     )
-                
+
                 # Record execution start in database
                 if context.conversation_id:
                     try:
                         display_obj = tool_obj if tool_obj is not None else self.sub_agents.get(tool_name)
                         if display_obj:
-                            display_metadata = {
-                                "icon": getattr(display_obj, "icon", None),
-                                "icon_color": getattr(display_obj, "icon_color", None),
-                                "animation_type": getattr(display_obj, "animation_type", None),
-                                "content_type": getattr(display_obj, "inferred_content_type", None),
-                                "display_name": getattr(display_obj, "name", tool_name),
-                                "label": getattr(display_obj, "label", None) or getattr(display_obj, "name", tool_name),
-                                "description": getattr(display_obj, "description", None),
-                                "source_type": getattr(display_obj, "source_type", None),
-                                "show_prompt_to_user": getattr(display_obj, "show_prompt_to_user", False),
-                                "show_in_timeline": getattr(display_obj, "show_in_timeline", True),
-                            }
+                            display_metadata = display_obj.get_display_metadata()
                         tool_seq = context.next_seq()
                         tool_request_part_seqs[tool_call_id] = tool_seq
                         part_type = "sub_agent_request" if is_sub_agent else "tool_request"
@@ -306,7 +300,7 @@ class ToolExecutor:
                         )
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution_part", e)
-                
+
                 # Execute tool or sub-agent.
                 # Sub-agents must run through the native sub-agent path to avoid
                 # duplicate lifecycle emission from wrapper-tool + sub-agent run.
@@ -577,7 +571,7 @@ class ToolExecutor:
                         elif event_with_seq.type == EventType.ERROR:
                             final_result = event_with_seq.content
                             terminal_part_seq = event_with_seq.seq
-                
+
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
                 tool_results[tool_call_id] = {
@@ -585,26 +579,26 @@ class ToolExecutor:
                     "result": final_result if final_result is not None else "",
                     "success": not is_error_result,
                 }
-            
+
             except Exception as e:
                 safe_call_id = tool_call_id or context.call_id
                 safe_tool_name = tool_name or "<unknown>"
-                
+
                 error_result: dict[str, Any] = {
                     "error_message": str(e),
                     "error_type": type(e).__name__,
                 }
-                
+
                 if (retryable := getattr(e, "is_retryable", None)) is not None:
                     error_result["retryable"] = retryable
-                
+
                 if tool_call_id:
                     tool_results[tool_call_id] = {
                         "tool_name": safe_tool_name,
                         "result": error_result,
                         "success": False,
                     }
-                
+
                 if context.verbose:
                     with contextlib.suppress(Exception):
                         terminal_part_seq = context.next_seq()
@@ -619,7 +613,7 @@ class ToolExecutor:
                                 seq=terminal_part_seq,
                             )
                         )
-            
+
             finally:
                 # Record execution completion
                 if context.conversation_id and tool_call_id:
@@ -674,17 +668,17 @@ class ToolExecutor:
                             )
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
-                
+
                 completed_count += 1
                 if completed_count == expected_tools:
                     with contextlib.suppress(Exception):
                         await event_queue.put(None)
-        
+
         # Execute all tools concurrently
         try:
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(execute_single_tool(tool_call)))
-            
+
             # Yield events as they come in
             while True:
                 event = await event_queue.get()
@@ -696,7 +690,7 @@ class ToolExecutor:
             for t in spawned_tasks:
                 if not t.done():
                     t.cancel()
-        
+
         # Update conversation history with tool results
         def _tool_history_seq(tool_call_id: str) -> int | None:
             if tool_call_id in tool_response_part_seqs:
@@ -762,9 +756,9 @@ class ToolExecutor:
             conversation_id=(context.conversation_id if not context.parent_call_id else None),
             seq_map=context.conversation_history_seq_map,
         )
-        context.conversation_history_seq_map = _remap_history_seq_map(
+        context.conversation_history_seq_map = remap_history_seq_map(
             prior_history=pre_prune_history,
             prior_seq_map=pre_prune_seq_map,
             pruned_history=context.conversation_history,
         )
-    
+

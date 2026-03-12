@@ -12,10 +12,13 @@ from typing import Any, Callable, cast
 
 import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
+from app.endpoints.request_context import (
+    set_request_tool_context as _set_request_tool_context,
+)
 from app.endpoints.shared import (
     BaseAgentRequest,
     SubAgentCallRequest,
@@ -23,6 +26,10 @@ from app.endpoints.shared import (
     collect_events_to_json,
     get_agent_by_id,
     logger,
+)
+from app.execution.attachments import (
+    format_message_with_attachments,
+    gather_attachment_contents,
 )
 
 # Third-party / framework imports
@@ -32,41 +39,34 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
 )
-
-# Import execution utilities directly
-from framework.utils.kwargs_utils import (
-    build_capability_overrides,
-    build_call_id,
-    build_execution_kwargs,
-    extract_client_ids,
-)
-from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.models.enums import FileType
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.prompts.context_aggregation import add_prompt_context, build_turn_input_artifact
-from framework.services.access_control_service import require_conversation_access
-from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.sfdc_context_service import (
-    build_sfdc_user_context_block,
-    get_sfdc_entity_contexts,
-)
-from framework.services.settings_service import get_settings_service
-from framework.utils.sse import create_sse_response
-from framework.vision import get_default_vision_model
-from framework.llm.model_registry import get_model_context_window
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
-from app.endpoints.request_context import (
-    set_request_tool_context as _set_request_tool_context,
+from framework.llm.model_registry import get_model_context_window
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.models.enums import FileType
+from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.prompts.context_aggregation import add_prompt_context, build_turn_input_artifact
+from framework.services.access_control_service import require_conversation_access
+from framework.services.conversation_service import ConversationService
+from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.settings_service import get_settings_service
+from framework.services.sfdc_context_service import (
+    build_sfdc_user_context_block,
+    get_sfdc_entity_contexts,
 )
-from app.execution.attachments import (
-    format_message_with_attachments,
-    gather_attachment_contents,
+
+# Import execution utilities directly
+from framework.utils.kwargs_utils import (
+    build_call_id,
+    build_capability_overrides,
+    build_execution_kwargs,
+    extract_client_ids,
 )
+from framework.utils.sse import create_sse_response
+from framework.vision import get_default_vision_model
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -402,15 +402,16 @@ async def chat_with_agent(
             credentials=credentials,
         )
 
-        # Load merged user settings once (used for model default + personalization)
-        user_settings = await _load_user_settings(current_user.auth0_user_id)
+        # Load user settings and agent concurrently — both are independent.
+        user_settings, agent = await asyncio.gather(
+            _load_user_settings(current_user.auth0_user_id),
+            get_agent_by_id(agent_id),
+        )
 
         # Apply user's default model from DB settings (only if not overridden)
         if not request.model_override:
             if selected_model := user_settings.get("model", {}).get("selectedModel"):
                 request.model_override = selected_model
-
-        agent = await get_agent_by_id(agent_id)
         conversation_id, message_id = extract_client_ids(request)
         
         # Ensure conversation exists (race-safe under concurrent first writes).

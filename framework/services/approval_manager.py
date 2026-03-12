@@ -4,7 +4,7 @@ Approval manager for user approval workflows in tool calling.
 import asyncio
 import inspect
 import time
-from datetime import datetime, timezone
+from datetime import timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -309,8 +309,8 @@ class ApprovalManager:
                 request.timeout_seconds + 60,
                 request.model_dump_json(),
             )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to persist approval request %s to Redis: %s", request.id, e)
 
     async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
         """Update approval statistics for a tool."""
@@ -404,8 +404,8 @@ class ApprovalManager:
         if self.redis:
             try:
                 await self.redis.delete(f"approval:request:{request_id}")
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Failed to delete approval request %s from Redis: %s", request_id, e)
 
 
 _approval_manager: ApprovalManager | None = None

@@ -1,5 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -120,3 +122,166 @@ async def test_executable_run_propagates_user_id_into_context():
     delta_events = [event for event in events if event.type == EventType.DELTA]
     assert delta_events
     assert delta_events[0].content == "auth0|probe-user"
+
+
+def test_get_display_metadata_returns_copy():
+    probe = _UserContextProbeExecutable(name="display-metadata-probe")
+
+    first = probe.get_display_metadata()
+    second = probe.get_display_metadata()
+
+    assert first is not second
+
+    first["show_in_timeline"] = False
+    first["label"] = "mutated"
+
+    third = probe.get_display_metadata()
+    assert third["show_in_timeline"] is True
+    assert third["label"] == "display-metadata-probe"
+
+
+@pytest.mark.asyncio
+async def test_register_tool_continues_after_target_assignment_failure(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+    import sys
+    import types
+    from pathlib import Path
+
+    from framework.services.tool_service import ToolService
+    import framework.tools.tool as tool_module
+
+    endpoints_package = types.ModuleType("app.endpoints")
+    endpoints_package.__path__ = [
+        str(Path(__file__).resolve().parents[3] / "app" / "endpoints")
+    ]
+    monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
+
+    management_endpoints = importlib.import_module("app.endpoints.management")
+    shared_endpoints = importlib.import_module("app.endpoints.shared")
+    ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
+
+    class _FakeTool:
+        def __init__(self, name: str, **_: object):
+            self.name = name
+            self._id = "runtime_tool_id"
+
+        @property
+        def id(self) -> str:
+            return self._id
+
+    class _FakeToolManager:
+        def __init__(self):
+            self._tools_by_id: dict[str, _FakeTool] = {}
+            self._tools_by_name: dict[str, _FakeTool] = {}
+
+        def get_tool_by_id(self, tool_id: str):
+            return self._tools_by_id.get(tool_id)
+
+        def get_tool(self, tool_name: str):
+            return self._tools_by_name.get(tool_name)
+
+    class _FakeAgent:
+        def __init__(self, name: str):
+            self.name = name
+            self.tool_manager = _FakeToolManager()
+            self.registered_tools: list[str] = []
+
+        def register_tool(self, tool: _FakeTool) -> None:
+            if (
+                self.tool_manager.get_tool_by_id(tool.id) is not None
+                or self.tool_manager.get_tool(tool.name) is not None
+            ):
+                raise ValueError("duplicate tool registration")
+            self.tool_manager._tools_by_id[tool.id] = tool
+            self.tool_manager._tools_by_name[tool.name] = tool
+            self.registered_tools.append(tool.name)
+
+    class _FakeDB:
+        def __init__(self):
+            self.assign_calls: list[tuple[str, str]] = []
+
+        async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
+            self.assign_calls.append((agent_id, tool_name))
+            if agent_id == "target-bad-db":
+                raise RuntimeError("db failure")
+            return True
+
+    class _FakeRegistry:
+        def __init__(self, agents: dict[str, _FakeAgent]):
+            self.agents = agents
+
+        async def get_agent_by_id(self, agent_id: str):
+            return self.agents.get(agent_id)
+
+    primary_agent = _FakeAgent("primary")
+    target_first = _FakeAgent("target-first")
+    target_bad = _FakeAgent("target-bad")
+    target_last = _FakeAgent("target-last")
+    db = _FakeDB()
+    registry = _FakeRegistry(
+        {
+            "target-first": target_first,
+            "target-bad-db": target_bad,
+            "target-last": target_last,
+        }
+    )
+    invalidations: list[bool] = []
+
+    monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=primary_agent))
+    monkeypatch.setattr(management_endpoints, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(
+        ToolService,
+        "create_tool",
+        AsyncMock(return_value=SimpleNamespace(tool_id="tool_123")),
+    )
+    monkeypatch.setattr(tool_module, "Tool", _FakeTool)
+    monkeypatch.setattr(
+        management_endpoints,
+        "global_tool_registry",
+        SimpleNamespace(invalidate_tenant_state=lambda: invalidations.append(True)),
+    )
+
+    request = ToolRegistrationRequest(
+        name="hello_tool",
+        description="hello tool",
+        function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+        target_agent_ids=["target-first", "target-bad-db", "target-last"],
+    )
+
+    result = await management_endpoints.register_tool(
+        request=request,
+        agent_id="primary-agent",
+        current_user=SimpleNamespace(auth0_user_id="auth0|tester"),
+    )
+
+    assert result["persisted"] is True
+    assert db.assign_calls == [
+        ("primary-agent", "hello_tool"),
+        ("target-first", "hello_tool"),
+        ("target-bad-db", "hello_tool"),
+        ("target-last", "hello_tool"),
+    ]
+    assert primary_agent.registered_tools == ["hello_tool"]
+    assert target_first.registered_tools == ["hello_tool"]
+    assert target_bad.registered_tools == []
+    assert target_last.registered_tools == ["hello_tool"]
+    assert invalidations == [True]
+
+
+def test_app_endpoints_package_imports_cleanly():
+    import importlib
+    import sys
+
+    from framework.utils.event_collection import collect_events_to_json as collect_events_impl
+
+    for module_name in list(sys.modules):
+        if module_name == "app.endpoints" or module_name.startswith("app.endpoints."):
+            sys.modules.pop(module_name, None)
+
+    endpoints_module = importlib.import_module("app.endpoints")
+    shared_module = importlib.import_module("app.endpoints.shared")
+
+    assert hasattr(endpoints_module, "execution_router")
+    assert hasattr(endpoints_module, "journey_webhook_router")
+    assert shared_module.collect_events_to_json is collect_events_impl

@@ -51,27 +51,47 @@ class ConversationService:
         return await db.get_conversation(conversation_id)
 
     @staticmethod
-    async def update_conversation(conversation_id: str, title: str | None = None, agent_config: dict[str, Any] | None = None,
-                                  metadata: dict[str, Any] | None = None, is_active: bool | None = None) -> ConversationData | None:
-        """Update a conversation."""
-        updates = {}
-        if title is not None:
-            updates["title"] = title
-        if agent_config is not None:
-            updates["agent_config"] = agent_config
-        if metadata is not None:
-            # Merge metadata rather than overwriting (metadata is used for incremental updates like last_message_at).
-            existing = await ConversationService.get_conversation(conversation_id)
-            merged = dict((existing.metadata or {}) if existing else {})
-            merged.update(metadata)
-            updates["metadata"] = merged
-        if is_active is not None:
-            updates["is_active"] = is_active
+    async def update_conversation(
+        conversation_id: str,
+        title: str | None = None,
+        agent_config: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        is_active: bool | None = None,
+    ) -> ConversationData | None:
+        """Update a conversation.
 
-        if not updates:
-            return await ConversationService.get_conversation(conversation_id)
+        Metadata updates are merged atomically using a JSONB || expression rather
+        than a read-modify-write, eliminating the extra round-trip and the race
+        condition where concurrent callers could silently overwrite each other's keys.
+        """
         db = await get_database()
-        return await db.update_conversation(conversation_id, updates)
+
+        # Apply non-metadata fields via ORM update
+        scalar_updates: dict[str, Any] = {}
+        if title is not None:
+            scalar_updates["title"] = title
+        if agent_config is not None:
+            scalar_updates["agent_config"] = agent_config
+        if is_active is not None:
+            scalar_updates["is_active"] = is_active
+
+        # Merge metadata atomically (no pre-read required)
+        if metadata is not None:
+            merge_fn = getattr(db, "merge_conversation_metadata", None)
+            if callable(merge_fn):
+                await merge_fn(conversation_id, metadata)
+            else:
+                # Fallback for non-PostgreSQL backends: read-merge-write
+                existing = await ConversationService.get_conversation(conversation_id)
+                merged = dict((existing.metadata or {}) if existing else {})
+                merged.update(metadata)
+                scalar_updates["metadata"] = merged
+
+        if scalar_updates:
+            return await db.update_conversation(conversation_id, scalar_updates)
+
+        # metadata-only update: fetch and return the current state
+        return await ConversationService.get_conversation(conversation_id)
 
     @staticmethod
     async def list_conversations(user_id: str | None = None, limit: int = 50,

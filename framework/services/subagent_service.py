@@ -1,14 +1,14 @@
 """
 Sub-agent service for managing dynamic user-created sub-agents.
 """
+import asyncio
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.connection import get_database
-from framework.utils.datetime_utils import utc_now_naive
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -76,8 +76,7 @@ class SubAgentService:
         
         # Assign KBs using junction table
         if knowledge_bases:
-            for kb_id in knowledge_bases:
-                await db.assign_kb_to_agent(agent_id, kb_id)
+            await asyncio.gather(*(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in knowledge_bases))
             logger.debug(f"Assigned {len(knowledge_bases)} KBs to sub-agent '{name}'")
         
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
@@ -94,7 +93,8 @@ class SubAgentService:
             raise PermissionError("Cannot edit system agents")
         
         if 'tool_assignments' in updates:
-            current_metadata = agent.metadata or {}
+            # Copy to avoid mutating the fetched agent's dict in memory
+            current_metadata = dict(agent.metadata) if agent.metadata else {}
             current_metadata['tool_assignments'] = updates.pop('tool_assignments')
             updates['metadata'] = current_metadata
             updates['tool_count'] = len(current_metadata['tool_assignments'])
@@ -102,18 +102,18 @@ class SubAgentService:
         # Handle knowledge_bases updates via junction table
         if 'knowledge_bases' in updates:
             new_kb_ids = updates.pop('knowledge_bases') or []
+            new_kb_set = set(new_kb_ids)
             current_kb_ids = await db.get_agent_kb_ids(agent_id)
-            
-            # Unassign KBs that are no longer in the list
-            for kb_id in current_kb_ids:
-                if kb_id not in new_kb_ids:
-                    await db.unassign_kb_from_agent(agent_id, kb_id)
-            
-            # Assign new KBs
-            for kb_id in new_kb_ids:
-                if kb_id not in current_kb_ids:
-                    await db.assign_kb_to_agent(agent_id, kb_id)
-            
+            current_kb_set = set(current_kb_ids)
+
+            to_remove = current_kb_set - new_kb_set
+            to_add = new_kb_set - current_kb_set
+
+            await asyncio.gather(
+                *(db.unassign_kb_from_agent(agent_id, kb_id) for kb_id in to_remove),
+                *(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in to_add),
+            )
+
             logger.debug(f"Updated KB assignments for sub-agent '{agent_id}': {new_kb_ids}")
         
         updates['updated_at'] = utc_now_naive()
@@ -154,13 +154,14 @@ class SubAgentService:
             logger.warning(f"Could not load agent subagents: {e}")
             child_ids = []
         
+        loaded = await asyncio.gather(*(db.get_agent(cid) for cid in child_ids), return_exceptions=True)
         sub_agents = []
-        for child_id in child_ids:
-            agent = await db.get_agent(child_id)
-            if agent:
-                is_system = getattr(agent, 'implementation_type', 'user') == 'system'
-                if include_system_agents or not is_system:
-                    sub_agents.append(agent)
+        for agent in loaded:
+            if isinstance(agent, Exception) or agent is None:
+                continue
+            is_system = getattr(agent, 'implementation_type', 'user') == 'system'
+            if include_system_agents or not is_system:
+                sub_agents.append(agent)
         return sub_agents
 
     @staticmethod

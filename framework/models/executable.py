@@ -17,7 +17,7 @@ from typing import Any, TypedDict
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.exceptions import FrameworkError
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import ExecutionType
 from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
 
@@ -349,6 +349,28 @@ class Executable(ABC):
             return class_role
         raise NotImplementedError(f"{self.__class__.__name__} must define a 'role' property or '_role' class attribute")
 
+    def get_display_metadata(self) -> dict[str, Any]:
+        """Return display metadata for timeline/event rendering.
+
+        Cache the computed values once, but return a fresh shallow copy so callers
+        cannot mutate shared state across concurrent tool executions.
+        """
+        if not hasattr(self, "_display_metadata_cache"):
+            name = self.name
+            self._display_metadata_cache = {
+                "icon": self.icon,
+                "icon_color": getattr(self, "icon_color", None),
+                "animation_type": getattr(self, "animation_type", None),
+                "content_type": getattr(self, "inferred_content_type", None),
+                "display_name": name,
+                "label": self.label or name,
+                "description": self.description,
+                "source_type": getattr(self, "source_type", None),
+                "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
+                "show_in_timeline": getattr(self, "show_in_timeline", True),
+            }
+        return dict(self._display_metadata_cache)
+
     async def run(
         self,
         input: str,
@@ -463,12 +485,12 @@ class Executable(ABC):
 
                 is_nested_call = event.call_id != call_id
                 is_this_call = not is_nested_call
-                
+
                 is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
-                
+
                 # Determine if this event should be yielded to the client
                 should_yield = False
-                
+
                 if is_user_interaction_event:
                     # Approval/question events always emit
                     should_yield = True
@@ -482,7 +504,7 @@ class Executable(ABC):
                 else:
                     # This execution's START/END/ERROR events always emit
                     should_yield = True
-                
+
                 if should_yield:
                     yield event
 
@@ -735,7 +757,7 @@ class Executable(ABC):
             icon=self.icon,
             icon_type=getattr(self, "icon_type", None)
         )
-        
+
         return {
             "name": self.name,
             "label": self.label,
@@ -754,7 +776,7 @@ class Executable(ABC):
         raise NotImplementedError("Subclasses must implement _do method")
         if False:  # pragma: no cover
             yield Event.delta(call_id="noop", content=None)
-    
+
     def _aggregate_deltas(self, full_result: list[Any]) -> Any:
         """Aggregate delta events into final result."""
         if not full_result:
