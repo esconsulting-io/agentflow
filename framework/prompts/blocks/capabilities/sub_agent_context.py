@@ -13,6 +13,8 @@ SUB_AGENT_CONTEXT = """You are a stateless sub-agent receiving isolated calls fr
 - Include all relevant IDs and metadata from tool results
 
 **Output Syntax:**
+Tables: use only payload tables like `<table data='[{"col":"val"}]' columns='["col"]' />`.
+Never use raw HTML `<table>...</table>` or markdown pipe tables.
 Citations: `<cite type="TYPE" id="STABLE_ID" ...attrs></cite>`
 Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
@@ -25,6 +27,6 @@ Include type-specific attributes from tool output so the UI can render rich hove
 - `conversation`: required `id` (conversation_id), `title`; optional `created_at`, `updated_at`
 Wrap attribute values in double quotes; never wrap XML tags in markdown code fences.
 `id` in citations MUST come from tool output (never fabricate).
-UI components (`<meetings>`, `<calendar>`, `<table>`) are self-contained — do not restate their content as text or citations."""
+UI components (`<meetings>`, `<calendar>`, payload tables) are self-contained — do not restate their content as text or citations."""
 
 __all__ = ["SUB_AGENT_CONTEXT"]

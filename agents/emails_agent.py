@@ -23,7 +23,10 @@ EMAILS_ROLE = """You are an expert email assistant. Answer in one tool call when
 </emails_routing>
 
 <emails_output>
-- Use a <table> with columns: email_id, subject, from, to, direction, timestamp when listing emails
+- When listing 4+ emails, use the UI payload table syntax:
+  `<table data='[{"email_id":"...","subject":"...","from":"a@b.com","to":"c@d.com","direction":"INBOUND","timestamp":"ISO"}]' columns='["email_id","subject","from","to","direction","timestamp"]' />`
+- Do not emit raw HTML tables or markdown pipe tables
+- If there are zero emails, say that clearly in plain text and do not emit a table
 - When showing a single email detail, include subject, from, to, cc, bcc, timestamp, and body
 - IDs (email_id, message_id) must come from tool results — never fabricate
 </emails_output>"""

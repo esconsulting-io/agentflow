@@ -25,8 +25,6 @@ def upgrade() -> None:
         "'user', "
         "'system', "
         "'agent', "
-        "'tool', "
-        "'sub_agent', "
         "'tool_request', "
         "'tool_response', "
         "'sub_agent_request', "

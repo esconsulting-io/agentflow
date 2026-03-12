@@ -91,6 +91,19 @@ def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
     return normalized
 
 
+class InvalidPreviousResponseIdError(RuntimeError):
+    """Raised when a stored Responses API continuation pointer is no longer valid."""
+
+    def __init__(self, *, model: str, previous_response_id: str, cause: Exception):
+        self.model = model
+        self.previous_response_id = previous_response_id
+        self.cause = cause
+        super().__init__(
+            f"Responses API previous_response_id '{previous_response_id}' was not found for "
+            f"model '{model}'"
+        )
+
+
 class LiteLLMService:
     """
     LiteLLM service implementation supporting 100+ LLM providers.
@@ -695,6 +708,19 @@ class LiteLLMService:
         return provider in ("openai", "xai")
 
     @staticmethod
+    def _is_missing_previous_response_error(
+        error: Exception,
+        previous_response_id: str | None,
+    ) -> bool:
+        if not isinstance(previous_response_id, str) or not previous_response_id.strip():
+            return False
+        message = str(error).lower()
+        response_marker = f"response with id={previous_response_id}".lower()
+        return "not found" in message and (
+            response_marker in message or "response with id=" in message
+        )
+
+    @staticmethod
     def _normalize_message_role(raw_role: Any) -> str:
         role = raw_role
         if hasattr(role, "value"):
@@ -1102,6 +1128,17 @@ class LiteLLMService:
                 reasoning_effort=reasoning_effort,
             )
         except Exception as e:
+            if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
+                logger.warning(
+                    "Responses API previous_response_id '%s' was not found for '%s'",
+                    previous_response_id,
+                    target_model,
+                )
+                raise InvalidPreviousResponseIdError(
+                    model=target_model,
+                    previous_response_id=previous_response_id,
+                    cause=e,
+                ) from e
             logger.error(f"Responses API request failed for '{target_model}': {e}")
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
 
