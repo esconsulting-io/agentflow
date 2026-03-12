@@ -202,7 +202,7 @@ class ConversationPart(Base):
         ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
         nullable=False,
     )
-    part_type = Column(String(50), nullable=False)  # user, system, agent, tool, sub_agent
+    part_type = Column(String(50), nullable=False)  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response
     seq = Column(Integer, nullable=False)
 
     content = Column(Text)  # Transcript text only (user/system/agent)
@@ -235,8 +235,6 @@ class ConversationPart(Base):
             "'user', "
             "'system', "
             "'agent', "
-            "'tool', "
-            "'sub_agent', "
             "'tool_request', "
             "'tool_response', "
             "'sub_agent_request', "

@@ -259,6 +259,7 @@ class DatabaseInterface(ABC):
         """
         pass
 
+    @abstractmethod
     async def get_parts_by_parent_call_id(
         self, parent_call_id: str, *, limit: int = 1000
     ) -> list[ConversationPartData]:
