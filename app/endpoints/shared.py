@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from framework.agents.agent import Agent
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.event_collection import collect_events_to_json
 
 logger = get_logger()
 
