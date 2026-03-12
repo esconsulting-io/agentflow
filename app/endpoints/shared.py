@@ -12,9 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Import framework components
 from framework.agents.agent import Agent
-from framework.logging.enhanced_logger import get_logger
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
-from framework.utils.event_collection import collect_events_to_json
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -453,13 +452,13 @@ async def get_agent_by_id(agent_id: str) -> Agent:
 async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     """
     Get sub-agent by ID from parent agent.
-    
+
     Supports both database-driven and in-memory architectures.
-    
+
     Args:
         agent: Parent agent instance
         subagent_id: Sub-agent ID (UUID) or name
-        
+
     Returns:
         Sub-agent instance or None if not found
     """
@@ -468,5 +467,14 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
 
     # Database-driven architecture: use async lazy loading
     return await agent.get_sub_agent(subagent_id.strip())
+
+
+def config_to_dict(config_obj: object) -> dict:
+    """Convert a config object to a plain dict, handling both dict and object types."""
+    if isinstance(config_obj, dict):
+        return config_obj
+    if hasattr(config_obj, "__dict__"):
+        return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
+    return {}
 
 

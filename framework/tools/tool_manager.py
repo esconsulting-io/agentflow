@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from typing import Any
 
 from framework.exceptions import ToolError
@@ -135,7 +134,8 @@ class ToolManager:
                     and agent is not None
                     and getattr(agent, "name", None) != self.agent_name
                 ]
-            except Exception:
+            except Exception as e:
+                logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e)
                 sub_agents = []
 
         if format == "internal":

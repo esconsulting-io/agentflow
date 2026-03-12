@@ -12,10 +12,10 @@ from framework.database.base import (
     response_part_type_for_request,
 )
 from framework.database.connection import get_database
-from framework.utils.datetime_utils import utc_now_naive
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext, ExecutionMetrics
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -48,8 +48,10 @@ class ExecutionService:
             )
             missing_keys = [k for k in required_keys if custom_metrics.get(k) is None]
             if missing_keys:
-                raise ValueError(
-                    f"Missing required primary custom metrics for call_id={call_id}: {missing_keys}"
+                logger.warning(
+                    "Missing primary custom metrics for call_id=%s: %s — metric row will be persisted without them",
+                    call_id,
+                    missing_keys,
                 )
 
         metric_data = ExecutionMetricData(

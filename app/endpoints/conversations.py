@@ -4,22 +4,22 @@ Conversation Endpoints (canonical DB-backed UI view).
 Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
-from fastapi import APIRouter, HTTPException, Path, Query, Depends
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
 
+from framework.agents.agent import Agent
 from framework.database.base import (
     ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
 )
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
-from framework.services.access_control_service import require_conversation_access
-from framework.agents.agent import Agent
 from framework.scheduling.store import (
     SCHEDULED_WAKEUP_STATUS_CANCELLED,
     SCHEDULED_WAKEUP_STATUS_COMPLETED,
@@ -28,6 +28,8 @@ from framework.scheduling.store import (
     get_scheduled_wakeup,
     list_scheduled_wakeups_for_conversation,
 )
+from framework.services.access_control_service import require_conversation_access
+from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 
@@ -658,7 +660,11 @@ def _build_timeline_from_parts(
             else:
                 asst_metadata = {}
         else:
-            asst_metadata = _build_assistant_metadata(metric, root_call_id)
+            try:
+                asst_metadata = _build_assistant_metadata(metric, root_call_id)
+            except ValueError as e:
+                logger.warning("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
+                asst_metadata = {}
 
         if is_error_root:
             error_extra = (getattr(error_agent_parts[-1], "extra_metadata", None) or {})
@@ -767,12 +773,10 @@ async def get_conversation_timeline(
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
         db = await get_database()
-        metrics = await db.get_conversation_metrics(conversation_id)
-        attachments = await db.get_conversation_attachments(conversation_id)
-
-        conv_parts = await ConversationService.get_conversation_parts(
-            conversation_id,
-            limit=None,
+        metrics, attachments, conv_parts = await asyncio.gather(
+            db.get_conversation_metrics(conversation_id),
+            db.get_conversation_attachments(conversation_id),
+            ConversationService.get_conversation_parts(conversation_id, limit=None),
         )
         ui_messages = _build_timeline_from_parts(
             parts=conv_parts,

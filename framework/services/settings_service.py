@@ -116,12 +116,13 @@ class SettingsService:
             if user_settings:
                 merged = self._deep_merge(merged, user_settings.settings)
             
-            # Cache the result
+            # Cache the result. `merged` is freshly built — store it directly and
+            # return a copy to the caller so the cached reference stays unmodified.
             _maybe_evict_lru_settings()
-            _settings_cache[cache_key] = (copy.deepcopy(merged), time.time())
+            _settings_cache[cache_key] = (merged, time.time())
             logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
-            
-            return merged
+
+            return copy.deepcopy(merged)
         except Exception as e:
             logger.error(f"Error getting settings for user {user_id}: {e}")
             return copy.deepcopy(DEFAULT_SETTINGS)

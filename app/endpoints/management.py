@@ -9,16 +9,11 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 
 from __future__ import annotations
 
+import ast
 import asyncio
-from datetime import datetime, timezone
-import uuid
 
-from fastapi import APIRouter, HTTPException, Path, Depends
-from framework.utils.datetime_utils import utc_now_naive
+from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.registry import global_tool_registry
-from framework.services import ServiceRegistry
 
 from app.endpoints.shared import (
     AgentConfigResponse,
@@ -29,14 +24,19 @@ from app.endpoints.shared import (
     ToolInfoResponse,
     ToolPersistenceRequest,
     ToolRegistrationRequest,
+    config_to_dict,
     get_agent_by_id,
     get_agent_registry,
     get_sub_agent_by_id,
     logger,
 )
 from framework.database.connection import get_database
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
+from framework.registry import global_tool_registry
+from framework.services import ServiceRegistry
+from framework.utils.datetime_utils import utc_now_naive
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -44,13 +44,9 @@ router = APIRouter(
     tags=["agent-management"],
 )
 
-def _config_to_dict(config_obj: object) -> dict:
-    """Convert config object to dict, handling both dict and object types (no functional change)."""
-    if isinstance(config_obj, dict):
-        return config_obj
-    if hasattr(config_obj, "__dict__"):
-        return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-    return {}
+def _get_tool_by_identifier(agent, tool_identifier: str):
+    """Look up a tool by ID first, then by name."""
+    return agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
 
 
 def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigResponse:
@@ -59,7 +55,7 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         name=agent.name,
         description=getattr(agent, "description", None),
         icon=getattr(agent, "icon", None),
-        llm_config=_config_to_dict(getattr(agent, "llm_config", {})),
+        llm_config=config_to_dict(getattr(agent, "llm_config", {})),
         system_prompt=getattr(agent, "system_prompt", ""),
         custom_instructions=getattr(agent, "custom_instructions", None),
         additional_context=getattr(agent, "additional_context", None),
@@ -69,9 +65,9 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         enable_reflection=getattr(agent, "enable_reflection", False),
         enable_retrieval=getattr(agent, "enable_retrieval", False),
         max_reflection_attempts=getattr(agent, "max_reflection_attempts", 3),
-        planning_config=_config_to_dict(getattr(agent, "planning_config", {})),
-        reflection_config=_config_to_dict(getattr(agent, "reflection_config", {})),
-        retrieval_config=_config_to_dict(getattr(agent, "retrieval_config", {})),
+        planning_config=config_to_dict(getattr(agent, "planning_config", {})),
+        reflection_config=config_to_dict(getattr(agent, "reflection_config", {})),
+        retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
         knowledge_bases=kb_ids,
         tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
         sub_agent_count=(len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0),
@@ -88,25 +84,25 @@ async def _apply_agent_config_updates(
     Shared logic for PATCH and PUT agent config endpoints.
     """
     db = await get_database()
-    
+
     # Build updates dict (only non-None fields)
     updates = config_update.model_dump(exclude_none=True)
     updates["updated_at"] = utc_now_naive()
-    
+
     # Update in database
     updated = await db.update_agent(agent_id, updates)
-    
+
     if not updated:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-    
+
     # Invalidate cache
     registry = get_agent_registry()
     await registry.invalidate_cache(agent_id)
-    
+
     # Return updated config
     agent = await get_agent_by_id(agent_id)
     kb_ids = await db.get_agent_kb_ids(agent_id)
-    
+
     return _build_agent_config_response(agent, kb_ids)
 
 
@@ -123,20 +119,13 @@ async def get_agent_info(
     """Get basic information about an agent."""
     try:
         from framework.utils.icon_resolver import IconResolver
-        
+
         agent = await get_agent_by_id(agent_id)
 
         # Get counts
         tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
         sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
 
-        # Get capabilities from agent config
-        capabilities = {
-            "retrieval": getattr(agent.config, "enable_retrieval", False),
-            "planning": getattr(agent.config, "enable_planning", False),
-            "reflection": getattr(agent.config, "enable_reflection", False),
-        }
-        
         # Resolve icon metadata
         icon_metadata = IconResolver.get_icon_metadata(
             icon=getattr(agent, "icon", None),
@@ -154,7 +143,7 @@ async def get_agent_info(
             icon_display=icon_metadata.get("display"),
             tool_count=tool_count,
             sub_agent_count=sub_agent_count,
-            capabilities=capabilities,
+            capabilities=agent.get_capabilities(),
         )
     except Exception as e:
         logger.error(f"Error getting agent info: {e}")
@@ -177,11 +166,6 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
                 continue
             tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
             sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
-            capabilities = {
-                "retrieval": getattr(agent.config, "enable_retrieval", False),
-                "planning": getattr(agent.config, "enable_planning", False),
-                "reflection": getattr(agent.config, "enable_reflection", False),
-            }
             agents_info.append(
                 AgentInfo(
                     id=cfg.agent_id,
@@ -191,7 +175,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
                     icon=getattr(agent, "icon", None),
                     tool_count=tool_count,
                     sub_agent_count=sub_agent_count,
-                    capabilities=capabilities,
+                    capabilities=agent.get_capabilities(),
                 )
             )
         logger.info(f"Returning {len(agents_info)} agents via /agents endpoint")
@@ -211,9 +195,6 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     and cannot be deleted.
     """
     try:
-        from app.endpoints.shared import get_agent_registry
-        from framework.database.connection import get_database
-
         # System agent UUIDs
         SYSTEM_AGENT_IDS = [
             '314c9222-262c-4110-822f-f81e34b7859f',  # MainAgent
@@ -222,22 +203,22 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
             'a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c',  # EmailsAgent
             'd7908fea-8020-4832-be39-7e329947662e',  # WordOfTheDayAgent
         ]
-        
+
         # Prevent deletion of system agents
         if agent_id in SYSTEM_AGENT_IDS:
             raise HTTPException(
-                status_code=403, 
+                status_code=403,
                 detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
             )
-        
+
         # Get database connection
         db = await get_database()
-        
+
         # Check if agent exists
         agent = await db.get_agent(agent_id)
         if not agent:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-        
+
         # Prevent deletion of MainAgent even if IDs drift across environments.
         if getattr(agent, "name", None) == "MainAgent":
             raise HTTPException(
@@ -247,19 +228,19 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
 
         # Delete from database
         success = await db.delete_agent(agent_id)
-        
+
         if not success:
             raise HTTPException(status_code=500, detail=f"Failed to delete agent '{agent_id}'")
-        
+
         # Invalidate cache in registry
         registry = get_agent_registry()
         if hasattr(registry, 'invalidate_cache'):
             await registry.invalidate_cache(agent_id)
-        
+
         logger.info(f"Deleted agent: {agent.name} ({agent_id})")
-        
+
         return {"message": f"Agent '{agent.name}' deleted successfully", "agent_id": agent_id}
-        
+
     except Exception as e:
         logger.error(f"Error deleting agent: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -375,7 +356,7 @@ async def get_tool_info(
     try:
         agent = await get_agent_by_id(agent_id)
 
-        tool = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
+        tool = _get_tool_by_identifier(agent, tool_identifier)
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
@@ -410,7 +391,7 @@ class ToolApprovalUpdate(BaseModel):
 async def update_tool_approval(agent_id: str, tool_identifier: str, update: ToolApprovalUpdate):
     try:
         agent = await get_agent_by_id(agent_id)
-        tool = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
+        tool = _get_tool_by_identifier(agent, tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
         if update.enabled:
@@ -448,8 +429,8 @@ async def register_tool(
     Tool will be saved to database and survive server restarts.
     """
     try:
-        from framework.services.tool_service import ToolService
         from framework.models.approval_models import ApprovalConfig
+        from framework.services.tool_service import ToolService
         from framework.tools.tool import Tool
 
         # Create tool in database first (with persistence)
@@ -473,14 +454,14 @@ async def register_tool(
             credentials=request.credentials,
             require_approval=request.require_approval,
         )
-        
+
         # Assign tool to agent via junction table (required for DB persistence)
         db = await get_database()
         await db.assign_tool_to_agent(agent_id, request.name)
-        
+
         # Now register tool instance with agent for runtime use
         agent = await get_agent_by_id(agent_id)
-        
+
         approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
         tool_kwargs = {}
         if request.args_schema is not None:
@@ -489,7 +470,7 @@ async def register_tool(
             tool_kwargs["param_descriptions"] = request.param_descriptions
         if request.execution_timeout is not None:
             tool_kwargs["execution_timeout"] = request.execution_timeout
-            
+
         tool = Tool(
             name=request.name,
             description=request.description,
@@ -514,23 +495,33 @@ async def register_tool(
         # Optionally register with additional targets
         if request.target_agent_ids:
             registry = get_agent_registry()
+            target_agents = []
             for target_id in request.target_agent_ids:
                 try:
                     target_agent = await registry.get_agent_by_id(target_id)
                     if target_agent and target_agent is not agent:
-                        target_agent.register_tool(tool)
-                        # Also assign in junction table for persistence
-                        await db.assign_tool_to_agent(target_id, request.name)
-                except Exception:
+                        target_agents.append((target_id, target_agent))
+                except Exception as e:
+                    logger.warning(
+                        "Failed to load target agent '%s' during tool registration: %s",
+                        target_id,
+                        e,
+                    )
                     continue
+            if target_agents:
+                await asyncio.gather(
+                    *(db.assign_tool_to_agent(tid, request.name) for tid, _ in target_agents),
+                )
+                for _, target_agent in target_agents:
+                    target_agent.register_tool(tool)
 
         if request.target_sub_agent_id:
             # Attach to a specific sub-agent under this agent
             sub_agent = await get_sub_agent_by_id(agent, request.target_sub_agent_id)
             if sub_agent:
-                sub_agent.register_tool(tool)
                 # Also assign in junction table for persistence
                 await db.assign_tool_to_agent(request.target_sub_agent_id, request.name)
+                sub_agent.register_tool(tool)
 
         # Invalidate tenant tool state so next agent creation picks up new assignments
         global_tool_registry.invalidate_tenant_state()
@@ -550,6 +541,61 @@ async def register_tool(
 # -----------------------------------------------------------------------------
 # Tool Generation via LLM
 # -----------------------------------------------------------------------------
+
+
+def _build_args_schema_from_code(code_str: str) -> dict:
+    """Parse a Python function and return a JSON Schema dict for its parameters."""
+    try:
+        tree = ast.parse(code_str)
+        func = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                func = node
+                break
+        if not func:
+            return {}
+        properties = {}
+        required = []
+
+        def map_type(ann: str) -> str:
+            t = ann.lower()
+            if t in {"int", "float"}:
+                return "number"
+            if t in {"str", "path", "text"}:
+                return "string"
+            if t in {"bool", "boolean"}:
+                return "boolean"
+            if t in {"list", "tuple", "set", "sequence"}:
+                return "array"
+            if t in {"dict", "mapping"}:
+                return "object"
+            return "string"
+
+        for arg in func.args.args:
+            if arg.arg in ("self", "cls"):
+                continue
+            has_default = False
+            if func.args.defaults:
+                arg_index = func.args.args.index(arg)
+                defaults_start = len(func.args.args) - len(func.args.defaults)
+                if arg_index >= defaults_start:
+                    has_default = True
+            ann = ""
+            try:
+                if arg.annotation is not None:
+                    ann = ast.unparse(arg.annotation)  # type: ignore
+            except Exception:
+                ann = ""
+            json_type = map_type(ann) if ann else "string"
+            properties[arg.arg] = {"type": json_type}
+            if not has_default:
+                required.append(arg.arg)
+        schema = {"type": "object", "properties": properties}
+        if required:
+            schema["required"] = required
+        return schema
+    except Exception:
+        return {}
 
 
 @router.post("/{agent_id}/tools/generate")
@@ -649,66 +695,6 @@ async def generate_tool_code(
         else:
             code_text = code_text.strip()
 
-        # === Build args_schema from generated code (AI chooses inputs) ===
-        def _build_args_schema_from_code(code_str: str) -> dict:
-            import ast
-
-            try:
-                tree = ast.parse(code_str)
-                func = None
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.FunctionDef):
-                        func = node
-                        break
-                if not func:
-                    return {}
-                properties = {}
-                required = []
-
-                # Simple python->JSON schema type mapping
-                def map_type(ann: str) -> str:
-                    t = ann.lower()
-                    if t in {"int", "float"}:
-                        return "number"
-                    if t in {"str", "path", "text"}:
-                        return "string"
-                    if t in {"bool", "boolean"}:
-                        return "boolean"
-                    if t in {"list", "tuple", "set", "sequence"}:
-                        return "array"
-                    if t in {"dict", "mapping"}:
-                        return "object"
-                    return "string"
-
-                for arg in func.args.args:
-                    if arg.arg in ("self", "cls"):  # skip methods
-                        continue
-                    # Determine default
-                    has_default = False
-                    # Match defaults by aligning from the end
-                    if func.args.defaults:
-                        arg_index = func.args.args.index(arg)
-                        defaults_start = len(func.args.args) - len(func.args.defaults)
-                        if arg_index >= defaults_start:
-                            has_default = True
-                    # Determine annotation
-                    ann = ""
-                    try:
-                        if arg.annotation is not None:
-                            ann = ast.unparse(arg.annotation)  # type: ignore
-                    except Exception:
-                        ann = ""
-                    json_type = map_type(ann) if ann else "string"
-                    properties[arg.arg] = {"type": json_type}
-                    if not has_default:
-                        required.append(arg.arg)
-                schema = {"type": "object", "properties": properties}
-                if required:
-                    schema["required"] = required
-                return schema
-            except Exception:
-                return {}
-
         args_schema = _build_args_schema_from_code(code_text)
 
         return {
@@ -806,7 +792,7 @@ async def unregister_tool(
         agent = await get_agent_by_id(agent_id)
 
         # Get the tool first to find its name for removal
-        tool = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
+        tool = _get_tool_by_identifier(agent, tool_identifier)
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 

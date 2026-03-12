@@ -141,8 +141,7 @@ class ConversationTitleService:
             await ConversationService.update_conversation(conversation_id, title=title)
             logger.debug(f"Persisted title to database for conversation {conversation_id}: {title}")
         except Exception as e:
-            logger.debug(f"Could not persist title to database: {e}")
-            # Don't fail title generation if database persistence fails
+            logger.warning(f"Could not persist title to database for conversation {conversation_id}: {e}")
 
     def get_fallback_title(self, message: str, max_length: int = 50) -> str:
         """Generate a fallback title when LLM generation fails."""

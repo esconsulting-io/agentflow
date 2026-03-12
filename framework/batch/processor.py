@@ -4,6 +4,7 @@ Batch job processor.
 Handles background processing of batch jobs submitted via the API.
 """
 from __future__ import annotations
+
 import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
@@ -19,16 +20,16 @@ from framework.batch.job_store import (
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.connection import get_database
-from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventType, USER_INTERACTION_EVENT_TYPES
-from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import MessageRole
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 
 if TYPE_CHECKING:
-    from app.endpoints.completions import CompletionRequest
+    pass
 
 logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
@@ -824,8 +825,10 @@ async def process_sub_agent_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
-    with contextlib.suppress(Exception):
+    try:
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
+    except Exception as e:
+        logger.warning("Failed to mark sub-agent job as running (tool_call_id=%s): %s", tool_call_id, e)
     try:
         runner = sub_agent.run(
             input=raw_args,
@@ -867,21 +870,19 @@ async def process_sub_agent_job(
             "error_type": "TIMEOUT",
             "timeout_seconds": timeout_seconds,
         }
-        with contextlib.suppress(Exception):
-            await save_results(
-                job_id,
-                _single_result(False, background_result),
-            )
+        try:
+            await save_results(job_id, _single_result(False, background_result))
+        except Exception as e:
+            logger.warning("Failed to save timeout result for sub-agent job %s: %s", job_id, e)
     except Exception as exc:
         background_result = {
             "error_message": str(exc),
             "error_type": type(exc).__name__,
         }
-        with contextlib.suppress(Exception):
-            await save_results(
-                job_id,
-                [{"index": 0, "success": False, "result": None, "error": str(exc)}],
-            )
+        try:
+            await save_results(job_id, [{"index": 0, "success": False, "result": None, "error": str(exc)}])
+        except Exception as e:
+            logger.warning("Failed to save error result for sub-agent job %s: %s", job_id, e)
     finally:
         await _finalize_background_job(
             job_id=job_id,
@@ -925,8 +926,10 @@ async def process_tool_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
-    with contextlib.suppress(Exception):
+    try:
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
+    except Exception as e:
+        logger.warning("Failed to mark tool job as running (tool_call_id=%s): %s", tool_call_id, e)
     try:
         runner = tool_obj.run(
             input=raw_args,
@@ -966,21 +969,19 @@ async def process_tool_job(
             "error_type": "TIMEOUT",
             "timeout_seconds": timeout_seconds,
         }
-        with contextlib.suppress(Exception):
-            await save_results(
-                job_id,
-                _single_result(False, background_result),
-            )
+        try:
+            await save_results(job_id, _single_result(False, background_result))
+        except Exception as e:
+            logger.warning("Failed to save timeout result for tool job %s: %s", job_id, e)
     except Exception as exc:
         background_result = {
             "error_message": str(exc),
             "error_type": type(exc).__name__,
         }
-        with contextlib.suppress(Exception):
-            await save_results(
-                job_id,
-                [{"index": 0, "success": False, "result": None, "error": str(exc)}],
-            )
+        try:
+            await save_results(job_id, [{"index": 0, "success": False, "result": None, "error": str(exc)}])
+        except Exception as e:
+            logger.warning("Failed to save error result for tool job %s: %s", job_id, e)
     finally:
         await _finalize_background_job(
             job_id=job_id,

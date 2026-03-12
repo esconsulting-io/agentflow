@@ -5,12 +5,13 @@ This is the ONLY way agents should be instantiated.
 The factory maintains a mapping between agent names and Python implementation classes.
 """
 
+import asyncio
 import logging
 from typing import Any
 
 from framework.agents.agent import Agent
-from framework.registry import global_tool_registry
 from framework.database.connection import get_database
+from framework.registry import global_tool_registry
 
 logger = logging.getLogger(__name__)
 
@@ -319,38 +320,28 @@ class AgentFactory:
                 
             logger.info(f"Loading {len(child_ids)} sub-agents for master agent '{master_agent.name}'")
 
-            # Now load each sub-agent outside the session context
-            seen_child_ids: set[str] = set()
-            for child_id in child_ids:
-                try:
-                    if child_id in seen_child_ids:
-                        continue
-                    seen_child_ids.add(child_id)
+            # Load all sub-agents concurrently — each create_from_db opens its own session
+            unique_ids = list(dict.fromkeys(child_ids))  # deduplicate while preserving order
+            results = await asyncio.gather(
+                *(cls.create_from_db(cid, llm_service=master_agent._llm_service) for cid in unique_ids),
+                return_exceptions=True,
+            )
+            for child_id, result in zip(unique_ids, results):
+                if isinstance(result, ValueError):
+                    logger.error(f"Invariant violation loading sub-agent {child_id}: {result}")
+                    raise result
+                if isinstance(result, Exception):
+                    logger.error(f"Failed to load and register sub-agent {child_id}: {result}")
+                    raise result
 
-                    # Load the full sub-agent instance and register as tool
-                    # This ensures the master agent can call it via tool calling
-                    sub_agent = await cls.create_from_db(child_id, llm_service=master_agent._llm_service)
-
-                    # Register the sub-agent both as an agent AND as a tool
-                    # register_sub_agent_id() for lazy loading reference
-                    if hasattr(master_agent, "register_sub_agent_id"):
-                        master_agent.register_sub_agent_id(child_id)
-
-                    # register_sub_agent() to create tool wrapper and make it callable
-                    if hasattr(master_agent, "register_sub_agent"):
-                        master_agent.register_sub_agent(sub_agent)
-                        logger.info(
-                            f"Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'"
-                        )
-                    else:
-                        logger.warning("Master agent missing register_sub_agent method")
-
-                except ValueError as e:
-                    logger.error(f"Invariant violation loading sub-agent {child_id}: {e}")
-                    raise
-                except Exception as e:
-                    logger.error(f"Failed to load and register sub-agent {child_id}: {e}")
-                    raise
+                sub_agent = result
+                if hasattr(master_agent, "register_sub_agent_id"):
+                    master_agent.register_sub_agent_id(child_id)
+                if hasattr(master_agent, "register_sub_agent"):
+                    master_agent.register_sub_agent(sub_agent)
+                    logger.info(f"Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'")
+                else:
+                    logger.warning("Master agent missing register_sub_agent method")
 
         except Exception as e:
             logger.error(f"Could not load sub-agents for agent {master_id}: {e}")

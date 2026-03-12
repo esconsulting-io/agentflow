@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
+
 import sqlalchemy as sa
 
 from framework.database.base import is_execution_request_part_type, response_part_type_for_request
@@ -473,9 +474,16 @@ async def get_pending_jobs(
             job = dict(row._mapping)
             # Parse metadata to get request payload
             metadata = job.get("metadata")
-            if metadata:
-                if isinstance(metadata, str):
+            if isinstance(metadata, str):
+                try:
                     metadata = json.loads(metadata)
+                except json.JSONDecodeError as e:
+                    logger.warning(
+                        "Skipping queued batch job with invalid metadata JSON (job_id=%s): %s",
+                        job.get("job_id"),
+                        e,
+                    )
+                    continue
             if tenant_id is not None:
                 metadata_tenant_id = metadata.get("tenant_id") if isinstance(metadata, dict) else None
                 if metadata_tenant_id != tenant_id:
@@ -488,7 +496,7 @@ async def get_pending_jobs(
                         },
                     )
                     continue
-            if metadata:
+            if isinstance(metadata, dict):
                 job["request_payload"] = metadata.get("config", {})
             jobs.append(job)
         
@@ -505,18 +513,22 @@ async def recover_stale_async_jobs(
     recovered = 0
     async with db.async_session_factory() as session:
         try:
+            tenant_clause = (
+                "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
+            )
             result = await session.execute(
                 sa.text(
-                    """
+                    f"""
                     SELECT job_id, total_items, metadata
                     FROM batch_jobs
                     WHERE status = 'processing'
                       AND started_at IS NOT NULL
                       AND started_at < :cutoff
+                      {tenant_clause}
                     ORDER BY started_at ASC
                     """
                 ),
-                {"cutoff": cutoff},
+                {"cutoff": cutoff, **({"tenant_id": tenant_id} if tenant_id is not None else {})},
             )
             stale_jobs = result.fetchall()
             now = datetime.now(timezone.utc)
@@ -524,7 +536,15 @@ async def recover_stale_async_jobs(
             for row in stale_jobs:
                 metadata = row.metadata
                 if isinstance(metadata, str):
-                    metadata = json.loads(metadata)
+                    try:
+                        metadata = json.loads(metadata)
+                    except json.JSONDecodeError as e:
+                        logger.warning(
+                            "Skipping stale job with invalid metadata JSON (job_id=%s): %s",
+                            row.job_id,
+                            e,
+                        )
+                        continue
                 if not isinstance(metadata, dict):
                     continue
 

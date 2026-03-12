@@ -326,7 +326,8 @@ async def _build_sfdc_user_context_block() -> str:
         if len(lines) <= 2:
             return ""
         return "\n".join(lines).strip()
-    except Exception:
+    except Exception as e:
+        logger.warning("Failed to build SFDC user context block: %s", e)
         return ""
 
 
@@ -364,7 +365,8 @@ async def _build_salesforce_defaults_block_uncached() -> str:
                     lines.append(f"    {field_name}: {locator.strip()}")
         lines.append("</salesforce_field_mappings>")
         return "\n".join(lines).strip()
-    except Exception:
+    except Exception as e:
+        logger.warning("Failed to build Salesforce defaults block: %s", e)
         return ""
 
 

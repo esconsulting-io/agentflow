@@ -13,11 +13,9 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from framework.utils.datetime_utils import utc_now_naive
-
-from sqlalchemy import and_, desc, exists, func, or_, select, text, cast, Integer
+from sqlalchemy import Integer, and_, cast, desc, exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -43,6 +41,7 @@ from framework.database.migration_models import (
     UserSettings,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -165,40 +164,55 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def update_conversation(self, conversation_id: str, updates: dict[str, Any]) -> ConversationData | None:
         """Update a conversation."""
-        logger.info(f"PostgreSQLDatabase.update_conversation called for {conversation_id}")
-        logger.debug(f"Updates to apply: {updates}")
-
         try:
             async with self.async_session_factory() as session:
-                logger.debug(f"Looking up conversation {conversation_id} in database")
                 db_conversation = await session.get(Conversation, conversation_id)
                 if not db_conversation:
-                    logger.error(f"Conversation {conversation_id} not found in database")
                     return None
 
-                logger.info(f"Found conversation {conversation_id} in database")
-
                 self._apply_updates(db_conversation, updates)
-
                 db_conversation.updated_at = utc_now_naive()
-                logger.debug(f"Updated timestamp to: {db_conversation.updated_at}")
 
-                logger.debug("Committing changes to database...")
                 await session.commit()
-                logger.debug("Changes committed successfully")
-
                 await session.refresh(db_conversation)
-                logger.debug("Refreshed conversation data from database")
-
-                result = self._conversation_to_data(db_conversation)
-                logger.info(f"Successfully updated conversation {conversation_id} in database")
-                return result
+                return self._conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
-            logger.error(
-                f"SQLAlchemy error updating conversation {conversation_id}: {e}",
-                exc_info=True,
-            )
+            logger.error(f"Failed to update conversation {conversation_id}: {e}", exc_info=True)
+            raise
+
+    async def merge_conversation_metadata(
+        self, conversation_id: str, metadata_delta: dict[str, Any]
+    ) -> None:
+        """Atomically merge metadata_delta into a conversation's metadata using JSONB ||.
+
+        Avoids a read-before-write by issuing a single UPDATE with a JSONB merge
+        expression. Concurrent updates are safe because the merge is atomic at the
+        DB level.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET extra_metadata = (
+                        COALESCE(extra_metadata::jsonb, '{}'::jsonb) || CAST(:delta AS jsonb)
+                    ),
+                    updated_at = :updated_at
+                    WHERE conversation_id = :conversation_id
+                    """
+                )
+                await session.execute(
+                    stmt,
+                    {
+                        "delta": json.dumps(metadata_delta),
+                        "updated_at": utc_now_naive(),
+                        "conversation_id": conversation_id,
+                    },
+                )
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
             raise
 
     async def compare_and_set_memory_checkpoint(
@@ -431,7 +445,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
-    async def get_parts_by_parent_call_id(self, parent_call_id: str, *, limit: int = 1000) -> list[ConversationPartData]:
+    async def get_parts_by_parent_call_id(self, parent_call_id: str, *, limit: int | None = None) -> list[ConversationPartData]:
         """Get parts for a specific parent_call_id ordered by seq ASC."""
         try:
             async with self.async_session_factory() as session:
@@ -445,8 +459,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.started_at,
                         ConversationPart.part_id,
                     )
-                    .limit(limit)
                 )
+                if limit is not None:
+                    stmt = stmt.limit(limit)
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
@@ -482,7 +497,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         tool_name: str,
         before_seq: int,
         *,
-        limit: int = 1000,
+        limit: int | None = None,
     ) -> list[ConversationPartData]:
         """Get parts from previous invocations of a named sub-agent in a conversation.
 
@@ -522,8 +537,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.started_at,
                         ConversationPart.part_id,
                     )
-                    .limit(limit)
                 )
+                if limit is not None:
+                    children_stmt = children_stmt.limit(limit)
                 result = await session.execute(children_stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
@@ -668,8 +684,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         
         Handles idempotency: if attachment_id already exists, returns existing record.
         """
-        from sqlalchemy.exc import IntegrityError
-        
+
         try:
             async with self.async_session_factory() as session:
                 db_attachment = Attachment(
@@ -756,15 +771,15 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
-                
+
                 if file_type:
                     stmt = stmt.where(Attachment.file_type == file_type)
-                
+
                 stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
-                
+
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
-                
+
                 return [self._attachment_to_data(att) for att in attachments]
 
         except SQLAlchemyError as e:
@@ -782,21 +797,21 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Attachment)
-                
+
                 if query:
                     stmt = stmt.where(Attachment.filename.ilike(f"%{query}%"))
-                
+
                 if file_type:
                     stmt = stmt.where(Attachment.file_type == file_type)
-                
+
                 if conversation_id:
                     stmt = stmt.where(Attachment.conversation_id == conversation_id)
-                
+
                 stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
-                
+
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
-                
+
                 return [self._attachment_to_data(att) for att in attachments]
 
         except SQLAlchemyError as e:
@@ -977,7 +992,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise ValueError(f"Agent name '{normalized_name}' is already in use")
 
     # Agent operations
-    async def create_agent(self, agent: "AgentConfig") -> "AgentConfig":
+    async def create_agent(self, agent: AgentConfig) -> AgentConfig:
         """Create a new agent."""
         try:
             async with self.async_session_factory() as session:
@@ -1018,7 +1033,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to create agent {agent.agent_id}: {e}")
             raise
 
-    async def get_agent(self, agent_id: str) -> Optional["AgentConfig"]:
+    async def get_agent(self, agent_id: str) -> AgentConfig | None:
         """Get an agent by ID."""
         try:
             async with self.async_session_factory() as session:
@@ -1029,7 +1044,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get agent {agent_id}: {e}")
             raise
 
-    async def get_agent_by_name(self, name: str) -> Optional["AgentConfig"]:
+    async def get_agent_by_name(self, name: str) -> AgentConfig | None:
         """Get an agent by name."""
         try:
             async with self.async_session_factory() as session:
@@ -1048,20 +1063,13 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get agent by name {name}: {e}")
             raise
 
-    async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> Optional["AgentConfig"]:
+    async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> AgentConfig | None:
         """Update an agent."""
-        logger.info(f"PostgreSQLDatabase.update_agent called for {agent_id}")
-        logger.debug(f"Updates to apply: {updates}")
-
         try:
             async with self.async_session_factory() as session:
-                logger.debug(f"Looking up agent {agent_id} in database")
                 db_agent = await session.get(Agent, agent_id)
                 if not db_agent:
-                    logger.error(f"Agent {agent_id} not found in database")
                     return None
-
-                logger.info(f"Found agent {agent_id} in database")
 
                 requested_name = updates.get("name")
                 if isinstance(requested_name, str):
@@ -1075,26 +1083,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                         updates["name"] = normalized_name
 
                 self._apply_updates(db_agent, updates)
-
                 db_agent.updated_at = utc_now_naive()
-                logger.debug(f"Updated timestamp to: {db_agent.updated_at}")
 
-                logger.debug("Committing changes to database...")
                 await session.commit()
-                logger.debug("Changes committed successfully")
-
                 await session.refresh(db_agent)
-                logger.debug("Refreshed agent data from database")
-
-                result = self._agent_to_data(db_agent)
-                logger.info(f"Successfully updated agent {agent_id} in database")
-                return result
+                return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
-            logger.error(f"SQLAlchemy error updating agent {agent_id}: {e}", exc_info=True)
+            logger.error(f"Failed to update agent {agent_id}: {e}", exc_info=True)
             raise
 
-    async def list_agents(self, limit: int | None = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
+    async def list_agents(self, limit: int | None = 50, offset: int = 0, active_only: bool = True) -> list[AgentConfig]:
         """List agents with pagination."""
         try:
             async with self.async_session_factory() as session:
@@ -1131,7 +1130,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete agent {agent_id}: {e}")
             raise
 
-    async def upsert_agent(self, agent_data: dict[str, Any]) -> "AgentConfig":
+    async def upsert_agent(self, agent_data: dict[str, Any]) -> AgentConfig:
         """
         Insert or update an agent based on agent_id or name.
         
@@ -1148,19 +1147,19 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_agent = None
-                
+
                 # Try to find existing agent by ID first, then by name
                 if agent_data.get("agent_id"):
                     db_agent = await session.get(Agent, agent_data["agent_id"])
-                
+
                 if not db_agent and agent_data.get("name"):
                     normalized_name = str(agent_data["name"]).strip()
                     stmt = select(Agent).where(func.lower(Agent.name) == normalized_name.lower())
                     result = await session.execute(stmt)
                     db_agent = result.scalar_one_or_none()
-                
+
                 now = utc_now_naive()
-                
+
                 if db_agent:
                     requested_name = agent_data.get("name")
                     if isinstance(requested_name, str):
@@ -1187,7 +1186,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
                     normalized_name = str(agent_data.get("name") or "").strip()
                     await self._assert_agent_name_available(session, name=normalized_name)
-                    
+
                     db_agent = Agent(
                         agent_id=agent_id,
                         name=normalized_name,
@@ -1217,16 +1216,16 @@ class PostgreSQLDatabase(DatabaseInterface):
                     )
                     session.add(db_agent)
                     logger.info(f"Created agent '{db_agent.name}' (ID: {db_agent.agent_id})")
-                
+
                 await session.commit()
                 await session.refresh(db_agent)
                 return self._agent_to_data(db_agent)
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert agent: {e}")
             raise
 
-    async def search_agents(self, query: str, limit: int = 20) -> list["AgentConfig"]:
+    async def search_agents(self, query: str, limit: int = 20) -> list[AgentConfig]:
         """Search agents by name or description."""
         try:
             async with self.async_session_factory() as session:
@@ -1254,7 +1253,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to search agents: {e}")
             raise
 
-    async def get_agents_by_capability(self, capability: str, limit: int = 20) -> list["AgentConfig"]:
+    async def get_agents_by_capability(self, capability: str, limit: int = 20) -> list[AgentConfig]:
         """Get agents that have a specific capability enabled."""
         try:
             async with self.async_session_factory() as session:
@@ -1325,12 +1324,12 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def create_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
         """Create a new tool."""
         import uuid as uuid_module
-        
+
         try:
             async with self.async_session_factory() as session:
                 tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
                 now = utc_now_naive()
-                
+
                 db_tool = ToolModel(
                     tool_id=tool_id,
                     created_by_user_id=tool_data.get("created_by_user_id"),  # Auth0 user ID string
@@ -1348,10 +1347,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 session.add(db_tool)
                 await session.commit()
                 await session.refresh(db_tool)
-                
+
                 logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
                 return self._tool_to_data(db_tool)
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to create tool: {e}")
             raise
@@ -1362,7 +1361,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_tool = await session.get(ToolModel, tool_id)
                 return self._tool_to_data(db_tool) if db_tool else None
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to get tool {tool_id}: {e}")
             raise
@@ -1380,7 +1379,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(stmt)
                 db_tool = result.scalar_one_or_none()
                 return self._tool_to_data(db_tool) if db_tool else None
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to get tool by name {name}: {e}")
             raise
@@ -1392,20 +1391,20 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_tool = await session.get(ToolModel, tool_id)
                 if not db_tool:
                     return None
-                
+
                 self._apply_updates(
                     db_tool, updates,
                     skip_keys={"tool_id", "created_at"},
                     skip_none=True,
                 )
-                
+
                 db_tool.updated_at = utc_now_naive()
                 await session.commit()
                 await session.refresh(db_tool)
-                
+
                 logger.info(f"Updated tool '{db_tool.name}' (ID: {tool_id})")
                 return self._tool_to_data(db_tool)
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to update tool {tool_id}: {e}")
             raise
@@ -1417,13 +1416,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_tool = await session.get(ToolModel, tool_id)
                 if not db_tool:
                     return False
-                
+
                 await session.delete(db_tool)
                 await session.commit()
-                
+
                 logger.info(f"Deleted tool '{db_tool.name}' (ID: {tool_id})")
                 return True
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete tool {tool_id}: {e}")
             raise
@@ -1439,16 +1438,16 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ToolModel).where(ToolModel.is_active == True)
-                
+
                 if is_system_tool is not None:
                     stmt = stmt.where(ToolModel.is_system_tool == is_system_tool)
-                
+
                 stmt = stmt.order_by(ToolModel.name).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 tools = result.scalars().all()
-                
+
                 return [self._tool_to_data(t) for t in tools]
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to list tools: {e}")
             raise
@@ -1466,19 +1465,19 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 db_tool = None
-                
+
                 # Try to find existing tool by ID first
                 if tool_data.get("tool_id"):
                     db_tool = await session.get(ToolModel, tool_data["tool_id"])
-                
+
                 # Try to find by name (globally unique)
                 if not db_tool and tool_data.get("name"):
                     stmt = select(ToolModel).where(ToolModel.name == tool_data["name"])
                     result = await session.execute(stmt)
                     db_tool = result.scalar_one_or_none()
-                
+
                 now = utc_now_naive()
-                
+
                 if db_tool:
                     # Update existing tool
                     self._apply_updates(
@@ -1492,7 +1491,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     # Create new tool
                     import uuid as uuid_module
                     tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
-                    
+
                     db_tool = ToolModel(
                         tool_id=tool_id,
                         created_by_user_id=tool_data.get("created_by_user_id"),  # Auth0 user ID string
@@ -1509,11 +1508,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                     )
                     session.add(db_tool)
                     logger.info(f"Created tool '{db_tool.name}' (ID: {db_tool.tool_id})")
-                
+
                 await session.commit()
                 await session.refresh(db_tool)
                 return self._tool_to_data(db_tool)
-                
+
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert tool: {e}")
             raise
@@ -1646,7 +1645,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Bulk operations
-    async def bulk_create_agents(self, agents: list["AgentConfig"]) -> list["AgentConfig"]:
+    async def bulk_create_agents(self, agents: list[AgentConfig]) -> list[AgentConfig]:
         """Create multiple agents in a single transaction."""
         try:
             async with self.async_session_factory() as session:
@@ -1864,10 +1863,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 stmt = select(Conversation).where(
                     Conversation.conversation_id == conversation_id
                 )
-                
+
                 if user_id:
                     stmt = stmt.where(Conversation.user_id == user_id)
-                
+
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
@@ -1932,7 +1931,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             uploaded_at=db_attachment.uploaded_at,
         )
 
-    def _agent_to_data(self, db_agent: Agent) -> "AgentConfig":
+    def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
         """Convert SQLAlchemy Agent to AgentConfig."""
         from framework.models.agent_models import AgentConfig
 

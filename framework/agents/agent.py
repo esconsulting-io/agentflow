@@ -22,6 +22,27 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
+from framework.agents.conversation_memory import (
+    ConversationMemoryManager,
+    MemoryConfig,
+)
+from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
+from framework.database.base import (
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+)
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.prompts import PromptBuilder, build_prompt
+from framework.prompts.context_aggregation import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    extract_turn_input_content,
+)
+from framework.prompts.templates import REFINEMENT_PROMPT
+from framework.registry import global_tool_registry
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
+from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.tools.discovery import import_internal_capability_modules
 
 from ..llm.litellm_service import LiteLLMService
 from ..llm.llm_protocol import LLMService, ResponseMetadata
@@ -30,44 +51,21 @@ from ..logging.enhanced_logger import get_logger
 from ..models.agent_models import AgentConfig
 from ..models.core_models import RetryStrategy
 from ..models.enums import ExecutionType, MessageRole
-from framework.database.base import (
-    is_execution_request_part_type,
-    is_execution_response_part_type,
-)
-
-from framework.registry import global_tool_registry
 from ..models.executable import (
     Event,
+    EventMetadata,
     EventType,
     Executable,
     ExecutionContext,
     ExecutionMetrics,
-    EventMetadata,
 )
 from ..services import ServiceRegistry
 from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
-from framework.prompts import PromptBuilder, build_prompt
-from framework.prompts.context_aggregation import (
-    TURN_INPUT_ENRICHMENT_KEY,
-    extract_turn_input_content,
-)
-from framework.prompts.templates import REFINEMENT_PROMPT
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
-from framework.agents.conversation_memory import (
-    ConversationMemoryManager,
-    MemoryConfig,
-)
-from framework.agents.tool_executor import ToolExecutor
-from framework.tools.discovery import import_internal_capability_modules
-from framework.streaming.artifact_middleware import ArtifactMiddleware
 
 if TYPE_CHECKING:
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.sub_agent import SubAgent
+    pass
 
 logger = get_logger()
 
@@ -148,7 +146,7 @@ class Agent(Executable):
         """
         # Get class-level config from decorator (if any)
         class_config = getattr(self.__class__, "_agent_config", None)
-        
+
         # Build kwargs dict with only non-None values
         kwargs_config: dict[str, Any] = {}
         if name is not None:
@@ -187,10 +185,10 @@ class Agent(Executable):
             kwargs_config["target_conversation_messages"] = target_conversation_messages
         if preserve_recent_turns is not None:
             kwargs_config["preserve_recent_turns"] = preserve_recent_turns
-        
+
         # Add any additional config overrides
         kwargs_config.update({k: v for k, v in config_overrides.items() if v is not None})
-        
+
         # Use class name as default only when name is absent across all inputs.
         # Explicit config from DB must remain authoritative.
         has_name_in_override_config = bool(config and config.name)
@@ -200,10 +198,10 @@ class Agent(Executable):
             and not has_name_in_override_config
         ):
             kwargs_config["name"] = self.__class__.__name__
-        
+
         # Merge configurations: class_config < explicit config < kwargs_config
         self.config = AgentConfig.merge(class_config, config, **kwargs_config)
-        
+
         # Initialize Executable with resolved config values
         resolved_label = self.config.label or getattr(self.__class__, "_agent_label", None)
         super().__init__(
@@ -1613,7 +1611,7 @@ class Agent(Executable):
         processed_buffer = ""  # Processed output with artifact markers
         tool_calls_buffer = {}
         reasoning_content_buffer = ""
-        
+
         # Create artifact middleware for processing artifact XML during streaming.
         # Clients receive structured artifact markers instead of raw XML.
         artifact_middleware = None
@@ -1636,7 +1634,7 @@ class Agent(Executable):
 
             if getattr(delta, "content", None):
                 content_buffer += delta.content
-                
+
                 # Process through artifact middleware if available
                 if artifact_middleware:
                     processed_content = await artifact_middleware.process_chunk(delta.content)
@@ -1803,7 +1801,7 @@ class Agent(Executable):
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
         execution_start = time.perf_counter()
-        
+
         # Set agent context for KB access filtering in tools
         from framework.context.tool_context import set_agent_id
         set_agent_id(self.config.agent_id)
@@ -1887,13 +1885,12 @@ class Agent(Executable):
             conversation_id=(context.conversation_id if not context.parent_call_id else None),
             seq_map=history_seq_map,
         )
-        if pre_prune_seq_map is not None:
-            seq_by_message_id = {
-                id(msg): seq for msg, seq in zip(pre_prune_history, pre_prune_seq_map)
-            }
-            history_seq_map = [
-                seq_by_message_id.get(id(msg)) for msg in context.conversation_history
-            ]
+        history_seq_map = remap_history_seq_map(
+            prior_history=pre_prune_history,
+            prior_seq_map=pre_prune_seq_map,
+            pruned_history=context.conversation_history,
+        )
+        if history_seq_map is not None:
             context.conversation_history_seq_map = history_seq_map
 
         max_turns = max_turns or self.config.max_turns
