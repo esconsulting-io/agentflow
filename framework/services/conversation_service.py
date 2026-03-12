@@ -275,3 +275,11 @@ class ConversationService:
             conversation_id,
             metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: response_id},
         )
+
+    @staticmethod
+    async def clear_last_response_id(conversation_id: str) -> None:
+        """Clear the persisted Responses API response_id for a conversation."""
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: None},
+        )

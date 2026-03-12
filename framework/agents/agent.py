@@ -23,7 +23,7 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 
-from ..llm.litellm_service import LiteLLMService
+from ..llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from ..llm.llm_protocol import LLMService, ResponseMetadata
 from ..llm.retry_manager import RetryManager
 from ..logging.enhanced_logger import get_logger
@@ -1590,24 +1590,49 @@ class Agent(Executable):
         last_response_id = context.custom_metrics.get("last_response_id")
         if isinstance(last_response_id, str) and last_response_id.strip():
             response_metadata["previous_response_id"] = last_response_id
-        stream_generator = await asyncio.wait_for(
-            self.llm_service.create_response(
-                messages=working_messages,
-                model=llm_config["model"],
-                temperature=llm_config["temperature"],
-                stream=True,
-                tools=tools,
-                tool_choice=tool_choice,
-                context=context,
-                max_tokens=max_tokens_override,
-                top_p=top_p_override,
-                frequency_penalty=frequency_penalty_override,
-                presence_penalty=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
-                response_metadata=response_metadata,
-            ),
-            timeout=self._llm_timeout,
-        )
+        create_response_kwargs = {
+            "messages": working_messages,
+            "model": llm_config["model"],
+            "temperature": llm_config["temperature"],
+            "stream": True,
+            "tools": tools,
+            "tool_choice": tool_choice,
+            "context": context,
+            "max_tokens": max_tokens_override,
+            "top_p": top_p_override,
+            "frequency_penalty": frequency_penalty_override,
+            "presence_penalty": presence_penalty_override,
+            "reasoning_effort": reasoning_effort,
+            "response_metadata": response_metadata,
+        }
+        try:
+            stream_generator = await asyncio.wait_for(
+                self.llm_service.create_response(**create_response_kwargs),
+                timeout=self._llm_timeout,
+            )
+        except InvalidPreviousResponseIdError as e:
+            logger.warning(
+                "Clearing stale previous_response_id '%s' for conversation '%s' before "
+                "retrying model '%s' with full history",
+                e.previous_response_id,
+                context.conversation_id,
+                e.model,
+            )
+            context.custom_metrics.pop("last_response_id", None)
+            if context.conversation_id and not context.parent_call_id:
+                try:
+                    await ConversationService.clear_last_response_id(context.conversation_id)
+                except Exception as clear_error:
+                    logger.warning(
+                        "Failed to clear stale last_response_id for conversation '%s': %s",
+                        context.conversation_id,
+                        clear_error,
+                    )
+            response_metadata.clear()
+            stream_generator = await asyncio.wait_for(
+                self.llm_service.create_response(**create_response_kwargs),
+                timeout=self._llm_timeout,
+            )
 
         content_buffer = ""  # Raw LLM output (for logging/debugging)
         processed_buffer = ""  # Processed output with artifact markers

@@ -8,8 +8,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.llm.litellm_service import LiteLLMService
+from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.models.executable import ExecutionContext
+
+
+class FakePreviousResponseNotFoundError(Exception):
+    pass
 
 
 # ---------------------------------------------------------------------------
@@ -636,6 +640,39 @@ class TestCreateResponse:
                     "output": '{"city":"Paris","temp_f":72}',
                 }
             ]
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_not_found_raises_specific_error(self):
+        """Missing chained response ids surface as invalid continuation pointers."""
+        service = LiteLLMService()
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(
+                side_effect=FakePreviousResponseNotFoundError(
+                    "Response with id=resp_prev not found"
+                )
+            )
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            with pytest.raises(InvalidPreviousResponseIdError) as exc_info:
+                await service.create_response(
+                    messages=[
+                        {"role": "user", "content": "first question"},
+                        {"role": "assistant", "content": "first answer"},
+                        {"role": "user", "content": "follow-up"},
+                    ],
+                    model="xai/grok-4-1-fast-non-reasoning",
+                    temperature=0.7,
+                    stream=True,
+                    response_metadata={"previous_response_id": "resp_prev"},
+                )
+
+        assert exc_info.value.previous_response_id == "resp_prev"
+        assert exc_info.value.model == "xai/grok-4-1-fast-non-reasoning"
 
     @pytest.mark.asyncio
     async def test_tools_converted_to_responses_api_format(self):

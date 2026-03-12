@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
 from framework.models.executable import EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
@@ -110,6 +111,27 @@ class MockLLMServiceWithReasoning(MockLLMService):
                 finish_reason="stop",
             )]
         )
+
+
+class MockLLMServiceWithStaleResponseRecovery(MockLLMServiceWithReasoning):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.previous_response_attempts: list[str | None] = []
+
+    async def create_response(self, *args, response_metadata: dict[str, Any] | None = None, **kwargs):
+        previous_response_id = (
+            response_metadata.get("previous_response_id")
+            if isinstance(response_metadata, dict)
+            else None
+        )
+        self.previous_response_attempts.append(previous_response_id)
+        if previous_response_id and len(self.previous_response_attempts) == 1:
+            raise InvalidPreviousResponseIdError(
+                model=kwargs["model"],
+                previous_response_id=previous_response_id,
+                cause=RuntimeError(f"Response with id={previous_response_id} not found"),
+            )
+        return await super().create_response(*args, response_metadata=response_metadata, **kwargs)
 
 
 @pytest.fixture
@@ -421,6 +443,64 @@ class TestResponseIdChaining:
             "conv_persist_meta",
             "resp_store_meta",
         )
+
+    @pytest.mark.asyncio
+    async def test_stale_previous_response_id_cleared_and_retried(self, isolated_registry):
+        """A stale persisted response id is cleared before retrying with full history."""
+        mock_llm = MockLLMServiceWithStaleResponseRecovery(
+            response_id="resp_recovered",
+            responses=["Recovered after clearing stale chain."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+        agent = Agent(name="TestAgent")
+        agent.memory_manager.manage_conversation_history = AsyncMock(
+            side_effect=lambda history, **kwargs: history
+        )
+
+        context = ExecutionContext(
+            call_id="test_stale_chain",
+            conversation_id="conv_stale_chain",
+            conversation_history=[{"role": MessageRole.USER, "content": "follow up"}],
+        )
+
+        with (
+            patch(
+                "framework.agents.agent.ConversationService.get_last_response_id",
+                new=AsyncMock(return_value="resp_stale"),
+            ),
+            patch(
+                "framework.agents.agent.ConversationService.clear_last_response_id",
+                new=AsyncMock(),
+            ) as mock_clear_last_response_id,
+            patch(
+                "framework.agents.agent.ConversationService.set_last_response_id",
+                new=AsyncMock(),
+            ) as mock_set_last_response_id,
+            patch(
+                "framework.agents.agent.ExecutionService.record_text_segment",
+                new=AsyncMock(),
+            ),
+            patch(
+                "framework.agents.agent.ExecutionService.log_execution_metrics",
+                new=AsyncMock(),
+            ),
+        ):
+            async for _ in agent._do(
+                "follow up",
+                context,
+                enable_retrieval=False,
+                enable_planning=False,
+                enable_reflection=False,
+            ):
+                pass
+
+        assert mock_llm.previous_response_attempts == ["resp_stale", None]
+        mock_clear_last_response_id.assert_awaited_once_with("conv_stale_chain")
+        mock_set_last_response_id.assert_awaited_once_with(
+            "conv_stale_chain",
+            "resp_recovered",
+        )
+        assert context.custom_metrics.get("last_response_id") == "resp_recovered"
 
 
 class TestReasoningContentPassback:
