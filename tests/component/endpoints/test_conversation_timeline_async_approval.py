@@ -89,6 +89,76 @@ def test_timeline_projects_async_tool_approval_event():
 
 
 @pytest.mark.core
+def test_timeline_projects_nested_tool_approval_into_main_timeline():
+    parts = [
+        _part("user", 0, content="Send the customer update"),
+        _part("agent", 1, content="Checking the send workflow.", call_id="a_root"),
+        _part(
+            "sub_agent_request",
+            2,
+            call_id="sub_1",
+            parent_call_id="a_root",
+            root_call_id="a_root",
+            tool_name="CommunicationsAgent",
+            status="running",
+            input_data={"message": "Draft and send the update"},
+        ),
+        _part(
+            "tool_request",
+            3,
+            call_id="tool_nested",
+            parent_call_id="sub_1",
+            root_call_id="a_root",
+            tool_name="sendEmail",
+            status="running",
+            input_data={"to": "x@example.com", "blocking": False},
+        ),
+        _part(
+            "agent",
+            4,
+            content="",
+            call_id="tool_nested",
+            parent_call_id="tool_nested",
+            root_call_id="a_root",
+            extra_metadata={
+                "interaction_event_type": "approval_required",
+                "interaction_payload": {
+                    "id": "appr_nested_1",
+                    "tool_name": "sendEmail",
+                    "arguments": {"to": "x@example.com"},
+                },
+            },
+        ),
+        _part(
+            "sub_agent_response",
+            5,
+            part_id="sub_1__response",
+            call_id="sub_1",
+            parent_call_id="a_root",
+            root_call_id="a_root",
+            tool_name="CommunicationsAgent",
+            status="completed",
+            completed_at=utc_now_naive(),
+        ),
+        _part("agent", 6, content="Waiting for your approval.", call_id="a_root"),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_root")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    events = assistant_messages[0].get("unifiedEvents") or []
+    approval_event = next(e for e in events if e.get("type") == "approval_required")
+    assert approval_event["call_id"] == "tool_nested"
+    assert approval_event["root_call_id"] == "a_root"
+
+    nested_tool_start = next(
+        e for e in events if e.get("type") == "start" and e.get("call_id") == "tool_nested"
+    )
+    assert nested_tool_start.get("call_type") == "tool"
+
+
+@pytest.mark.core
 def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     parts = [
         _part("user", 0, content="Do the thing"),

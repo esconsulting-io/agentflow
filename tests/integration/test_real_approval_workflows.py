@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from framework.database.base import ArtifactData
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalDeniedError,
@@ -58,6 +59,78 @@ async def _open_pending_request(manager: ApprovalManager, request: ApprovalReque
             return task
         await asyncio.sleep(0.01)
     raise AssertionError(f"Approval request {request.id} was not registered as pending")
+
+
+@pytest.fixture(autouse=True)
+def approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
+    store: dict[str, ArtifactData] = {}
+
+    async def _create_artifact(
+        conversation_id: str,
+        artifact_type: str,
+        content: dict,
+        created_by_part_id: str,
+        artifact_id: str | None = None,
+        state: dict | None = None,
+    ) -> ArtifactData:
+        now = datetime.now(timezone.utc)
+        artifact = ArtifactData(
+            artifact_id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
+            conversation_id=conversation_id,
+            artifact_type=artifact_type,
+            content=content,
+            state=state or {},
+            created_by_part_id=created_by_part_id,
+            updated_by_part_id=None,
+            created_at=now,
+            updated_at=now,
+        )
+        store[artifact.artifact_id] = artifact
+        return artifact
+
+    async def _get_artifact(artifact_id: str) -> ArtifactData | None:
+        return store.get(artifact_id)
+
+    async def _get_artifacts_by_type(
+        artifact_type: str,
+        conversation_id: str | None = None,
+    ) -> list[ArtifactData]:
+        return [
+            artifact
+            for artifact in store.values()
+            if artifact.artifact_type == artifact_type
+            and (conversation_id is None or artifact.conversation_id == conversation_id)
+        ]
+
+    async def _update_artifact_state(
+        artifact_id: str,
+        state: dict,
+    ) -> ArtifactData | None:
+        artifact = store.get(artifact_id)
+        if artifact is None:
+            return None
+        artifact.state = {**artifact.state, **state}
+        artifact.updated_at = datetime.now(timezone.utc)
+        store[artifact_id] = artifact
+        return artifact
+
+    monkeypatch.setattr(
+        "framework.services.artifact_service.ArtifactService.create_artifact",
+        _create_artifact,
+    )
+    monkeypatch.setattr(
+        "framework.services.artifact_service.ArtifactService.get_artifact",
+        _get_artifact,
+    )
+    monkeypatch.setattr(
+        "framework.services.artifact_service.ArtifactService.get_artifacts_by_type",
+        _get_artifacts_by_type,
+    )
+    monkeypatch.setattr(
+        "framework.services.artifact_service.ArtifactService.update_artifact_state",
+        _update_artifact_state,
+    )
+    return store
 
 
 @pytest.fixture(autouse=True)
@@ -195,6 +268,27 @@ async def test_approval_request_not_found_error(approval_manager: ApprovalManage
 
     assert missing_id in str(exc_info.value)
     assert "not found" in str(exc_info.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_pending_approvals_survive_manager_recreation(approval_manager: ApprovalManager):
+    request = await _build_request(tool_name="restart_safe_operation", user_id="test_user")
+    task = await _open_pending_request(approval_manager, request)
+
+    recreated_manager = ApprovalManager()
+    recreated_manager.default_config = ApprovalConfig(timeout_seconds=30, auto_approve_after_success=0)
+
+    try:
+        pending = await recreated_manager.get_pending_approvals(approver_id="test_user")
+        assert any(persisted.id == request.id for persisted in pending)
+    finally:
+        await approval_manager.respond_to_approval(
+            request_id=request.id,
+            status=ApprovalStatus.APPROVED,
+            approver_id="test_user",
+            reason="Cleanup approval after recreation check",
+        )
+        await task
 
 
 @pytest.mark.asyncio

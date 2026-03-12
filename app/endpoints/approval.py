@@ -168,7 +168,7 @@ async def get_approval_request(
         approval_manager = get_approval_manager()
 
         # Get the approval request
-        approval = approval_manager.pending_requests.get(approval_id)
+        approval = await approval_manager.get_approval_request(approval_id)
 
         if not approval:
             raise HTTPException(status_code=404, detail="Approval request not found")

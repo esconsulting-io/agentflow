@@ -872,6 +872,32 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get artifacts for conversation {conversation_id}: {e}")
             raise
 
+    async def get_artifacts_by_type(
+        self,
+        artifact_type: str,
+        conversation_id: str | None = None,
+    ) -> list[ArtifactData]:
+        """Get artifacts filtered by type, optionally scoped to a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Artifact).where(Artifact.artifact_type == artifact_type)
+                if conversation_id is not None:
+                    stmt = stmt.where(Artifact.conversation_id == conversation_id)
+                stmt = stmt.order_by(Artifact.created_at)
+                result = await session.execute(stmt)
+                artifacts = result.scalars().all()
+
+                return [self._artifact_to_data(a) for a in artifacts]
+
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to get artifacts for type %s conversation %s: %s",
+                artifact_type,
+                conversation_id,
+                e,
+            )
+            raise
+
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         try:

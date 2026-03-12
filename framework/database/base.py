@@ -434,6 +434,15 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def get_artifacts_by_type(
+        self,
+        artifact_type: str,
+        conversation_id: str | None = None,
+    ) -> list["ArtifactData"]:
+        """Get artifacts filtered by type, optionally scoped to a conversation."""
+        pass
+
+    @abstractmethod
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> Optional["ArtifactData"]:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         pass
