@@ -183,6 +183,33 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
 
 
 @pytest.mark.core
+def test_timeline_marks_rehydrated_root_error_assistant_message():
+    parts = [
+        _part("user", 0, content="Do the thing"),
+        _part(
+            "agent",
+            1,
+            content="**Error**: Raw backend failure details",
+            call_id="a_error",
+            extra_metadata={
+                "is_error": True,
+                "error_type": "RuntimeError",
+                "error_message": "Raw backend failure details",
+            },
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_error")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    assistant_message = assistant_messages[0]
+    assert assistant_message.get("metadata", {}).get("is_error") is True
+    assert assistant_message.get("metadata", {}).get("error_type") == "RuntimeError"
+    assert assistant_message.get("metadata", {}).get("error_message") == "Raw backend failure details"
+
+
+@pytest.mark.core
 def test_timeline_projects_ui_hidden_user_part_as_event():
     parts = [
         _part(

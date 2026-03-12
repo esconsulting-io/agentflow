@@ -543,6 +543,12 @@ def _build_timeline_from_parts(
 
         has_background_agent = any(_is_background_agent_part(ap) for ap in all_agent_parts)
         is_cancelled_root = any((ap.status or "") == "cancelled" for ap in all_agent_parts)
+        error_agent_parts = [
+            ap
+            for ap in agent_parts
+            if bool(((getattr(ap, "extra_metadata", None) or {}).get("is_error")))
+        ]
+        is_error_root = bool(error_agent_parts)
 
         # Collect tool/sub-agent execution parts that are direct children of this agent.
         # These have parent_call_id = root_call_id (the agent's call_id).
@@ -653,6 +659,14 @@ def _build_timeline_from_parts(
                 asst_metadata = {}
         else:
             asst_metadata = _build_assistant_metadata(metric, root_call_id)
+
+        if is_error_root:
+            error_extra = (getattr(error_agent_parts[-1], "extra_metadata", None) or {})
+            asst_metadata["is_error"] = True
+            if error_extra.get("error_type"):
+                asst_metadata["error_type"] = error_extra.get("error_type")
+            if error_extra.get("error_message"):
+                asst_metadata["error_message"] = error_extra.get("error_message")
 
         asst_msg: dict[str, Any] = {
             "type": "message",
