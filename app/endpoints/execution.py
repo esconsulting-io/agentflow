@@ -43,7 +43,7 @@ from framework.utils.kwargs_utils import (
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.models.enums import FileType
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.prompts.context_aggregation import add_prompt_context
+from framework.prompts.context_aggregation import add_prompt_context, build_turn_input_artifact
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
@@ -198,9 +198,10 @@ async def _reserve_seq_and_persist_user_message(
     content: str,
     log_label: str,
     enrichment_data: dict[str, Any] | None = None,
+    turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
 ) -> int:
-    """Reserve sequence range and persist the raw user message once."""
+    """Reserve sequence range and persist the raw user message plus replay input."""
     initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
     if not (conversation_id and message_id):
@@ -215,6 +216,8 @@ async def _reserve_seq_and_persist_user_message(
         }
         if enrichment_data is not None:
             add_message_kwargs["enrichment_data"] = enrichment_data
+        if turn_input is not None:
+            add_message_kwargs["turn_input"] = turn_input
 
         await ConversationService.add_user_message_part(**add_message_kwargs)
         initial_seq += 1
@@ -525,6 +528,9 @@ async def chat_with_agent(
                 vision_message_parts,
                 llm_input,
             )
+        persisted_turn_input = build_turn_input_artifact(
+            updated_vision_parts if updated_vision_parts is not None else llm_input
+        )
 
         # Final token validation for the complete LLM input
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
@@ -608,6 +614,7 @@ async def chat_with_agent(
             content=request.message,
             log_label="agent",
             enrichment_data=enrichment_data,
+            turn_input=persisted_turn_input,
             attachment_ids=request.attachment_ids,
         )
 
@@ -763,6 +770,7 @@ async def run_sub_agent_directly(
             message_id=message_id,
             content=request.message,
             log_label="direct sub-agent",
+            turn_input=build_turn_input_artifact(request.message),
         )
 
         # Per-request context for sub-agent system prompt.
@@ -811,6 +819,11 @@ async def get_conversation_title(
 ):
     """Get the title for a specific conversation."""
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
         title = await title_service.get_title(conversation_id)
         if title is None:
             raise HTTPException(
@@ -885,6 +898,11 @@ async def get_full_conversation(
 ):
     """Get a full conversation with all messages."""
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
         # Get conversation metadata
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
@@ -929,6 +947,11 @@ async def update_conversation_title(
 ):
     """Update the title for a specific conversation."""
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
         if not title_data or "title" not in title_data:
             raise HTTPException(status_code=400, detail="Title is required")
 
@@ -963,6 +986,11 @@ async def generate_conversation_title(
       - force: bool (optional) Regenerate even if a title already exists
     """
     try:
+        await require_conversation_access(
+            conversation_id,
+            current_user.auth0_user_id,
+        )
+
         seed_message = None
         force = False
         if body:
@@ -1008,6 +1036,11 @@ async def compress_conversation_history(
     Full timeline history remains unchanged in conversation_parts.
     The compact model-context checkpoint is persisted in conversation metadata.
     """
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+
     async def compress_stream():
         call_id = f"compress_{conversation_id}"
         ctx = ExecutionContext(call_id=call_id)

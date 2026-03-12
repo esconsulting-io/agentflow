@@ -28,7 +28,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,
-    RiskLevel,
 )
 from framework.services.approval_manager import ApprovalManager
 from framework.services import ServiceRegistry
@@ -111,7 +110,7 @@ class RealTestDataFactory:
 
         agent = Agent(name=agent_name, description="Agent with restricted tools")
 
-        @tool(name="delete_file", requires_approval=True)
+        @tool(name="delete_file", require_approval=True)
         async def delete_file(file_path: str) -> str:
             """A restricted tool that requires approval."""
             if os.path.exists(file_path):
@@ -120,7 +119,7 @@ class RealTestDataFactory:
             else:
                 return f"File not found: {file_path}"
 
-        @tool(name="restricted_action", requires_approval=True)
+        @tool(name="restricted_action", require_approval=True)
         async def restricted_action(action_type: str, data: Any) -> str:
             """A generic restricted action for testing approval workflows."""
             return f"Executed restricted action '{action_type}' with data: {data}"
@@ -139,7 +138,7 @@ class RealTestDataFactory:
 
     @staticmethod
     async def create_real_approval_request(
-        tool_name: str = "test_restricted_tool", agent_name: str | None = None, risk_level: RiskLevel = RiskLevel.MEDIUM
+        tool_name: str = "test_restricted_tool", agent_name: str | None = None
     ) -> ApprovalRequest:
         """
         Create a REAL approval request that can be processed by the approval system.
@@ -154,7 +153,6 @@ class RealTestDataFactory:
             tool_name=tool_name,
             arguments={"test_param": "test_value", "file_path": "/tmp/test_file.txt"},
             description=f"Test approval request for {tool_name}",
-            risk_level=risk_level,
             conversation_id=RealTestDataFactory.create_unique_id("conv"),
             user_id="test_user",
             agent_name=agent_name,

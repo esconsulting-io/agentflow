@@ -11,6 +11,13 @@ from framework.context.tool_context import get_user_id
 from framework.exceptions import ToolError
 
 
+def _public_background_status(value: Any) -> str:
+    status = str(value or "unknown")
+    if status == "processing":
+        return "running"
+    return status
+
+
 def _validate_background_job(job: dict[str, Any], current_user_id: str | None) -> dict[str, Any]:
     metadata = job.get("metadata")
     if isinstance(metadata, str):
@@ -64,11 +71,12 @@ async def get_background_sub_agent_result(
 
     metadata = _validate_background_job(job, get_user_id())
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
-    status = str(job.get("status") or "unknown")
+    raw_status = str(job.get("status") or "unknown")
+    status = _public_background_status(raw_status)
     response: dict[str, Any] = {
         "task_id": task_id,
         "status": status,
-        "ready": status in {"completed", "failed", "cancelled"},
+        "ready": raw_status in {"completed", "failed", "cancelled"},
         "tool_call_id": config.get("tool_call_id"),
         "tool_name": config.get("tool_name"),
         "created_at": job.get("created_at").isoformat() if job.get("created_at") else None,
@@ -76,14 +84,14 @@ async def get_background_sub_agent_result(
         "completed_at": job.get("completed_at").isoformat() if job.get("completed_at") else None,
         "error": job.get("error"),
     }
-    if status in {"queued", "processing"}:
+    if raw_status in {"queued", "processing"}:
         started_at = job.get("started_at") or job.get("created_at")
         if started_at:
             elapsed = (datetime.now(timezone.utc) - started_at).total_seconds()
             response["running_for_seconds"] = int(max(elapsed, 0))
             response["stale"] = elapsed > 900
 
-    if include_output and status in {"completed", "failed", "cancelled"}:
+    if include_output and raw_status in {"completed", "failed", "cancelled"}:
         rows = await get_results(task_id, offset=0, limit=1)
         if rows:
             response["output"] = rows[0].get("result")

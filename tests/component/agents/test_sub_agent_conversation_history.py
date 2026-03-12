@@ -7,18 +7,23 @@ Verifies that:
 - Different conversations have isolated history
 """
 
-import pytest
 import json
 from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.agents.agent import Agent
+from framework.database.base import ConversationPartData
+from framework.prompts.context_aggregation import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    build_turn_input_artifact,
+)
+from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.sub_agents,
 ]
-
-from framework.agents.agent import Agent
-from framework.database.base import ConversationPartData
-from framework.utils.datetime_utils import utc_now_naive
 
 
 def _make_part(
@@ -26,10 +31,11 @@ def _make_part(
     content: str,
     seq: int,
     conversation_id: str = "conv_test",
+    part_id: str | None = None,
     **kwargs,
 ) -> ConversationPartData:
     return ConversationPartData(
-        part_id=f"p_{conversation_id}_{seq}",
+        part_id=part_id or f"p_{conversation_id}_{seq}",
         conversation_id=conversation_id,
         part_type=part_type,
         seq=seq,
@@ -78,14 +84,23 @@ async def test_rebuild_llm_history_with_tool_results():
         _make_part("user", "Look up the weather", 0),
         _make_part("agent", "I'll check the weather.", 1, call_id="a1"),
         _make_part(
-            "tool", None, 2,
+            "tool_request", None, 2,
             call_id="t1",
             parent_call_id="a1",  # child of agent a1
             tool_name="weather_tool",
             status="completed",
+            input_data={"query": "weather"},
+        ),
+        _make_part(
+            "tool_response", None, 3,
+            part_id="resp_weather",
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="weather_tool",
+            status="completed",
             output_data={"temperature": 72},
         ),
-        _make_part("agent", "It's 72 degrees.", 3, call_id="a1"),
+        _make_part("agent", "It's 72 degrees.", 4, call_id="a1"),
     ]
 
     with patch(
@@ -105,13 +120,48 @@ async def test_rebuild_llm_history_with_tool_results():
 
 
 @pytest.mark.asyncio
+async def test_rebuild_llm_history_requests_full_history_beyond_old_default_page_size():
+    """Replay rebuild must request unbounded parts and preserve turns past 1000 rows."""
+    parts = [_make_part("user", f"Message {i}", i) for i in range(1005)]
+    get_parts_mock = AsyncMock(return_value=parts)
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=get_parts_mock,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 1005
+    assert history[0]["content"] == "Message 0"
+    assert history[-1]["content"] == "Message 1004"
+    assert get_parts_mock.await_args.kwargs["limit"] is None
+
+
+@pytest.mark.asyncio
 async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
     """Assistant tool-call seq should remain ordered before tool result seqs."""
     parts = [
         _make_part("user", "Run two lookups", 0),
         _make_part("agent", "Calling tools.", 1, call_id="a1"),
         _make_part(
-            "tool", None, 2,
+            "tool_request", None, 2,
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="lookup_a",
+            status="completed",
+            input_data={"query": "a"},
+        ),
+        _make_part(
+            "tool_request", None, 3,
+            call_id="t2",
+            parent_call_id="a1",
+            tool_name="lookup_b",
+            status="completed",
+            input_data={"query": "b"},
+        ),
+        _make_part(
+            "tool_response", None, 4,
+            part_id="resp_t1",
             call_id="t1",
             parent_call_id="a1",
             tool_name="lookup_a",
@@ -119,7 +169,8 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
             output_data={"result": "a"},
         ),
         _make_part(
-            "tool", None, 3,
+            "tool_response", None, 5,
+            part_id="resp_t2",
             call_id="t2",
             parent_call_id="a1",
             tool_name="lookup_b",
@@ -150,7 +201,16 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     parts = [
         _make_part("agent", "Calling tool at seq zero.", 0, call_id="a0"),
         _make_part(
-            "tool", None, 5,
+            "tool_request", None, 5,
+            call_id="t1",
+            parent_call_id="a0",
+            tool_name="lookup",
+            status="completed",
+            input_data={"query": "ok"},
+        ),
+        _make_part(
+            "tool_response", None, 6,
+            part_id="resp_t1",
             call_id="t1",
             parent_call_id="a0",
             tool_name="lookup",
@@ -173,7 +233,7 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     assert len(history) == 2
     assert history[0]["role"].value == "assistant"
     assert seq_map[0] == 0
-    assert seq_map[1] == 5
+    assert seq_map[1] == 6
 
 
 @pytest.mark.asyncio
@@ -198,7 +258,7 @@ async def test_rebuild_consecutive_agent_segments_merged():
 
 @pytest.mark.asyncio
 async def test_rebuild_user_content_passthrough():
-    """User parts use original content as-is (enrichment_data is metadata only)."""
+    """User parts fall back to original content when no replay turn input exists."""
     parts = [
         _make_part(
             "user", "What about Adams Group?", 0,
@@ -216,8 +276,67 @@ async def test_rebuild_user_content_passthrough():
         history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
     assert len(history) == 1
-    # Original content passed through without enrichment composition
     assert history[0]["content"] == "What about Adams Group?"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_user_prefers_persisted_text_turn_input():
+    """Replay should prefer the persisted model-visible text over raw user content."""
+    enriched_input = (
+        '<ENTITY system="salesforce" type="Account" id="001" name="Adams Group">\n'
+        "Summary\n"
+        "</ENTITY>\n\n"
+        "What about Adams Group?"
+    )
+    parts = [
+        _make_part(
+            "user",
+            "What about Adams Group?",
+            0,
+            enrichment_data={
+                TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(enriched_input),
+            },
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 1
+    assert history[0]["content"] == enriched_input
+
+
+@pytest.mark.asyncio
+async def test_rebuild_user_prefers_persisted_structured_turn_input():
+    """Replay should restore structured user content when the original turn used vision parts."""
+    turn_parts = [
+        {"type": "text", "text": "Describe this image"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc", "detail": "high"}},
+    ]
+    parts = [
+        _make_part(
+            "user",
+            "Describe this image",
+            0,
+            enrichment_data={
+                TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(turn_parts),
+            },
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    assert len(history) == 1
+    assert history[0]["content"] == turn_parts
 
 
 @pytest.mark.asyncio
@@ -240,7 +359,7 @@ async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
         _make_part("user", "Fetch my upcoming meetings", 0),
         _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
         _make_part(
-            "sub_agent", None, 2,
+            "sub_agent_request", None, 2,
             call_id="sa1",
             parent_call_id="a1",
             tool_name="MeetingsAgent",
@@ -271,16 +390,24 @@ async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
         _make_part("user", "Fetch my upcoming meetings", 0),
         _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
         _make_part(
-            "sub_agent", None, 2,
+            "sub_agent_request", None, 2,
             call_id="sa1",
             parent_call_id="a1",
             tool_name="MeetingsAgent",
             status="completed",
             input_data={"message": "Fetch meetings for next 7 days", "blocking": False},
+        ),
+        _make_part(
+            "sub_agent_response", None, 3,
+            part_id="resp_sa1",
+            call_id="sa1",
+            parent_call_id="a1",
+            tool_name="MeetingsAgent",
+            status="completed",
             output_data={"result": "No upcoming meetings found."},
         ),
         _make_part(
-            "agent", "No upcoming meetings found.", 3,
+            "agent", "No upcoming meetings found.", 4,
             call_id="a1",
             extra_metadata={"background": True, "background_task_id": "sub_agent_sa1"},
         ),
@@ -308,7 +435,7 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
         _make_part("user", "Fetch latest CRM activity", 0),
         _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
         _make_part(
-            "tool", None, 2,
+            "tool_request", None, 2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="fetchActivities",
@@ -339,16 +466,24 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
         _make_part("user", "Fetch latest CRM activity", 0),
         _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
         _make_part(
-            "tool", None, 2,
+            "tool_request", None, 2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="fetchActivities",
             status="completed",
             input_data={"account_id": "001xx000", "blocking": False},
+        ),
+        _make_part(
+            "tool_response", None, 3,
+            part_id="resp_t1",
+            call_id="t1",
+            parent_call_id="a1",
+            tool_name="fetchActivities",
+            status="completed",
             output_data={"result": "3 activities found"},
         ),
         _make_part(
-            "agent", "3 activities found", 3,
+            "agent", "3 activities found", 4,
             call_id="a1",
             extra_metadata={"background": True, "background_task_id": "tool_t1"},
         ),
@@ -376,22 +511,24 @@ async def test_rebuild_history_fails_when_tool_part_missing_call_id():
         _make_part("user", "Run tool", 0),
         _make_part("agent", "Calling tool.", 1, call_id="a1"),
         _make_part(
-            "tool", None, 2,
+            "tool_request", None, 2,
             call_id=None,
             parent_call_id="a1",
             tool_name="lookup",
             status="completed",
-            output_data={"result": "ok"},
+            input_data={"query": "ok"},
         ),
     ]
 
-    with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
-        new_callable=AsyncMock,
-        return_value=parts,
+    with (
+        patch(
+            "framework.services.conversation_service.ConversationService.get_conversation_parts",
+            new_callable=AsyncMock,
+            return_value=parts,
+        ),
+        pytest.raises(ValueError, match="missing call_id"),
     ):
-        with pytest.raises(ValueError, match="missing call_id"):
-            await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+        await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
 
 @pytest.mark.asyncio
@@ -401,27 +538,29 @@ async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
         _make_part("user", "Run two tools", 0),
         _make_part("agent", "Calling tools.", 1, call_id="a1"),
         _make_part(
-            "tool", None, 2,
+            "tool_request", None, 2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="lookup_a",
             status="completed",
-            output_data={"result": "a"},
+            input_data={"query": "a"},
         ),
         _make_part(
-            "tool", None, 3,
+            "tool_request", None, 3,
             call_id="t1",
             parent_call_id="a1",
             tool_name="lookup_b",
             status="completed",
-            output_data={"result": "b"},
+            input_data={"query": "b"},
         ),
     ]
 
-    with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
-        new_callable=AsyncMock,
-        return_value=parts,
+    with (
+        patch(
+            "framework.services.conversation_service.ConversationService.get_conversation_parts",
+            new_callable=AsyncMock,
+            return_value=parts,
+        ),
+        pytest.raises(ValueError, match="duplicate execution request rows"),
     ):
-        with pytest.raises(ValueError, match="duplicate assistant tool call id"):
-            await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+        await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)

@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 import sqlalchemy as sa
 
+from framework.database.base import is_execution_request_part_type, response_part_type_for_request
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async"}
 
 
 @dataclass(frozen=True)
@@ -493,7 +495,266 @@ async def get_pending_jobs(
         return jobs
 
 
+async def recover_stale_async_jobs(
+    tenant_id: str | None = None,
+    stale_after_seconds: int = 900,
+) -> int:
+    """Recover stale async jobs that were left processing across restarts."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    db = await get_database()
+    recovered = 0
+    async with db.async_session_factory() as session:
+        try:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT job_id, total_items, metadata
+                    FROM batch_jobs
+                    WHERE status = 'processing'
+                      AND started_at IS NOT NULL
+                      AND started_at < :cutoff
+                    ORDER BY started_at ASC
+                    """
+                ),
+                {"cutoff": cutoff},
+            )
+            stale_jobs = result.fetchall()
+            now = datetime.now(timezone.utc)
+
+            for row in stale_jobs:
+                metadata = row.metadata
+                if isinstance(metadata, str):
+                    metadata = json.loads(metadata)
+                if not isinstance(metadata, dict):
+                    continue
+
+                operation = metadata.get("operation")
+                metadata_tenant_id = metadata.get("tenant_id")
+                config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+                tool_call_id = config.get("tool_call_id")
+                conversation_id = config.get("conversation_id")
+                if operation not in ASYNC_JOB_OPERATIONS:
+                    continue
+                if tenant_id is not None and metadata_tenant_id != tenant_id:
+                    continue
+
+                job_id = str(row.job_id)
+                item_rows = await session.execute(
+                    sa.text(
+                        """
+                        SELECT status
+                        FROM batch_job_items
+                        WHERE job_id = :job_id
+                        ORDER BY item_index
+                        """
+                    ),
+                    {"job_id": job_id},
+                )
+                item_statuses = [str(item_row.status) for item_row in item_rows.fetchall()]
+                if not item_statuses:
+                    continue
+
+                if all(status == "completed" for status in item_statuses):
+                    status = "completed"
+                    error = None
+                elif any(status == "failed" for status in item_statuses):
+                    status = "failed"
+                    error = "Recovered stale async job with failed item state"
+                elif any(status == "cancelled" for status in item_statuses):
+                    status = "cancelled"
+                    error = "Recovered stale async job with cancelled item state"
+                else:
+                    await session.execute(
+                        sa.text(
+                            """
+                            UPDATE batch_job_items
+                            SET status = 'pending',
+                                result = NULL,
+                                error = NULL,
+                                processed_at = NULL
+                            WHERE job_id = :job_id
+                            """
+                        ),
+                        {"job_id": job_id},
+                    )
+                    await session.execute(
+                        sa.text(
+                            """
+                            UPDATE batch_jobs
+                            SET status = 'queued',
+                                processed_items = 0,
+                                started_at = NULL,
+                                completed_at = NULL,
+                                error = NULL
+                            WHERE job_id = :job_id
+                              AND status = 'processing'
+                            """
+                        ),
+                        {"job_id": job_id},
+                    )
+                    if isinstance(tool_call_id, str) and tool_call_id.strip():
+                        await session.execute(
+                            sa.text(
+                                """
+                                UPDATE conversation_parts
+                                SET status = 'queued'
+                                WHERE part_id = :part_id
+                                """
+                            ),
+                            {"part_id": tool_call_id.strip()},
+                        )
+                    recovered += 1
+                    continue
+
+                await session.execute(
+                    sa.text(
+                        """
+                        UPDATE batch_jobs
+                        SET status = :status,
+                            processed_items = :processed_items,
+                            completed_at = :completed_at,
+                            error = :error
+                        WHERE job_id = :job_id
+                          AND status = 'processing'
+                        """
+                    ),
+                    {
+                        "job_id": job_id,
+                        "status": status,
+                        "processed_items": int(row.total_items or len(item_statuses)),
+                        "completed_at": now,
+                        "error": error,
+                    },
+                )
+                if isinstance(tool_call_id, str) and tool_call_id.strip():
+                    await session.execute(
+                        sa.text(
+                            """
+                            UPDATE conversation_parts
+                            SET status = :status,
+                                completed_at = COALESCE(completed_at, :completed_at)
+                            WHERE part_id = :part_id
+                            """
+                        ),
+                        {
+                            "part_id": tool_call_id.strip(),
+                            "status": status,
+                            "completed_at": now,
+                        },
+                    )
+                    if isinstance(conversation_id, str) and conversation_id.strip():
+                        request_result = await session.execute(
+                            sa.text(
+                                """
+                                SELECT conversation_id, part_type, call_id, parent_call_id, root_call_id,
+                                       tool_name, started_at
+                                FROM conversation_parts
+                                WHERE part_id = :part_id
+                                """
+                            ),
+                            {"part_id": tool_call_id.strip()},
+                        )
+                        request_row = request_result.fetchone()
+                        if request_row and is_execution_request_part_type(request_row.part_type):
+                            response_part_type = response_part_type_for_request(str(request_row.part_type))
+                            response_part_id = f"{tool_call_id.strip()}__response"
+                            seq_result = await session.execute(
+                                sa.text(
+                                    """
+                                    UPDATE conversations
+                                    SET next_seq = next_seq + 1
+                                    WHERE conversation_id = :conversation_id
+                                    RETURNING next_seq - 1 AS reserved_seq
+                                    """
+                                ),
+                                {"conversation_id": conversation_id.strip()},
+                            )
+                            seq_row = seq_result.fetchone()
+                            reserved_seq = int(seq_row.reserved_seq) if seq_row is not None else 0
+                            duration_ms = None
+                            if request_row.started_at is not None:
+                                duration_ms = int((now - request_row.started_at).total_seconds() * 1000)
+                            error_info = {"error_message": error} if error else None
+                            await session.execute(
+                                sa.text(
+                                    """
+                                    INSERT INTO conversation_parts (
+                                        part_id,
+                                        conversation_id,
+                                        part_type,
+                                        seq,
+                                        content,
+                                        enrichment_data,
+                                        call_id,
+                                        parent_call_id,
+                                        root_call_id,
+                                        tool_name,
+                                        input_data,
+                                        output_data,
+                                        error_info,
+                                        status,
+                                        started_at,
+                                        completed_at,
+                                        duration_ms,
+                                        display_metadata,
+                                        extra_metadata
+                                    ) VALUES (
+                                        :part_id,
+                                        :conversation_id,
+                                        :part_type,
+                                        :seq,
+                                        NULL,
+                                        NULL,
+                                        :call_id,
+                                        :parent_call_id,
+                                        :root_call_id,
+                                        :tool_name,
+                                        NULL,
+                                        NULL,
+                                        :error_info,
+                                        :status,
+                                        :started_at,
+                                        :completed_at,
+                                        :duration_ms,
+                                        NULL,
+                                        NULL
+                                    )
+                                    ON CONFLICT (part_id) DO UPDATE
+                                    SET seq = EXCLUDED.seq,
+                                        error_info = EXCLUDED.error_info,
+                                        status = EXCLUDED.status,
+                                        started_at = EXCLUDED.started_at,
+                                        completed_at = EXCLUDED.completed_at,
+                                        duration_ms = EXCLUDED.duration_ms
+                                    """
+                                ),
+                                {
+                                    "part_id": response_part_id,
+                                    "conversation_id": request_row.conversation_id,
+                                    "part_type": response_part_type,
+                                    "seq": reserved_seq,
+                                    "call_id": request_row.call_id,
+                                    "parent_call_id": request_row.parent_call_id,
+                                    "root_call_id": request_row.root_call_id,
+                                    "tool_name": request_row.tool_name,
+                                    "error_info": error_info,
+                                    "status": status,
+                                    "started_at": now,
+                                    "completed_at": now,
+                                    "duration_ms": duration_ms,
+                                },
+                            )
+                recovered += 1
+
+            await session.commit()
+            return recovered
+        except Exception:
+            await session.rollback()
+            raise
+
+
 __all__ = [
+    "ASYNC_JOB_OPERATIONS",
     "JobMetadata",
     "create_job",
     "mark_processing",
@@ -505,4 +766,5 @@ __all__ = [
     "get_results",
     "get_job",
     "get_pending_jobs",
+    "recover_stale_async_jobs",
 ]

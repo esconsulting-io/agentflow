@@ -817,12 +817,9 @@ class Tool(Executable):
             timeout_seconds=timeout,
         )
 
-        mgr.pending_requests[approval_request.id] = approval_request
-        loop = asyncio.get_running_loop()
-        future = loop.create_future()
-        mgr.response_futures[approval_request.id] = future
-        mgr.timeout_tasks[approval_request.id] = asyncio.create_task(
-            mgr._handle_request_timeout(approval_request.id, timeout)
+        future = await mgr.register_pending_request(
+            approval_request,
+            self.approval_config,
         )
 
         # Emit approval_required with the actual request id
@@ -852,26 +849,7 @@ class Tool(Executable):
             seq=context.next_seq(),
         )
 
-        # Await decision with timeout to prevent hanging indefinitely
-        try:
-            response = await asyncio.wait_for(future, timeout=float(timeout))
-        except asyncio.TimeoutError:
-            # Clean up pending request state
-            mgr.pending_requests.pop(approval_request.id, None)
-            mgr.response_futures.pop(approval_request.id, None)
-            if approval_request.id in mgr.timeout_tasks:
-                mgr.timeout_tasks[approval_request.id].cancel()
-                mgr.timeout_tasks.pop(approval_request.id, None)
-
-            raise ToolExecutionError(
-                message=f"Approval request timed out for tool '{self.name}'",
-                tool_name=self.name,
-                inputs=validated_args,
-                execution_id=context.call_id,
-                is_retryable=False,
-                error_type="APPROVAL_TIMEOUT",
-                details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
-            )
+        response = await future
 
         if response.status == ApprovalStatus.DENIED:
             denial_reason = getattr(response, "reason", None)

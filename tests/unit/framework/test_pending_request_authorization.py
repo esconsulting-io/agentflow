@@ -62,6 +62,20 @@ async def test_approval_manager_blocks_non_owner_response():
     assert not future.done()
 
 
+def test_approval_request_defaults_match_runtime_contract():
+    request = ApprovalRequest(
+        tool_id="tool_test",
+        tool_name="restricted_tool",
+        arguments={"x": 1},
+    )
+
+    assert request.status == ApprovalStatus.PENDING
+    assert request.timestamp.tzinfo is not None
+    assert request.expires_at is not None
+    assert request.is_expired() is False
+    assert request.time_remaining() > 0
+
+
 @pytest.mark.asyncio
 async def test_question_manager_blocks_non_owner_response():
     manager = QuestionManager()

@@ -11,12 +11,19 @@ from framework.workers.batch_worker import BatchJobWorker
 async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
     worker = BatchJobWorker(tenant="tenant_a")
 
-    with patch(
-        "framework.workers.batch_worker.get_pending_jobs",
-        new=AsyncMock(return_value=[]),
-    ) as get_pending_jobs_mock:
+    with (
+        patch(
+            "framework.workers.batch_worker.recover_stale_async_jobs",
+            new=AsyncMock(return_value=0),
+        ) as recover_mock,
+        patch(
+            "framework.workers.batch_worker.get_pending_jobs",
+            new=AsyncMock(return_value=[]),
+        ) as get_pending_jobs_mock,
+    ):
         await worker.poll()
 
+    recover_mock.assert_awaited_once_with(tenant_id="tenant_a")
     get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a")
 
 
@@ -48,3 +55,34 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
     assert mark_failed_mock.await_count == 2
     mark_failed_mock.assert_any_await("job_123", "dispatch failed")
     mark_processing_mock.assert_awaited_once_with("job_123")
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_dispatches_async_jobs_to_async_processor():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "job_id": "job_async_123",
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {"tool_name": "search_web"},
+        "metadata": {"operation": "tool_async"},
+    }
+
+    with (
+        patch(
+            "framework.workers.batch_worker.process_async_job",
+            new=AsyncMock(return_value=None),
+        ) as process_async_mock,
+        patch(
+            "framework.workers.batch_worker.process_batch_job",
+            new=AsyncMock(return_value=None),
+        ) as process_batch_mock,
+    ):
+        await worker._process_job(job)
+
+    process_async_mock.assert_awaited_once_with(
+        job_id="job_async_123",
+        request_payload={"tool_name": "search_web", "operation": "tool_async"},
+        tenant_id="tenant_a",
+        user_id="auth0|user_123",
+    )
+    process_batch_mock.assert_not_awaited()

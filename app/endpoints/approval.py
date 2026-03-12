@@ -79,7 +79,6 @@ class DashboardSummaryResponse(BaseModel):
     """Response model for approval dashboard summary."""
 
     total_pending: int
-    high_priority: int
     expiring_soon: int
     total_today: int
     approval_rate: float
@@ -95,7 +94,6 @@ async def get_pending_approvals(
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
     tool_name: str | None = Query(None, description="Filter by tool name"),
-    risk_level: str | None = Query(None, description="Filter by risk level"),
     include_expired: bool = Query(False, description="Include expired requests"),
 ):
     """
@@ -106,7 +104,6 @@ async def get_pending_approvals(
         page: Page number for pagination
         page_size: Number of items per page
         tool_name: Optional tool name filter
-        risk_level: Optional risk level filter
         include_expired: Whether to include expired requests
 
     Returns:
@@ -124,11 +121,6 @@ async def get_pending_approvals(
         if tool_name:
             pending_approvals = [
                 approval for approval in pending_approvals if approval.tool_name.lower() == tool_name.lower()
-            ]
-
-        if risk_level:
-            pending_approvals = [
-                approval for approval in pending_approvals if approval.risk_level.value.lower() == risk_level.lower()
             ]
 
         # Count expired requests
@@ -176,7 +168,7 @@ async def get_approval_request(
         approval_manager = get_approval_manager()
 
         # Get the approval request
-        approval = approval_manager.pending_requests.get(approval_id)
+        approval = await approval_manager.get_approval_request(approval_id)
 
         if not approval:
             raise HTTPException(status_code=404, detail="Approval request not found")
@@ -187,6 +179,8 @@ async def get_approval_request(
 
         return approval
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get approval request {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -284,6 +278,8 @@ async def cancel_approval(
             "cancelled_by": current_user.auth0_user_id,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to cancel approval {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -325,6 +321,8 @@ async def get_tool_approval_stats(
             avg_response_time=stats.avg_response_time,
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get approval stats for tool {tool_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -349,7 +347,6 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
 
         # Calculate summary stats
         total_pending = len([a for a in pending_approvals if not a.is_expired()])
-        high_priority = len([a for a in pending_approvals if a.risk_level.value == "high"])
 
         # Count expiring soon (within 10 minutes)
         expiring_soon = len([a for a in pending_approvals if a.time_remaining() < 600 and not a.is_expired()])
@@ -382,7 +379,6 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
 
         return DashboardSummaryResponse(
             total_pending=total_pending,
-            high_priority=high_priority,
             expiring_soon=expiring_soon,
             total_today=total_today,
             approval_rate=approval_rate,

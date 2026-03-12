@@ -9,7 +9,6 @@ import dataclasses
 from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import JobMetadata, create_job, get_status
-from framework.batch.processor import process_sub_agent_job, process_tool_job
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
@@ -26,7 +25,6 @@ if TYPE_CHECKING:
     from framework.tools.tool_manager import ToolManager
 
 logger = get_logger()
-_background_sub_agent_tasks: set[asyncio.Task[Any]] = set()
 
 
 class ToolExecutor:
@@ -46,6 +44,7 @@ class ToolExecutor:
         sub_agents: dict[str, "Agent"],
         memory_manager: "ConversationMemoryManager",
         agent_name: str,
+        agent_id: str | None = None,
     ):
         """
         Initialize the ToolExecutor.
@@ -55,11 +54,13 @@ class ToolExecutor:
             sub_agents: Dictionary of registered sub-agents.
             memory_manager: Conversation memory manager for history management.
             agent_name: Name of the parent agent (for logging).
+            agent_id: Database ID of the parent agent for durable async job dispatch.
         """
         self.tool_manager = tool_manager
         self.sub_agents = sub_agents
         self.memory_manager = memory_manager
         self.agent_name = agent_name
+        self.agent_id = agent_id
     
     async def execute(
         self,
@@ -129,6 +130,12 @@ class ToolExecutor:
             }
             tasks.append(task_entry)
             context.add_custom_metric("background_tasks", tasks)
+
+        def _normalize_background_status(raw_status: Any) -> str:
+            status = str(raw_status or "running")
+            if status == "processing":
+                return "running"
+            return status
 
         def _build_non_blocking_result(
             *, status: str, job_id: str, tool_call_id: str
@@ -230,7 +237,8 @@ class ToolExecutor:
         # Set up concurrent execution infrastructure
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=200)
         tool_results: dict[str, dict[str, Any]] = {}
-        tool_part_seqs: dict[str, int] = {}
+        tool_request_part_seqs: dict[str, int] = {}
+        tool_response_part_seqs: dict[str, int] = {}
         expected_tools = len(tool_calls)
         completed_count = 0
         spawned_tasks: list[asyncio.Task[Any]] = []
@@ -244,6 +252,7 @@ class ToolExecutor:
             final_result: Any = None
             runner = None
             display_metadata: dict[str, Any] | None = None
+            terminal_part_seq: int | None = None
             
             try:
                 if not tool_name or not tool_call_id:
@@ -281,8 +290,8 @@ class ToolExecutor:
                                 "show_in_timeline": getattr(display_obj, "show_in_timeline", True),
                             }
                         tool_seq = context.next_seq()
-                        tool_part_seqs[tool_call_id] = tool_seq
-                        part_type = "sub_agent" if is_sub_agent else "tool"
+                        tool_request_part_seqs[tool_call_id] = tool_seq
+                        part_type = "sub_agent_request" if is_sub_agent else "tool_request"
                         await ExecutionService.start_execution_part(
                             call_id=tool_call_id,
                             conversation_id=context.conversation_id,
@@ -293,6 +302,7 @@ class ToolExecutor:
                             root_call_id=context.root_call_id,
                             display_metadata=display_metadata,
                             seq=tool_seq,
+                            status="queued" if not tool_blocking else "running",
                         )
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution_part", e)
@@ -345,7 +355,7 @@ class ToolExecutor:
                         job_id = f"sub_agent_{tool_call_id}"
                         existing_job = await get_status(job_id)
                         if existing_job:
-                            existing_status = str(existing_job.get("status") or "running")
+                            existing_status = _normalize_background_status(existing_job.get("status"))
                             await _emit_non_blocking_start(
                                 role="sub_agent",
                                 tool_call_id=tool_call_id,
@@ -367,13 +377,26 @@ class ToolExecutor:
                         metadata = JobMetadata(
                             operation="sub_agent_async",
                             config={
+                                "operation": "sub_agent_async",
                                 "mode": "non_blocking",
+                                "agent_id": self.agent_id,
                                 "conversation_id": context.conversation_id,
                                 "message_id": context.message_id,
                                 "tool_call_id": tool_call_id,
                                 "tool_name": tool_name,
                                 "parent_call_id": context.call_id,
                                 "root_call_id": context.root_call_id,
+                                "raw_args": raw_args,
+                                "scoped_history": scoped_history,
+                                "initial_seq": context.seq_counter,
+                                "model_override": model_override,
+                                "temperature_override": temperature_override,
+                                "max_tokens_override": max_tokens_override,
+                                "top_p_override": top_p_override,
+                                "frequency_penalty_override": frequency_penalty_override,
+                                "presence_penalty_override": presence_penalty_override,
+                                "reasoning_effort": reasoning_effort,
+                                "request_context": request_context,
                             },
                             tenant_id=get_tenant_id(),
                         )
@@ -389,35 +412,10 @@ class ToolExecutor:
                             tool_name=tool_name,
                             tool_args=tool_args,
                             display_metadata=display_metadata,
-                            execution_status="running",
+                            execution_status="queued",
                         )
-                        background_task = asyncio.create_task(
-                            process_sub_agent_job(
-                                job_id=job_id,
-                                sub_agent=sub_agent,
-                                raw_args=raw_args,
-                                tool_call_id=tool_call_id,
-                                tool_name=tool_name,
-                                conversation_id=context.conversation_id,
-                                message_id=context.message_id,
-                                parent_call_id=context.call_id,
-                                root_call_id=context.root_call_id,
-                                scoped_history=scoped_history,
-                                initial_seq=context.seq_counter,
-                                model_override=model_override,
-                                temperature_override=temperature_override,
-                                max_tokens_override=max_tokens_override,
-                                top_p_override=top_p_override,
-                                frequency_penalty_override=frequency_penalty_override,
-                                presence_penalty_override=presence_penalty_override,
-                                reasoning_effort=reasoning_effort,
-                                request_context=request_context,
-                            )
-                        )
-                        _background_sub_agent_tasks.add(background_task)
-                        background_task.add_done_callback(_background_sub_agent_tasks.discard)
                         final_result = _build_non_blocking_result(
-                            status="running", job_id=job_id, tool_call_id=tool_call_id
+                            status="queued", job_id=job_id, tool_call_id=tool_call_id
                         )
                         _record_background_task(final_result, tool_name)
                     else:
@@ -447,7 +445,7 @@ class ToolExecutor:
                         job_id = f"tool_{tool_call_id}"
                         existing_job = await get_status(job_id)
                         if existing_job:
-                            existing_status = str(existing_job.get("status") or "running")
+                            existing_status = _normalize_background_status(existing_job.get("status"))
                             await _emit_non_blocking_start(
                                 role="tool",
                                 tool_call_id=tool_call_id,
@@ -469,13 +467,24 @@ class ToolExecutor:
                         metadata = JobMetadata(
                             operation="tool_async",
                             config={
+                                "operation": "tool_async",
                                 "mode": "non_blocking",
+                                "agent_id": self.agent_id,
                                 "conversation_id": context.conversation_id,
                                 "message_id": context.message_id,
                                 "tool_call_id": tool_call_id,
                                 "tool_name": tool_name,
                                 "parent_call_id": context.call_id,
                                 "root_call_id": context.root_call_id,
+                                "raw_args": raw_args,
+                                "model_override": model_override,
+                                "temperature_override": temperature_override,
+                                "max_tokens_override": max_tokens_override,
+                                "top_p_override": top_p_override,
+                                "frequency_penalty_override": frequency_penalty_override,
+                                "presence_penalty_override": presence_penalty_override,
+                                "reasoning_effort": reasoning_effort,
+                                "request_context": request_context,
                             },
                             tenant_id=get_tenant_id(),
                         )
@@ -491,26 +500,10 @@ class ToolExecutor:
                             tool_name=tool_name,
                             tool_args=tool_args,
                             display_metadata=display_metadata,
-                            execution_status="running",
+                            execution_status="queued",
                         )
-                        background_task = asyncio.create_task(
-                            process_tool_job(
-                                job_id=job_id,
-                                tool_obj=tool_obj,
-                                raw_args=raw_args,
-                                tool_call_id=tool_call_id,
-                                tool_name=tool_name,
-                                conversation_id=context.conversation_id,
-                                message_id=context.message_id,
-                                parent_call_id=context.call_id,
-                                root_call_id=context.root_call_id,
-                                request_context=request_context,
-                            )
-                        )
-                        _background_sub_agent_tasks.add(background_task)
-                        background_task.add_done_callback(_background_sub_agent_tasks.discard)
                         final_result = _build_non_blocking_result(
-                            status="running", job_id=job_id, tool_call_id=tool_call_id
+                            status="queued", job_id=job_id, tool_call_id=tool_call_id
                         )
                         _record_background_task(final_result, tool_name)
                     else:
@@ -580,8 +573,10 @@ class ToolExecutor:
 
                         if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
                             final_result = event_with_seq.content.get("result")
+                            terminal_part_seq = event_with_seq.seq
                         elif event_with_seq.type == EventType.ERROR:
                             final_result = event_with_seq.content
+                            terminal_part_seq = event_with_seq.seq
                 
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
@@ -612,6 +607,7 @@ class ToolExecutor:
                 
                 if context.verbose:
                     with contextlib.suppress(Exception):
+                        terminal_part_seq = context.next_seq()
                         await event_queue.put(
                             Event.error(
                                 call_id=safe_call_id,
@@ -620,7 +616,7 @@ class ToolExecutor:
                                 parent_call_id=context.call_id,
                                 root_call_id=context.root_call_id,
                                 metadata=context.metadata,
-                                seq=context.next_seq(),
+                                seq=terminal_part_seq,
                             )
                         )
             
@@ -665,11 +661,16 @@ class ToolExecutor:
                             else None
                         )
                         if not is_background_pending or is_cancelled:
+                            if terminal_part_seq is None:
+                                terminal_part_seq = context.next_seq()
+                            if tool_call_id in tool_request_part_seqs:
+                                tool_response_part_seqs[tool_call_id] = terminal_part_seq
                             await ExecutionService.complete_execution_part(
                                 part_id=tool_call_id,
                                 output_data=output_data,
                                 error_info=exec_error,
                                 status=exec_status,
+                                seq=terminal_part_seq,
                             )
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
@@ -697,7 +698,22 @@ class ToolExecutor:
                     t.cancel()
         
         # Update conversation history with tool results
-        for tool_call in tool_calls:
+        def _tool_history_seq(tool_call_id: str) -> int | None:
+            if tool_call_id in tool_response_part_seqs:
+                return tool_response_part_seqs[tool_call_id]
+            return tool_request_part_seqs.get(tool_call_id)
+
+        for tool_call in sorted(
+            tool_calls,
+            key=lambda call: (
+                (
+                    _tool_history_seq(str(call.get("id") or ""))
+                    if _tool_history_seq(str(call.get("id") or "")) is not None
+                    else 0
+                ) if call.get("id") else 0,
+                str(call.get("id") or ""),
+            ),
+        ):
             tool_call_id = tool_call.get("id")
             if not tool_call_id:
                 continue
@@ -722,16 +738,16 @@ class ToolExecutor:
                         "name": result["tool_name"],
                         "content": content_for_history,
                     },
-                    seq=tool_part_seqs.get(tool_call_id),
+                    seq=_tool_history_seq(tool_call_id),
                 )
 
-        if isinstance(context.conversation_history_seq_map, list) and tool_part_seqs:
+        if isinstance(context.conversation_history_seq_map, list) and tool_request_part_seqs:
             if (
                 0 <= assistant_tool_turn_index < len(context.conversation_history_seq_map)
                 and context.conversation_history_seq_map[assistant_tool_turn_index] is None
             ):
                 context.conversation_history_seq_map[assistant_tool_turn_index] = min(
-                    tool_part_seqs.values()
+                    tool_request_part_seqs.values()
                 )
 
         # Prune conversation history if needed

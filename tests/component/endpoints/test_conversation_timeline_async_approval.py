@@ -16,7 +16,7 @@ from framework.utils.datetime_utils import utc_now_naive
 
 def _part(part_type: str, seq: int, **kwargs) -> ConversationPartData:
     return ConversationPartData(
-        part_id=f"p_{seq}",
+        part_id=kwargs.pop("part_id", f"p_{seq}"),
         conversation_id="conv_test",
         part_type=part_type,
         seq=seq,
@@ -49,7 +49,7 @@ def test_timeline_projects_async_tool_approval_event():
         _part("user", 0, content="Send this email"),
         _part("agent", 1, content="Starting background send.", call_id="a1"),
         _part(
-            "tool",
+            "tool_request",
             2,
             call_id="t1",
             parent_call_id="a1",
@@ -89,6 +89,76 @@ def test_timeline_projects_async_tool_approval_event():
 
 
 @pytest.mark.core
+def test_timeline_projects_nested_tool_approval_into_main_timeline():
+    parts = [
+        _part("user", 0, content="Send the customer update"),
+        _part("agent", 1, content="Checking the send workflow.", call_id="a_root"),
+        _part(
+            "sub_agent_request",
+            2,
+            call_id="sub_1",
+            parent_call_id="a_root",
+            root_call_id="a_root",
+            tool_name="CommunicationsAgent",
+            status="running",
+            input_data={"message": "Draft and send the update"},
+        ),
+        _part(
+            "tool_request",
+            3,
+            call_id="tool_nested",
+            parent_call_id="sub_1",
+            root_call_id="a_root",
+            tool_name="sendEmail",
+            status="running",
+            input_data={"to": "x@example.com", "blocking": False},
+        ),
+        _part(
+            "agent",
+            4,
+            content="",
+            call_id="tool_nested",
+            parent_call_id="tool_nested",
+            root_call_id="a_root",
+            extra_metadata={
+                "interaction_event_type": "approval_required",
+                "interaction_payload": {
+                    "id": "appr_nested_1",
+                    "tool_name": "sendEmail",
+                    "arguments": {"to": "x@example.com"},
+                },
+            },
+        ),
+        _part(
+            "sub_agent_response",
+            5,
+            part_id="sub_1__response",
+            call_id="sub_1",
+            parent_call_id="a_root",
+            root_call_id="a_root",
+            tool_name="CommunicationsAgent",
+            status="completed",
+            completed_at=utc_now_naive(),
+        ),
+        _part("agent", 6, content="Waiting for your approval.", call_id="a_root"),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_root")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    events = assistant_messages[0].get("unifiedEvents") or []
+    approval_event = next(e for e in events if e.get("type") == "approval_required")
+    assert approval_event["call_id"] == "tool_nested"
+    assert approval_event["root_call_id"] == "a_root"
+
+    nested_tool_start = next(
+        e for e in events if e.get("type") == "start" and e.get("call_id") == "tool_nested"
+    )
+    assert nested_tool_start.get("call_type") == "tool"
+
+
+@pytest.mark.core
 def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     parts = [
         _part("user", 0, content="Do the thing"),
@@ -110,6 +180,33 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     assert end_event.get("metadata", {}).get("display_name") == "Cancelled"
     assert end_event.get("metadata", {}).get("execution_status") == "cancelled"
     assert end_event.get("content", {}).get("cancelled") is True
+
+
+@pytest.mark.core
+def test_timeline_marks_rehydrated_root_error_assistant_message():
+    parts = [
+        _part("user", 0, content="Do the thing"),
+        _part(
+            "agent",
+            1,
+            content="**Error**: Raw backend failure details",
+            call_id="a_error",
+            extra_metadata={
+                "is_error": True,
+                "error_type": "RuntimeError",
+                "error_message": "Raw backend failure details",
+            },
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_error")], attachments=None)
+    assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistant_messages) == 1
+
+    assistant_message = assistant_messages[0]
+    assert assistant_message.get("metadata", {}).get("is_error") is True
+    assert assistant_message.get("metadata", {}).get("error_type") == "RuntimeError"
+    assert assistant_message.get("metadata", {}).get("error_message") == "Raw backend failure details"
 
 
 @pytest.mark.core
@@ -189,7 +286,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             },
         ),
         _part(
-            "sub_agent",
+            "sub_agent_request",
             2,
             call_id="salesforce_sub",
             parent_call_id="a_reason",
@@ -197,11 +294,21 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             tool_name="Salesforce",
             status="completed",
             input_data={"message": "Run the SOQL query"},
+        ),
+        _part(
+            "sub_agent_response",
+            3,
+            part_id="salesforce_sub__response",
+            call_id="salesforce_sub",
+            parent_call_id="a_reason",
+            root_call_id="a_reason",
+            tool_name="Salesforce",
+            status="completed",
             completed_at=utc_now_naive(),
         ),
         _part(
             "agent",
-            3,
+            4,
             content="**Preparing task creation and SOQL query**",
             call_id="salesforce_sub",
             parent_call_id="salesforce_sub",
@@ -213,7 +320,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
         ),
         _part(
             "agent",
-            4,
+            5,
             content="I can't execute the query right now because Salesforce isn't connected.",
             call_id="salesforce_sub",
             parent_call_id="salesforce_sub",
@@ -221,7 +328,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
         ),
         _part(
             "agent",
-            5,
+            6,
             content="Here's the exact SOQL I'll run once Salesforce is connected.",
             call_id="a_reason",
         ),

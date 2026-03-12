@@ -28,6 +28,10 @@ _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
 
 
+def _is_internal_artifact(artifact: ArtifactData) -> bool:
+    return ArtifactService.is_internal_artifact_type(artifact.artifact_type)
+
+
 # GraphQL mutation for creating meetings
 CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
 mutation CreateMeetingInGoogleCalendar($input: CreateMeetingInGoogleCalendarInput!) {
@@ -369,6 +373,8 @@ async def get_artifact(
     artifact = await ArtifactService.get_artifact(artifact_id)
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    if _is_internal_artifact(artifact):
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -441,6 +447,7 @@ async def get_conversation_artifacts(
         current_user.auth0_user_id,
     )
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    artifacts = [artifact for artifact in artifacts if not _is_internal_artifact(artifact)]
     
     return [_artifact_to_response(a) for a in artifacts]
 

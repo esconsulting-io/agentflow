@@ -153,7 +153,7 @@ async def test_resolve_scheduled_sleep_origin_detects_sub_agent_origin():
                     SimpleNamespace(
                         part_id=parent_call_id,
                         conversation_id="conv_sub",
-                        part_type="sub_agent",
+                        part_type="sub_agent_request",
                         tool_name="SalesforceAgent",
                     )
                 ],
@@ -225,11 +225,13 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
         )
 
     start_kwargs = start_part_mock.await_args.kwargs
-    assert start_kwargs["part_type"] == "sub_agent"
+    assert start_kwargs["part_type"] == "sub_agent_request"
     assert start_kwargs["tool_name"] == "SalesforceAgent"
     complete_part_mock.assert_awaited_once()
+    assert complete_part_mock.await_args.kwargs["seq"] == 20
 
     text_kwargs = record_text_mock.await_args.kwargs
     assert text_kwargs["content"] == "sub-agent awake response"
+    assert text_kwargs["seq"] == 21
     assert text_kwargs["extra_metadata"]["background"] is True
     assert text_kwargs["extra_metadata"]["sub_agent_name"] == "SalesforceAgent"

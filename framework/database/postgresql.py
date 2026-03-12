@@ -390,7 +390,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         self,
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
-        limit: int = 1000,
+        limit: int | None = None,
         offset: int = 0,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
@@ -400,7 +400,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             parent_call_id: If "__unset__" (default), return all parts.
                 If None, return only root-level parts (parent_call_id IS NULL).
                 If a string, return parts with that specific parent_call_id.
-            limit: Max number of parts to return.
+            limit: Max number of parts to return. `None` returns all parts.
             offset: Offset for pagination.
         """
         try:
@@ -419,9 +419,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.started_at,
                         ConversationPart.part_id,
                     )
-                    .limit(limit)
-                    .offset(offset)
                 )
+                if limit is not None:
+                    stmt = stmt.limit(limit)
+                if offset:
+                    stmt = stmt.offset(offset)
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
@@ -495,7 +497,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     select(ConversationPart.call_id)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
-                        ConversationPart.part_type == "sub_agent",
+                        ConversationPart.part_type == "sub_agent_request",
                         ConversationPart.tool_name == tool_name,
                         ConversationPart.seq < before_seq,
                     )
@@ -868,6 +870,32 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get artifacts for conversation {conversation_id}: {e}")
+            raise
+
+    async def get_artifacts_by_type(
+        self,
+        artifact_type: str,
+        conversation_id: str | None = None,
+    ) -> list[ArtifactData]:
+        """Get artifacts filtered by type, optionally scoped to a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Artifact).where(Artifact.artifact_type == artifact_type)
+                if conversation_id is not None:
+                    stmt = stmt.where(Artifact.conversation_id == conversation_id)
+                stmt = stmt.order_by(Artifact.created_at)
+                result = await session.execute(stmt)
+                artifacts = result.scalars().all()
+
+                return [self._artifact_to_data(a) for a in artifacts]
+
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to get artifacts for type %s conversation %s: %s",
+                artifact_type,
+                conversation_id,
+                e,
+            )
             raise
 
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:

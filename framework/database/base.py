@@ -47,7 +47,7 @@ class ConversationPartData(BaseModel):
     """Data structure for conversation part records.
 
     Unified model for all conversation elements: user messages, agent text
-    segments, tool/sub-agent executions.
+    segments, and execution request/response rows.
     """
 
     part_id: str
@@ -74,6 +74,29 @@ class ConversationPartData(BaseModel):
 
     display_metadata: dict[str, Any] | None = None
     extra_metadata: dict[str, Any] | None = None
+
+
+EXECUTION_RESPONSE_PART_TYPES = {"tool_response", "sub_agent_response"}
+EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE = {
+    "tool_request": "tool_response",
+    "sub_agent_request": "sub_agent_response",
+}
+EXECUTION_REQUEST_PART_TYPES = set(EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE)
+
+
+def is_execution_request_part_type(part_type: str | None) -> bool:
+    return part_type is not None and part_type in EXECUTION_REQUEST_PART_TYPES
+
+
+def is_execution_response_part_type(part_type: str | None) -> bool:
+    return part_type is not None and part_type in EXECUTION_RESPONSE_PART_TYPES
+
+
+def response_part_type_for_request(part_type: str) -> str:
+    response_part_type = EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE.get(part_type)
+    if response_part_type is None:
+        raise ValueError(f"Unsupported execution request part type: {part_type}")
+    return response_part_type
 
 
 class ExecutionMetricData(BaseModel):
@@ -226,7 +249,8 @@ class DatabaseInterface(ABC):
         conversation_id: str,
         *,
         parent_call_id: str | None = "__unset__",
-        limit: int = 1000,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq ASC.
         
@@ -408,6 +432,15 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def get_artifacts_by_conversation(self, conversation_id: str) -> list["ArtifactData"]:
         """Get all artifacts for a conversation."""
+        pass
+
+    @abstractmethod
+    async def get_artifacts_by_type(
+        self,
+        artifact_type: str,
+        conversation_id: str | None = None,
+    ) -> list["ArtifactData"]:
+        """Get artifacts filtered by type, optionally scoped to a conversation."""
         pass
 
     @abstractmethod

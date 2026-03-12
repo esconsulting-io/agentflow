@@ -1,5 +1,10 @@
-from framework.prompts.context_aggregation import add_prompt_context
 import uuid
+
+from framework.prompts.context_aggregation import (
+    add_prompt_context,
+    build_turn_input_artifact,
+    extract_turn_input_content,
+)
 
 
 def test_pack_kb_only_context_includes_expected_tags_and_content():
@@ -77,5 +82,22 @@ def test_pack_document_middle_truncation_includes_truncated_marker():
     ]
     packed = add_prompt_context(message="Use my long file", file_contents=file_contents)
     assert "(truncated " in packed.llm_input
+
+
+def test_turn_input_artifact_round_trips_text_content():
+    artifact = build_turn_input_artifact("Hello with KB context")
+
+    assert extract_turn_input_content(artifact) == "Hello with KB context"
+
+
+def test_turn_input_artifact_round_trips_structured_parts():
+    parts = [
+        {"type": "text", "text": "Describe this image"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc", "detail": "high"}},
+    ]
+
+    artifact = build_turn_input_artifact(parts)
+
+    assert extract_turn_input_content(artifact) == parts
 
 

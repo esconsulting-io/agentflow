@@ -12,12 +12,28 @@ from typing import Any
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 
 logger = get_logger()
+
+APPROVAL_ARTIFACT_TYPE = "approval_request"
+INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
+
+
+def _serialize_datetime(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
 
 
 class ArtifactService:
     """Service for managing artifacts and their states."""
+
+    @staticmethod
+    def is_internal_artifact_type(artifact_type: str) -> bool:
+        return artifact_type in INTERNAL_ARTIFACT_TYPES
 
     @staticmethod
     async def create_artifact(
@@ -68,6 +84,15 @@ class ArtifactService:
         return await db.get_artifacts_by_conversation(conversation_id)
 
     @staticmethod
+    async def get_artifacts_by_type(
+        artifact_type: str,
+        conversation_id: str | None = None,
+    ) -> list[ArtifactData]:
+        """Get artifacts filtered by type, optionally scoped to a conversation."""
+        db = await get_database()
+        return await db.get_artifacts_by_type(artifact_type, conversation_id=conversation_id)
+
+    @staticmethod
     async def update_artifact_state(
         artifact_id: str,
         state: dict[str, Any],
@@ -101,6 +126,8 @@ class ArtifactService:
         artifact = await db.get_artifact(artifact_id)
         if not artifact:
             return None
+        if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+            return None
 
         has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
         if not has_access:
@@ -133,6 +160,93 @@ class ArtifactService:
         )
 
     @staticmethod
+    async def create_approval_artifact(request: ApprovalRequest) -> ArtifactData | None:
+        """Persist a durable approval record when the request is conversation-scoped."""
+        if not request.conversation_id:
+            return None
+        return await ArtifactService.create_artifact(
+            conversation_id=request.conversation_id,
+            artifact_type=APPROVAL_ARTIFACT_TYPE,
+            artifact_id=request.id,
+            created_by_part_id=request.call_id or request.id,
+            content={
+                "tool_id": request.tool_id,
+                "tool_name": request.tool_name,
+                "arguments": request.arguments,
+                "description": request.description,
+                "user_id": request.user_id,
+                "agent_name": request.agent_name,
+                "call_id": request.call_id,
+                "session_id": request.session_id,
+                "timestamp": _serialize_datetime(request.timestamp),
+                "timeout_seconds": request.timeout_seconds,
+                "expires_at": _serialize_datetime(request.expires_at),
+            },
+            state={
+                "status": request.status.value,
+                "updated_at": _serialize_datetime(datetime.now(timezone.utc)),
+            },
+        )
+
+    @staticmethod
+    def approval_request_from_artifact(artifact: ArtifactData) -> ApprovalRequest:
+        """Convert an approval artifact back into the runtime approval request model."""
+        if artifact.artifact_type != APPROVAL_ARTIFACT_TYPE:
+            raise ValueError(f"Artifact {artifact.artifact_id} is not an approval artifact")
+        content = artifact.content if isinstance(artifact.content, dict) else {}
+        state = artifact.state if isinstance(artifact.state, dict) else {}
+        status_value = state.get("status", ApprovalStatus.PENDING.value)
+        return ApprovalRequest(
+            id=artifact.artifact_id,
+            tool_id=str(content["tool_id"]),
+            tool_name=str(content["tool_name"]),
+            arguments=dict(content["arguments"]),
+            description=content.get("description"),
+            status=ApprovalStatus(status_value),
+            conversation_id=artifact.conversation_id,
+            user_id=content.get("user_id"),
+            agent_name=content.get("agent_name"),
+            call_id=content.get("call_id"),
+            session_id=content.get("session_id"),
+            timestamp=content.get("timestamp"),
+            timeout_seconds=int(content.get("timeout_seconds", 300)),
+            expires_at=content.get("expires_at"),
+        )
+
+    @staticmethod
+    async def get_approval_request(approval_id: str) -> ApprovalRequest | None:
+        """Get a persisted approval request by ID."""
+        artifact = await ArtifactService.get_artifact(approval_id)
+        if not artifact or artifact.artifact_type != APPROVAL_ARTIFACT_TYPE:
+            return None
+        return ArtifactService.approval_request_from_artifact(artifact)
+
+    @staticmethod
+    async def list_approval_requests(
+        conversation_id: str | None = None,
+    ) -> list[ApprovalRequest]:
+        """List all persisted approval requests."""
+        artifacts = await ArtifactService.get_artifacts_by_type(
+            APPROVAL_ARTIFACT_TYPE,
+            conversation_id=conversation_id,
+        )
+        return [ArtifactService.approval_request_from_artifact(artifact) for artifact in artifacts]
+
+    @staticmethod
+    async def update_approval_artifact_state(
+        approval_id: str,
+        state: dict[str, Any],
+    ) -> ArtifactData | None:
+        """Update mutable approval lifecycle state."""
+        return await ArtifactService.update_artifact_state(
+            approval_id,
+            {
+                **state,
+                "updated_at": _serialize_datetime(datetime.now(timezone.utc)),
+            },
+        )
+
+    @staticmethod
     async def update_artifact_content_for_user(
         artifact_id: str,
         content: dict[str, Any],
@@ -146,6 +260,8 @@ class ArtifactService:
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
         if not artifact:
+            return None
+        if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None
 
         has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
@@ -174,6 +290,8 @@ class ArtifactService:
         
         result = []
         for artifact in artifacts:
+            if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+                continue
             artifact_info = {
                 "artifact_id": artifact.artifact_id,
                 "artifact_type": artifact.artifact_type,

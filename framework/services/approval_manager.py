@@ -2,7 +2,9 @@
 Approval manager for user approval workflows in tool calling.
 """
 import asyncio
+import inspect
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -17,6 +19,7 @@ from framework.models.approval_models import (
     ApprovalStatus,
     ApprovalTimeoutError,
 )
+from framework.services.artifact_service import ArtifactService
 from framework.services.bypass_manager import get_bypass_manager
 
 logger = get_logger()
@@ -36,6 +39,30 @@ class ApprovalManager:
         self.default_config = ApprovalConfig()
         logger.info("ApprovalManager initialized")
 
+    async def register_pending_request(
+        self,
+        request: ApprovalRequest,
+        config: ApprovalConfig | None = None,
+    ) -> asyncio.Future:
+        """Register a request as pending and return the future the caller should await."""
+        config = config or self.default_config
+        self.pending_requests[request.id] = request
+        await self._ensure_persisted_request(request)
+        if self.redis:
+            await self._store_request_in_redis(request)
+
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        self.response_futures[request.id] = future
+        self.timeout_tasks[request.id] = asyncio.create_task(
+            self._handle_request_timeout(
+                request.id,
+                request.timeout_seconds,
+                config.escalate_on_timeout,
+            )
+        )
+        return future
+
     async def request_approval(self, request: ApprovalRequest, config: ApprovalConfig | None = None) -> ApprovalResponse:
         """Request approval for a tool call and wait for response."""
         start_time = time.time()
@@ -46,15 +73,25 @@ class ApprovalManager:
 
         if should_bypass:
             logger.info(f"Bypassing approval for {request.tool_name}: {bypass_reason}")
-            return ApprovalResponse(
+            response = ApprovalResponse(
                 request_id=request.id,
                 status=ApprovalStatus.BYPASSED,
                 approver="system",
                 reason=bypass_reason,
                 response_time_seconds=time.time() - start_time,
             )
+            await self._persist_response_state(request, response)
+            return response
 
         if request.is_expired():
+            response = ApprovalResponse(
+                request_id=request.id,
+                status=ApprovalStatus.TIMEOUT,
+                approver="system",
+                reason=f"Request timed out after {request.timeout_seconds} seconds",
+                response_time_seconds=time.time() - start_time,
+            )
+            await self._persist_response_state(request, response)
             raise ApprovalTimeoutError(request.id, request.timeout_seconds)
 
         if await self._should_auto_approve(request, config):
@@ -66,17 +103,11 @@ class ApprovalManager:
                 response_time_seconds=time.time() - start_time,
                 auto_approved=True,
             )
+            await self._persist_response_state(request, response)
             await self._update_statistics(request, response, time.time() - start_time)
             return response
 
-        self.pending_requests[request.id] = request
-        if self.redis:
-            await self._store_request_in_redis(request)
-
-        loop = asyncio.get_running_loop()
-        future = loop.create_future()
-        self.response_futures[request.id] = future
-        self.timeout_tasks[request.id] = asyncio.create_task(self._handle_request_timeout(request.id, request.timeout_seconds))
+        future = await self.register_pending_request(request, config)
 
         try:
             response = await future
@@ -99,6 +130,7 @@ class ApprovalManager:
                 reason="Request was cancelled",
                 response_time_seconds=time.time() - start_time,
             )
+            await self._persist_response_state(request, response)
             await self._update_statistics(request, response, time.time() - start_time)
             raise
 
@@ -114,13 +146,24 @@ class ApprovalManager:
         reason: str | None = None,
     ) -> bool:
         """Respond to an approval request."""
-        if request_id not in self.response_futures:
-            raise ApprovalNotFoundError(request_id)
-        request = self.pending_requests.get(request_id)
+        request = await self.get_approval_request(request_id)
         if not request:
             raise ApprovalNotFoundError(request_id)
         if request.user_id and approver_id != request.user_id:
             raise ApprovalPermissionError(approver_id, request_id)
+        if request.status != ApprovalStatus.PENDING:
+            return False
+        if request.is_expired():
+            await self._resolve_request(
+                request,
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=ApprovalStatus.TIMEOUT,
+                    approver="system",
+                    reason=f"Request timed out after {request.timeout_seconds} seconds",
+                ),
+            )
+            return False
 
         response = ApprovalResponse(
             request_id=request_id,
@@ -128,16 +171,34 @@ class ApprovalManager:
             approver=approver_id,
             reason=reason,
         )
-        future = self.response_futures[request_id]
-        if not future.done():
-            future.set_result(response)
-            logger.info(f"Approval {request_id} {status.value} by {approver_id}")
+        await self._resolve_request(request, response)
+        logger.info(f"Approval {request_id} {status.value} by {approver_id}")
         return True
+
+    async def get_approval_request(self, request_id: str) -> ApprovalRequest | None:
+        """Get an approval request from durable storage, falling back to local memory."""
+        in_memory = self.pending_requests.get(request_id)
+        if in_memory is not None and not in_memory.conversation_id:
+            return in_memory
+        persisted = await ArtifactService.get_approval_request(request_id)
+        if persisted is not None:
+            return persisted
+        return in_memory
 
     async def get_pending_approvals(self, approver_id: str | None = None, include_expired: bool = False) -> list[ApprovalRequest]:
         """Get pending approval requests, optionally filtered by approver."""
+        requests_by_id: dict[str, ApprovalRequest] = dict(self.pending_requests)
+        needs_durable_lookup = not requests_by_id or any(
+            request.conversation_id for request in requests_by_id.values()
+        )
+        if needs_durable_lookup:
+            for req in await ArtifactService.list_approval_requests():
+                requests_by_id[req.id] = req
+
         pending: list[ApprovalRequest] = []
-        for req in self.pending_requests.values():
+        for req in requests_by_id.values():
+            if req.status != ApprovalStatus.PENDING:
+                continue
             if not include_expired and req.is_expired():
                 continue
             if approver_id and req.user_id and req.user_id != approver_id:
@@ -147,18 +208,21 @@ class ApprovalManager:
 
     async def cancel_approval(self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system") -> bool:
         """Cancel a pending approval request."""
-        if request_id not in self.response_futures:
+        request = await self.get_approval_request(request_id)
+        if not request:
             return False
-        future = self.response_futures[request_id]
-        if not future.done():
-            future.set_result(ApprovalResponse(
+        if request.status != ApprovalStatus.PENDING:
+            return False
+        await self._resolve_request(
+            request,
+            ApprovalResponse(
                 request_id=request_id,
                 status=ApprovalStatus.CANCELLED,
                 approver=canceller_id,
                 reason=reason,
-            ))
-            logger.info(f"Approval {request_id} cancelled by {canceller_id}")
-        await self._cleanup_request(request_id)
+            ),
+        )
+        logger.info(f"Approval {request_id} cancelled by {canceller_id}")
         return True
 
     async def get_approval_statistics(self, tool_id: str) -> ApprovalStats | None:
@@ -171,11 +235,23 @@ class ApprovalManager:
 
     async def cleanup_expired_requests(self):
         """Clean up expired approval requests."""
-        expired_ids = [req_id for req_id, req in self.pending_requests.items() if req.is_expired()]
-        for request_id in expired_ids:
-            await self.cancel_approval(request_id, "Request expired")
-        if expired_ids:
-            logger.info(f"Cleaned up {len(expired_ids)} expired requests")
+        expired_requests = [
+            request
+            for request in await self.get_pending_approvals(include_expired=True)
+            if request.is_expired()
+        ]
+        for request in expired_requests:
+            await self._resolve_request(
+                request,
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=ApprovalStatus.TIMEOUT,
+                    approver="system",
+                    reason=f"Request timed out after {request.timeout_seconds} seconds",
+                ),
+            )
+        if expired_requests:
+            logger.info(f"Cleaned up {len(expired_requests)} expired requests")
 
     async def _should_auto_approve(self, request: ApprovalRequest, config: ApprovalConfig) -> bool:
         """Check if request should be auto-approved based on history."""
@@ -189,20 +265,37 @@ class ApprovalManager:
             return True
         return False
 
-    async def _handle_request_timeout(self, request_id: str, timeout_seconds: int):
+    async def _handle_request_timeout(
+        self,
+        request_id: str,
+        timeout_seconds: int,
+        escalate_on_timeout: bool = False,
+    ):
         """Handle timeout for an approval request."""
         try:
             await asyncio.sleep(timeout_seconds)
-            if request_id in self.response_futures:
-                future = self.response_futures[request_id]
-                if not future.done():
-                    future.set_result(ApprovalResponse(
+            request = await self.get_approval_request(request_id)
+            future = self.response_futures.get(request_id)
+            if request and request.status == ApprovalStatus.PENDING and future and not future.done():
+                escalated = False
+                if escalate_on_timeout:
+                    escalate_timeout = getattr(self, "escalate_timeout", None)
+                    if callable(escalate_timeout):
+                        result = escalate_timeout(request_id)
+                        if inspect.isawaitable(result):
+                            await result
+                        escalated = True
+                await self._resolve_request(
+                    request,
+                    ApprovalResponse(
                         request_id=request_id,
                         status=ApprovalStatus.TIMEOUT,
                         approver="system",
                         reason=f"Request timed out after {timeout_seconds} seconds",
-                    ))
-                    logger.warning(f"Approval {request_id} timed out")
+                        escalated=escalated,
+                    ),
+                )
+                logger.warning(f"Approval {request_id} timed out")
         except asyncio.CancelledError:
             pass
 
@@ -253,6 +346,53 @@ class ApprovalManager:
 
         if stats.success_rate < 0.9 and request.tool_id in self.auto_approval_cache:
             self.auto_approval_cache.remove(request.tool_id)
+
+    async def _ensure_persisted_request(self, request: ApprovalRequest):
+        """Ensure a conversation-scoped approval has a durable artifact row."""
+        if not request.conversation_id:
+            return
+        existing = await ArtifactService.get_approval_request(request.id)
+        if existing is None:
+            await ArtifactService.create_approval_artifact(request)
+
+    async def _persist_response_state(self, request: ApprovalRequest, response: ApprovalResponse):
+        """Persist the latest approval lifecycle state when the request is durable."""
+        if not request.conversation_id:
+            return
+        await self._ensure_persisted_request(request)
+        response_timestamp = response.timestamp
+        if response_timestamp.tzinfo is None:
+            response_timestamp = response_timestamp.replace(tzinfo=timezone.utc)
+        response_timestamp_iso = response_timestamp.astimezone(timezone.utc).isoformat()
+        state: dict[str, Any] = {
+            "status": response.status.value,
+            "approver": response.approver,
+            "reason": response.reason,
+            "responded_at": response_timestamp_iso,
+            "response_time_seconds": response.response_time_seconds,
+            "auto_approved": response.auto_approved,
+            "escalated": response.escalated,
+        }
+        if response.status == ApprovalStatus.APPROVED:
+            state["approved_at"] = response_timestamp_iso
+        elif response.status == ApprovalStatus.DENIED:
+            state["denied_at"] = response_timestamp_iso
+        elif response.status == ApprovalStatus.TIMEOUT:
+            state["timed_out_at"] = response_timestamp_iso
+        elif response.status == ApprovalStatus.CANCELLED:
+            state["cancelled_at"] = response_timestamp_iso
+        elif response.status == ApprovalStatus.BYPASSED:
+            state["bypassed_at"] = response_timestamp_iso
+        await ArtifactService.update_approval_artifact_state(request.id, state)
+
+    async def _resolve_request(self, request: ApprovalRequest, response: ApprovalResponse):
+        """Persist the terminal state and resolve any live waiter."""
+        await self._persist_response_state(request, response)
+        future = self.response_futures.get(request.id)
+        if future and not future.done():
+            future.set_result(response)
+            return
+        await self._cleanup_request(request.id)
 
     async def _cleanup_request(self, request_id: str):
         """Clean up resources for a completed request."""

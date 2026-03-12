@@ -11,6 +11,10 @@ from fastapi.testclient import TestClient
 from app.endpoints import conversations
 from framework.database.base import ConversationPartData
 from framework.middleware.auth0_middleware import Auth0User
+from framework.prompts.context_aggregation import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    build_turn_input_artifact,
+)
 
 
 def _build_test_app(current_user_dependency):
@@ -43,6 +47,7 @@ def _part(
     status: str | None = None,
     input_data: dict | None = None,
     output_data: dict | None = None,
+    enrichment_data: dict | None = None,
     completed_at: datetime | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
@@ -58,6 +63,7 @@ def _part(
         status=status,
         input_data=input_data,
         output_data=output_data,
+        enrichment_data=enrichment_data,
         started_at=started_at,
         completed_at=completed_at,
     )
@@ -104,7 +110,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             started_at=base_ts + timedelta(milliseconds=2),
         ),
         _part(
-            part_type="tool",
+            part_type="tool_request",
             seq=25,
             part_id="t1",
             call_id="t1",
@@ -113,8 +119,19 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             tool_name="list_directory",
             status="completed",
             input_data={"directory": "/tmp"},
-            output_data={"result": "README.md"},
             started_at=base_ts + timedelta(milliseconds=25),
+        ),
+        _part(
+            part_type="tool_response",
+            seq=26,
+            part_id="t1__response",
+            call_id="t1",
+            parent_call_id="a1",
+            root_call_id="a1",
+            tool_name="list_directory",
+            status="completed",
+            output_data={"result": "README.md"},
+            started_at=base_ts + timedelta(milliseconds=26),
             completed_at=base_ts + timedelta(milliseconds=26),
         ),
         _part(
@@ -153,11 +170,13 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     )
 
     class _FakeDB:
-        async def get_conversation_metrics(self, conversation_id: str):
+        async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1"), _metric("a2")]
 
-        async def get_conversation_attachments(self, conversation_id: str):
+        async def get_conversation_attachments(self, _conversation_id: str):
             return []
+
+    get_parts_mock = AsyncMock(return_value=parts)
 
     with (
         patch.object(
@@ -168,7 +187,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         patch.object(
             conversations.ConversationService,
             "get_conversation_parts",
-            new=AsyncMock(return_value=parts),
+            new=get_parts_mock,
         ),
         patch.object(
             conversations,
@@ -227,4 +246,97 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         if e.get("type") == "end" and e.get("call_type") == "tool"
     )
     assert tool_start_idx < tool_end_idx
+
+    assert len(get_parts_mock.await_args_list) == 3
+    assert all(call.kwargs.get("limit") is None for call in get_parts_mock.await_args_list)
+
+
+@pytest.mark.core
+def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    enriched_user_input = (
+        '<KB name="Accounts">\n'
+        '<RESULT index="1">Adams Group summary</RESULT>\n'
+        "</KB>\n\n"
+        "What about Adams Group?"
+    )
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u1",
+            content="What about Adams Group?",
+            enrichment_data={
+                TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(enriched_user_input),
+            },
+            started_at=base_ts,
+        ),
+        _part(
+            part_type="agent",
+            seq=1,
+            part_id="a1",
+            content="Adams Group looks healthy.",
+            call_id="a1",
+            started_at=base_ts + timedelta(milliseconds=1),
+        ),
+    ]
+    conv = SimpleNamespace(
+        conversation_id="conv_consistency",
+        title="Consistency Test",
+        agent_id="agent_test",
+        created_at=base_ts,
+        updated_at=base_ts,
+        is_active=True,
+        metadata={},
+    )
+
+    class _FakeDB:
+        async def get_conversation_metrics(self, _conversation_id: str):
+            return [_metric("a1")]
+
+        async def get_conversation_attachments(self, _conversation_id: str):
+            return []
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=conv),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=parts),
+        ),
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations,
+            "get_database",
+            new=AsyncMock(return_value=_FakeDB()),
+        ),
+    ):
+        timeline_resp = client.get("/api/conversations/conv_consistency/timeline")
+        llm_resp = client.get("/api/conversations/conv_consistency/llm-format")
+
+    assert timeline_resp.status_code == 200
+    assert llm_resp.status_code == 200
+
+    timeline_messages = timeline_resp.json()["messages"]
+    llm_messages = llm_resp.json()["final_state"]["messages"]
+    raw_parts = llm_resp.json()["raw_parts"]
+
+    assert timeline_messages[0]["role"] == "user"
+    assert timeline_messages[0]["content"] == "What about Adams Group?"
+    assert llm_messages[0]["role"] == "user"
+    assert llm_messages[0]["content"] == enriched_user_input
+    assert raw_parts[0]["enrichment_data"][TURN_INPUT_ENRICHMENT_KEY] == build_turn_input_artifact(
+        enriched_user_input
+    )
 

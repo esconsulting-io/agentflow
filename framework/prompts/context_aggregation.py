@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+
 @dataclass(frozen=True)
 class PromptContext:
     llm_input: str
@@ -27,6 +28,11 @@ class PromptContext:
     file_count: int
     entity_count: int
     enrichment_data: dict[str, Any] | None = None  # Structured enrichment for DB persistence
+
+
+TURN_INPUT_ENRICHMENT_KEY = "turn_input"
+TURN_INPUT_KIND_TEXT = "text"
+TURN_INPUT_KIND_PARTS = "parts"
 
 
 def _safe_str(value: Any) -> str:
@@ -40,6 +46,37 @@ def _xml_attr(value: Any) -> str:
     """Best-effort escaping for XML-like attributes (we control parsing; keep it simple)."""
     s = _safe_str(value)
     return s.replace('"', "'").replace("\n", " ").strip()
+
+
+def build_turn_input_artifact(content: str | list[dict[str, Any]]) -> dict[str, Any]:
+    """Build the persisted replay artifact for a model-visible user turn."""
+    if isinstance(content, str):
+        return {"kind": TURN_INPUT_KIND_TEXT, "content": content}
+    if isinstance(content, list) and all(isinstance(part, dict) for part in content):
+        return {"kind": TURN_INPUT_KIND_PARTS, "content": content}
+    raise ValueError("turn input content must be a string or a list of content-part objects")
+
+
+def extract_turn_input_content(
+    turn_input: dict[str, Any] | None,
+) -> str | list[dict[str, Any]] | None:
+    """Extract persisted model-visible user-turn content from a conversation part."""
+    if turn_input is None:
+        return None
+    if not isinstance(turn_input, dict):
+        raise ValueError("turn input payload must be an object")
+
+    kind = turn_input.get("kind")
+    content = turn_input.get("content")
+    if kind == TURN_INPUT_KIND_TEXT:
+        if not isinstance(content, str):
+            raise ValueError("text turn input must contain string content")
+        return content
+    if kind == TURN_INPUT_KIND_PARTS:
+        if not isinstance(content, list) or any(not isinstance(part, dict) for part in content):
+            raise ValueError("parts turn input must contain a list of content-part objects")
+        return content
+    raise ValueError(f"unsupported turn input kind: {kind!r}")
 
 
 def _middle_truncate(
@@ -333,8 +370,11 @@ def add_prompt_context(
 
 __all__ = [
     "PromptContext",
+    "TURN_INPUT_ENRICHMENT_KEY",
     "build_llm_input_with_context_tags",
+    "build_turn_input_artifact",
     "add_prompt_context",
+    "extract_turn_input_content",
 ]
 
 

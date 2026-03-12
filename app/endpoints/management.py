@@ -15,7 +15,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Path, Depends
 from framework.utils.datetime_utils import utc_now_naive
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.registry import global_tool_registry
 from framework.services import ServiceRegistry
@@ -403,7 +403,7 @@ async def get_tool_info(
 
 class ToolApprovalUpdate(BaseModel):
     enabled: bool
-    timeout: int = 300
+    timeout_seconds: int = Field(300, ge=30, le=3600)
 
 
 @router.put("/{agent_id}/tools/{tool_identifier}/approval")
@@ -414,7 +414,10 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
         if update.enabled:
-            tool.approval_config = ApprovalConfig(enabled=True, timeout=update.timeout or 300)
+            tool.approval_config = ApprovalConfig(
+                enabled=True,
+                timeout_seconds=update.timeout_seconds,
+            )
         else:
             tool.approval_config = None
         return {

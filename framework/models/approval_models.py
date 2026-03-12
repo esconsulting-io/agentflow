@@ -18,6 +18,19 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
+def _normalize_datetime_to_utc(value: Any) -> Any:
+    """Normalize datetime-like values to timezone-aware UTC datetimes."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    return value
+
+
 class ApprovalStatus(str, Enum):
     """Status types for approval requests."""
 
@@ -38,14 +51,6 @@ class EnvironmentType(str, Enum):
     SCRIPT = "script"
     TEST = "test"
     UNKNOWN = "unknown"
-
-
-class RiskLevel(str, Enum):
-    """Risk levels for approval decisions."""
-
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
 
 
 class ApprovalConfig(BaseModel):
@@ -80,6 +85,7 @@ class ApprovalRequest(BaseModel):
     # Request details
     arguments: dict[str, Any]
     description: str | None = None
+    status: ApprovalStatus = ApprovalStatus.PENDING
 
     # Context information
     conversation_id: str | None = None
@@ -89,7 +95,7 @@ class ApprovalRequest(BaseModel):
     session_id: str | None = None
 
     # Timing
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     timeout_seconds: int = 300
     expires_at: datetime | None = None
 
@@ -100,19 +106,29 @@ class ApprovalRequest(BaseModel):
 
     model_config = ConfigDict(validate_by_name=True)
 
+    @field_validator("timestamp", "expires_at", mode="before")
+    @classmethod
+    def normalize_datetimes(cls, value):
+        """Store approval timestamps as timezone-aware UTC datetimes."""
+        return _normalize_datetime_to_utc(value)
+
     @model_validator(mode="before")
     @classmethod
     def set_expiration(cls, values):
         """Set expiration time based on timeout."""
         if isinstance(values, dict) and ("expires_at" not in values or values["expires_at"] is None):
-            timestamp = values.get("timestamp", datetime.now(timezone.utc))
-            timeout = values.get("timeout_seconds", 300)
+            timestamp = _normalize_datetime_to_utc(values.get("timestamp"))
+            if timestamp is None:
+                timestamp = datetime.now(timezone.utc)
+            timeout = values.get("timeout_seconds")
+            if timeout is None:
+                timeout = 300
             values["expires_at"] = timestamp + timedelta(seconds=timeout)
         return values
 
     def is_expired(self) -> bool:
         """Check if the request has expired."""
-        return datetime.now(timezone.utc) > self.expires_at
+        return bool(self.expires_at and datetime.now(timezone.utc) > self.expires_at)
 
     def is_bypassed(self) -> bool:
         """Check if this request should be bypassed."""
@@ -120,6 +136,8 @@ class ApprovalRequest(BaseModel):
 
     def time_remaining(self) -> int:
         """Get seconds remaining before timeout."""
+        if not self.expires_at:
+            return 0
         if self.is_expired():
             return 0
         remaining = (self.expires_at - datetime.now(timezone.utc)).total_seconds()
@@ -133,12 +151,18 @@ class ApprovalResponse(BaseModel):
     status: ApprovalStatus
     approver: str
     reason: str | None = None
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     # Response metadata
     response_time_seconds: float | None = None
     auto_approved: bool = False
     escalated: bool = False
+
+    @field_validator("timestamp", mode="before")
+    @classmethod
+    def normalize_timestamp(cls, value):
+        """Store response timestamps as timezone-aware UTC datetimes."""
+        return _normalize_datetime_to_utc(value)
 
 
 class BypassContext(BaseModel):
