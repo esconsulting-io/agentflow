@@ -508,12 +508,21 @@ async def register_tool(
                         e,
                     )
                     continue
-            if target_agents:
-                await asyncio.gather(
-                    *(db.assign_tool_to_agent(tid, request.name) for tid, _ in target_agents),
-                )
-                for _, target_agent in target_agents:
-                    target_agent.register_tool(tool)
+            for target_id, target_agent in target_agents:
+                try:
+                    await db.assign_tool_to_agent(target_id, request.name)
+                    if (
+                        target_agent.tool_manager.get_tool_by_id(tool.id) is None
+                        and target_agent.tool_manager.get_tool(tool.name) is None
+                    ):
+                        target_agent.register_tool(tool)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to register tool '%s' with target agent '%s': %s",
+                        request.name,
+                        target_id,
+                        e,
+                    )
 
         if request.target_sub_agent_id:
             # Attach to a specific sub-agent under this agent

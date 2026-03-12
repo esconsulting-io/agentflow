@@ -352,8 +352,8 @@ class Executable(ABC):
     def get_display_metadata(self) -> dict[str, Any]:
         """Return display metadata for timeline/event rendering.
 
-        Cached on first call — safe because display attributes (icon, label, etc.)
-        are set at construction time and never mutated during execution.
+        Cache the computed values once, but return a fresh shallow copy so callers
+        cannot mutate shared state across concurrent tool executions.
         """
         if not hasattr(self, "_display_metadata_cache"):
             name = self.name
@@ -369,7 +369,7 @@ class Executable(ABC):
                 "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
                 "show_in_timeline": getattr(self, "show_in_timeline", True),
             }
-        return self._display_metadata_cache
+        return dict(self._display_metadata_cache)
 
     async def run(
         self,
