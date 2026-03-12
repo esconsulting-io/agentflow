@@ -109,6 +109,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 **Syntax:**
 
 Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
+Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
