@@ -71,27 +71,27 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
     ),
-    # GPT-5.1: supports none, low, medium, high (NOT minimal) - fixed temperature=1.0
-    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["none", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
+    # GPT-5.1: supports low, medium, high (NOT none or minimal) - fixed temperature=1.0
+    "gpt-5.1": ModelSpec("GPT-5.1", 450000, "openai", "Enhanced GPT-5 with improved capabilities", ["low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5.1": ModelSpec(
         "GPT-5.1",
         450000,
         "openai",
         "Enhanced GPT-5 with improved capabilities",
-        ["none", "low", "medium", "high"],
+        ["low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00125, "output": 0.01},
         max_tokens=8192,
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
     ),
-    # GPT-5.2: supports none, low, medium, high, xhigh (NOT minimal) - fixed temperature=1.0
+    # GPT-5.2: supports low, medium, high (NOT none or minimal) - fixed temperature=1.0
     "gpt-5.2": ModelSpec(
         "GPT-5.2",
         400000,
         "openai",
         "Latest GPT-5 series model",
-        ["none", "low", "medium", "high", "xhigh"],
+        ["low", "medium", "high"],
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
@@ -101,21 +101,21 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         400000,
         "openai",
         "Latest GPT-5 series model",
-        ["none", "low", "medium", "high", "xhigh"],
+        ["low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00175, "output": 0.014},
         max_tokens=8192,
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
     ),
-    # GPT-5-mini: supports none, minimal, low, medium, high - fixed temperature=1.0
-    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["none", "minimal", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
+    # GPT-5-mini: supports minimal, low, medium, high (NOT none) - fixed temperature=1.0
+    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5", ["minimal", "low", "medium", "high"], default_temperature=1.0, min_temperature=1.0, max_temperature=1.0),
     "openai/gpt-5-mini": ModelSpec(
         "GPT-5 mini",
         400000,
         "openai",
         "Smaller, cost-optimized GPT-5",
-        ["none", "minimal", "low", "medium", "high"],
+        ["minimal", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00025, "output": 0.002},
         max_tokens=8192,
         default_temperature=1.0,
