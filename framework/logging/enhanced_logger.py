@@ -404,7 +404,7 @@ class EnhancedLogger:
         conversation_id: str | None = None,
         message_id: str | None = None,
         call_id: str | None = None,
-        **kwargs,
+        **kwargs,  # noqa: ARG002
     ):
         """Internal logging method with context and filtering."""
         if level < self.min_level:

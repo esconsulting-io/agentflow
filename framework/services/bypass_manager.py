@@ -39,25 +39,25 @@ class BypassManager:
         """Set up default bypass rules in priority order."""
         self.add_rule(
             name="env_bypass",
-            condition=lambda ctx, req: os.getenv("AGENTFLOW_BYPASS_APPROVAL", "").lower() == "true",
+            condition=lambda _ctx, _req: os.getenv("AGENTFLOW_BYPASS_APPROVAL", "").lower() == "true",
             reason="Bypassed via AGENTFLOW_BYPASS_APPROVAL environment variable",
             priority=1,
         )
         self.add_rule(
             name="test_mode",
-            condition=lambda ctx, req: ctx.test_mode or ctx.environment == EnvironmentType.TEST,
+            condition=lambda ctx, _req: ctx.test_mode or ctx.environment == EnvironmentType.TEST,
             reason="Bypassed in test mode",
             priority=2,
         )
         self.add_rule(
             name="force_bypass",
-            condition=lambda ctx, req: ctx.force_bypass,
+            condition=lambda ctx, _req: ctx.force_bypass,
             reason="Force bypass flag enabled",
             priority=3,
         )
         self.add_rule(
             name="notebook_non_interactive",
-            condition=lambda ctx, req: (ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session),
+            condition=lambda ctx, _req: (ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session),
             reason="Non-interactive notebook execution",
             priority=10,
         )
@@ -65,7 +65,7 @@ class BypassManager:
         # Rule 5: Script execution
         self.add_rule(
             name="script_execution",
-            condition=lambda ctx, req: (ctx.environment == EnvironmentType.SCRIPT and not ctx.interactive_session),
+            condition=lambda ctx, _req: (ctx.environment == EnvironmentType.SCRIPT and not ctx.interactive_session),
             reason="Non-interactive script execution",
             priority=15,
         )
@@ -73,7 +73,7 @@ class BypassManager:
         # Rule 6: Auto-bypass for successful tools (if configured)
         self.add_rule(
             name="auto_bypass_success",
-            condition=lambda ctx, req: req.auto_bypass_internal,
+            condition=lambda _ctx, req: req.auto_bypass_internal,
             reason="Auto-bypass enabled for this tool based on success history",
             priority=20,
         )

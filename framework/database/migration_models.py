@@ -38,7 +38,7 @@ class VECTOR(sa.types.UserDefinedType):
 
     cache_ok = True
 
-    def get_col_spec(self, **kw):  # type: ignore[override]
+    def get_col_spec(self, **_kw):  # type: ignore[override]
         return "VECTOR"
 
 
@@ -47,7 +47,7 @@ class TSVECTOR(sa.types.UserDefinedType):
 
     cache_ok = True
 
-    def get_col_spec(self, **kw):  # type: ignore[override]
+    def get_col_spec(self, **_kw):  # type: ignore[override]
         return "TSVECTOR"
 
 

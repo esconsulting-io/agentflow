@@ -218,7 +218,7 @@ class BaseContentExtractor(ABC):
         }
 
     def _assess_extraction_quality(
-        self, element: ContentElement, original_element: LayoutElement | None = None
+        self, element: ContentElement, _original_element: LayoutElement | None = None
     ) -> ExtractionQuality:
         """
         Assess the quality of an extracted element.

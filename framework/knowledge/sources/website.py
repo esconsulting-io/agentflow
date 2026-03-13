@@ -90,7 +90,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Check include patterns (if specified)
         return not self.include_patterns or any(pattern.lower() in url.lower() for pattern in self.include_patterns)
 
-    def _extract_main_content(self, soup: BeautifulSoup, url: str) -> str:
+    def _extract_main_content(self, soup: BeautifulSoup, _url: str) -> str:
         """Extract the main content from a webpage."""
         # Remove unwanted elements
         for element in soup(["script", "style", "nav", "footer", "header", "aside", "noscript"]):

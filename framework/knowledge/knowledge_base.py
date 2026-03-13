@@ -1122,11 +1122,11 @@ class KnowledgeBase:
         count = await self.vector_db.delete_document_chunks(document_id)
         return count > 0
 
-    async def delete_by_metadata(self, metadata: dict[str, Any]) -> bool:
+    async def delete_by_metadata(self, _metadata: dict[str, Any]) -> bool:
         """Delete documents by metadata (not yet implemented)."""
         return False
 
-    async def optimize(self, force_recreate: bool = False) -> dict[str, Any]:
+    async def optimize(self, _force_recreate: bool = False) -> dict[str, Any]:
         """Optimize vector database indexes and BM25 corpus."""
         results = {
             "kb_name": self.name,

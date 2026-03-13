@@ -35,7 +35,7 @@ class UrlMetadataExtractor:
         """Initialize URL metadata extractor."""
         self.user_agent = "AgentFlow/1.0 (+https://agentflow.ai/bot)"
 
-    async def extract_metadata(self, url: str, html_content: str | None = None) -> dict[str, Any]:
+    async def extract_metadata(self, url: str, _html_content: str | None = None) -> dict[str, Any]:
         """
         Extract metadata from a URL.
 
@@ -58,7 +58,7 @@ class UrlMetadataExtractor:
 
         return metadata
 
-    async def extract_opengraph_tags(self, html_content: str) -> dict[str, Any]:
+    async def extract_opengraph_tags(self, _html_content: str) -> dict[str, Any]:
         """
         Extract OpenGraph tags from HTML.
 
@@ -87,7 +87,7 @@ class UrlMetadataExtractor:
         logger.debug("OpenGraph extraction not yet implemented")
         return {}
 
-    async def extract_structured_data(self, html_content: str) -> dict[str, Any]:
+    async def extract_structured_data(self, _html_content: str) -> dict[str, Any]:
         """
         Extract JSON-LD and other structured data.
 
@@ -122,7 +122,7 @@ class UrlMetadataExtractor:
         logger.debug("Structured data extraction not yet implemented")
         return {}
 
-    async def extract_page_hierarchy(self, html_content: str) -> dict[str, Any]:
+    async def extract_page_hierarchy(self, _html_content: str) -> dict[str, Any]:
         """
         Extract page hierarchy and navigation structure.
 

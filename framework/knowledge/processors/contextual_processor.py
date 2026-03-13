@@ -167,7 +167,7 @@ class ContxtProcessor:
 Provide a brief context (1-2 sentences) that situates this chunk within the document for search retrieval. Be specific and concise."""
 
     async def _generate_context_for_chunk(
-        self, document_content: str, chunk: Document, document_id: str | None = None
+        self, document_content: str, chunk: Document, _document_id: str | None = None
     ) -> Document:
         """Generate contextual information for a single chunk.
 

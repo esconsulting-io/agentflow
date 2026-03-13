@@ -35,7 +35,7 @@ def agent(
     enable_planning: bool = False,
     planning_llm_config: dict[str, Any] | None = None,
     planning_prompt_template: str | None = None,
-    planning_max_thought_steps: int | None = None,
+    planning_max_thought_steps: int | None = None,  # noqa: ARG001
     custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
@@ -43,7 +43,7 @@ def agent(
     reflection_prompt_template: str | None = None,
     max_reflection_attempts: int | None = None,
     enable_retrieval: bool = False,
-    retrieval_config: dict[str, Any] | None = None,
+    retrieval_config: dict[str, Any] | None = None,  # noqa: ARG001
     knowledge_bases: list[dict[str, Any]] | None = None,
 ) -> Callable:
     """

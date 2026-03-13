@@ -396,7 +396,7 @@ class MetadataExtractor:
         except Exception:
             return 0.0
 
-    async def _extract_pdf_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_pdf_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""
         import fitz  # PyMuPDF
 
@@ -415,7 +415,7 @@ class MetadataExtractor:
         doc.close()
         return enhanced
 
-    async def _extract_docx_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_docx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""
         import docx
 
@@ -444,7 +444,7 @@ class MetadataExtractor:
 
         return enhanced
 
-    async def _extract_markdown_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_markdown_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract Markdown-specific metadata."""
         # Extract YAML frontmatter if present
         frontmatter = {}
@@ -463,7 +463,7 @@ class MetadataExtractor:
 
         return {**frontmatter, **structure, "extraction_method": "markdown_parser"}
 
-    async def _extract_html_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_html_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract HTML-specific metadata."""
         structure = self._extract_html_structure(content)
 
@@ -484,14 +484,14 @@ class MetadataExtractor:
 
         return {**structure, **meta_data, "extraction_method": "html_parser"}
 
-    async def _extract_text_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_text_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract plain text metadata."""
         return {
             **self._extract_generic_structure(content),
             "extraction_method": "text_parser",
         }
 
-    async def _extract_json_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_json_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract JSON-specific metadata."""
         import json
 

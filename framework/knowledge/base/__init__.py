@@ -158,7 +158,7 @@ class BaseVectorDB(ABC):
         """Delete all chunks for a document. Returns count deleted."""
         pass
 
-    async def get_document_info(self, document_id: str) -> dict[str, Any] | None:
+    async def get_document_info(self, _document_id: str) -> dict[str, Any] | None:
         """Get document metadata (file_hash, chunk_count, etc.). Optional."""
         return None
 

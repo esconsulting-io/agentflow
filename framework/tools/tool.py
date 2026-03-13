@@ -638,7 +638,7 @@ class Tool(Executable):
                 execution_error.__cause__ = e
                 raise execution_error from e
 
-    async def _execute_securely(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
+    async def _execute_securely(self, validated_args: dict[str, Any], _context: ExecutionContext) -> Any:
         """Execute function code securely in sandbox."""
         if not self.function_code:
             raise ValueError("No function code available for secure execution")

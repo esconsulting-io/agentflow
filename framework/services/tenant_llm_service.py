@@ -117,7 +117,7 @@ class TenantLLMService:
             logger.warning(f"Error checking tenant custom keys flag for {tenant_id}: {e}. Defaulting to Syncly keys.")
             return False
 
-    async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, session) -> None:
+    async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
         """
         Set the tenant's opt-in flag for using custom API keys (within existing session).
 
@@ -260,7 +260,7 @@ class TenantLLMService:
             await session.refresh(existing)
             return existing
 
-    async def get_tenant_configurations(self, tenant_id: str) -> list[LLMConfigurationModel]:
+    async def get_tenant_configurations(self, _tenant_id: str) -> list[LLMConfigurationModel]:
         """
         Get all active LLM configurations for a tenant.
 

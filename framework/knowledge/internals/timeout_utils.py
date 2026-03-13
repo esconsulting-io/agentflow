@@ -210,7 +210,7 @@ class TimeoutManager:
         """Wrapper to execute function with timeout."""
         return await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
 
-    def _record_success(self, operation: str | None, execution_time: float, timeout: float):
+    def _record_success(self, operation: str | None, execution_time: float, _timeout: float):
         """Record successful operation metrics."""
         if operation:
             if operation not in self.operation_metrics:
@@ -229,7 +229,7 @@ class TimeoutManager:
             metrics["max_time"] = max(metrics["max_time"], execution_time)
             metrics["avg_time"] = metrics["total_time"] / metrics["success_count"]
 
-    def _record_timeout(self, operation: str | None, execution_time: float, timeout: float):
+    def _record_timeout(self, operation: str | None, _execution_time: float, _timeout: float):
         """Record timeout metrics."""
         if operation:
             if operation not in self.operation_metrics:
@@ -245,7 +245,7 @@ class TimeoutManager:
             metrics = self.operation_metrics[operation]
             metrics["timeout_count"] += 1
 
-    def _record_failure(self, operation: str | None, execution_time: float, error: str):
+    def _record_failure(self, operation: str | None, _execution_time: float, _error: str):
         """Record failure metrics."""
         if operation:
             if operation not in self.operation_metrics:

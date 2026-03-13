@@ -118,7 +118,7 @@ def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
         return None
 
 
-def list_available_blocks(agent_name: str = "default") -> list[PromptBlock]:
+def list_available_blocks(_agent_name: str = "default") -> list[PromptBlock]:
     """List all available blocks with metadata."""
     result: list[PromptBlock] = []
 
@@ -178,7 +178,7 @@ def build_prompt_preview(
     block_overrides: dict[str, dict[str, Any]] | None = None,
     custom_blocks: list[dict[str, Any]] | None = None,
     block_order: list[str] | None = None,
-    agent_instance: Any | None = None,
+    agent_instance: Any | None = None,  # noqa: ARG001
 ) -> dict[str, Any]:
     """Build a prompt preview for the frontend."""
     builder = PromptBuilder(agent_name)
@@ -238,7 +238,7 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
 
 
-def get_block_details(block_id: str, agent_name: str = "default") -> dict[str, Any] | None:
+def get_block_details(block_id: str, _agent_name: str = "default") -> dict[str, Any] | None:
     """Get detailed information about a specific block."""
     if block_id not in BLOCKS and block_id not in DYNAMIC_BLOCKS:
         return None

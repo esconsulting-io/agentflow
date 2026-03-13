@@ -501,7 +501,11 @@ class Executable(ABC):
 
         # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
         # Tools already provide an explicit content_type via Tool.run().
-        if context.metadata and not context.metadata.content_type and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
+        if (
+            context.metadata
+            and not context.metadata.content_type
+            and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+        ):
             context.metadata = context.metadata.with_content_type("markdown")
 
         # Emit START for the root execution regardless of verbose so clients can

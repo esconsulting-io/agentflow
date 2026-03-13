@@ -150,7 +150,7 @@ def parse_tool_input_to_args(
     *,
     tool_name: str,
     raw_input: Any,
-    args_model: type[BaseModel] | None,
+    args_model: type[BaseModel] | None,  # noqa: ARG001
 ) -> dict[str, Any]:
     """
     Parse tool input into an args dict with strict JSON handling.

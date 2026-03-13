@@ -848,7 +848,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
-        ef_search: int = 40,  # HNSW query-time tuning parameter
+        _ef_search: int = 40,  # HNSW query-time tuning parameter
     ) -> list[tuple[Document, float]]:
         await self._bootstrap()
 
@@ -1298,7 +1298,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             query_field_embeddings=kwargs.get("query_field_embeddings"),
         )
 
-    async def load(self, path: str):
+    async def load(self, _path: str):
         """Initialize connection pool."""
         await self._bootstrap()
 

@@ -59,7 +59,7 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
 # ============================================================================
 
 
-def _create_usage_object(input_tokens: int, output_tokens: int, model: str) -> Any:
+def _create_usage_object(input_tokens: int, output_tokens: int, _model: str) -> Any:
     """
     Create a minimal response object for LiteLLM cost calculation.
     """
@@ -1003,7 +1003,7 @@ class LiteLLMService:
         stream: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: dict[str, str] | None = None,  # noqa: ARG002
         max_tokens: int | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
