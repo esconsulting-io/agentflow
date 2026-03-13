@@ -411,9 +411,8 @@ async def chat_with_agent(
         )
 
         # Apply user's default model from DB settings (only if not overridden)
-        if not request.model_override:
-            if selected_model := user_settings.get("model", {}).get("selectedModel"):
-                request.model_override = selected_model
+        if not request.model_override and (selected_model := user_settings.get("model", {}).get("selectedModel")):
+            request.model_override = selected_model
         conversation_id, message_id = extract_client_ids(request)
 
         # Ensure conversation exists (race-safe under concurrent first writes).

@@ -370,7 +370,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # Build canonical ID mapping for all documents
         canonical_ids = []
         records = []
-        for i, (doc, emb) in enumerate(zip(documents, embeddings, strict=False)):
+        for _i, (doc, emb) in enumerate(zip(documents, embeddings, strict=False)):
             md = doc.metadata or {}
             # Normalize metadata to a JSON-serializable dict
             # Prefer flattened mapping so custom fields are top-level (for filters_sql)
@@ -593,7 +593,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 )
                 if col:
                     updates = []
-                    for i, (chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
+                    for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
                         updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
                     with contextlib.suppress(Exception):
@@ -609,7 +609,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         continue
                     col = f"{field}_embedding"
                     updates = []
-                    for i, (chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
+                    for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
                         updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
                     with contextlib.suppress(Exception):

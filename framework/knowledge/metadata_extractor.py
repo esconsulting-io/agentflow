@@ -19,10 +19,10 @@ from framework.logging.enhanced_logger import get_logger
 
 # Optional imports for enhanced metadata extraction
 try:
-    from langchain.text_splitter import MarkdownHeaderTextSplitter
+    from langchain.text_splitter import MarkdownHeaderTextSplitter  # noqa: F401
 
     # Migrate to community loader per deprecation
-    from langchain_community.document_loaders import UnstructuredPDFLoader
+    from langchain_community.document_loaders import UnstructuredPDFLoader  # noqa: F401
 
     LANGCHAIN_AVAILABLE = True
 except ImportError:
@@ -393,7 +393,7 @@ class MetadataExtractor:
             # Simple readability approximation
             score = 206.835 - (1.015 * avg_words_per_sentence) - (84.6 * avg_chars_per_word / avg_words_per_sentence)
             return max(0.0, min(100.0, score))
-        except:
+        except Exception:
             return 0.0
 
     async def _extract_pdf_metadata(self, file_path: str, content: str) -> dict[str, Any]:
@@ -455,7 +455,7 @@ class MetadataExtractor:
                 parts = content.split("---", 2)
                 if len(parts) >= 3:
                     frontmatter = yaml.safe_load(parts[1])
-            except:
+            except Exception:
                 pass
 
         # Extract structure
@@ -479,7 +479,7 @@ class MetadataExtractor:
                 content_val = match.group(2)
                 if name in ["description", "keywords", "author"]:
                     meta_data[name] = content_val
-        except:
+        except Exception:
             pass
 
         return {**structure, **meta_data, "extraction_method": "html_parser"}

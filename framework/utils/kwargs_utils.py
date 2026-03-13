@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ..logging.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

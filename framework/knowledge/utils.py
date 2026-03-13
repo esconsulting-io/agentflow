@@ -71,12 +71,7 @@ def get_document_type_from_extension(file_path: str) -> str:
         Document type string (e.g., 'text', 'markdown', 'code', etc.)
         Defaults to 'text' for unknown extensions.
     """
-    if file_path.startswith("."):
-        # Direct extension passed
-        extension = file_path.lower()
-    else:
-        # Full path passed
-        extension = Path(file_path).suffix.lower()
+    extension = file_path.lower() if file_path.startswith(".") else Path(file_path).suffix.lower()
 
     return DOCUMENT_TYPE_MAPPING.get(extension, "text")
 

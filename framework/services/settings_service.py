@@ -133,12 +133,7 @@ class SettingsService:
             # Get existing user settings
             existing = await self._db.get_user_settings(user_id)
 
-            if existing:
-                # Merge new settings with existing
-                updated_settings = self._deep_merge(existing.settings, settings)
-            else:
-                # First time setting user settings
-                updated_settings = settings
+            updated_settings = self._deep_merge(existing.settings, settings) if existing else settings
 
             # Upsert to database
             await self._db.upsert_user_settings(user_id, updated_settings)

@@ -58,10 +58,8 @@ def parse_upload_file(content: str) -> list[dict[str, Any]]:
     # Try JSON array
     try:
         data = json.loads(text)
-        if isinstance(data, list):
-            # Ensure all items are dicts
-            if all(isinstance(item, dict) for item in data):
-                return data
+        if isinstance(data, list) and all(isinstance(item, dict) for item in data):
+            return data
         # Single object - wrap in list
         if isinstance(data, dict):
             return [data]

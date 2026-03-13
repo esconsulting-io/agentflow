@@ -8,7 +8,10 @@ for non-interactive environments like notebooks and scripts.
 import logging
 import os
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from framework.models.executable import ExecutionContext
 
 logger = logging.getLogger(__name__)
 

@@ -116,8 +116,6 @@ async def browse_kb_content(
                             "$${offset}$$", f"${offset_pos}"
                         )
                         rows = await conn.fetch(sql_final, *bind_params)
-                        from framework.knowledge.base import Document as KBDocument
-
                         documents = []
                         for r in rows:
                             # Parse chunk_metadata if it's a string (JSONB can be returned as string by asyncpg)

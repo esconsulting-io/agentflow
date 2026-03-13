@@ -7,7 +7,7 @@ bases used across the knowledge system.
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from pydantic import BaseModel  # type: ignore
 

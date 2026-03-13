@@ -125,7 +125,7 @@ async def _expand_context_batched(
             batch_results = await chunk_fetcher.fetch_neighbor_chunks_batch(fetch_requests)
 
             # Phase 3: Process batch results
-            for (doc, score), (document_id, center, _window) in zip(docs_needing_fetch, fetch_requests, strict=False):
+            for (doc, score), (document_id, _center, _window) in zip(docs_needing_fetch, fetch_requests, strict=False):
                 source_chunks = batch_results.get(document_id, [])
                 if source_chunks:
                     _process_source_chunks(doc, score, source_chunks, context_window, expanded_docs, expanded_results)

@@ -88,11 +88,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     return False
 
         # Check include patterns (if specified)
-        if self.include_patterns:
-            if not any(pattern.lower() in url.lower() for pattern in self.include_patterns):
-                return False
-
-        return True
+        return not self.include_patterns or any(pattern.lower() in url.lower() for pattern in self.include_patterns)
 
     def _extract_main_content(self, soup: BeautifulSoup, url: str) -> str:
         """Extract the main content from a webpage."""

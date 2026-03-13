@@ -95,7 +95,7 @@ class BatchLLMService:
 
         # Format results
         results = []
-        for item, llm_result in zip(items, llm_results, strict=False):
+        for _item, llm_result in zip(items, llm_results, strict=False):
             if not llm_result.get("success"):
                 results.append({"success": False, "result": None, "error": llm_result.get("error", "Unknown error")})
                 continue

@@ -18,6 +18,7 @@ Usage:
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import uuid
@@ -266,9 +267,8 @@ class KnowledgeBase:
             }
 
         # If contextual mode is "field", ensure context is in multi-vector fields
-        if self.contextual_model and self.contextual_mode == "field":
-            if "context" not in self.multi_vector_fields:
-                self.multi_vector_fields.append("context")
+        if self.contextual_model and self.contextual_mode == "field" and "context" not in self.multi_vector_fields:
+            self.multi_vector_fields.append("context")
 
         # Reranking configuration
         self.reranker_model = cfg.reranker_model
@@ -330,10 +330,8 @@ class KnowledgeBase:
         # Convert strategy string to enum if provided
         strategy_enum = ChunkingStrategy.RECURSIVE  # Default
         if self.chunking_strategy:
-            try:
+            with contextlib.suppress(ValueError, KeyError):
                 strategy_enum = ChunkingStrategy(self.chunking_strategy)
-            except (ValueError, KeyError):
-                pass  # Use default
 
         return ChunkingConfig(
             strategy=strategy_enum,

@@ -33,7 +33,7 @@ except ImportError:
     SEMANTIC_CHUNKING_AVAILABLE = False
 
 try:
-    from langchain_openai import OpenAIEmbeddings
+    from langchain_openai import OpenAIEmbeddings  # noqa: F401
 
     OPENAI_EMBEDDINGS_AVAILABLE = True
 except ImportError:

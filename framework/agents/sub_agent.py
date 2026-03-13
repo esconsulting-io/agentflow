@@ -7,7 +7,7 @@ Sub-agents maintain their own state, inherit context from parent, and follow Exe
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
@@ -64,14 +64,14 @@ class SubAgent(Agent):
                 ),
             ),
             "model": (
-                Optional[str],
+                str | None,
                 Field(
                     default=None,
                     description="Override the default LLM model for this sub-agent call.",
                 ),
             ),
             "temperature": (
-                Optional[float],
+                float | None,
                 Field(
                     default=None,
                     ge=0.0,
