@@ -77,7 +77,8 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "sparkline",
     "calendar",
     "meetings",
-    "activity_timeline",
+    "account_activity_timeline",
+    "contact_activity_timeline",
 }
 
 # Tags that use self-closing syntax: <tag attr="..." />

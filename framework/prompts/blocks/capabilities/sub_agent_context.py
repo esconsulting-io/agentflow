@@ -13,7 +13,8 @@ SUB_AGENT_CONTEXT = """You are a stateless sub-agent receiving isolated calls fr
 - Include all relevant IDs and metadata from tool results
 
 **Output Syntax:**
-Tables: use only payload tables like `<table data='[{"col":"val"}]' columns='["col"]' />`.
+Tables: ONLY for 4+ rows of structured data. For 1-3 records, use bullets or cite tags instead.
+Use only payload tables like `<table data='[{"col":"val"}]' columns='["col"]' />`.
 Never use raw HTML `<table>...</table>` or markdown pipe tables.
 Citations: `<cite type="TYPE" id="STABLE_ID" ...attrs></cite>`
 Inner cite text is optional; UI should render from attributes.

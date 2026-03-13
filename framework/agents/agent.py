@@ -1582,15 +1582,25 @@ class Agent(Executable):
         if temperature_override is not None:
             llm_config["temperature"] = temperature_override
         self._validate_llm_config(llm_config)
+        target_model = llm_config["model"]
+        current_response_provider = target_model.split("/")[0] if "/" in target_model else "openai"
+        if current_response_provider not in ("openai", "xai"):
+            current_response_provider = None
 
         tool_choice = "auto" if tools else "none"
         response_metadata: ResponseMetadata = {}
         last_response_id = context.custom_metrics.get("last_response_id")
-        if isinstance(last_response_id, str) and last_response_id.strip():
-            response_metadata["previous_response_id"] = last_response_id
+        last_response_provider = context.custom_metrics.get("last_response_provider")
+        if (
+            current_response_provider
+            and last_response_provider == current_response_provider
+            and isinstance(last_response_id, str)
+            and last_response_id.strip()
+        ):
+            response_metadata["previous_response_id"] = last_response_id.strip()
         create_response_kwargs = {
             "messages": working_messages,
-            "model": llm_config["model"],
+            "model": target_model,
             "temperature": llm_config["temperature"],
             "stream": True,
             "tools": tools,
@@ -1617,6 +1627,7 @@ class Agent(Executable):
                 e.model,
             )
             context.custom_metrics.pop("last_response_id", None)
+            context.custom_metrics.pop("last_response_provider", None)
             if context.conversation_id and not context.parent_call_id:
                 try:
                     await ConversationService.clear_last_response_id(context.conversation_id)
@@ -1749,18 +1760,33 @@ class Agent(Executable):
         reasoning_summary = completed_summary or reasoning_content_buffer or None
 
         # Store response_id for cross-turn chaining on native Responses API models.
+        # Non-native providers (Anthropic, Gemini) are invisible to chaining.
         resp_id = response_metadata.get("response_id")
-        if resp_id:
+        if current_response_provider and resp_id:
             context.add_custom_metric("last_response_id", resp_id)
+            context.add_custom_metric("last_response_provider", current_response_provider)
             if context.conversation_id and not context.parent_call_id:
                 try:
                     await ConversationService.set_last_response_id(
                         context.conversation_id,
                         resp_id,
+                        current_response_provider,
                     )
                 except Exception as e:
                     logger.warning(
                         "Failed to persist last_response_id for conversation '%s': %s",
+                        context.conversation_id,
+                        e,
+                    )
+        elif current_response_provider:
+            context.custom_metrics.pop("last_response_id", None)
+            context.custom_metrics.pop("last_response_provider", None)
+            if context.conversation_id and not context.parent_call_id:
+                try:
+                    await ConversationService.clear_last_response_id(context.conversation_id)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to clear last_response_id for conversation '%s': %s",
                         context.conversation_id,
                         e,
                     )
@@ -1883,15 +1909,32 @@ class Agent(Executable):
                 f"conversation_history length (seq_map={len(history_seq_map)}, "
                 f"history={len(context.conversation_history)})"
             )
-        if context.conversation_id and not context.parent_call_id:
+        current_model = model_override or self.config.llm_config.get("model")
+        current_response_provider = (
+            current_model.split("/")[0] if isinstance(current_model, str) and "/" in current_model else "openai"
+        )
+        if current_response_provider not in ("openai", "xai"):
+            current_response_provider = None
+        if current_response_provider and context.conversation_id and not context.parent_call_id:
             existing_response_id = context.custom_metrics.get("last_response_id")
-            if not isinstance(existing_response_id, str) or not existing_response_id.strip():
+            existing_response_provider = context.custom_metrics.get("last_response_provider")
+            has_matching_context_response = (
+                isinstance(existing_response_id, str)
+                and existing_response_id.strip()
+                and existing_response_provider == current_response_provider
+            )
+            if not has_matching_context_response:
                 try:
                     persisted_response_id = await ConversationService.get_last_response_id(
-                        context.conversation_id
+                        context.conversation_id,
+                        provider=current_response_provider,
                     )
                     if persisted_response_id:
                         context.add_custom_metric("last_response_id", persisted_response_id)
+                        context.add_custom_metric(
+                            "last_response_provider",
+                            current_response_provider,
+                        )
                 except Exception as e:
                     logger.warning(
                         "Failed to load last_response_id for conversation '%s': %s",

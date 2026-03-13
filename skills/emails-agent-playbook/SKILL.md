@@ -34,27 +34,31 @@ Stay grounded in actual email and delegated meeting evidence. The caller owns th
 
 ## Tool Contracts This Skill Relies On
 
-1. `emails(...)` is the default retrieval tool.
+1. **Entity information tools** provide rich account and contact context without delegating to another agent.
+   - `get_contact_information(contact_id=...)` requires a contact UUID. Returns profile, associated account, and engagement data.
+   - `get_account_information(account_id=...)` requires an account UUID. Returns profile, key contacts, open opportunities, engagement data, and support tickets.
+   - These require a UUID. If you only have a name, email, or domain, use `search_records` first to resolve it to a UUID, then pass that UUID to the information tool.
+2. `emails(...)` is the default retrieval tool.
    - Use it for date-scoped account, rep, sender, recipient, and direction filtering.
    - Prefer `account_id` or `account_ids` when account scope is known.
    - Use `sender_email` or `recipient_email` directly when you have a concrete contact email address.
    - Use `linked_only=True` when the question is explicitly about account-linked customer email.
-   - If you only have an account or contact name and need account-scoped retrieval, ask the caller for CRM-resolved context first. These tools do not resolve names on their own.
-2. `account_email_threads(account_id=...)` is the best account-level thread view.
+   - If you only have an account or contact name, use `search_records` to resolve the entity UUID first, then proceed with the resolved IDs.
+3. `account_email_threads(account_id=...)` is the best account-level thread view.
    - Use it when the question is about what has been discussed with an account across multiple conversations.
    - Use it when you need conversation clusters before drilling into individual messages.
    - Use it only when the caller has already resolved the account UUID.
-3. `email_threads(record_id=...)` is the record-scoped thread view.
+4. `email_threads(record_id=...)` is the record-scoped thread view.
    - Use it when the delegated task already gives a concrete record id and thread continuity matters.
    - Use it only when the caller has already resolved the record UUID.
-4. `get_email(email_id=...)` is the detail fetch tool.
+5. `get_email(email_id=...)` is the detail fetch tool.
    - Use it only after a search or thread call has identified the exact email that matters.
    - Avoid loading many full bodies when metadata and a few targeted details are enough.
-5. `draft_reply_email(email_id=..., body=..., reply_all=...)` is the safest reply path.
+6. `draft_reply_email(email_id=..., body=..., reply_all=...)` is the safest reply path.
    - Prefer it when replying to an existing thread because it preserves the right subject and recipient context.
-6. `draft_email(to=..., subject=..., body=...)` is for fresh outbound drafts.
+7. `draft_email(to=..., subject=..., body=...)` is for fresh outbound drafts.
    - Use it only when recipients and message intent are grounded in the task or evidence.
-7. `email_volume_analytics(...)` and `email_recipient_roles_analytics(...)` are pattern tools.
+8. `email_volume_analytics(...)` and `email_recipient_roles_analytics(...)` are pattern tools.
    - Use them for outreach volume or internal-vs-external mix questions, not for content summarization.
 
 ## Default Evidence Windows
@@ -91,9 +95,12 @@ Always state the window when you conclude there has been no recent outreach, no 
 ### 0) Resolve the target account, contact, or thread first
 
 Preferred path:
-1. If you already have `account_id` or `record_id`, use it.
-2. If you have a concrete contact email address, use `sender_email` or `recipient_email`.
-3. If you only have a human-readable account or contact name and need account-scoped retrieval, ask the caller to resolve it through CRM or other grounded context first.
+1. If you already have `account_id` or `record_id`, use it directly for email retrieval. If you also need entity context, call the matching information tool with that UUID.
+2. If you have a name, email address, or domain but not a UUID:
+   - `search_records(query="john@acme.com", objects=["contacts"])` → returns contact with `id` and `account_id`
+   - `search_records(query="Acme Corp", objects=["accounts"])` → returns account with `id`
+   - Then use the resolved UUID for email retrieval and optionally call `get_contact_information(contact_id=...)` or `get_account_information(account_id=...)` for rich context.
+3. If you have a concrete contact email address and just need email retrieval (not entity context), use `sender_email` or `recipient_email` directly without resolving a UUID.
 
 ### 1) Summarize what has been discussed with an account or contact
 

@@ -333,6 +333,7 @@ class TestResponseIdChaining:
             pass
 
         assert context.custom_metrics.get("last_response_id") == "resp_abc123"
+        assert context.custom_metrics.get("last_response_provider") == "openai"
 
     @pytest.mark.asyncio
     async def test_previous_response_id_passed_to_create_response(self, isolated_registry):
@@ -343,6 +344,7 @@ class TestResponseIdChaining:
         agent = Agent(name="TestAgent")
         context = ExecutionContext(call_id="test_chain")
         context.add_custom_metric("last_response_id", "resp_previous")
+        context.add_custom_metric("last_response_provider", "openai")
 
         async for _ in agent.chat(
             messages=[{"role": "user", "content": "follow up"}],
@@ -372,7 +374,7 @@ class TestResponseIdChaining:
             patch(
                 "framework.agents.agent.ConversationService.get_last_response_id",
                 new=AsyncMock(return_value="resp_persisted_latest"),
-            ),
+            ) as mock_get_last_response_id,
             patch(
                 "framework.agents.agent.ExecutionService.record_text_segment",
                 new=AsyncMock(),
@@ -391,6 +393,10 @@ class TestResponseIdChaining:
             ):
                 pass
 
+        mock_get_last_response_id.assert_awaited_once_with(
+            "conv_recover_chain",
+            provider="openai",
+        )
         assert mock_llm._last_previous_response_id == "resp_persisted_latest"
 
     @pytest.mark.asyncio
@@ -442,7 +448,9 @@ class TestResponseIdChaining:
         mock_set_last_response_id.assert_awaited_once_with(
             "conv_persist_meta",
             "resp_store_meta",
+            "openai",
         )
+        assert context.custom_metrics.get("last_response_provider") == "openai"
 
     @pytest.mark.asyncio
     async def test_stale_previous_response_id_cleared_and_retried(self, isolated_registry):
@@ -499,8 +507,107 @@ class TestResponseIdChaining:
         mock_set_last_response_id.assert_awaited_once_with(
             "conv_stale_chain",
             "resp_recovered",
+            "openai",
         )
         assert context.custom_metrics.get("last_response_id") == "resp_recovered"
+        assert context.custom_metrics.get("last_response_provider") == "openai"
+
+    @pytest.mark.asyncio
+    async def test_xai_previous_response_id_passed_to_create_response(self, isolated_registry):
+        """xAI chains with its own stored response ids."""
+        mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(
+            name="TestAgent",
+            llm_config={"model": "xai/grok-4", "temperature": 0.7},
+        )
+        context = ExecutionContext(call_id="test_xai_chain")
+        context.add_custom_metric("last_response_id", "7056b9a8-187f-934e-9316-0ff6ca15a009")
+        context.add_custom_metric("last_response_provider", "xai")
+
+        async for _ in agent.chat(
+            messages=[{"role": "user", "content": "follow up"}],
+            context=context,
+        ):
+            pass
+
+        assert mock_llm._last_previous_response_id == "7056b9a8-187f-934e-9316-0ff6ca15a009"
+
+    @pytest.mark.asyncio
+    async def test_mismatched_previous_response_id_not_passed_across_provider_switch(self, isolated_registry):
+        """Provider switches fall back to full history instead of reusing the wrong pointer."""
+        mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        context = ExecutionContext(call_id="test_provider_switch")
+        context.add_custom_metric("last_response_id", "7056b9a8-187f-934e-9316-0ff6ca15a009")
+        context.add_custom_metric("last_response_provider", "xai")
+
+        async for _ in agent.chat(
+            messages=[{"role": "user", "content": "follow up"}],
+            context=context,
+        ):
+            pass
+
+        assert mock_llm._last_previous_response_id is None
+
+    @pytest.mark.asyncio
+    async def test_xai_response_id_persisted_in_conversation_metadata(self, isolated_registry):
+        """xAI response ids are persisted with provider metadata."""
+        mock_llm = MockLLMServiceWithReasoning(
+            response_id="7056b9a8-187f-934e-9316-0ff6ca15a009",
+            responses=["Persist metadata."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+        agent = Agent(
+            name="TestAgent",
+            llm_config={"model": "xai/grok-4", "temperature": 0.7},
+        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(
+            side_effect=lambda history, **kwargs: history
+        )
+
+        context = ExecutionContext(
+            call_id="test_xai_persist_meta",
+            conversation_id="conv_xai_persist_meta",
+            conversation_history=[{"role": MessageRole.USER, "content": "hi"}],
+        )
+
+        with (
+            patch(
+                "framework.agents.agent.ExecutionService.record_text_segment",
+                new=AsyncMock(),
+            ),
+            patch(
+                "framework.agents.agent.ExecutionService.log_execution_metrics",
+                new=AsyncMock(),
+            ),
+            patch(
+                "framework.agents.agent.ConversationService.get_last_response_id",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "framework.agents.agent.ConversationService.set_last_response_id",
+                new=AsyncMock(),
+            ) as mock_set_last_response_id,
+        ):
+            async for _ in agent._do(
+                "hi",
+                context,
+                enable_retrieval=False,
+                enable_planning=False,
+                enable_reflection=False,
+            ):
+                pass
+
+        mock_set_last_response_id.assert_awaited_once_with(
+            "conv_xai_persist_meta",
+            "7056b9a8-187f-934e-9316-0ff6ca15a009",
+            "xai",
+        )
+        assert context.custom_metrics.get("last_response_provider") == "xai"
 
 
 class TestReasoningContentPassback:

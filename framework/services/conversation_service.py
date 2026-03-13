@@ -25,6 +25,27 @@ class ConversationService:
     LAST_RESPONSE_ID_METADATA_KEY = "llm_last_response_id"
 
     @staticmethod
+    def _normalize_last_response_provider(provider: str | None) -> str | None:
+        if not isinstance(provider, str):
+            return None
+        normalized = provider.strip()
+        if normalized not in ("openai", "xai"):
+            return None
+        return normalized
+
+    @staticmethod
+    def _deserialize_last_response_state(value: Any) -> tuple[str, str] | None:
+        if not isinstance(value, dict):
+            return None
+        provider = ConversationService._normalize_last_response_provider(
+            value.get("provider")
+        )
+        response_id = value.get("response_id")
+        if provider is None or not isinstance(response_id, str) or not response_id.strip():
+            return None
+        return provider, response_id.strip()
+
+    @staticmethod
     async def create_conversation(user_id: str | None = None, conversation_id: str | None = None,
                                   title: str | None = None, agent_id: str | None = None,
                                   agent_config: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None) -> ConversationData | None:
@@ -275,25 +296,46 @@ class ConversationService:
         return True
 
     @staticmethod
-    async def get_last_response_id(conversation_id: str) -> str | None:
+    async def get_last_response_id(
+        conversation_id: str,
+        provider: str | None = None,
+    ) -> str | None:
         """Get the last persisted Responses API response_id for a conversation."""
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
             return None
         metadata = conversation.metadata or {}
-        value = metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
-        if not isinstance(value, str) or not value.strip():
+        state = ConversationService._deserialize_last_response_state(
+            metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+        )
+        if state is None:
             return None
-        return value
+        stored_provider, response_id = state
+        requested_provider = ConversationService._normalize_last_response_provider(provider)
+        if requested_provider is not None and stored_provider != requested_provider:
+            return None
+        return response_id
 
     @staticmethod
-    async def set_last_response_id(conversation_id: str, response_id: str) -> None:
+    async def set_last_response_id(
+        conversation_id: str,
+        response_id: str,
+        provider: str,
+    ) -> None:
         """Persist the latest Responses API response_id for a conversation."""
         if not isinstance(response_id, str) or not response_id.strip():
             raise ValueError("response_id must be a non-empty string")
+        normalized_provider = ConversationService._normalize_last_response_provider(provider)
+        if normalized_provider is None:
+            raise ValueError("provider must be one of: openai, xai")
         await ConversationService.update_conversation(
             conversation_id,
-            metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: response_id},
+            metadata={
+                ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+                    "provider": normalized_provider,
+                    "response_id": response_id.strip(),
+                }
+            },
         )
 
     @staticmethod

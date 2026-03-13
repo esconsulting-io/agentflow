@@ -104,7 +104,8 @@ class TestTagRegistries:
             "sparkline",
             "calendar",
             "meetings",
-            "activity_timeline",
+            "account_activity_timeline",
+            "contact_activity_timeline",
         }
 
     def test_streaming_artifact_types_defined(self):
@@ -1201,8 +1202,8 @@ class TestUnbufferedStreamingTags:
 
     @pytest.mark.asyncio
     async def test_partial_activity_timeline_chunks_pass_through(self, middleware):
-        chunk1 = 'Before <activity_timeline>[{"type":"email","id":"e_1"'
-        chunk2 = '}]</activity_timeline> after'
+        chunk1 = 'Before <account_activity_timeline>{"account_id":"acc_1"'
+        chunk2 = ',"types":["email","meeting"]}</account_activity_timeline> after'
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)
