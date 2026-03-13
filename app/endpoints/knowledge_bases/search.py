@@ -1,14 +1,15 @@
+import asyncio
 from typing import Any
 
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
-from framework.middleware.auth0_middleware import Auth0User, get_optional_user
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
-from framework.knowledge.search_config import get_search_defaults
 from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.search_config import get_search_defaults
+from framework.middleware.auth0_middleware import Auth0User, get_optional_user
 
 
 @router.post(
@@ -52,7 +53,7 @@ from framework.knowledge.multi_kb_search import search_multiple_kbs
 async def search_knowledge_base(
     search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
-    current_user: Auth0User | None = Depends(get_optional_user),
+    _current_user: Auth0User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
@@ -68,17 +69,17 @@ async def search_knowledge_base(
     """
     # Get KB from database and ensure it's initialized
     kb = await get_kb_from_database(id)
-    
+
     if not kb._initialized:
         try:
             await kb.initialize()
         except Exception as e:
             logger.error(f"Failed to initialize KB '{kb.name}' for search: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to initialize knowledge base: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Failed to initialize knowledge base: {str(e)}") from e
 
     # Search using SearchParams
     from framework.knowledge.search_models import SearchParams
-    
+
     try:
         params = SearchParams(
             top_k=search_request.limit,
@@ -107,7 +108,7 @@ async def search_knowledge_base(
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Search failed for KB '{kb.name}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}") from e
 
     documents = search_documents_payload(search_results)
     return {
@@ -131,31 +132,34 @@ async def search_knowledge_base(
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
-    current_user: Auth0User | None = Depends(get_optional_user),
+    _current_user: Auth0User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """
     Search across multiple knowledge bases and return fused results.
-    
+
     Uses Reciprocal Rank Fusion (RRF) to combine results from multiple KBs
     into a single, consistently ranked result set.
     """
-    # Load all requested KBs
+    # Load all requested KBs concurrently
+    _kb_results = await asyncio.gather(
+        *(get_kb_from_database(kb_id) for kb_id in search_request.kb_ids),
+        return_exceptions=True,
+    )
     knowledge_bases = []
-    for kb_id in search_request.kb_ids:
-        try:
-            kb = await get_kb_from_database(kb_id)
-            knowledge_bases.append(kb)
-        except HTTPException as e:
-            if e.status_code == 404:
+    for kb_id, result in zip(search_request.kb_ids, _kb_results, strict=True):
+        if isinstance(result, Exception):
+            if isinstance(result, HTTPException) and result.status_code == 404:
                 logger.warning(f"KB '{kb_id}' not found, skipping")
-                continue
-            raise
-    
+            else:
+                raise result
+        else:
+            knowledge_bases.append(result)
+
     if not knowledge_bases:
         raise HTTPException(status_code=404, detail="No valid knowledge bases found")
-    
+
     per_kb_limit = search_request.per_kb_limit or search_request.limit
-    
+
     try:
         # Use shared multi-KB search utility with RRF fusion
         result = await search_multiple_kbs(
@@ -187,8 +191,8 @@ async def search_multiple_knowledge_bases(
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Multi-KB search failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
-    
+        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}") from e
+
     # Convert results to API format (results -> documents)
     # The shared utility returns "results", API expects "documents"
     documents = []
@@ -203,7 +207,7 @@ async def search_multiple_knowledge_bases(
             "char_count": chunk.get("char_count", 0),
             "word_count": chunk.get("word_count", 0),
         })
-    
+
     return {
         "documents": documents,
         "total_results": len(documents),
