@@ -76,9 +76,15 @@ async def list_kbs_from_database(limit: int = 100) -> list[KnowledgeBase]:
         result = await session.execute(query)
         kb_records = result.scalars().all()
 
-    # Load all KBs concurrently
+    # Load KBs concurrently (bounded to avoid exhausting the DB pool)
+    sem = asyncio.Semaphore(10)
+
+    async def _load(record_id: str) -> KnowledgeBase | None:
+        async with sem:
+            return await KnowledgeBase.load_from_database(record_id)
+
     results = await asyncio.gather(
-        *(KnowledgeBase.load_from_database(record.id) for record in kb_records),
+        *(_load(record.id) for record in kb_records),
         return_exceptions=True,
     )
     kbs = []

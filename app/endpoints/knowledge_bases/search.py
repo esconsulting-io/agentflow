@@ -140,13 +140,19 @@ async def search_multiple_knowledge_bases(
     Uses Reciprocal Rank Fusion (RRF) to combine results from multiple KBs
     into a single, consistently ranked result set.
     """
-    # Load all requested KBs concurrently
-    _kb_results = await asyncio.gather(
-        *(get_kb_from_database(kb_id) for kb_id in search_request.kb_ids),
+    # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
+    sem = asyncio.Semaphore(10)
+
+    async def _load(kb_id: str):
+        async with sem:
+            return await get_kb_from_database(kb_id)
+
+    kb_results = await asyncio.gather(
+        *(_load(kb_id) for kb_id in search_request.kb_ids),
         return_exceptions=True,
     )
     knowledge_bases = []
-    for kb_id, result in zip(search_request.kb_ids, _kb_results, strict=True):
+    for kb_id, result in zip(search_request.kb_ids, kb_results, strict=True):
         if isinstance(result, Exception):
             if isinstance(result, HTTPException) and result.status_code == 404:
                 logger.warning(f"KB '{kb_id}' not found, skipping")

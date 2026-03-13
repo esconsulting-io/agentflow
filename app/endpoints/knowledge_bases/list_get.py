@@ -175,15 +175,18 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None
                 logger.error(f"Error getting files from PGVector for KB '{id}': {e}")
         else:
             # Fallback to source_paths for non-PGVector KBs
-            for file_path in kb.source_paths:
-                try:
-                    from framework.utils.file_utils import get_file_metadata
+            from framework.utils.file_utils import get_file_metadata
 
-                    file_info = await get_file_metadata(file_path)
-                    files_data.append(file_info)
-                    total_size += file_info.get("size_bytes", 0)
-                except Exception as e:
-                    logger.warning(f"Could not get file info for '{file_path}': {e}")
+            file_results = await asyncio.gather(
+                *(get_file_metadata(fp) for fp in kb.source_paths),
+                return_exceptions=True,
+            )
+            for file_path, file_result in zip(kb.source_paths, file_results, strict=True):
+                if isinstance(file_result, Exception):
+                    logger.warning(f"Could not get file info for '{file_path}': {file_result}")
+                else:
+                    files_data.append(file_result)
+                    total_size += file_result.get("size_bytes", 0)
 
         total_chunks = kb_stats.get("total_chunks", 0)
         agents_using = _agents_using_kb(kb.name, await _load_agents_for_kb_usage())

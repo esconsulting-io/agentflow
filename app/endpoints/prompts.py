@@ -262,11 +262,11 @@ async def preview_system_prompt(
 
         # 1. Handle file attachments
         if request.attachment_ids:
-            _attachment_results = await asyncio.gather(
+            attachment_results = await asyncio.gather(
                 *(get_attachment_content(fid, tenant=current_user.tenant_name) for fid in request.attachment_ids),
                 return_exceptions=True,
             )
-            for file_id, result in zip(request.attachment_ids, _attachment_results, strict=True):
+            for file_id, result in zip(request.attachment_ids, attachment_results, strict=True):
                 if isinstance(result, Exception):
                     raise result
                 if result is None:
