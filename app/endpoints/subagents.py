@@ -5,6 +5,7 @@ Provides CRUD operations for dynamic sub-agents.
 System sub-agents (code-based) are read-only.
 """
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -109,17 +110,23 @@ async def list_sub_agents(
             include_system_agents=True,
         )
 
+        # Fetch all KB ID lists concurrently
+        kb_id_lists_raw = await asyncio.gather(
+            *(db.get_agent_kb_ids(a.agent_id) for a in sub_agents),
+            return_exceptions=True,
+        )
+
         result = []
-        for agent in sub_agents:
+        for agent, kb_ids in zip(sub_agents, kb_id_lists_raw, strict=True):
+            if isinstance(kb_ids, Exception):
+                logger.warning("Failed to load KB IDs for sub-agent '%s': %s", agent.agent_id, kb_ids)
+                kb_ids = []
             # Resolve icon metadata
             icon_metadata = IconResolver.get_icon_metadata(
                 icon=agent.icon,
                 icon_type=getattr(agent, 'icon_type', None),
                 icon_color=getattr(agent, 'icon_color', None)
             )
-
-            # Get KB IDs from junction table
-            kb_ids = await db.get_agent_kb_ids(agent.agent_id)
 
             impl_type = getattr(agent, 'implementation_type', 'system')
             result.append(SubAgentResponse(
@@ -362,10 +369,7 @@ async def update_sub_agent(
     Can only update user sub-agents (not system sub-agents).
     """
     try:
-        # Build updates dict (only include non-None fields)
-        updates = {}
-        for key, value in request.model_dump(exclude_none=True).items():
-            updates[key] = value
+        updates = request.model_dump(exclude_none=True)
 
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,

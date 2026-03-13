@@ -249,12 +249,11 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
 @router.get("/{agent_id}/config", response_model=AgentConfigResponse)
 async def get_agent_config(agent_id: str) -> AgentConfigResponse:
     """Get complete agent configuration."""
-    agent = await get_agent_by_id(agent_id)
-
-    # Get KB IDs from junction table
     db = await get_database()
-    kb_ids = await db.get_agent_kb_ids(agent_id)
-
+    agent, kb_ids = await asyncio.gather(
+        get_agent_by_id(agent_id),
+        db.get_agent_kb_ids(agent_id),
+    )
     return _build_agent_config_response(agent, kb_ids)
 
 
@@ -333,8 +332,8 @@ async def list_tools(
                 tool_obj = agent.tool_manager.get_tool(td.get("name"))
                 if tool_obj and hasattr(tool_obj, "requires_approval"):
                     td["requires_approval"] = bool(tool_obj.requires_approval())
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Could not determine requires_approval for tool '%s': %s", td.get("name"), e)
             # Ensure agent context is present for frontend grouping
             td["agent_id"] = td.get("agent_id") or agent_id
             td["agent_name"] = td.get("agent_name") or getattr(agent, "name", None)

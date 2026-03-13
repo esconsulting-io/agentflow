@@ -6,18 +6,18 @@ This module provides activity timeline data aggregated across domains:
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
+from app.endpoints.emails import RelatedEmailRecipient
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from tools.graphql.client_singleton import get_graphql_client
-from app.endpoints.emails import RelatedEmailRecipient
 
 logger = logging.getLogger(__name__)
 
@@ -625,37 +625,40 @@ async def query_activity_timeline(
         timeline: list[ActivityTimelineItem] = []
         domain_errors: dict[str, str] = {}
 
+        fetch_coros: dict[str, Any] = {}
         if include_emails:
-            try:
-                if contact_email:
-                    timeline.extend(await _fetch_emails_for_contact(
-                        client=client, contact_email=contact_email,
-                        days=request.days, limit=request.limit, bearer_token=bearer_token,
-                    ))
-                else:
-                    timeline.extend(await _fetch_emails_for_account(
-                        client=client, account_id=account_id,
-                        days=request.days, limit=request.limit, bearer_token=bearer_token,
-                    ))
-            except Exception as exc:
-                domain_errors["email"] = str(exc)
-                logger.error("Activity timeline email query failed", exc_info=True)
-
+            fetch_coros["email"] = (
+                _fetch_emails_for_contact(
+                    client=client, contact_email=contact_email,
+                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                )
+                if contact_email
+                else _fetch_emails_for_account(
+                    client=client, account_id=account_id,
+                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                )
+            )
         if include_meetings and account_id:
-            try:
-                if contact_email:
-                    timeline.extend(await _fetch_meetings_for_contact(
-                        client=client, account_id=account_id, contact_email=contact_email,
-                        days=request.days, limit=request.limit, bearer_token=bearer_token,
-                    ))
+            fetch_coros["meeting"] = (
+                _fetch_meetings_for_contact(
+                    client=client, account_id=account_id, contact_email=contact_email,
+                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                )
+                if contact_email
+                else _fetch_meetings_for_account(
+                    client=client, account_id=account_id,
+                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                )
+            )
+
+        if fetch_coros:
+            results = await asyncio.gather(*fetch_coros.values(), return_exceptions=True)
+            for domain, result in zip(fetch_coros.keys(), results, strict=True):
+                if isinstance(result, Exception):
+                    domain_errors[domain] = str(result)
+                    logger.error("Activity timeline %s query failed", domain, exc_info=result)
                 else:
-                    timeline.extend(await _fetch_meetings_for_account(
-                        client=client, account_id=account_id,
-                        days=request.days, limit=request.limit, bearer_token=bearer_token,
-                    ))
-            except Exception as exc:
-                domain_errors["meeting"] = str(exc)
-                logger.error("Activity timeline meeting query failed", exc_info=True)
+                    timeline.extend(result)
 
         if domain_errors:
             logger.warning("Activity timeline partial failure", extra={"domain_errors": domain_errors})
@@ -669,6 +672,6 @@ async def query_activity_timeline(
         return timeline[request.offset : request.offset + request.limit]
     except HTTPException:
         raise
-    except Exception as exc:
+    except Exception:
         logger.error("Activity timeline failed unexpectedly", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to load activity timeline data")

@@ -174,8 +174,8 @@ class AgentFactory:
         scoped_tool_ids = {t.id for t in scoped_tools}
 
         # Remove tools that aren't in the scoped set for this tenant
-        for name in list(agent.tool_manager._tools_by_name.keys()):
-            tool = agent.tool_manager._tools_by_name[name]
+        for name in list(agent.tool_manager.tools.keys()):
+            tool = agent.tool_manager.tools[name]
             if tool.id not in scoped_tool_ids:
                 agent.tool_manager.remove_tool(name)
 

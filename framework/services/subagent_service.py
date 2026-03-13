@@ -109,10 +109,11 @@ class SubAgentService:
             to_remove = current_kb_set - new_kb_set
             to_add = new_kb_set - current_kb_set
 
-            await asyncio.gather(
-                *(db.unassign_kb_from_agent(agent_id, kb_id) for kb_id in to_remove),
-                *(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in to_add),
-            )
+            if to_remove or to_add:
+                await asyncio.gather(
+                    *(db.unassign_kb_from_agent(agent_id, kb_id) for kb_id in to_remove),
+                    *(db.assign_kb_to_agent(agent_id, kb_id) for kb_id in to_add),
+                )
 
             logger.debug(f"Updated KB assignments for sub-agent '{agent_id}': {new_kb_ids}")
         
