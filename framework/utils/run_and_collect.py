@@ -9,8 +9,9 @@ AgentResult-style return), without changing the server/SSE contract.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, AsyncIterator
+from typing import Any
 
 from framework.models.executable import Event, EventType, Executable
 from framework.utils.event_collection import collect_events_to_json
@@ -94,4 +95,3 @@ async def run_and_collect(
         events=events,
         metrics=metrics,
     )
-

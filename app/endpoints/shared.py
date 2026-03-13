@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from framework.agents.agent import Agent
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.event_collection import collect_events_to_json
 
 logger = get_logger()
 
@@ -131,7 +130,7 @@ class BaseAgentRequest(BaseModel):
         """Validate that model_override is a supported model."""
         if v is not None and not is_supported_model(v):
             supported_models = get_supported_model_ids()
-            raise ValueError(f"Unsupported model '{v}'. " f"Supported models are: {', '.join(supported_models)}")
+            raise ValueError(f"Unsupported model '{v}'. Supported models are: {', '.join(supported_models)}")
         return v
 
     @field_validator("image_detail")
@@ -139,7 +138,7 @@ class BaseAgentRequest(BaseModel):
     def validate_image_detail(cls, v):
         """Validate that image_detail is a supported value."""
         if v is not None and v not in ["low", "high", "auto"]:
-            raise ValueError(f"Unsupported image_detail '{v}'. " f"Supported values are: 'low', 'high', 'auto'")
+            raise ValueError(f"Unsupported image_detail '{v}'. Supported values are: 'low', 'high', 'auto'")
         return v
 
 
@@ -163,6 +162,7 @@ class ToolCallRequest(BaseModel):
         if not normalized:
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
+
 
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
@@ -289,6 +289,7 @@ class KnowledgeBaseSearchRequest(BaseModel):
 
 
 # Response Models
+
 
 class ToolInfoResponse(BaseModel):
     """Response model for tool information."""
@@ -431,8 +432,7 @@ def get_agent_registry():
 
     # Agent registry must be set by calling set_agent_registry() during initialization
     raise RuntimeError(
-        "Agent registry not initialized. "
-        "set_agent_registry() must be called during application startup."
+        "Agent registry not initialized. set_agent_registry() must be called during application startup."
     )
 
 
@@ -477,5 +477,3 @@ def config_to_dict(config_obj: object) -> dict:
     if hasattr(config_obj, "__dict__"):
         return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
     return {}
-
-

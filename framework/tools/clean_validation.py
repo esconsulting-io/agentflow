@@ -68,9 +68,7 @@ def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ..
         overrides = {k: v for k, v in node.items() if k != "$ref"}
         fallback: dict[str, Any] = {"type": "object"}
         if overrides:
-            fallback.update(
-                {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
-            )
+            fallback.update({key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()})
         return fallback
 
     return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
@@ -91,9 +89,7 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
             # Build Literal[value1, value2, ...] dynamically.
             return Literal.__getitem__(tuple(enum_values))
         except Exception:
-            logger.warning(
-                f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping."
-            )
+            logger.warning(f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping.")
 
     json_type = prop_schema.get("type")
     if json_type == "array":
@@ -109,9 +105,7 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
     return _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
 
 
-def create_model_from_openai_schema(
-    schema: dict[str, Any] | None, *, model_name: str
-) -> type[BaseModel] | None:
+def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name: str) -> type[BaseModel] | None:
     """
     Create a Pydantic model from an OpenAI-style JSON schema:
     {"type":"object","properties":{...},"required":[...]}
@@ -187,10 +181,7 @@ def parse_tool_input_to_args(
             return parsed
 
         raise ToolValidationError(
-            message=(
-                f"Tool '{tool_name}' expected a JSON object. "
-                f"Got {type(parsed).__name__}: {parsed}"
-            ),
+            message=(f"Tool '{tool_name}' expected a JSON object. Got {type(parsed).__name__}: {parsed}"),
             tool_name=tool_name,
             details={"parsed_type": type(parsed).__name__, "parsed_value": parsed},
         )
@@ -278,10 +269,7 @@ def create_model_from_signature(
 
     # Create model class with strict config; reject extra fields consistently.
     model_name = f"{func_name}Parameters"
-    has_aliases = any(
-        isinstance(field_def[1], FieldInfo) and field_def[1].alias
-        for field_def in fields.values()
-    )
+    has_aliases = any(isinstance(field_def[1], FieldInfo) and field_def[1].alias for field_def in fields.values())
 
     model_config = ConfigDict(extra="forbid", populate_by_name=has_aliases)
     try:
@@ -361,13 +349,13 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
 
 {error_summary}
 
-Required parameters: {error_context['required_fields']}
-Optional parameters: {error_context['optional_fields']}
+Required parameters: {error_context["required_fields"]}
+Optional parameters: {error_context["optional_fields"]}
 You provided: {list(args.keys())}
 
 Please check the parameter names, types, and ensure all required parameters are provided."""
 
-        raise ToolValidationError(message=llm_message, tool_name=tool_name, details=error_context)
+        raise ToolValidationError(message=llm_message, tool_name=tool_name, details=error_context) from e
 
     except Exception as e:
         # Handle any other validation errors
@@ -382,7 +370,7 @@ Please check the parameter names, types, and ensure all required parameters are 
             message=f"Unexpected validation error for tool '{tool_name}': {str(e)}",
             tool_name=tool_name,
             details=error_context,
-        )
+        ) from e
 
 
 def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:

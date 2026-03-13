@@ -100,11 +100,11 @@ class BaseEmbedder(ABC):
 class BaseVectorDB(ABC):
     """
     Base vector database interface.
-    
+
     Defines core operations for document storage and retrieval with vector embeddings.
     Implementations should support multi-vector fields for advanced retrieval.
     """
-    
+
     @abstractmethod
     async def add_documents(
         self,

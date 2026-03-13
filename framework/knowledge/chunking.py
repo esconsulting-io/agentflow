@@ -66,19 +66,16 @@ def _count_tokens_optimized(text: str, model: str | None = None) -> int:
 
     if not LITELLM_AVAILABLE or not litellm:
         raise RuntimeError(
-            "LiteLLM is required for token counting but is not installed. "
-            "Install with: pip install litellm>=1.74.0"
+            "LiteLLM is required for token counting but is not installed. Install with: pip install litellm>=1.74.0"
         )
 
     # Use the actual default model from settings, not a hardcoded value
     target_model = model or DEFAULT_AGENT_LLM_MODEL
-    
+
     try:
         return litellm.token_counter(model=target_model, text=text)
     except Exception as e:
-        raise RuntimeError(
-            f"LiteLLM token counting failed for model '{target_model}': {e}"
-        ) from e
+        raise RuntimeError(f"LiteLLM token counting failed for model '{target_model}': {e}") from e
 
 
 def extract_chunk_provenance(
@@ -336,7 +333,7 @@ class BaseChunker(ABC):
     def _calculate_overlap(self, chunk_size: int) -> int:
         """
         Calculate overlap - auto-detects percentage vs absolute.
-        
+
         If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
         If overlap >= 1.0: Treat as absolute character/token count
         """
@@ -349,10 +346,7 @@ class BaseChunker(ABC):
 
     def _calculate_quality_metrics(self, text: str) -> ChunkQualityMetrics:
         """Calculate quality metrics for a chunk."""
-        if self.tokenizer == "litellm":
-            token_count = _count_tokens_optimized(text)
-        else:
-            token_count = 0
+        token_count = _count_tokens_optimized(text) if self.tokenizer == "litellm" else 0
         character_count = len(text)
         word_count = len(text.split())
         sentence_count = len([s for s in text.split(".") if s.strip()])
@@ -379,10 +373,7 @@ class BaseChunker(ABC):
             if check_max_tokens and token_count > self.config.max_tokens_per_chunk:
                 return False
 
-        if len(chunk.strip()) < self.config.min_chunk_size:
-            return False
-
-        return True
+        return not len(chunk.strip()) < self.config.min_chunk_size
 
     def _add_document_context(self, chunks: list[str], metadata: dict[str, Any] | None = None) -> list[str]:
         """Add document context to chunks if enabled."""
@@ -468,9 +459,8 @@ class RecursiveChunker(BaseChunker):
         current_position = 0
 
         for i, chunk in enumerate(chunks):
-            if not self._validate_chunk_quality(chunk):
-                if self.config.discard_short_chunks:
-                    continue
+            if not self._validate_chunk_quality(chunk) and self.config.discard_short_chunks:
+                continue
 
             quality_metrics = self._calculate_quality_metrics(chunk)
 
@@ -568,9 +558,8 @@ class SemanticChunker(BaseChunker):
 
         enhanced_docs = []
         for i, chunk in enumerate(chunks):
-            if not self._validate_chunk_quality(chunk):
-                if self.config.discard_short_chunks:
-                    continue
+            if not self._validate_chunk_quality(chunk) and self.config.discard_short_chunks:
+                continue
 
             quality_metrics = self._calculate_quality_metrics(chunk)
 
@@ -743,9 +732,8 @@ class TokenAwareChunker(BaseChunker):
     ) -> EnhancedDocument:
         """Create an enhanced document with proper metadata."""
         # Validate chunk quality (but don't check max tokens since we handled that above)
-        if not self._validate_chunk_quality(chunk, check_max_tokens=False):
-            if self.config.discard_short_chunks:
-                logger.debug("Discarding low-quality chunk")
+        if not self._validate_chunk_quality(chunk, check_max_tokens=False) and self.config.discard_short_chunks:
+            logger.debug("Discarding low-quality chunk")
 
         quality_metrics = self._calculate_quality_metrics(chunk)
 
@@ -963,10 +951,10 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
 
             if "overlap_percentage" in merged_config and "overlap" not in merged_config:
                 merged_config["overlap"] = merged_config.pop("overlap_percentage")
-            
+
             if "chunk_overlap" in merged_config and "overlap" not in merged_config:
                 merged_config["overlap"] = merged_config.pop("chunk_overlap")
-            
+
             # Remove obsolete fields
             merged_config.pop("overlap_strategy", None)
             merged_config.pop("use_percentage_overlap", None)

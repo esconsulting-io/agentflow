@@ -83,7 +83,8 @@ include it verbatim in your response where the artifact should appear. Do not re
 # Composed UI block (used by Main Agent via the "ui" block key)
 # ---------------------------------------------------------------------------
 
-UI = """<ui>
+UI = (
+    """<ui>
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 **When to use:**
@@ -124,7 +125,27 @@ Contact Activity Timeline:
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_SCHEDULED_TASK + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
+"""
+    + ARTIFACT_DRAFT_EMAIL
+    + "\n\n"
+    + ARTIFACT_DRAFT_MEETING_INVITE
+    + "\n\n"
+    + ARTIFACT_DRAFT_SLACK_MESSAGE
+    + "\n\n"
+    + ARTIFACT_SLACK_CHANNEL_HISTORY
+    + "\n\n"
+    + ARTIFACT_SLACK_THREAD_HISTORY
+    + "\n\n"
+    + ARTIFACT_DRAFT_ACCOUNT_SUMMARY
+    + "\n\n"
+    + ARTIFACT_COMPANY_NEWS
+    + "\n\n"
+    + ARTIFACT_DRAFT_SCHEDULED_TASK
+    + "\n\n"
+    + ARTIFACT_DRAFT_TASK
+    + "\n\n"
+    + ARTIFACT_PASSTHROUGH
+    + """
 
 **Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`
@@ -142,3 +163,4 @@ Wrap attribute values in double quotes. UI components are self-contained — do 
 
 Never wrap XML in code fences.
 </ui>"""
+)

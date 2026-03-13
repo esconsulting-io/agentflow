@@ -88,6 +88,7 @@ def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResp
         updated_at=_to_iso(record.get("updated_at")) or "",
     )
 
+
 # ---------------------------------------------------------------------------
 # UI View Builder
 # ---------------------------------------------------------------------------
@@ -104,9 +105,7 @@ def _build_assistant_metadata(
     issues are visible and can be fixed at write-time.
     """
     if not metric:
-        raise ValueError(
-            f"Missing execution metric for assistant message metadata (call_id={call_id})"
-        )
+        raise ValueError(f"Missing execution metric for assistant message metadata (call_id={call_id})")
 
     cm = getattr(metric, "custom_metrics", None) or {}
     required_keys = (
@@ -182,19 +181,21 @@ def _build_timeline_from_parts(
 
     # Group attachments by part_id
     attachments_by_id: dict[str, list[dict[str, Any]]] = {}
-    for att in (attachments or []):
+    for att in attachments or []:
         att_key = getattr(att, "part_id", None)
         if att_key:
             if att_key not in attachments_by_id:
                 attachments_by_id[att_key] = []
-            attachments_by_id[att_key].append({
-                "file_id": att.attachment_id,
-                "original_name": att.filename,
-                "file_type": att.file_type,
-                "file_size": att.file_size,
-                "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
-                "summary": att.metadata.get("summary") if att.metadata else None,
-            })
+            attachments_by_id[att_key].append(
+                {
+                    "file_id": att.attachment_id,
+                    "original_name": att.filename,
+                    "file_type": att.file_type,
+                    "file_size": att.file_size,
+                    "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
+                    "summary": att.metadata.get("summary") if att.metadata else None,
+                }
+            )
 
     metrics_by_call_id: dict[str, Any] = {m.call_id: m for m in metrics}
 
@@ -278,9 +279,7 @@ def _build_timeline_from_parts(
         """
         events: list[dict[str, Any]] = []
         response_part = (
-            response_parts_by_call_id.get(ep.call_id)
-            if isinstance(ep.call_id, str) and ep.call_id.strip()
-            else None
+            response_parts_by_call_id.get(ep.call_id) if isinstance(ep.call_id, str) and ep.call_id.strip() else None
         )
         dm = ep.display_metadata or {}
         display_label = dm.get("label") or dm.get("display_name") or ep.tool_name
@@ -295,32 +294,34 @@ def _build_timeline_from_parts(
         start_seq = start_seq_override if start_seq_override is not None else (ep.seq if ep.seq is not None else 0)
         seq_cursor = start_seq
 
-        events.append({
-            "type": "start",
-            "call_id": ep.call_id,
-            "parent_call_id": ep.parent_call_id,
-            "root_call_id": ep.root_call_id or ep.call_id,
-            "content": {"input": ep.input_data},
-            "display_config": {
-                "icon": dm.get("icon"),
-                "icon_color": dm.get("icon_color"),
-                "animation_type": dm.get("animation_type"),
-                "title": display_label,
-            },
-            "metadata": {
-                "display_name": display_label,
-                "label": dm.get("label"),
-                "content_type": dm.get("content_type"),
-                "non_blocking": is_non_blocking,
-                "execution_status": execution_status,
-                "show_prompt_to_user": dm.get("show_prompt_to_user", False),
-                "show_in_timeline": dm.get("show_in_timeline", True),
-            },
-            "timestamp": ep.started_at.isoformat() if ep.started_at else None,
-            "call_type": call_type,
-            "call_name": ep.tool_name,
-            "seq": start_seq,
-        })
+        events.append(
+            {
+                "type": "start",
+                "call_id": ep.call_id,
+                "parent_call_id": ep.parent_call_id,
+                "root_call_id": ep.root_call_id or ep.call_id,
+                "content": {"input": ep.input_data},
+                "display_config": {
+                    "icon": dm.get("icon"),
+                    "icon_color": dm.get("icon_color"),
+                    "animation_type": dm.get("animation_type"),
+                    "title": display_label,
+                },
+                "metadata": {
+                    "display_name": display_label,
+                    "label": dm.get("label"),
+                    "content_type": dm.get("content_type"),
+                    "non_blocking": is_non_blocking,
+                    "execution_status": execution_status,
+                    "show_prompt_to_user": dm.get("show_prompt_to_user", False),
+                    "show_in_timeline": dm.get("show_in_timeline", True),
+                },
+                "timestamp": ep.started_at.isoformat() if ep.started_at else None,
+                "call_type": call_type,
+                "call_name": ep.tool_name,
+                "seq": start_seq,
+            }
+        )
         seq_cursor += 1
 
         def _child_sort_key(cp: ConversationPartData) -> tuple[int, str]:
@@ -339,26 +340,24 @@ def _build_timeline_from_parts(
                 if not isinstance(interaction_event_type, str) or not interaction_event_type:
                     # Backward compatibility for pre-rename persisted records.
                     interaction_event_type = child_extra.get("approval_event_type")
-                if (
-                    child.part_type == "agent"
-                    and isinstance(interaction_event_type, str)
-                    and interaction_event_type
-                ):
+                if child.part_type == "agent" and isinstance(interaction_event_type, str) and interaction_event_type:
                     interaction_payload = child_extra.get("interaction_payload")
                     if interaction_payload is None:
                         # Backward compatibility for pre-rename persisted records.
                         interaction_payload = child_extra.get("approval_payload")
-                    events.append({
-                        "type": interaction_event_type,
-                        "call_id": ep.call_id,
-                        "parent_call_id": ep.parent_call_id,
-                        "root_call_id": ep.root_call_id or ep.call_id,
-                        "content": interaction_payload or {},
-                        "timestamp": child.started_at.isoformat() if child.started_at else None,
-                        "call_type": call_type,
-                        "call_name": ep.tool_name,
-                        "seq": seq_cursor,
-                    })
+                    events.append(
+                        {
+                            "type": interaction_event_type,
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "content": interaction_payload or {},
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                        }
+                    )
                     seq_cursor += 1
                 elif child.part_type == "agent" and child.content:
                     # Lift sub-agent text segments into the visible container.
@@ -369,18 +368,20 @@ def _build_timeline_from_parts(
                         child_metadata["content_type"] = child_extra.get("content_type")
                     if "show_in_timeline" in child_extra:
                         child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
-                    events.append({
-                        "type": "delta",
-                        "call_id": ep.call_id,
-                        "parent_call_id": ep.parent_call_id,
-                        "root_call_id": ep.root_call_id or ep.call_id,
-                        "content": child.content,
-                        "metadata": child_metadata or None,
-                        "timestamp": child.started_at.isoformat() if child.started_at else None,
-                        "call_type": call_type,
-                        "call_name": ep.tool_name,
-                        "seq": seq_cursor,
-                    })
+                    events.append(
+                        {
+                            "type": "delta",
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "content": child.content,
+                            "metadata": child_metadata or None,
+                            "timestamp": child.started_at.isoformat() if child.started_at else None,
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                        }
+                    )
                     seq_cursor += 1
                 elif is_execution_request_part_type(child.part_type):
                     nested_events, seq_cursor = _tool_events(child, start_seq_override=seq_cursor)
@@ -392,81 +393,87 @@ def _build_timeline_from_parts(
 
         terminal_part = response_part or ep
         if terminal_part.status == "completed" and terminal_part.completed_at:
-            events.append({
-                "type": "end",
-                "call_id": ep.call_id,
-                "parent_call_id": ep.parent_call_id,
-                "root_call_id": ep.root_call_id or ep.call_id,
-                "content": terminal_part.output_data,
-                "display_config": {
-                    "icon": dm.get("icon"),
-                    "icon_color": dm.get("icon_color"),
-                    "title": display_label,
-                    "duration_ms": terminal_part.duration_ms,
-                },
-                "metadata": {
-                    "display_name": display_label,
-                    "label": dm.get("label"),
-                    "content_type": dm.get("content_type"),
-                    "non_blocking": is_non_blocking,
-                    "execution_status": execution_status,
-                },
-                "timestamp": terminal_part.completed_at.isoformat(),
-                "call_type": call_type,
-                "call_name": ep.tool_name,
-                "seq": end_seq,
-            })
+            events.append(
+                {
+                    "type": "end",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "content": terminal_part.output_data,
+                    "display_config": {
+                        "icon": dm.get("icon"),
+                        "icon_color": dm.get("icon_color"),
+                        "title": display_label,
+                        "duration_ms": terminal_part.duration_ms,
+                    },
+                    "metadata": {
+                        "display_name": display_label,
+                        "label": dm.get("label"),
+                        "content_type": dm.get("content_type"),
+                        "non_blocking": is_non_blocking,
+                        "execution_status": execution_status,
+                    },
+                    "timestamp": terminal_part.completed_at.isoformat(),
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": end_seq,
+                }
+            )
         elif terminal_part.status == "failed" and terminal_part.error_info:
-            events.append({
-                "type": "error",
-                "call_id": ep.call_id,
-                "parent_call_id": ep.parent_call_id,
-                "root_call_id": ep.root_call_id or ep.call_id,
-                "content": terminal_part.error_info,
-                "display_config": {
-                    "icon": "exclamation-circle",
-                    "title": ep.tool_name,
-                    "duration_ms": terminal_part.duration_ms,
-                },
-                "metadata": {
-                    "display_name": display_label,
-                    "label": dm.get("label"),
-                    "non_blocking": is_non_blocking,
-                    "execution_status": execution_status,
-                },
-                "timestamp": (
-                    terminal_part.completed_at or terminal_part.started_at
-                ).isoformat() if (terminal_part.completed_at or terminal_part.started_at) else None,
-                "call_type": call_type,
-                "call_name": ep.tool_name,
-                "seq": end_seq,
-            })
+            events.append(
+                {
+                    "type": "error",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "content": terminal_part.error_info,
+                    "display_config": {
+                        "icon": "exclamation-circle",
+                        "title": ep.tool_name,
+                        "duration_ms": terminal_part.duration_ms,
+                    },
+                    "metadata": {
+                        "display_name": display_label,
+                        "label": dm.get("label"),
+                        "non_blocking": is_non_blocking,
+                        "execution_status": execution_status,
+                    },
+                    "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
+                    if (terminal_part.completed_at or terminal_part.started_at)
+                    else None,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": end_seq,
+                }
+            )
         elif terminal_part.status == "cancelled":
-            events.append({
-                "type": "end",
-                "call_id": ep.call_id,
-                "parent_call_id": ep.parent_call_id,
-                "root_call_id": ep.root_call_id or ep.call_id,
-                "content": terminal_part.output_data or {"cancelled": True},
-                "display_config": {
-                    "icon": dm.get("icon"),
-                    "icon_color": dm.get("icon_color"),
-                    "title": display_label,
-                    "duration_ms": terminal_part.duration_ms,
-                },
-                "metadata": {
-                    "display_name": "Cancelled",
-                    "label": dm.get("label"),
-                    "non_blocking": is_non_blocking,
-                    "execution_status": execution_status,
-                },
-                "timestamp": (
-                    terminal_part.completed_at or terminal_part.started_at
-                ).isoformat() if (terminal_part.completed_at or terminal_part.started_at) else None,
-                "call_type": call_type,
-                "call_name": ep.tool_name,
-                "seq": end_seq,
-            })
+            events.append(
+                {
+                    "type": "end",
+                    "call_id": ep.call_id,
+                    "parent_call_id": ep.parent_call_id,
+                    "root_call_id": ep.root_call_id or ep.call_id,
+                    "content": terminal_part.output_data or {"cancelled": True},
+                    "display_config": {
+                        "icon": dm.get("icon"),
+                        "icon_color": dm.get("icon_color"),
+                        "title": display_label,
+                        "duration_ms": terminal_part.duration_ms,
+                    },
+                    "metadata": {
+                        "display_name": "Cancelled",
+                        "label": dm.get("label"),
+                        "non_blocking": is_non_blocking,
+                        "execution_status": execution_status,
+                    },
+                    "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
+                    if (terminal_part.completed_at or terminal_part.started_at)
+                    else None,
+                    "call_type": call_type,
+                    "call_name": ep.tool_name,
+                    "seq": end_seq,
+                }
+            )
 
         return events, seq_cursor
 
@@ -546,9 +553,7 @@ def _build_timeline_from_parts(
         has_background_agent = any(_is_background_agent_part(ap) for ap in all_agent_parts)
         is_cancelled_root = any((ap.status or "") == "cancelled" for ap in all_agent_parts)
         error_agent_parts = [
-            ap
-            for ap in agent_parts
-            if bool(((getattr(ap, "extra_metadata", None) or {}).get("is_error")))
+            ap for ap in agent_parts if bool((getattr(ap, "extra_metadata", None) or {}).get("is_error"))
         ]
         is_error_root = bool(error_agent_parts)
 
@@ -575,33 +580,37 @@ def _build_timeline_from_parts(
             all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
             min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
             agent_start_seq = min_seq - 1 if min_seq > 0 else 0
-            unified_events.append({
-                "type": "start",
-                "call_id": root_call_id,
-                "parent_call_id": None,
-                "root_call_id": root_call_id,
-                "content": {},
-                "metadata": {"display_name": "Assistant"},
-                "timestamp": first_part.started_at.isoformat() if first_part.started_at else None,
-                "call_type": "agent",
-                "call_name": "Assistant",
-                "seq": agent_start_seq,
-            })
+            unified_events.append(
+                {
+                    "type": "start",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                    "content": {},
+                    "metadata": {"display_name": "Assistant"},
+                    "timestamp": first_part.started_at.isoformat() if first_part.started_at else None,
+                    "call_type": "agent",
+                    "call_name": "Assistant",
+                    "seq": agent_start_seq,
+                }
+            )
 
         # Agent text segments as delta events
         for ap in agent_parts:
             if ap.content:
-                unified_events.append({
-                    "type": "delta",
-                    "call_id": root_call_id,
-                    "parent_call_id": None,
-                    "root_call_id": root_call_id,
-                    "content": ap.content,
-                    "timestamp": ap.started_at.isoformat() if ap.started_at else None,
-                    "call_type": "agent",
-                    "call_name": "Assistant",
-                    "seq": ap.seq,
-                })
+                unified_events.append(
+                    {
+                        "type": "delta",
+                        "call_id": root_call_id,
+                        "parent_call_id": None,
+                        "root_call_id": root_call_id,
+                        "content": ap.content,
+                        "timestamp": ap.started_at.isoformat() if ap.started_at else None,
+                        "call_type": "agent",
+                        "call_name": "Assistant",
+                        "seq": ap.seq,
+                    }
+                )
 
         # Tool/sub-agent execution events (recursive via _tool_events)
         for ep in exec_parts:
@@ -631,18 +640,20 @@ def _build_timeline_from_parts(
             else:
                 terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
                 terminal_content = {"result": full_content}
-            unified_events.append({
-                "type": "end",
-                "call_id": root_call_id,
-                "parent_call_id": None,
-                "root_call_id": root_call_id,
-                "content": terminal_content,
-                "metadata": terminal_metadata,
-                "timestamp": last_agent.started_at.isoformat() if last_agent.started_at else None,
-                "call_type": "agent",
-                "call_name": "Assistant",
-                "seq": agent_end_seq,
-            })
+            unified_events.append(
+                {
+                    "type": "end",
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                    "content": terminal_content,
+                    "metadata": terminal_metadata,
+                    "timestamp": last_agent.started_at.isoformat() if last_agent.started_at else None,
+                    "call_type": "agent",
+                    "call_name": "Assistant",
+                    "seq": agent_end_seq,
+                }
+            )
 
         # Sort unified events by seq for deterministic ordering
         unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
@@ -667,7 +678,7 @@ def _build_timeline_from_parts(
                 asst_metadata = {}
 
         if is_error_root:
-            error_extra = (getattr(error_agent_parts[-1], "extra_metadata", None) or {})
+            error_extra = getattr(error_agent_parts[-1], "extra_metadata", None) or {}
             asst_metadata["is_error"] = True
             if error_extra.get("error_type"):
                 asst_metadata["error_type"] = error_extra.get("error_type")
@@ -697,6 +708,7 @@ def _build_timeline_from_parts(
     )
     return ui_messages
 
+
 # Router with authentication required for all routes
 router = APIRouter(
     prefix="/api/conversations",
@@ -713,19 +725,16 @@ async def list_all_conversations(
 ):
     """
     List all conversations with pagination (tenant-scoped).
-    
+
     Returns conversation summaries for sidebar display filtered by authenticated user's tenant.
-    
+
     Requires authentication.
     """
     try:
         conversations = await ConversationService.list_conversations(
-            user_id=current_user.auth0_user_id,
-            limit=limit,
-            offset=offset,
-            agent_id=agent_id
+            user_id=current_user.auth0_user_id, limit=limit, offset=offset, agent_id=agent_id
         )
-        
+
         return {
             "conversations": [
                 {
@@ -747,7 +756,7 @@ async def list_all_conversations(
         raise
     except Exception as e:
         logger.error(f"Error listing conversations: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list conversations")
+        raise HTTPException(status_code=500, detail="Failed to list conversations") from e
 
 
 @router.get("/{conversation_id}/timeline")
@@ -801,7 +810,7 @@ async def get_conversation_timeline(
         raise
     except Exception as e:
         logger.error(f"Error retrieving UI view for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve conversation timeline")
+        raise HTTPException(status_code=500, detail="Failed to retrieve conversation timeline") from e
 
 
 @router.get("/{conversation_id}/llm-format")
@@ -811,22 +820,22 @@ async def get_conversation_llm_format(
 ):
     """
     Get conversation history in the exact format passed to the LLM.
-    
+
     This endpoint returns the conversation messages exactly as they would be
     formatted and sent to the LLM, including:
     - System messages
-    - User messages  
+    - User messages
     - Assistant messages with tool calls
     - Tool response messages
-    
+
     Additionally, it reconstructs the conversation state at each turn to show
     what context was available when each message was generated.
-    
+
     This is useful for debugging and understanding what context the LLM receives.
-    
+
     Args:
         conversation_id: The unique conversation identifier
-        
+
     Returns:
         Complete conversation debug information including:
         - Final conversation state (all messages)
@@ -848,13 +857,15 @@ async def get_conversation_llm_format(
             role = h.get("role")
             if hasattr(role, "value"):
                 role = role.value
-            llm_messages.append({
-                "role": role,
-                "content": h.get("content", ""),
-                **({"tool_calls": h["tool_calls"]} if "tool_calls" in h else {}),
-                **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
-                **({"name": h["name"]} if "name" in h else {}),
-            })
+            llm_messages.append(
+                {
+                    "role": role,
+                    "content": h.get("content", ""),
+                    **({"tool_calls": h["tool_calls"]} if "tool_calls" in h else {}),
+                    **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
+                    **({"name": h["name"]} if "name" in h else {}),
+                }
+            )
 
         raw_parts = [
             {
@@ -886,7 +897,7 @@ async def get_conversation_llm_format(
         raise
     except Exception as e:
         logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve conversation LLM format")
+        raise HTTPException(status_code=500, detail="Failed to retrieve conversation LLM format") from e
 
 
 @router.get(
@@ -1002,17 +1013,17 @@ async def delete_conversation(
 ):
     """
     Delete a conversation and all associated data.
-    
+
     Deletes:
     - Conversation metadata
     - All messages
     - All tool calls
     - All execution metrics
     - All attachments
-    
+
     Args:
         conversation_id: The unique conversation identifier
-        
+
     Returns:
         Success confirmation
     """
@@ -1023,16 +1034,16 @@ async def delete_conversation(
         )
 
         success = await ConversationService.delete_conversation(conversation_id)
-        
+
         if not success:
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
-        
+
         return {"success": True, "conversation_id": conversation_id, "message": "Conversation deleted successfully"}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error deleting conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete conversation")
+        raise HTTPException(status_code=500, detail="Failed to delete conversation") from e
 
 
 @router.put("/{conversation_id}")
@@ -1043,16 +1054,16 @@ async def update_conversation(
 ):
     """
     Update conversation metadata.
-    
+
     Supports updating:
     - title
     - is_active (for archiving)
     - metadata
-    
+
     Args:
         conversation_id: The unique conversation identifier
         updates: Dictionary of fields to update
-        
+
     Returns:
         Updated conversation data
     """
@@ -1064,17 +1075,17 @@ async def update_conversation(
 
         if not updates:
             raise HTTPException(status_code=400, detail="No updates provided")
-        
+
         updated_conv = await ConversationService.update_conversation(
             conversation_id,
             title=updates.get("title"),
             is_active=updates.get("is_active"),
             metadata=updates.get("metadata"),
         )
-        
+
         if not updated_conv:
             raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
-        
+
         return {
             "success": True,
             "conversation": {
@@ -1082,11 +1093,10 @@ async def update_conversation(
                 "title": updated_conv.title,
                 "is_active": updated_conv.is_active,
                 "updated_at": updated_conv.updated_at.isoformat(),
-            }
+            },
         }
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error updating conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to update conversation")
-
+        raise HTTPException(status_code=500, detail="Failed to update conversation") from e

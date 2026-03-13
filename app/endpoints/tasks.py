@@ -44,16 +44,12 @@ class CreateTaskRequest(BaseModel):
     source: str = Field("syncly", description="Source identifier")
     description: str | None = Field(None, description="Task description")
     dueAt: str | None = Field(None, description="ISO datetime for due date")
-    assignee_user_ids: list[str] | None = Field(
-        None, description="Array of user IDs to assign"
-    )
+    assignee_user_ids: list[str] | None = Field(None, description="Array of user IDs to assign")
     record_type: str | None = Field(None, description="CRM record type")
     record_uuid: str | None = Field(None, description="CRM record UUID")
     meeting_uuid: str | None = Field(None, description="Meeting UUID")
     is_agenda: bool | None = Field(None, description="Whether this is an agenda item")
-    is_follow_up: bool | None = Field(
-        None, description="Whether this is a follow-up task"
-    )
+    is_follow_up: bool | None = Field(None, description="Whether this is a follow-up task")
 
 
 class UpdateTaskRequest(BaseModel):
@@ -62,9 +58,7 @@ class UpdateTaskRequest(BaseModel):
     name: str | None = Field(None, description="New task name")
     description: str | None = Field(None, description="New task description")
     dueAt: str | None = Field(None, description="New due date (ISO datetime)")
-    assignee_user_ids: list[str] | None = Field(
-        None, description="New array of assignee user IDs"
-    )
+    assignee_user_ids: list[str] | None = Field(None, description="New array of assignee user IDs")
 
 
 # --- Helper Functions ---
@@ -91,11 +85,7 @@ def extract_bearer_token(request: Request) -> str:
         )
 
     # Remove "Bearer " prefix if present
-    bearer_token = (
-        auth_header.replace("Bearer ", "")
-        if auth_header.startswith("Bearer ")
-        else auth_header
-    )
+    bearer_token = auth_header.replace("Bearer ", "") if auth_header.startswith("Bearer ") else auth_header
 
     return bearer_token
 
@@ -172,13 +162,13 @@ async def list_tasks(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch tasks from GraphQL API: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error listing tasks: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list tasks",
-        )
+        ) from e
 
 
 @router.post("/")
@@ -254,13 +244,13 @@ async def create_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to create task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error creating task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create task",
-        )
+        ) from e
 
 
 @router.get("/{task_uuid}")
@@ -304,22 +294,20 @@ async def get_task(
         if "task" in response:
             return {"task": response["task"]}
 
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Task not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
     except ToolError as e:
         logger.error(f"GraphQL error fetching task: {e}")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error fetching task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to fetch task",
-        )
+        ) from e
 
 
 @router.patch("/{task_uuid}")
@@ -418,13 +406,13 @@ async def update_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to update task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error updating task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update task",
-        )
+        ) from e
 
 
 @router.post("/{task_uuid}/toggle")
@@ -475,13 +463,13 @@ async def toggle_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to toggle task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error toggling task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to toggle task",
-        )
+        ) from e
 
 
 @router.delete("/{task_uuid}")
@@ -529,11 +517,10 @@ async def delete_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to delete task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error deleting task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete task",
-        )
-
+        ) from e

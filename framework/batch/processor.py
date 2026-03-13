@@ -3,6 +3,7 @@ Batch job processor.
 
 Handles background processing of batch jobs submitted via the API.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -42,7 +43,7 @@ async def process_batch_job(
 ) -> None:
     """
     Process a batch job in the background.
-    
+
     Args:
         job_id: Unique job identifier
         request_payload: Serialized CompletionRequest
@@ -69,7 +70,7 @@ async def process_batch_job(
             tenant_id=tenant_id,
             cancellation_token=cancellation_token,
         )
-        
+
         # Format results for storage
         formatted = [
             {
@@ -80,7 +81,7 @@ async def process_batch_job(
             }
             for record in results
         ]
-        
+
         await save_results(job_id, formatted)
         completed = await mark_completed(job_id)
         if not completed:
@@ -91,13 +92,16 @@ async def process_batch_job(
                     extra={"job_id": job_id, "tenant_id": tenant_id},
                 )
                 return
-        
-        logger.info(f"Batch job {job_id} completed successfully", extra={
-            "job_id": job_id,
-            "tenant_id": tenant_id,
-            "total_items": len(formatted),
-            "successful_items": sum(1 for r in formatted if r["success"]),
-        })
+
+        logger.info(
+            f"Batch job {job_id} completed successfully",
+            extra={
+                "job_id": job_id,
+                "tenant_id": tenant_id,
+                "total_items": len(formatted),
+                "successful_items": sum(1 for r in formatted if r["success"]),
+            },
+        )
     except OperationCancelled:
         await mark_cancelled(job_id, "Operation cancelled by user request")
         logger.info(
@@ -105,11 +109,15 @@ async def process_batch_job(
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
     except Exception as exc:
-        logger.error(f"Batch job {job_id} failed: {exc}", exc_info=True, extra={
-            "job_id": job_id,
-            "tenant_id": tenant_id,
-            "error": str(exc),
-        })
+        logger.error(
+            f"Batch job {job_id} failed: {exc}",
+            exc_info=True,
+            extra={
+                "job_id": job_id,
+                "tenant_id": tenant_id,
+                "error": str(exc),
+            },
+        )
         await mark_failed(job_id, str(exc))
     finally:
         await deregister_call(batch_call_id)
@@ -176,7 +184,9 @@ async def process_async_job(
         raw_args = _require_non_empty_str(request_payload.get("raw_args"), "raw_args")
         parent_call_id = _require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
         root_call_id_raw = request_payload.get("root_call_id")
-        root_call_id = _require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
+        root_call_id = (
+            _require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
+        )
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
         request_context = request_payload.get("request_context")
         if request_context is not None and not isinstance(request_context, dict):
@@ -260,10 +270,7 @@ def _coerce_output_data(result: Any) -> dict[str, Any] | None:
 
 
 def _is_cancelled_result(result: Any) -> bool:
-    return (
-        isinstance(result, dict)
-        and str(result.get("error_type") or "") == "OperationCancelled"
-    )
+    return isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
 
 
 def _single_result(success: bool, result: Any) -> list[dict[str, Any]]:
@@ -274,10 +281,7 @@ def _is_duplicate_background_part_error(exc: Exception) -> bool:
     cursor: Exception | None = exc
     while cursor is not None:
         message = str(cursor).lower()
-        if (
-            "duplicate key value violates unique constraint" in message
-            and "conversation_parts" in message
-        ):
+        if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
             return True
         if "unique constraint failed: conversation_parts.part_id" in message:
             return True
@@ -313,9 +317,7 @@ async def _trigger_agent_background_followup(
     """
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation or not conversation.agent_id:
-        raise ValueError(
-            f"Conversation '{conversation_id}' is missing an agent_id required for background follow-up."
-        )
+        raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for background follow-up.")
 
     from framework.agents.agent import Agent
     from framework.agents.agent_factory import AgentFactory
@@ -860,9 +862,7 @@ async def process_sub_agent_job(
             ),
             timeout=timeout_seconds,
         )
-        success = not (
-            isinstance(background_result, dict) and "error_message" in background_result
-        )
+        success = not (isinstance(background_result, dict) and "error_message" in background_result)
         await save_results(job_id, _single_result(success, background_result))
     except asyncio.TimeoutError:
         background_result = {
@@ -959,9 +959,7 @@ async def process_tool_job(
             ),
             timeout=timeout_seconds,
         )
-        success = not (
-            isinstance(background_result, dict) and "error_message" in background_result
-        )
+        success = not (isinstance(background_result, dict) and "error_message" in background_result)
         await save_results(job_id, _single_result(success, background_result))
     except asyncio.TimeoutError:
         background_result = {
@@ -1001,4 +999,3 @@ __all__ = [
     "process_tool_job",
     "_trigger_scheduled_sleep_followup",
 ]
-

@@ -1,25 +1,27 @@
 """Tenant-aware LLM configuration and API key management"""
+
 import uuid
-from datetime import datetime, timezone
+
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
+
 from framework.database.connection import get_database
-from framework.utils.datetime_utils import utc_now_naive
 from framework.database.migration_models import LLMConfigurationModel
-from framework.services.secrets_manager import SecretsManagerService
-from framework.utils.encryption import get_encryption_service
 from framework.logging.enhanced_logger import get_logger
+from framework.services.secrets_manager import SecretsManagerService
+from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
 
 
 class TenantLLMService:
     """Manages tenant-specific LLM configurations and API keys"""
-    
+
     def __init__(self):
         self.secrets_manager = SecretsManagerService()
         self._encryption = None  # Lazy-loaded only when needed
-    
+
     def _get_encryption(self):
         """Lazy-load encryption service only when needed (for tenant keys)"""
         if self._encryption is None:
@@ -32,25 +34,25 @@ class TenantLLMService:
                     "Set ENCRYPTION_KEY to a 64-character hex string (32 bytes)."
                 ) from e
         return self._encryption
-    
+
     async def get_api_key(self, tenant_id: str, provider: str) -> str | None:
         """
         Get API key for tenant and provider.
-        
+
         Behavior depends on tenant's opt-in status:
         - If tenant uses custom keys: ONLY return tenant key (never fallback to Syncly)
         - If tenant uses Syncly keys: ONLY return Syncly key (never check database)
-        
+
         Args:
             tenant_id: Tenant identifier
             provider: LLM provider (openai, anthropic, google, xai)
-            
+
         Returns:
             API key string or None
         """
         # Check if tenant has opted in to use custom API keys
         uses_custom_keys = await self._tenant_uses_custom_keys(tenant_id)
-        
+
         if uses_custom_keys:
             # Tenant opted in: ONLY use their custom key, never fallback
             tenant_key = await self._get_tenant_key(tenant_id, provider)
@@ -73,35 +75,37 @@ class TenantLLMService:
             else:
                 logger.warning(f"No default Syncly API key available for provider {provider}")
                 return None
-    
+
     async def _tenant_uses_custom_keys(self, tenant_id: str) -> bool:
         """
         Check if tenant has opted in to use custom API keys.
-        
+
         Args:
             tenant_id: Tenant identifier (can be UUID string or Auth0 tenant ID)
-            
+
         Returns:
             True if tenant uses custom keys, False otherwise
         """
         db = await get_database()
-        
+
         try:
             async with db.async_session_factory() as session:
                 result = await session.execute(
-                    sa.select(LLMConfigurationModel).where(
+                    sa.select(LLMConfigurationModel)
+                    .where(
                         sa.and_(
                             LLMConfigurationModel.key_source == "tenant",
-                            LLMConfigurationModel.is_active == True,
+                            LLMConfigurationModel.is_active,
                             LLMConfigurationModel.deleted_at.is_(None),
                         )
-                    ).limit(1)
+                    )
+                    .limit(1)
                 )
                 has_keys = result.scalar_one_or_none() is not None
                 if has_keys:
                     logger.debug(f"Tenant {tenant_id} has custom keys - opted in")
                 return has_keys
-                
+
         except ProgrammingError as e:
             # Tables don't exist yet - default to Syncly keys
             if "does not exist" in str(e):
@@ -112,16 +116,11 @@ class TenantLLMService:
             # On any error, default to Syncly keys (safe fallback)
             logger.warning(f"Error checking tenant custom keys flag for {tenant_id}: {e}. Defaulting to Syncly keys.")
             return False
-    
-    async def _set_tenant_uses_custom_keys_in_session(
-        self, 
-        tenant_id: str, 
-        use_custom: bool, 
-        session
-    ) -> None:
+
+    async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, session) -> None:
         """
         Set the tenant's opt-in flag for using custom API keys (within existing session).
-        
+
         Args:
             tenant_id: Tenant identifier
             use_custom: True to use custom keys, False to use Syncly keys
@@ -129,11 +128,11 @@ class TenantLLMService:
         """
 
         logger.debug(f"Ignoring explicit opt-in flag set for {tenant_id} (use_custom={use_custom})")
-    
+
     async def set_tenant_uses_custom_keys(self, tenant_id: str, use_custom: bool) -> None:
         """
         Public method to set tenant's opt-in flag for using custom API keys.
-        
+
         Args:
             tenant_id: Tenant identifier
             use_custom: True to use custom keys, False to use Syncly keys
@@ -142,29 +141,29 @@ class TenantLLMService:
         async with db.async_session_factory() as session:
             await self._set_tenant_uses_custom_keys_in_session(tenant_id, use_custom, session)
             await session.commit()
-    
+
     async def _get_tenant_key(self, tenant_id: str, provider: str) -> str | None:
         """Fetch and decrypt tenant API key from database"""
         db = await get_database()
-        
+
         try:
             async with db.async_session_factory() as session:
                 result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
                             LLMConfigurationModel.provider == provider,
-                            LLMConfigurationModel.is_active == True,
-                            LLMConfigurationModel.key_source == 'tenant',
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.key_source == "tenant",
                             LLMConfigurationModel.encrypted_api_key.isnot(None),
                             LLMConfigurationModel.deleted_at.is_(None),
                         )
                     )
                 )
                 config = result.scalar_one_or_none()
-                
+
                 if not config or not config.encrypted_api_key:
                     return None
-                
+
                 # Decrypt the API key - gracefully fall back to default keys if encryption unavailable
                 try:
                     return self._get_encryption().decrypt(config.encrypted_api_key)
@@ -190,33 +189,28 @@ class TenantLLMService:
                 return None
             # Re-raise other database errors
             raise
-    
+
     async def save_tenant_key(
-        self,
-        tenant_id: str,
-        provider: str,
-        api_key: str,
-        user_id: str,
-        model_preferences: dict | None = None
+        self, tenant_id: str, provider: str, api_key: str, user_id: str, model_preferences: dict | None = None
     ) -> LLMConfigurationModel:
         """
         Save or update tenant API key configuration.
-        
+
         Automatically opts tenant in to use custom keys when saving their first key.
-        
+
         Args:
             tenant_id: Tenant identifier
             provider: LLM provider
             api_key: API key to encrypt and store
             user_id: User ID for audit trail
             model_preferences: Optional model preferences dict
-            
+
         Returns:
             LLMConfigurationModel instance
         """
         db = await get_database()
         encrypted_key = self._get_encryption().encrypt(api_key)
-        
+
         async with db.async_session_factory() as session:
             # Check if config exists
             result = await session.execute(
@@ -228,13 +222,13 @@ class TenantLLMService:
                 )
             )
             existing = result.scalar_one_or_none()
-            
+
             is_new_key = existing is None
-            
+
             if existing:
                 # Update existing
                 existing.encrypted_api_key = encrypted_key
-                existing.key_source = 'tenant'
+                existing.key_source = "tenant"
                 existing.model_preferences = model_preferences
                 existing.updated_by_user_id = user_id
                 existing.is_active = True
@@ -245,7 +239,7 @@ class TenantLLMService:
                     uuid=str(uuid.uuid4()),
                     provider=provider,
                     encrypted_api_key=encrypted_key,
-                    key_source='tenant',
+                    key_source="tenant",
                     model_preferences=model_preferences,
                     is_active=True,
                     created_by_user_id=user_id,
@@ -253,7 +247,7 @@ class TenantLLMService:
                 )
                 session.add(existing)
                 logger.info(f"Created new LLM config for {tenant_id}/{provider}")
-            
+
             # Auto-opt-in tenant to use custom keys when saving first key
             if is_new_key:
                 try:
@@ -261,48 +255,48 @@ class TenantLLMService:
                 except Exception as e:
                     # Don't fail the save if we can't set the flag
                     logger.warning(f"Could not auto-opt-in tenant {tenant_id}: {e}")
-            
+
             await session.commit()
             await session.refresh(existing)
             return existing
-    
+
     async def get_tenant_configurations(self, tenant_id: str) -> list[LLMConfigurationModel]:
         """
         Get all active LLM configurations for a tenant.
-        
+
         Args:
             tenant_id: Tenant identifier
-            
+
         Returns:
             List of LLMConfigurationModel instances
         """
         db = await get_database()
-        
+
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
-                        LLMConfigurationModel.is_active == True,
+                        LLMConfigurationModel.is_active,
                         LLMConfigurationModel.deleted_at.is_(None),
                     )
                 )
             )
             return list(result.scalars().all())
-    
+
     async def delete_tenant_key(self, tenant_id: str, config_uuid: str, user_id: str) -> bool:
         """
         Soft delete a tenant LLM configuration.
-        
+
         Args:
             tenant_id: Tenant identifier
             config_uuid: Configuration UUID
             user_id: User ID for audit trail
-            
+
         Returns:
             True if deleted, False if not found
         """
         db = await get_database()
-        
+
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
@@ -313,16 +307,14 @@ class TenantLLMService:
                 )
             )
             config = result.scalar_one_or_none()
-            
+
             if not config:
                 return False
-            
+
             # Soft delete
             config.deleted_at = utc_now_naive()
             config.updated_by_user_id = user_id
             await session.commit()
-            
+
             logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
             return True
-
-

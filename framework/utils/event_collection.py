@@ -44,9 +44,7 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
                     continue
 
                 if event.seq is None:
-                    raise ValueError(
-                        f"Event missing seq (call_id={event.call_id}, type={event.type.value})"
-                    )
+                    raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
                 events.append(event_to_base_dict(event))
             else:
@@ -64,4 +62,3 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
             }
         )
     return events
-

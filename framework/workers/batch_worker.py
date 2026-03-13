@@ -9,12 +9,11 @@ Can be run as:
 Or deployed as an ECS task with TENANT environment override.
 """
 
-import os
-import json
 import contextlib
-from typing import Optional, Any
+import json
+import os
+from typing import Any
 
-from framework.workers.base import TenantWorker, PollingWorker
 from framework.batch.job_store import (
     get_pending_jobs,
     mark_failed,
@@ -23,6 +22,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.processor import process_async_job, process_batch_job
 from framework.logging.enhanced_logger import get_logger
+from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
 
@@ -30,23 +30,23 @@ logger = get_logger()
 class BatchJobWorker(PollingWorker):
     """
     Worker that processes batch jobs for a tenant.
-    
+
     Polls for pending batch jobs and processes them one at a time.
     Uses the TENANT environment variable to connect to the correct
     tenant database.
-    
+
     Usage:
         # Set environment and run
         export TENANT=acme-corp
         python -m framework.workers.batch_worker
-        
+
         # Or in code:
         worker = BatchJobWorker()
         await worker.start()
     """
-    
+
     poll_interval: int = 10  # Check for new jobs every 10 seconds
-    
+
     async def poll(self) -> None:
         """Check for and process pending batch jobs."""
         try:
@@ -59,26 +59,24 @@ class BatchJobWorker(PollingWorker):
 
             # Get pending jobs for this tenant
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant)
-            
+
             if not pending_jobs:
                 logger.debug(f"No pending batch jobs for tenant '{self.tenant}'")
                 return
-            
-            logger.info(
-                f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'"
-            )
-            
+
+            logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
+
             # Process each job
             for job in pending_jobs:
                 await self._process_job(job)
-                
+
         except Exception as e:
             logger.error(f"Error polling for batch jobs: {e}", exc_info=True)
-    
+
     async def _process_job(self, job: dict[str, Any]) -> None:
         """
         Process a single batch job.
-        
+
         Args:
             job: Job record from the database
         """
@@ -86,7 +84,7 @@ class BatchJobWorker(PollingWorker):
         if not job_id:
             logger.error("Job missing job_id, skipping")
             return
-        
+
         logger.info(f"Processing batch job {job_id} for tenant '{self.tenant}'")
 
         metadata = job.get("metadata")
@@ -94,7 +92,7 @@ class BatchJobWorker(PollingWorker):
             with contextlib.suppress(Exception):
                 metadata = json.loads(metadata)
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
-        
+
         try:
             request_payload = job.get("request_payload", {})
             if operation in {"sub_agent_async", "tool_async"}:
@@ -125,20 +123,20 @@ class BatchJobWorker(PollingWorker):
 class SingleBatchJobWorker(TenantWorker):
     """
     Worker that processes a single batch job and exits.
-    
+
     Useful for ECS tasks where each task processes one job.
     Reads JOB_ID from environment in addition to TENANT.
-    
+
     Usage:
         export TENANT=acme-corp
         export JOB_ID=job-12345
         python -m framework.workers.batch_worker --single
     """
-    
-    def __init__(self, tenant: Optional[str] = None, job_id: Optional[str] = None):
+
+    def __init__(self, tenant: str | None = None, job_id: str | None = None):
         """
         Initialize the worker.
-        
+
         Args:
             tenant: Optional tenant name (defaults to TENANT env var)
             job_id: Optional job ID (defaults to JOB_ID env var)
@@ -146,21 +144,19 @@ class SingleBatchJobWorker(TenantWorker):
         super().__init__(tenant)
         self.job_id = job_id or os.environ.get("JOB_ID")
         if not self.job_id:
-            raise ValueError(
-                "No job ID provided. Set JOB_ID environment variable."
-            )
-    
+            raise ValueError("No job ID provided. Set JOB_ID environment variable.")
+
     async def run(self) -> None:
         """Process the single job."""
         from framework.batch.job_store import get_job
-        
+
         logger.info(f"Processing single batch job {self.job_id} for tenant '{self.tenant}'")
-        
+
         # Get the job
         job = await get_job(self.job_id)
         if not job:
             raise ValueError(f"Job {self.job_id} not found")
-        
+
         # Process using the same logic as BatchJobWorker
         worker = BatchJobWorker(tenant=self.tenant)
         await worker._process_job(job)
@@ -169,28 +165,16 @@ class SingleBatchJobWorker(TenantWorker):
 # CLI entry point
 if __name__ == "__main__":
     import argparse
-    
+
     parser = argparse.ArgumentParser(description="Batch Job Worker")
+    parser.add_argument("--single", action="store_true", help="Process a single job (requires JOB_ID env var) and exit")
     parser.add_argument(
-        "--single",
-        action="store_true",
-        help="Process a single job (requires JOB_ID env var) and exit"
+        "--max-iterations", type=int, default=None, help="Maximum number of poll iterations (default: run forever)"
     )
-    parser.add_argument(
-        "--max-iterations",
-        type=int,
-        default=None,
-        help="Maximum number of poll iterations (default: run forever)"
-    )
-    parser.add_argument(
-        "--poll-interval",
-        type=int,
-        default=10,
-        help="Seconds between poll iterations (default: 10)"
-    )
-    
+    parser.add_argument("--poll-interval", type=int, default=10, help="Seconds between poll iterations (default: 10)")
+
     args = parser.parse_args()
-    
+
     if args.single:
         worker = SingleBatchJobWorker()
     else:
@@ -199,5 +183,5 @@ if __name__ == "__main__":
             worker.max_iterations = args.max_iterations
         if args.poll_interval:
             worker.poll_interval = args.poll_interval
-    
+
     worker.run_sync()

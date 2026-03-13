@@ -6,6 +6,7 @@ Each tenant gets their own S3 bucket following the Syncly API pattern:
 
 API verified: boto3 v1.x
 """
+
 import mimetypes
 import os
 from datetime import datetime, timezone
@@ -25,10 +26,10 @@ class S3Service:
 
     def __init__(self, tenant: str):
         """Initialize S3 service for a specific tenant.
-        
+
         Args:
             tenant: Tenant name (used in bucket name construction)
-            
+
         Note: Bucket validation is deferred to first operation (lazy validation).
         This prevents startup failures when buckets don't exist yet.
         """
@@ -36,11 +37,11 @@ class S3Service:
         self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
-        
+
         # Per-tenant bucket following Syncly API pattern
         environment = os.getenv("ENVIRONMENT", "dev")
         self.bucket_name = f"syncly-{environment}-{tenant}-pipeline"
-        
+
         # Lazy validation flag
         self._bucket_validated = False
         self._bucket_exists = False
@@ -63,7 +64,7 @@ class S3Service:
         """
         if self._bucket_validated:
             return
-            
+
         try:
             self.s3_client.head_bucket(Bucket=self.bucket_name)
             self._bucket_exists = True
@@ -72,13 +73,11 @@ class S3Service:
             error_code = e.response["Error"]["Code"]
             if error_code == "404":
                 logger.warning(
-                    f"S3 bucket '{self.bucket_name}' not found. "
-                    "S3 operations will fail until bucket is created."
+                    f"S3 bucket '{self.bucket_name}' not found. S3 operations will fail until bucket is created."
                 )
             elif error_code == "403":
                 logger.warning(
-                    f"Access denied to S3 bucket '{self.bucket_name}'. "
-                    "Check AWS credentials and bucket permissions."
+                    f"Access denied to S3 bucket '{self.bucket_name}'. Check AWS credentials and bucket permissions."
                 )
             else:
                 logger.warning(f"Error validating S3 bucket '{self.bucket_name}': {e}")
@@ -95,8 +94,14 @@ class S3Service:
             raise ValueError(f"Invalid file_type '{file_type}'")
         return "/".join(str(part).strip("/") for part in [file_type] + list(path_parts) if part)
 
-    async def upload_file(self, local_file_path: str, file_type: str, *path_parts: str,
-                          metadata: dict[str, str] | None = None, content_type: str | None = None) -> str:
+    async def upload_file(
+        self,
+        local_file_path: str,
+        file_type: str,
+        *path_parts: str,
+        metadata: dict[str, str] | None = None,
+        content_type: str | None = None,
+    ) -> str:
         """Upload a file to S3. Returns S3 key."""
         self._ensure_bucket_validated()
         s3_key = self._get_s3_key(file_type, *path_parts)
@@ -110,7 +115,7 @@ class S3Service:
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "original_path": local_file_path,
             "file_type": file_type,
-            **(metadata or {})
+            **(metadata or {}),
         }
 
         def _to_ascii(value: str) -> str:
@@ -119,6 +124,7 @@ class S3Service:
                 return value
             except Exception:
                 import unicodedata
+
                 return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
 
         sanitized_metadata = {_to_ascii(str(k)): _to_ascii(str(v)) for k, v in upload_metadata.items()}
@@ -126,30 +132,39 @@ class S3Service:
         def upload_sync():
             with open(local_file_path, "rb") as file_obj:
                 self.s3_client.upload_fileobj(
-                    file_obj, self.bucket_name, s3_key,
-                    ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata}
+                    file_obj,
+                    self.bucket_name,
+                    s3_key,
+                    ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
                 )
 
         await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Uploaded to S3: {s3_key} ({os.path.getsize(local_file_path):,} bytes)")
         return s3_key
 
-    async def download_file(self, s3_key: str, local_file_path: str | None = None, return_content: bool = False) -> str | bytes:
+    async def download_file(
+        self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
+    ) -> str | bytes:
         """Download a file from S3. Returns local path or bytes if return_content=True."""
         self._ensure_bucket_validated()
         if return_content:
+
             def get_object_sync():
                 return self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
+
             return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
 
         if local_file_path is None:
             import tempfile
+
             temp_dir = tempfile.mkdtemp(prefix="agentflow_s3_")
             local_file_path = os.path.join(temp_dir, os.path.basename(s3_key))
 
         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
+
         def download_sync():
             return self.s3_client.download_file(self.bucket_name, s3_key, local_file_path)
+
         await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Downloaded from S3: {s3_key}")
         return local_file_path
@@ -158,8 +173,10 @@ class S3Service:
         """Delete a file from S3. Returns True if deleted, False if not found."""
         self._ensure_bucket_validated()
         try:
+
             def delete_sync():
                 return self.s3_client.delete_object(Bucket=self.bucket_name, Key=s3_key)
+
             await run_with_timeout(delete_sync, timeout_type="general", wrap_errors=False)
             logger.info(f"Deleted from S3: {s3_key}")
             return True
@@ -171,6 +188,7 @@ class S3Service:
     async def list_files(self, prefix: str = "", max_keys: int = 1000) -> list[dict[str, Any]]:
         """List files in S3 with optional prefix filter."""
         self._ensure_bucket_validated()
+
         def list_sync():
             response = self.s3_client.list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
             return response.get("Contents", [])
@@ -190,8 +208,10 @@ class S3Service:
         """Check if a file exists in S3."""
         self._ensure_bucket_validated()
         try:
+
             def head_sync():
                 return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+
             await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
             return True
         except ClientError as e:
@@ -211,8 +231,10 @@ class S3Service:
     async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
         """Get metadata for a file in S3."""
         self._ensure_bucket_validated()
+
         def head_sync():
             return self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+
         response = await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
         return {
             "key": s3_key,
@@ -223,13 +245,19 @@ class S3Service:
             "metadata": response.get("Metadata", {}),
         }
 
-    async def upload_kb_file(self, kb_id: str, local_file_path: str, original_filename: str | None = None) -> tuple[str, str]:
+    async def upload_kb_file(
+        self, kb_id: str, local_file_path: str, original_filename: str | None = None
+    ) -> tuple[str, str]:
         """Upload KB file. Returns (s3_key, etag)."""
         from pathlib import Path
+
         filename = original_filename or Path(local_file_path).name
         s3_key = await self.upload_file(
-            local_file_path, "knowledge_bases", kb_id, filename,
-            metadata={"kb_id": kb_id, "original_filename": filename}
+            local_file_path,
+            "knowledge_bases",
+            kb_id,
+            filename,
+            metadata={"kb_id": kb_id, "original_filename": filename},
         )
         try:
             etag = (await self.get_file_metadata(s3_key)).get("etag", "")
@@ -248,10 +276,10 @@ _tenant_s3_services: dict[str, S3Service] = {}
 
 def get_s3_service(tenant: str) -> S3Service:
     """Get or create S3 service for a tenant.
-    
+
     Args:
         tenant: Tenant name (e.g., from Auth0User.tenant_name)
-        
+
     Returns:
         S3Service instance for the specified tenant
     """

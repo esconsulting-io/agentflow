@@ -105,7 +105,7 @@ class QueryPipeline:
         Returns:
             List of QueryProcessorResult from all processors
         """
-        start_time = time.time()
+        time.time()
 
         if not query or not query.strip():
             raise ValueError("Query cannot be empty")

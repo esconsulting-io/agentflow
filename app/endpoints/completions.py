@@ -4,6 +4,7 @@ LLM completion endpoints
 Provides synchronous completion endpoints under /api/completions/.
 For async/batch processing, use /api/batches.
 """
+
 from __future__ import annotations
 
 import json
@@ -11,8 +12,18 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Import chat-related models and functions from llm.py
+from app.endpoints.llm import (
+    AutocompleteRequest,
+    AutocompleteResponse,
+    LLMChatRequest,
+    LLMRecommendRequest,
+    autocomplete_prompt,
+    llm_chat,
+    llm_recommend,
+)
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -25,17 +36,6 @@ from framework.knowledge.enrichment import EnrichmentSchema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-
-# Import chat-related models and functions from llm.py
-from .llm import (
-    LLMChatRequest,
-    LLMRecommendRequest,
-    AutocompleteRequest,
-    AutocompleteResponse,
-    llm_chat,
-    llm_recommend,
-    autocomplete_prompt,
-)
 
 router = APIRouter(
     prefix="/api/completions",
@@ -52,6 +52,7 @@ MAX_RESULTS_LIMIT = 10_000
 # Shared Models and Helpers
 # =============================================================================
 
+
 class OperationItemModel(BaseModel):
     """Incoming item payload."""
 
@@ -59,9 +60,7 @@ class OperationItemModel(BaseModel):
 
     id: str | None = None
     content: str | None = Field(None, description="Primary text content for the model")
-    metadata: dict[str, Any] | None = Field(
-        default=None, description="Additional fields usable in prompt templates"
-    )
+    metadata: dict[str, Any] | None = Field(default=None, description="Additional fields usable in prompt templates")
     messages: list[dict[str, Any]] | None = Field(
         default=None, description="Explicit message list overriding prompt templates"
     )
@@ -88,34 +87,26 @@ class CompletionRequest(BaseModel):
     operation: str | None = Field(default=None, description="Optional semantic label")
     system_prompt: str | None = None
     user_prompt_template: str | None = None
-    template: str | None = Field(
-        default=None, description="Name of predefined template (e.g., 'email_category')"
-    )
+    template: str | None = Field(default=None, description="Name of predefined template (e.g., 'email_category')")
     response_format: dict[str, Any] | None = None
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
-    
+
     # Classification-specific fields (baked-in prompts when provided)
     categories: list[str] | None = Field(
-        default=None, 
-        description="Category names for classification. Triggers baked-in prompts."
+        default=None, description="Category names for classification. Triggers baked-in prompts."
     )
-    multi_label: bool = Field(
-        default=False,
-        description="If true, allow multiple labels per item."
-    )
-    
+    multi_label: bool = Field(default=False, description="If true, allow multiple labels per item.")
+
     # Summarization-specific fields
     summary_instructions: str | None = Field(
-        default=None,
-        description="Instructions for summarization. Triggers baked-in prompts."
+        default=None, description="Instructions for summarization. Triggers baked-in prompts."
     )
-    
+
     # Extraction-specific fields
     extraction_instructions: str | None = Field(
-        default=None,
-        description="Instructions for extraction. Triggers baked-in prompts."
+        default=None, description="Instructions for extraction. Triggers baked-in prompts."
     )
 
     @field_validator("items")
@@ -130,7 +121,7 @@ class CompletionRequest(BaseModel):
         system_prompt = self.system_prompt
         user_template = self.user_prompt_template
         response_format = self.response_format
-        
+
         # Classification with categories
         if self.categories and not system_prompt:
             categories_str = ", ".join(self.categories)
@@ -149,13 +140,13 @@ class CompletionRequest(BaseModel):
                 user_template = "Classify this content:\n\n{content}"
             if not response_format:
                 response_format = {"type": "json_object"}
-        
+
         # Summarization with instructions
         if self.summary_instructions and not system_prompt:
             system_prompt = "You are a concise summarization assistant."
             if not user_template:
                 user_template = f"{{content}}\n\nInstructions:\n{self.summary_instructions}\nReturn the summary as short paragraphs."
-        
+
         # Extraction with instructions
         if self.extraction_instructions and not system_prompt:
             system_prompt = (
@@ -166,12 +157,12 @@ class CompletionRequest(BaseModel):
                 user_template = f"{{content}}\n\nFollow these instructions:\n{self.extraction_instructions}"
             if not response_format:
                 response_format = {"type": "json_object"}
-        
+
         return system_prompt, user_template, response_format
 
     def to_config(self) -> OperationConfig:
         system_prompt, user_template, response_format = self._build_baked_prompts()
-        
+
         return OperationConfig(
             operation=self.operation,
             system_prompt=system_prompt,
@@ -179,11 +170,7 @@ class CompletionRequest(BaseModel):
             template_name=self.template,
             response_format=response_format,
             model=self.model or DEFAULT_AGENT_LLM_MODEL,
-            temperature=(
-                self.temperature
-                if self.temperature is not None
-                else DEFAULT_AGENT_LLM_TEMPERATURE
-            ),
+            temperature=(self.temperature if self.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE),
             max_tokens=self.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
             items=[item.to_operation_item() for item in self.items],
         )
@@ -262,25 +249,16 @@ submit_async_operation = _submit_async_request
 # Task-Specific Models and Converters
 # =============================================================================
 
+
 class LabelRequest(BaseModel):
     items: list[OperationItemModel]
     categories: list[str] | None = Field(
-        default=None, 
-        description="List of valid category names. Model will be constrained to these."
+        default=None, description="List of valid category names. Model will be constrained to these."
     )
-    multi_label: bool = Field(
-        default=False,
-        description="If true, allow multiple labels per item."
-    )
-    template: str | None = Field(
-        default=None, description="Name from LABELING_TEMPLATES (e.g., 'email_category')"
-    )
-    system_prompt: str | None = Field(
-        default=None, description="Override default system prompt (advanced)"
-    )
-    user_prompt_template: str | None = Field(
-        default=None, description="Override default user prompt (advanced)"
-    )
+    multi_label: bool = Field(default=False, description="If true, allow multiple labels per item.")
+    template: str | None = Field(default=None, description="Name from LABELING_TEMPLATES (e.g., 'email_category')")
+    system_prompt: str | None = Field(default=None, description="Override default system prompt (advanced)")
+    user_prompt_template: str | None = Field(default=None, description="Override default user prompt (advanced)")
     response_format: dict[str, Any] | None = None
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
@@ -348,9 +326,7 @@ class SummarizeRequest(BaseModel):
 def _summarize_request_to_operation(request: SummarizeRequest) -> CompletionRequest:
     system_prompt = "You are a concise summarization assistant."
     user_template = (
-        "{content}\n\nInstructions:\n"
-        f"{request.summary_instructions}\n"
-        "Return the summary as short paragraphs."
+        f"{{content}}\n\nInstructions:\n{request.summary_instructions}\nReturn the summary as short paragraphs."
     )
     return CompletionRequest(
         operation="summarize",
@@ -381,14 +357,9 @@ class ExtractRequest(BaseModel):
 
 def _extract_request_to_operation(request: ExtractRequest) -> CompletionRequest:
     system_prompt = (
-        "You are a precise information extraction assistant. "
-        "Return only valid JSON that matches the requested format."
+        "You are a precise information extraction assistant. Return only valid JSON that matches the requested format."
     )
-    user_template = (
-        "{content}\n\n"
-        "Follow these instructions:\n"
-        f"{request.extraction_instructions}"
-    )
+    user_template = f"{{content}}\n\nFollow these instructions:\n{request.extraction_instructions}"
     return CompletionRequest(
         operation="extract",
         items=request.items,
@@ -441,10 +412,7 @@ def _build_enrichment_operation(request: EnrichmentRequest) -> CompletionRequest
     )
 
     if request.runtime_categories:
-        user_template += (
-            "\nRuntime category overrides (JSON):\n"
-            f"{json.dumps(request.runtime_categories)}"
-        )
+        user_template += f"\nRuntime category overrides (JSON):\n{json.dumps(request.runtime_categories)}"
 
     return CompletionRequest(
         operation="enrich",
@@ -461,6 +429,7 @@ def _build_enrichment_operation(request: EnrichmentRequest) -> CompletionRequest
 # =============================================================================
 # Endpoints
 # =============================================================================
+
 
 @router.post("/chat")
 async def chat_completion(
@@ -533,5 +502,3 @@ async def enrich_completion(
     """Enrich completion (sync)."""
     operation = _build_enrichment_operation(request)
     return await run_sync_operation(operation, current_user)
-
-

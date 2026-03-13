@@ -367,7 +367,7 @@ def build_user_prompt(data: AccountSummaryData) -> str:
     if needs_attention:
         sections.append("")
         sections.append(
-            'Note: Focus your recommendations on addressing the priorities marked '
+            "Note: Focus your recommendations on addressing the priorities marked "
             '"Needs attention" above. Suggest concrete actions that would help move these forward.'
         )
     elif data.initiatives:

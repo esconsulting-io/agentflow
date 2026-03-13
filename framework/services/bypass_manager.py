@@ -1,6 +1,7 @@
 """
 Bypass manager for approval bypass logic with environment detection.
 """
+
 import os
 import sys
 from dataclasses import dataclass
@@ -19,10 +20,12 @@ logger = get_logger()
 @dataclass
 class BypassRule:
     """Rule for determining when to bypass approval."""
+
     name: str
     condition: callable
     reason: str
     priority: int = 100
+
 
 class BypassManager:
     """Manager for approval bypass logic with environment detection."""
@@ -54,9 +57,7 @@ class BypassManager:
         )
         self.add_rule(
             name="notebook_non_interactive",
-            condition=lambda ctx, req: (
-                ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session
-            ),
+            condition=lambda ctx, req: (ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session),
             reason="Non-interactive notebook execution",
             priority=10,
         )
@@ -64,10 +65,7 @@ class BypassManager:
         # Rule 5: Script execution
         self.add_rule(
             name="script_execution",
-            condition=lambda ctx, req: (
-                ctx.environment == EnvironmentType.SCRIPT
-                and not ctx.interactive_session
-            ),
+            condition=lambda ctx, req: (ctx.environment == EnvironmentType.SCRIPT and not ctx.interactive_session),
             reason="Non-interactive script execution",
             priority=15,
         )

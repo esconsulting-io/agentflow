@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ContentType(Enum):
@@ -112,9 +112,11 @@ class DocumentMetadata(BaseModel):
     neighbor_distance: int | None = Field(1, description="How many chunks away neighbors are for context expansion")
 
     # Context window expansion fields
-    is_context_chunk: bool | None = Field(None, description="Whether this is a context chunk (neighbor) vs primary match")
+    is_context_chunk: bool | None = Field(
+        None, description="Whether this is a context chunk (neighbor) vs primary match"
+    )
     context_distance: int | None = Field(None, description="Distance from primary chunk (0 for primary)")
-    
+
     # Canonical identity fields for deterministic neighbor expansion
     document_uuid: str | None = Field(None, description="Canonical document UUID for neighbor grouping")
     chunk_index: int | None = Field(None, description="Chunk index within document (0-based)")

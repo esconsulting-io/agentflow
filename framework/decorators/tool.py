@@ -70,11 +70,7 @@ def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
     if isinstance(agent, str):
         normalized = [agent.strip()] if agent.strip() else []
     elif isinstance(agent, list):
-        normalized = [
-            value.strip()
-            for value in agent
-            if isinstance(value, str) and value.strip()
-        ]
+        normalized = [value.strip() for value in agent if isinstance(value, str) and value.strip()]
     else:
         raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
 
@@ -184,7 +180,6 @@ def _fallback_param_extraction(docstring: str) -> dict[str, str]:
             param_descriptions[param_name.strip()] = description.strip()
 
     return param_descriptions
-
 
 
 class DecoratedToolFunction:

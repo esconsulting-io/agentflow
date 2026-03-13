@@ -18,13 +18,13 @@ logger = get_logger()
 def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
     """
     Build the configuration dictionary for database storage.
-    
+
     This is used by KnowledgeBase.save_to_database() to serialize
     the KB configuration for PostgreSQL storage.
-    
+
     Args:
         kb: The KnowledgeBase instance to serialize
-        
+
     Returns:
         Dictionary of configuration values
     """

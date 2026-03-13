@@ -1,6 +1,7 @@
 """
 Settings service for application and user settings.
 """
+
 import copy
 import time
 from typing import Any
@@ -47,39 +48,26 @@ DEFAULT_SETTINGS = {
         "customInstructions": "",
         "aboutUser": "",
     },
-    "appearance": {
-        "chatBackgroundCss": ""
-    },
-    "capabilities": {
-        "enableRetrieval": False,
-        "enablePlanning": False,
-        "enableReflection": False
-    },
+    "appearance": {"chatBackgroundCss": ""},
+    "capabilities": {"enableRetrieval": False, "enablePlanning": False, "enableReflection": False},
     "generation": {
         "maxTokensOverride": None,
         "topPOverride": None,
         "frequencyPenaltyOverride": None,
-        "presencePenaltyOverride": None
+        "presencePenaltyOverride": None,
     },
     "model": {
         "selectedModel": "openai/gpt-5.2",
         "pinnedDefaultModel": None,
         "backgroundModel": "openai/gpt-5.2",
     },
-    "tools": {
-        "selectedTools": []
-    },
-    "autocomplete": {
-        "enabled": False,
-        "triggerThreshold": 30,
-        "debounceDelay": 1000
-    }
+    "tools": {"selectedTools": []},
+    "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},
 }
 
 
 class SettingsService:
-    """Service for managing user settings within a tenant's database.
-    """
+    """Service for managing user settings within a tenant's database."""
 
     def __init__(self):
         self._db = None
@@ -90,24 +78,24 @@ class SettingsService:
 
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
-        
+
         Args:
             user_id: Auth0 user ID string
-            
+
         Returns:
             Merged settings dictionary
         """
         # Check cache first
         cache_key = user_id
         _evict_expired_settings()
-        
+
         if cache_key in _settings_cache:
             cached_settings, cached_at = _settings_cache[cache_key]
             age_sec = time.time() - cached_at
             if age_sec < _SETTINGS_CACHE_TTL_SEC:
                 logger.debug(f"Settings cache HIT for {user_id} (age={age_sec:.1f}s)")
                 return copy.deepcopy(cached_settings)  # Return copy to avoid mutation
-        
+
         if not self._db:
             await self.initialize()
         try:
@@ -115,7 +103,7 @@ class SettingsService:
             user_settings = await self._db.get_user_settings(user_id)
             if user_settings:
                 merged = self._deep_merge(merged, user_settings.settings)
-            
+
             # Cache the result. `merged` is freshly built — store it directly and
             # return a copy to the caller so the cached reference stays unmodified.
             _maybe_evict_lru_settings()
@@ -127,16 +115,14 @@ class SettingsService:
             logger.error(f"Error getting settings for user {user_id}: {e}")
             return copy.deepcopy(DEFAULT_SETTINGS)
 
-    async def update_user_settings(
-        self, user_id: str, settings: dict[str, Any]
-    ) -> dict[str, Any]:
+    async def update_user_settings(self, user_id: str, settings: dict[str, Any]) -> dict[str, Any]:
         """
         Update user-level settings (partial update supported).
-        
+
         Args:
             user_id: Auth0 user ID string
             settings: Partial or complete settings to update
-            
+
         Returns:
             Updated merged settings
         """
@@ -146,7 +132,7 @@ class SettingsService:
         try:
             # Get existing user settings
             existing = await self._db.get_user_settings(user_id)
-            
+
             if existing:
                 # Merge new settings with existing
                 updated_settings = self._deep_merge(existing.settings, settings)
@@ -174,20 +160,20 @@ class SettingsService:
 
     async def reset_user_settings(self, user_id: str) -> dict[str, Any]:
         """Reset user settings to defaults.
-        
+
         Args:
             user_id: Auth0 user ID string
-            
+
         Returns:
             Default settings
         """
         if not self._db:
             await self.initialize()
         await self._db.upsert_user_settings(user_id, {})
-        
+
         # Invalidate cache for this user
         _settings_cache.pop(user_id, None)
-        
+
         return await self.get_settings(user_id)
 
     def get_default_settings(self) -> dict[str, Any]:

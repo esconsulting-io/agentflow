@@ -21,12 +21,11 @@ class LLMQueryRewriter(BaseQueryRewriter):
         if not history:
             return query
 
-        from framework.prompts.templates import QUERY_REWRITE_PROMPT as DEFAULT_QUERY_REWRITE_PROMPT
         from config.settings import DEFAULT_AGENT_LLM_MODEL
+        from framework.prompts.templates import QUERY_REWRITE_PROMPT as DEFAULT_QUERY_REWRITE_PROMPT
 
         formatted_history = "\n".join(
-            f"{msg.get('role', 'unknown').capitalize()}: {msg.get('content', '')}"
-            for msg in history
+            f"{msg.get('role', 'unknown').capitalize()}: {msg.get('content', '')}" for msg in history
         )
 
         prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(history=formatted_history, query=query)
@@ -44,4 +43,3 @@ class LLMQueryRewriter(BaseQueryRewriter):
         except Exception as e:
             logger.warning(f"Query rewrite failed: {e}")
             return query
-

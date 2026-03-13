@@ -3,6 +3,7 @@ File parsing utilities.
 
 Supports parsing of JSONL, JSON, and CSV file formats for batch processing.
 """
+
 import csv
 import io
 import json
@@ -12,26 +13,26 @@ from typing import Any
 def parse_upload_file(content: str) -> list[dict[str, Any]]:
     """
     Parse uploaded file content, attempting multiple formats.
-    
+
     Tries formats in order:
     1. JSONL (newline-delimited JSON)
     2. JSON array
     3. CSV with headers
-    
+
     Args:
         content: File content as string
-        
+
     Returns:
         List of dictionaries representing items
-        
+
     Raises:
         ValueError: If content cannot be parsed in any supported format
     """
     text = content.strip()
-    
+
     if not text:
         return []
-    
+
     items: list[dict[str, Any]] = []
 
     # Try JSONL (newline-delimited JSON)
@@ -76,23 +77,21 @@ def parse_upload_file(content: str) -> list[dict[str, Any]]:
             return items
     except (csv.Error, Exception):
         pass
-    
+
     # If we get here, parsing failed
-    raise ValueError(
-        "Could not parse file. Supported formats: JSONL, JSON array, or CSV with headers."
-    )
+    raise ValueError("Could not parse file. Supported formats: JSONL, JSON array, or CSV with headers.")
 
 
 def parse_items_from_payload(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     Validate and normalize items from parsed file.
-    
+
     Args:
         raw_items: List of raw item dictionaries
-        
+
     Returns:
         List of validated item dictionaries
-        
+
     Note:
         This is a pass-through for now, but can add validation logic here.
     """
@@ -100,4 +99,3 @@ def parse_items_from_payload(raw_items: list[dict[str, Any]]) -> list[dict[str, 
 
 
 __all__ = ["parse_upload_file", "parse_items_from_payload"]
-

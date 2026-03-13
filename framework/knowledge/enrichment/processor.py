@@ -6,7 +6,7 @@ For cached/retried enrichment, use EnrichmentService instead.
 
 Usage:
     from framework.knowledge.enrichment import EnrichmentProcessor, EnrichmentSchema
-    
+
     schema = EnrichmentSchema(fields=[...])
     processor = EnrichmentProcessor(schema)
     results = await processor.enrich_batch([
@@ -28,24 +28,24 @@ logger = get_logger()
 class EnrichmentProcessor:
     """
     Core processor for LLM-based metadata extraction.
-    
+
     This class provides direct LLM processing without caching or retry logic.
     For production use with caching/retry, use EnrichmentService instead.
-    
+
     Attributes:
         schema: EnrichmentSchema defining fields to extract
     """
-    
+
     def __init__(self, schema: EnrichmentSchema):
         """
         Initialize processor with enrichment schema.
-        
+
         Args:
             schema: EnrichmentSchema defining what metadata to extract
         """
         self.schema = schema
         self.max_concurrent = 10
-    
+
     async def enrich_batch(
         self,
         items: list[tuple[str, dict[str, Any] | None]],
@@ -53,11 +53,11 @@ class EnrichmentProcessor:
     ) -> list[dict[str, Any]]:
         """
         Enrich multiple content items in batch.
-        
+
         Args:
             items: List of (content, context) tuples where context is optional metadata
             runtime_categories: Optional category overrides for CATEGORY fields
-            
+
         Returns:
             List of result dicts with structure:
             [
@@ -67,39 +67,45 @@ class EnrichmentProcessor:
         """
         if not items:
             return []
-        
+
         config = self._build_operation_config(items, runtime_categories)
-        
+
         results = await execute_operation(
             config,
             tenant_id=None,
             max_concurrent=self.max_concurrent,
         )
-        
+
         formatted_results = []
         for record in results:
             if record["success"]:
-                formatted_results.append({
-                    "metadata": record["result"] if isinstance(record["result"], dict) else {},
-                    "success": True,
-                    "warnings": [],
-                    "failed_fields": [],
-                    "model_used": self.schema.model,
-                    "cached": False,
-                })
+                formatted_results.append(
+                    {
+                        "metadata": record["result"] if isinstance(record["result"], dict) else {},
+                        "success": True,
+                        "warnings": [],
+                        "failed_fields": [],
+                        "model_used": self.schema.model,
+                        "cached": False,
+                    }
+                )
             else:
-                formatted_results.append({
-                    "metadata": {},
-                    "success": False,
-                    "warnings": [record["error"]] if record["error"] else [],
-                    "failed_fields": [f.name for f in self.schema.fields],
-                    "model_used": self.schema.model,
-                    "cached": False,
-                })
-        
-        logger.debug(f"Enrichment batch completed: {len(items)} items, {sum(1 for r in formatted_results if r['success'])} successful")
+                formatted_results.append(
+                    {
+                        "metadata": {},
+                        "success": False,
+                        "warnings": [record["error"]] if record["error"] else [],
+                        "failed_fields": [f.name for f in self.schema.fields],
+                        "model_used": self.schema.model,
+                        "cached": False,
+                    }
+                )
+
+        logger.debug(
+            f"Enrichment batch completed: {len(items)} items, {sum(1 for r in formatted_results if r['success'])} successful"
+        )
         return formatted_results
-    
+
     async def enrich(
         self,
         content: str,
@@ -108,12 +114,12 @@ class EnrichmentProcessor:
     ) -> dict[str, Any]:
         """
         Enrich a single content item.
-        
+
         Args:
             content: Content text to enrich
             context: Optional context metadata
             runtime_categories: Optional category overrides
-            
+
         Returns:
             Result dict with structure:
             {"success": True, "metadata": {...}, "warnings": [], "failed_fields": []}
@@ -122,13 +128,17 @@ class EnrichmentProcessor:
             items=[(content, context)],
             runtime_categories=runtime_categories,
         )
-        return results[0] if results else {
-            "metadata": {},
-            "success": False,
-            "warnings": ["No results returned"],
-            "failed_fields": [f.name for f in self.schema.fields],
-        }
-    
+        return (
+            results[0]
+            if results
+            else {
+                "metadata": {},
+                "success": False,
+                "warnings": ["No results returned"],
+                "failed_fields": [f.name for f in self.schema.fields],
+            }
+        )
+
     def _build_operation_config(
         self,
         items: list[tuple[str, dict[str, Any] | None]],
@@ -136,34 +146,34 @@ class EnrichmentProcessor:
     ) -> OperationConfig:
         """
         Build OperationConfig from schema and items.
-        
+
         Args:
             items: List of (content, context) tuples
             runtime_categories: Optional category overrides
-            
+
         Returns:
             OperationConfig ready for execute_operation()
         """
         # Build field extraction instructions
         field_definitions = [json.dumps(field.model_dump()) for field in self.schema.fields]
         instructions = "\n".join(field_definitions)
-        
+
         system_prompt = (
             "You are a metadata extraction assistant. Extract structured metadata from the provided content. "
             "Return only valid JSON matching the requested field schema. "
             "Be concise and accurate."
         )
-        
+
         user_template = (
             "{content}\n\n"
             "Extract the following fields as JSON:\n"
             f"{instructions}\n"
             "Return a JSON object with the field names as keys."
         )
-        
+
         if runtime_categories:
             user_template += f"\n\nAvailable categories:\n{json.dumps(runtime_categories)}"
-        
+
         # Build operation items
         operation_items = []
         for idx, (content, context) in enumerate(items):
@@ -171,7 +181,7 @@ class EnrichmentProcessor:
             if context:
                 payload.update(context)
             operation_items.append(OperationItem(id=str(idx), payload=payload))
-        
+
         return OperationConfig(
             operation="enrich",
             system_prompt=system_prompt,

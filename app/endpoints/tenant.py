@@ -8,9 +8,8 @@ These endpoints should be admin-only and typically called by:
 """
 
 import os
-from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -24,6 +23,7 @@ router = APIRouter(prefix="/admin/tenant", tags=["admin", "tenant"])
 
 class TenantProvisionRequest(BaseModel):
     """Request model for tenant provisioning."""
+
     tenant: str
     run_migrations: bool = True
     seed_data: bool = True
@@ -31,6 +31,7 @@ class TenantProvisionRequest(BaseModel):
 
 class TenantProvisionResponse(BaseModel):
     """Response model for tenant provisioning."""
+
     tenant: str
     database_created: bool
     migrations_run: bool
@@ -40,10 +41,11 @@ class TenantProvisionResponse(BaseModel):
 
 class TenantStatusResponse(BaseModel):
     """Response model for tenant status check."""
+
     tenant: str
     database_exists: bool
-    agent_count: Optional[int] = None
-    tool_count: Optional[int] = None
+    agent_count: int | None = None
+    tool_count: int | None = None
 
 
 def _restore_tenant_context(
@@ -61,12 +63,12 @@ def _restore_tenant_context(
 async def provision_tenant(request: TenantProvisionRequest):
     """
     Provision a new tenant database with schema and seed data.
-    
+
     This endpoint:
     1. Creates a new PostgreSQL database for the tenant
     2. Runs all Alembic migrations
     3. Seeds system agents, relationships, and tools
-    
+
     Should be called once when a new tenant signs up in the main Syncly app.
     """
     try:
@@ -78,17 +80,17 @@ async def provision_tenant(request: TenantProvisionRequest):
         )
         return TenantProvisionResponse(**result)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Tenant provisioning failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Provisioning failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Provisioning failed: {str(e)}") from e
 
 
 @router.get("/status/{tenant}", response_model=TenantStatusResponse)
 async def get_tenant_status(tenant: str):
     """
     Check if a tenant database exists and get basic stats.
-    
+
     Useful for:
     - Health checks
     - Debugging provisioning issues
@@ -97,16 +99,17 @@ async def get_tenant_status(tenant: str):
     try:
         provisioner = TenantProvisioner()
         exists = await provisioner.database_exists(tenant)
-        
+
         response = TenantStatusResponse(
             tenant=tenant,
             database_exists=exists,
         )
-        
+
         if exists:
             # Get counts from the tenant database
-            from framework.database.connection import get_database
             from sqlalchemy import text
+
+            from framework.database.connection import get_database
 
             original_env_tenant = os.environ.get("TENANT")
             original_context_tenant = get_current_tenant()
@@ -118,24 +121,24 @@ async def get_tenant_status(tenant: str):
                 async with db.async_session_factory() as session:
                     agents = await session.execute(text("SELECT COUNT(*) FROM agents"))
                     response.agent_count = agents.scalar()
-                    
+
                     tools = await session.execute(text("SELECT COUNT(*) FROM tools"))
                     response.tool_count = tools.scalar()
             finally:
                 _restore_tenant_context(original_env_tenant, original_context_tenant)
 
         return response
-        
+
     except Exception as e:
         logger.error(f"Failed to get tenant status: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/sync/{tenant}")
 async def sync_tenant_data(tenant: str):
     """
     Re-sync code-defined agents and tools to an existing tenant.
-    
+
     Use this when:
     - Deploying new agent/tool definitions
     - Fixing a tenant with missing data
@@ -153,6 +156,6 @@ async def sync_tenant_data(tenant: str):
         return {"status": "success", "tenant": tenant}
     except Exception as e:
         logger.error(f"Sync failed for tenant '{tenant}': {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
     finally:
         _restore_tenant_context(original_env_tenant, original_context_tenant)

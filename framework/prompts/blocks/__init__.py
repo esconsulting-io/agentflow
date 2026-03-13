@@ -9,16 +9,6 @@ from typing import Any
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 
-# Core blocks
-from framework.prompts.blocks.core import (
-    SOUL,
-    ROLE,
-    CONSTITUTION,
-    COMMUNICATION,
-    INSTRUCTIONS,
-    ANSWER_FORMAT,
-)
-
 # Capability blocks
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
@@ -36,18 +26,29 @@ from framework.prompts.blocks.capabilities.ui import (
     ARTIFACT_DRAFT_TASK,
     UI,
 )
+from framework.prompts.blocks.context.custom import get_custom_context
 
 # Context blocks (dynamic)
 from framework.prompts.blocks.context.datetime import get_datetime_context
-from framework.prompts.blocks.context.custom import get_custom_context
 from framework.prompts.blocks.context.examples import get_examples_context
 from framework.prompts.blocks.context.salesforce import (
     get_salesforce_agent_context,
-    get_salesforce_mappings_context,
-    get_salesforce_user_summary_context,
     get_salesforce_fiscal_quarters_context,
+    get_salesforce_mappings_context,
     get_salesforce_rep_hierarchy_context,
+    get_salesforce_user_summary_context,
 )
+
+# Core blocks
+from framework.prompts.blocks.core import (
+    ANSWER_FORMAT,
+    COMMUNICATION,
+    CONSTITUTION,
+    INSTRUCTIONS,
+    ROLE,
+    SOUL,
+)
+
 
 # --- Inline dynamic block: knowledge_bases (kept tiny; avoid extra module file) ---
 def _truncate_kb_desc(text: str, max_chars: int) -> str:
@@ -179,6 +180,7 @@ BLOCK_CATEGORIES: dict[str, str] = {
 def get_block_category(block_id: str) -> str:
     """Get the category for a block ID."""
     return BLOCK_CATEGORIES.get(block_id, "capabilities")
+
 
 __all__ = [
     "BLOCKS",

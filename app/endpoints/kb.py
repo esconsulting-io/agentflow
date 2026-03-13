@@ -29,8 +29,7 @@ router = APIRouter(
 
 @router.get("/{agent_id}/kb")
 async def list_agent_knowledge_bases(
-    agent_id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user)
+    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """List all knowledge bases available to an agent."""
     # Verify agent exists
@@ -38,7 +37,7 @@ async def list_agent_knowledge_bases(
 
     # Get KB IDs from agent_kbs junction table
     from framework.database.connection import get_database
-    
+
     db = await get_database()
     kb_ids = await db.get_agent_kb_ids(agent_id)
     logger.debug(f"Agent {agent_id} has {len(kb_ids)} knowledge bases from junction table")
@@ -82,7 +81,7 @@ async def search_agent_knowledge_base(
     request: KBSearchRequest,
     agent_id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Search a specific knowledge base available to an agent."""
     # Verify agent exists
@@ -90,10 +89,10 @@ async def search_agent_knowledge_base(
 
     # Check if agent has access to this KB via junction table
     from framework.database.connection import get_database
-    
+
     db = await get_database()
     agent_kb_ids = await db.get_agent_kb_ids(agent_id)
-    
+
     if not agent_kb_ids:
         raise HTTPException(status_code=404, detail="Agent has no knowledge bases configured")
 
@@ -102,12 +101,12 @@ async def search_agent_knowledge_base(
             status_code=403,
             detail=f"Agent does not have access to knowledge base '{kb_id}'",
         )
-    
+
     kb = await get_kb_from_database(kb_id)
 
     # Build SearchParams and perform search
     from framework.knowledge.search_models import SearchParams
-    
+
     params = SearchParams(
         limit=request.limit,
         search_type=request.search_type,

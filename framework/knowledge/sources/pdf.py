@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 from collections.abc import AsyncGenerator
@@ -70,7 +69,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         """Load and chunk PDF files, yielding Documents with batch enrichment."""
         # Step 1: Load all files and prepare metadata
         files_to_process = []
-        
+
         for file_path in self.paths:
             if not os.path.isfile(file_path) or not file_path.lower().endswith(".pdf"):
                 logger.warning(f"Path {file_path} is not a valid PDF file. Skipping.")
@@ -95,11 +94,13 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     **self.kb_metadata,
                 }
 
-                files_to_process.append({
-                    "path": file_path,
-                    "content": content,
-                    "metadata": metadata,
-                })
+                files_to_process.append(
+                    {
+                        "path": file_path,
+                        "content": content,
+                        "metadata": metadata,
+                    }
+                )
 
             except Exception as e:
                 logger.error(f"Error loading PDF file {file_path}: {e}")
@@ -109,28 +110,28 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         if self.enrichment_schema and files_to_process:
             try:
                 from framework.knowledge.enrichment import EnrichmentProcessor
-                
+
                 processor = EnrichmentProcessor(self.enrichment_schema)
-                
+
                 # Prepare batch items: (content, context) tuples
                 batch_items = [
                     (
                         file_data["content"],
-                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]}
+                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]},
                     )
                     for file_data in files_to_process
                 ]
-                
+
                 # Batch enrich in parallel
                 enrichment_results = await processor.enrich_batch(batch_items)
-                
+
                 # Apply enrichment results to metadata
-                for file_data, result in zip(files_to_process, enrichment_results):
+                for file_data, result in zip(files_to_process, enrichment_results, strict=False):
                     if result["success"]:
                         file_data["metadata"].update(result["metadata"])
                     else:
                         logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
-                        
+
             except Exception as e:
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
@@ -141,7 +142,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     file_data["content"],
                     file_data["path"],
                     file_data["metadata"],
-                    enable_llm_enrichment=bool(self.enrichment_schema)
+                    enable_llm_enrichment=bool(self.enrichment_schema),
                 )
 
                 for chunk in chunks:

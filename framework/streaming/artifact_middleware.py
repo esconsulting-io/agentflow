@@ -13,6 +13,7 @@ Two categories of tags are handled:
    Unbuffered UI tags (table/charts/calendar/meetings/activity_timeline)
    pass through immediately.
 """
+
 import json
 import re
 from typing import Any
@@ -43,9 +44,7 @@ BUFFERED_TAGS = ALL_BUFFERED_TAGS - UNBUFFERED_UI_COMPONENT_TAGS
 TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(sorted(BUFFERED_TAGS)) + r")(?:\s+[^>]*)?>")
 
 # Pattern to detect self-closing tags: <sparkline ... />, <badge ... />
-SELF_CLOSING_PATTERN = re.compile(
-    r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>"
-)
+SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>")
 
 # Pattern to detect potential partial opening tags at end of buffer.
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
@@ -69,13 +68,13 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
 class ArtifactMiddleware:
     """
     Processes LLM stream, buffers XML tags until complete, and emits them atomically.
-    
+
     Handles two categories:
     1. Artifacts (draft_email, draft_meeting_invite): Creates DB records, emits structured artifact markers
     2. Buffered UI Components (timeline, task_list, etc.): Emits complete XML for frontend parsing
-    
+
     Buffered tags are hidden until complete; unbuffered tags stream through.
-    
+
     Usage:
         middleware = ArtifactMiddleware(conversation_id, message_id)
         for chunk in llm_stream:
@@ -89,7 +88,7 @@ class ArtifactMiddleware:
 
     def __init__(self, conversation_id: str, message_id: str):
         """Initialize the middleware.
-        
+
         Args:
             conversation_id: The conversation ID for artifact creation
             message_id: The assistant message ID that is creating artifacts
@@ -113,13 +112,13 @@ class ArtifactMiddleware:
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
-        
+
         Returns:
             Processed chunk to emit to frontend. May return empty string
             while buffering tag content.
         """
         self.buffer += chunk
-        
+
         if self.in_tag:
             return await self._process_tag_buffer()
         else:
@@ -127,7 +126,7 @@ class ArtifactMiddleware:
 
     async def _process_normal_buffer(self) -> str:
         """Process buffer when not inside a tag.
-        
+
         Handles:
         1. Self-closing tags (emit complete tag immediately)
         2. Opening tags (start buffering until closing tag)
@@ -139,63 +138,62 @@ class ArtifactMiddleware:
             self_close_match = self._find_first_match_outside_markdown_code(SELF_CLOSING_PATTERN)
             if not self_close_match:
                 break
-            
+
             # Emit everything before the self-closing tag, then the tag itself
-            before = self.buffer[:self_close_match.start()]
+            before = self.buffer[: self_close_match.start()]
             tag = self_close_match.group(0)
-            after = self.buffer[self_close_match.end():]
-            
+            after = self.buffer[self_close_match.end() :]
+
             # Update buffer to remaining content and continue processing
             self.buffer = after
             self._advance_markdown_code_context(before + tag)
-            
+
             # Emit: content before + complete tag + recursively process remaining
             remaining = await self._process_normal_buffer()
             return before + tag + remaining
-        
+
         # Check if we have an opening tag for content-bearing tags
         match = self._find_first_match_outside_markdown_code(TAG_OPEN_PATTERN)
-        
+
         if match:
             tag_type = match.group(1)
-            
+
             # Skip if this is a self-closing tag type but not self-closed
             # (we already handled self-closing above, so this is <table ...> not <table .../>)
             # These need to wait for </table> closing tag
-            
+
             # Found an opening tag - start buffering
             self.tag_type = tag_type
             self.tag_start = match.group(0)
             self.in_tag = True
-            
+
             # Emit everything before the tag
-            output = self.buffer[:match.start()]
-            self.buffer = self.buffer[match.start():]
+            output = self.buffer[: match.start()]
+            self.buffer = self.buffer[match.start() :]
             self._advance_markdown_code_context(output)
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if self.tag_type in ARTIFACT_TYPES:
                 output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
-            
+
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
             tag_output = await self._process_tag_buffer()
             return output + tag_output
-        
+
         # Check for partial tag at end (could be start of a buffered tag)
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
             partial_tag = partial_match.group(0)
-            if (
-                self._should_buffer_partial_tag(partial_tag)
-                and not self._is_position_inside_markdown_code(partial_match.start())
+            if self._should_buffer_partial_tag(partial_tag) and not self._is_position_inside_markdown_code(
+                partial_match.start()
             ):
                 # Keep possible buffered-tag prefix in buffer, emit the rest.
-                output = self.buffer[:partial_match.start()]
-                self.buffer = self.buffer[partial_match.start():]
+                output = self.buffer[: partial_match.start()]
+                self.buffer = self.buffer[partial_match.start() :]
                 self._advance_markdown_code_context(output)
                 return output
-        
+
         # No tag-related content, emit everything
         output = self.buffer
         self.buffer = ""
@@ -283,18 +281,18 @@ class ArtifactMiddleware:
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.
-        
+
         Includes safeguards for malformed XML that never closes.
         """
         buffer_size = len(self.buffer)
-        
+
         # Safeguard: Warn if buffer is getting large
         if buffer_size > BUFFER_WARNING_SIZE:
             logger.warning(
                 f"Tag buffer for <{self.tag_type}> is large: {buffer_size} bytes. "
                 f"Possible unclosed tag or very large content."
             )
-        
+
         # Safeguard: Flush if buffer exceeds max size (malformed XML protection)
         if buffer_size > MAX_BUFFER_SIZE:
             logger.error(
@@ -307,7 +305,7 @@ class ArtifactMiddleware:
             self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
             return output
-        
+
         # Look for closing tag
         closing_tag = f"</{self.tag_type}>"
         closing_idx = self.buffer.find(closing_tag)
@@ -315,13 +313,13 @@ class ArtifactMiddleware:
             progress_marker = await self._emit_streaming_progress_marker_if_needed()
             if progress_marker:
                 return progress_marker
-        
+
         if closing_idx != -1:
             # Found closing tag - extract complete tag content
             tag_end = closing_idx + len(closing_tag)
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
-            
+
             # Determine how to handle based on tag type
             if self.tag_type in ARTIFACT_TYPES:
                 # Artifact: finalize streaming artifact, or create/update on close.
@@ -339,34 +337,34 @@ class ArtifactMiddleware:
                 # UI Component: Emit complete XML directly (no DB storage)
                 # Frontend will parse and render the component
                 output = tag_xml
-            
+
             # Reset state
             self.buffer = remaining
             self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
-            
+
             # Return output + any remaining content processed
             return output + await self._process_normal_buffer()
-        
+
         # Still waiting for closing tag - keep buffering
         return ""
 
     def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
         """Enrich draft_email attachments with file metadata from conversation.
-        
+
         Converts attachment strings to objects with name, size, and type.
         """
         attachments = content.get("attachments")
         if not attachments:
             return content
-        
+
         # Handle comma-separated string format
         if isinstance(attachments, str):
             attachments = [a.strip() for a in attachments.split(",") if a.strip()]
-        
+
         if not isinstance(attachments, list):
             return content
-        
+
         # Look up conversation attachments to get file metadata
         conv_attachments = search_attachment_files(
             conversation_id=self.conversation_id,
@@ -381,19 +379,21 @@ class ArtifactMiddleware:
             }
             for att in conv_attachments
         }
-        
+
         # Enrich attachments with metadata
         enriched = []
         for att in attachments:
             if isinstance(att, str):
                 # Convert string to object with metadata lookup
                 meta = metadata_lookup.get(att, {})
-                enriched.append({
-                    "file_id": meta.get("file_id"),
-                    "name": att,
-                    "size": meta.get("size", 0),
-                    "type": meta.get("type", ""),
-                })
+                enriched.append(
+                    {
+                        "file_id": meta.get("file_id"),
+                        "name": att,
+                        "size": meta.get("size", 0),
+                        "type": meta.get("type", ""),
+                    }
+                )
             elif isinstance(att, dict):
                 # Already an object, ensure it has size and type
                 if "name" in att:
@@ -407,7 +407,7 @@ class ArtifactMiddleware:
                 enriched.append(att)
             else:
                 enriched.append(att)
-        
+
         content["attachments"] = enriched
         return content
 
@@ -415,8 +415,7 @@ class ArtifactMiddleware:
         normalized = stream_status.strip().lower()
         if normalized not in VALID_STREAM_STATUSES:
             raise ValueError(
-                f"Invalid stream status '{stream_status}'. "
-                f"Expected one of {sorted(VALID_STREAM_STATUSES)}"
+                f"Invalid stream status '{stream_status}'. Expected one of {sorted(VALID_STREAM_STATUSES)}"
             )
         return normalized
 
@@ -594,14 +593,10 @@ class ArtifactMiddleware:
 
         normalized_status = self._normalize_stream_status(stream_status)
         if renderable_unit_count < 0:
-            raise ValueError(
-                f"renderable_unit_count must be >= 0 for artifact {artifact_type}:{artifact_id}"
-            )
+            raise ValueError(f"renderable_unit_count must be >= 0 for artifact {artifact_type}:{artifact_id}")
         normalized_unit_type = renderable_unit_type.strip().lower()
         if not normalized_unit_type:
-            raise ValueError(
-                f"renderable_unit_type is required for artifact {artifact_type}:{artifact_id}"
-            )
+            raise ValueError(f"renderable_unit_type is required for artifact {artifact_type}:{artifact_id}")
 
         return (
             f"[artifact:{artifact_type}:{artifact_id}:{normalized_status}:"
@@ -660,8 +655,8 @@ class ArtifactMiddleware:
             artifact_type,
             self.buffer,
         )
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = (
-            self._compute_artifact_render_meta(artifact_type, partial_content)
+        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
+            artifact_type, partial_content
         )
         if not has_renderable_payload:
             return ""
@@ -701,9 +696,7 @@ class ArtifactMiddleware:
             )
             return marker
         except Exception as e:
-            logger.warning(
-                f"Failed to persist partial {artifact_type} payload: {e}"
-            )
+            logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
             return ""
 
     def _is_streaming_artifact(self) -> bool:
@@ -793,14 +786,12 @@ class ArtifactMiddleware:
         self.active_artifact_id = artifact.artifact_id
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = (
-            self._compute_artifact_render_meta(artifact_type, artifact_content)
+        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
+            artifact_type, artifact_content
         )
         self.last_partial_renderable_unit_count = renderable_unit_count
         self.last_partial_content_signature = (
-            json.dumps(artifact_content, sort_keys=True, ensure_ascii=False)
-            if artifact_content
-            else None
+            json.dumps(artifact_content, sort_keys=True, ensure_ascii=False) if artifact_content else None
         )
         return self._emit_artifact_marker_if_changed(
             artifact_type=artifact_type,
@@ -859,20 +850,18 @@ class ArtifactMiddleware:
         stream_status: str | None = None,
     ) -> str:
         """Parse artifact XML and create or update database record.
-        
+
         If the XML includes an `id` attribute (e.g., `<draft_email id="art_abc123">`),
         the agent is signaling it wants to update an existing artifact. Otherwise,
         a new artifact is created with a backend-assigned ID.
-        
+
         Returns:
             The artifact reference marker string
         """
         if not self.tag_type:
             raise ValueError("Artifact tag type is required before create/update")
 
-        stream_status_to_emit = (
-            self._normalize_stream_status(stream_status) if stream_status else "complete"
-        )
+        stream_status_to_emit = self._normalize_stream_status(stream_status) if stream_status else "complete"
         should_assert_stream_transition = self._is_streaming_artifact() and (
             stream_status is not None or self.current_artifact_stream_status is not None
         )
@@ -881,7 +870,7 @@ class ArtifactMiddleware:
 
         # Check if artifact has an id attribute (agent is updating an existing artifact)
         existing_id = self._extract_artifact_id(artifact_xml)
-        
+
         # Parse the artifact content
         if self.tag_type == "draft_plan":
             content = parse_partial_draft_plan_xml(artifact_xml)
@@ -889,11 +878,11 @@ class ArtifactMiddleware:
                 content = parse_artifact_xml(self.tag_type, artifact_xml)
         else:
             content = parse_artifact_xml(self.tag_type, artifact_xml)
-        
+
         # Enrich draft_email attachments with file sizes
         if self.tag_type == "draft_email":
             content = self._enrich_email_attachments(content)
-        
+
         if existing_id:
             # Agent is updating an existing artifact
             artifact = await ArtifactService.update_artifact_content(
@@ -920,7 +909,7 @@ class ArtifactMiddleware:
                 )
             else:
                 logger.warning(f"Artifact {existing_id} not found for update, creating new")
-        
+
         # Create new artifact
         artifact = await ArtifactService.create_artifact(
             conversation_id=self.conversation_id,
@@ -930,8 +919,8 @@ class ArtifactMiddleware:
             state={"stream_status": stream_status_to_emit},
         )
 
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = (
-            self._compute_artifact_render_meta(self.tag_type, content)
+        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
+            self.tag_type, content
         )
         return self._emit_artifact_marker_if_changed(
             artifact_type=self.tag_type,
@@ -944,24 +933,22 @@ class ArtifactMiddleware:
 
     async def flush(self) -> str:
         """Flush any remaining buffer content.
-        
+
         Call this at the end of the stream to emit any remaining content.
-        
+
         Returns:
             Any remaining buffer content
         """
         if self.in_tag:
             # Stream ended with incomplete tag - emit raw
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
-            await self._mark_incomplete_streaming_artifact_as_error(
-                "stream_end_with_incomplete_tag"
-            )
+            await self._mark_incomplete_streaming_artifact_as_error("stream_end_with_incomplete_tag")
             output = self.buffer
             self.buffer = ""
             self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
             return output
-        
+
         output = self.buffer
         self.buffer = ""
         self._advance_markdown_code_context(output)
@@ -974,25 +961,25 @@ async def wrap_stream_with_artifact_middleware(
     message_id: str,
 ) -> Any:
     """Wrap an async generator stream with artifact middleware.
-    
+
     This is a convenience function to wrap any async generator that yields
     string chunks with artifact processing.
-    
+
     Args:
         stream: Async generator yielding string chunks
         conversation_id: The conversation ID
         message_id: The assistant message ID
-    
+
     Yields:
         Processed chunks with artifact references
     """
     middleware = ArtifactMiddleware(conversation_id, message_id)
-    
+
     async for chunk in stream:
         processed = await middleware.process_chunk(chunk)
         if processed:
             yield processed
-    
+
     # Flush remaining content
     final = await middleware.flush()
     if final:

@@ -2,10 +2,10 @@
 Metadata filtering for vector search results.
 """
 
+import logging
 from datetime import datetime
 from typing import Any
 
-import logging
 logger = logging.getLogger(__name__)
 
 
@@ -35,7 +35,7 @@ class MetadataFilterMixin:
                     for candidate in field_candidates:
                         if candidate not in obj:
                             continue
-                        
+
                         val = obj[candidate]
 
                         if isinstance(condition, dict) and any(op.startswith("$") for op in condition):
@@ -71,17 +71,15 @@ def _match_range(value: Any, filter_value: dict[str, Any]) -> bool:
             return False
         if "$gt" in filter_value and value <= filter_value["$gt"]:
             return False
-        if "$lt" in filter_value and value >= filter_value["$lt"]:
-            return False
-        return True
-    
+        return not ("$lt" in filter_value and value >= filter_value["$lt"])
+
     if isinstance(value, str):
         try:
             date_value = datetime.fromisoformat(value.replace("Z", "+00:00"))
             for op, filter_date in filter_value.items():
                 if isinstance(filter_date, str):
                     filter_date = datetime.fromisoformat(filter_date.replace("Z", "+00:00"))
-                
+
                 if op == "$gte" and date_value < filter_date:
                     return False
                 if op == "$lte" and date_value > filter_date:
@@ -93,5 +91,5 @@ def _match_range(value: Any, filter_value: dict[str, Any]) -> bool:
             return True
         except (ValueError, TypeError):
             pass
-    
+
     return False

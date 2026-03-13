@@ -55,9 +55,7 @@ router = APIRouter(
 
 def _extract_text_parts_from_vision_content(enhanced_content: list[dict[str, Any]]) -> str:
     """Extract text parts from vision message content."""
-    text_parts = [
-        p["text"] for p in enhanced_content if isinstance(p, dict) and p.get("type") == "text"
-    ]
+    text_parts = [p["text"] for p in enhanced_content if isinstance(p, dict) and p.get("type") == "text"]
     return "\n".join(text_parts)
 
 
@@ -325,9 +323,7 @@ async def preview_system_prompt(
             }
 
         system_messages = agent._build_system_messages(request_context=request_context)
-        base_system_prompt = "\n\n".join(
-            [m.get("content", "") for m in system_messages if isinstance(m, dict)]
-        ).strip()
+        base_system_prompt = "\n\n".join([m.get("content", "") for m in system_messages if isinstance(m, dict)]).strip()
 
         # 5. Combine base prompt with dynamic context
         # We place the dynamic context *after* the main system prompt.

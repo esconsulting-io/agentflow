@@ -31,12 +31,12 @@ from framework.models.approval_models import (
 )
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
+    USER_INTERACTION_EVENT_TYPES,
     Event,
     EventMetadata,
     EventType,
     Executable,
     ExecutionContext,
-    USER_INTERACTION_EVENT_TYPES,
 )
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.clean_validation import (
@@ -52,20 +52,24 @@ from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
-_INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset({
-    EventType.APPROVAL_REQUIRED,
-    EventType.QUESTION_REQUIRED,
-})
+_INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED,
+        EventType.QUESTION_REQUIRED,
+    }
+)
 
-_INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset({
-    EventType.APPROVAL_APPROVED,
-    EventType.APPROVAL_DENIED,
-    EventType.APPROVAL_TIMEOUT,
-    EventType.APPROVAL_ESCALATED,
-    EventType.APPROVAL_BYPASSED,
-    EventType.QUESTION_ANSWERED,
-    EventType.QUESTION_TIMEOUT,
-})
+_INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset(
+    {
+        EventType.APPROVAL_APPROVED,
+        EventType.APPROVAL_DENIED,
+        EventType.APPROVAL_TIMEOUT,
+        EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_BYPASSED,
+        EventType.QUESTION_ANSWERED,
+        EventType.QUESTION_TIMEOUT,
+    }
+)
 
 
 class Tool(Executable):
@@ -228,14 +232,11 @@ class Tool(Executable):
         if self.func:
             try:
                 sig = inspect.signature(self.func)
-                self._accepts_var_kwargs = any(
-                    p.kind == p.VAR_KEYWORD for p in sig.parameters.values()
-                )
+                self._accepts_var_kwargs = any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values())
                 params = [
                     p
                     for p in sig.parameters.values()
-                    if p.name not in ("self", "cls")
-                    and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+                    if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
                 ]
                 self._param_names = [p.name for p in params]
                 self._has_params = len(self._param_names) > 0
@@ -248,9 +249,7 @@ class Tool(Executable):
             if isinstance(provided_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
                 # Convert it to a Pydantic model so validation is consistently enforced.
-                converted = create_model_from_openai_schema(
-                    provided_schema, model_name=f"{name}ParametersFromSchema"
-                )
+                converted = create_model_from_openai_schema(provided_schema, model_name=f"{name}ParametersFromSchema")
                 self.args_schema = converted
             else:
                 self.args_schema = provided_schema
@@ -345,9 +344,7 @@ class Tool(Executable):
             )
 
         try:
-            return validate_parameters_clean(
-                args=args, param_model=self.args_schema, tool_name=self.name
-            )
+            return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
 
         except Exception as validation_error:
             logger.error(
@@ -372,7 +369,7 @@ class Tool(Executable):
             )
             enhanced_error.__cause__ = validation_error
 
-            raise enhanced_error
+            raise enhanced_error from validation_error
 
     def set_available_tools(self, available_tools: list[str]) -> None:
         """
@@ -590,7 +587,7 @@ class Tool(Executable):
                 return await RetryManager.execute_with_retry(execute_with_timeout, self._retry_config)
             except Exception as e:
                 # Enhance error with context for LLM recovery
-                available_tools = getattr(self, "_available_tools", None)
+                getattr(self, "_available_tools", None)
 
                 # Create or enhance the error
                 if not isinstance(e, ToolExecutionError):
@@ -620,7 +617,7 @@ class Tool(Executable):
                     },
                 )
 
-                raise execution_error
+                raise execution_error from e
         else:
             try:
                 return await execute_with_timeout()
@@ -657,7 +654,7 @@ class Tool(Executable):
         kwargs = validated_args
 
         # Execute in thread pool to avoid blocking
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
 
         def execute_sync():
             # Type assertion - we've already checked these are not None above
@@ -769,7 +766,7 @@ class Tool(Executable):
                     return node.name
             raise ValueError("No function definition found in code")
         except Exception as e:
-            raise ValueError(f"Failed to extract function name: {e}")
+            raise ValueError(f"Failed to extract function name: {e}") from e
 
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""
@@ -938,11 +935,7 @@ class Tool(Executable):
         """Convert execution result to events."""
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
-            timeout_seconds = (
-                float(self.timeout)
-                if timeout_seconds is None
-                else max(0.0, float(timeout_seconds))
-            )
+            timeout_seconds = float(self.timeout) if timeout_seconds is None else max(0.0, float(timeout_seconds))
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
             interaction_timeout_pause_started_at: float | None = None
@@ -1204,6 +1197,6 @@ def extract_function_securely(code: str, function_name: str | None = None) -> Ca
         return secure_function_wrapper
 
     except SyntaxError as e:
-        raise ValueError(f"Invalid Python syntax in function code: {e}")
+        raise ValueError(f"Invalid Python syntax in function code: {e}") from e
     except Exception as e:
-        raise ValueError(f"Failed to extract function from code: {e}")
+        raise ValueError(f"Failed to extract function from code: {e}") from e

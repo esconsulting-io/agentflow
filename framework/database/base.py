@@ -139,11 +139,9 @@ class AttachmentData(BaseModel):
 # This provides a single source of truth for agent configuration and persistence
 
 
-
-
 class UserSettingsData(BaseModel):
     """Data structure for user settings records.
-    
+
     In database-per-tenant architecture, user_id is the Auth0 user ID string.
     """
 
@@ -156,7 +154,7 @@ class UserSettingsData(BaseModel):
 
 class ArtifactData(BaseModel):
     """Data structure for artifact records.
-    
+
     Artifacts are first-class, backend-managed entities representing interactive
     UI components (email drafts, meeting schedulers, etc.) with structured content
     and user interaction state.
@@ -212,14 +210,9 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def list_conversations(
-        self, 
-        user_id: str | None = None,
-        limit: int = 50, 
-        offset: int = 0, 
-        agent_id: str | None = None
+        self, user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination, optionally filtered by user.
-        """
+        """List conversations with pagination, optionally filtered by user."""
         pass
 
     @abstractmethod
@@ -253,7 +246,7 @@ class DatabaseInterface(ABC):
         offset: int = 0,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq ASC.
-        
+
         If parent_call_id is "__unset__", no parent_call_id filter is applied.
         If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
         """
@@ -369,7 +362,9 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def list_agents(self, limit: int | None = 50, offset: int = 0, active_only: bool = True) -> list["AgentConfig"]:
+    async def list_agents(
+        self, limit: int | None = 50, offset: int = 0, active_only: bool = True
+    ) -> list["AgentConfig"]:
         """List agents with pagination."""
         pass
 
@@ -393,7 +388,6 @@ class DatabaseInterface(ABC):
         """Get aggregated statistics about agents."""
         pass
 
-
     # User settings operations
     @abstractmethod
     async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
@@ -403,7 +397,7 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
         """Create or update user settings.
-        
+
         Args:
             user_id: Auth0 user ID string
             settings: Settings dictionary
@@ -412,9 +406,7 @@ class DatabaseInterface(ABC):
 
     # Access control operations
     @abstractmethod
-    async def verify_conversation_access(
-        self, conversation_id: str, user_id: str | None = None
-    ) -> bool:
+    async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
         """Verify user has access to conversation within this tenant's database."""
         pass
 

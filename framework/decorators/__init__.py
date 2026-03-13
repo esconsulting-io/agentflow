@@ -19,8 +19,8 @@ Usage:
         pass
 """
 
-from framework.decorators.tool import tool
 from framework.decorators.agent import agent
 from framework.decorators.sub_agent import sub_agent
+from framework.decorators.tool import tool
 
 __all__ = ["tool", "agent", "sub_agent"]

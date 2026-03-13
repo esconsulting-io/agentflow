@@ -19,7 +19,6 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorResult,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services.service_registry import ServiceRegistry
 from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
@@ -45,11 +44,11 @@ Expanded query:"""
 class QueryExpansionProcessor(BaseQueryProcessor):
     """
     Query expansion processor that adds synonyms and related terms.
-    
+
     Unlike MultiQueryProcessor which generates multiple separate queries,
     this processor creates a single enriched query with additional terms
     to improve recall without multiplying search operations.
-    
+
     Example:
         Input: "machine learning algorithms"
         Output: [
@@ -116,6 +115,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             # Get configuration
             include_original = kwargs.get("include_original", self.get_config("include_original", True))
             from config.settings import DEFAULT_TOOL_LLM_MODEL
+
             model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
             temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
             max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 150))
@@ -151,7 +151,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             result_queries = []
             if include_original:
                 result_queries.append(query)
-            
+
             # Only add expanded if it's different from original
             if expanded_query and expanded_query.lower() != query.lower():
                 result_queries.append(expanded_query)

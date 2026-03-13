@@ -1,7 +1,9 @@
+import asyncio
+import contextlib
 import logging
 import os
 from datetime import datetime
-import asyncio
+
 import psutil
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +21,6 @@ from app.endpoints import (
     execution_router,
     files_router,
     journey_webhook_router,
-    kb_router as agent_kb_router,
     llm_router,
     management_router,
     prompts_router,
@@ -32,18 +33,21 @@ from app.endpoints import (
     tool_cache_router,
     universal_attachments_router,
 )
+from app.endpoints import (
+    kb_router as agent_kb_router,
+)
 from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
-from app.endpoints.knowledge_bases import doc_router, router as kb_router
+from app.endpoints.knowledge_bases import doc_router
+from app.endpoints.knowledge_bases import router as kb_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry
+from app.lifespan import lifespan
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
-from framework.logging.enhanced_logger import LogEventType, get_logger
+from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
-
-from app.lifespan import lifespan
 
 logger = get_logger()
 
@@ -217,7 +221,7 @@ async def list_agents():
         *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,
     )
-    for cfg, agent in zip(agent_configs, loaded_agents):
+    for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
         if isinstance(agent, Exception) or agent is None:
             continue
         try:
@@ -235,10 +239,8 @@ async def list_agents():
 @app.get("/models", tags=["models"], summary="List Available Models")
 async def list_available_models(current_user: Auth0User = Depends(get_current_user)):
     try:
-        try:
+        with contextlib.suppress(ValueError):
             ServiceRegistry.get("llm_service")
-        except ValueError:
-            pass
 
         available_models = []
 
@@ -277,5 +279,3 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
     except Exception as e:
         logger.error(f"Error fetching available models: {e}", exc_info=True)
         return []
-
-

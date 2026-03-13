@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadF
 from pydantic import BaseModel
 
 from app.endpoints.shared import get_agent_by_id
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
@@ -19,6 +18,7 @@ from framework.attachments import (
     search_attachment_files,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 
 # Module-level singleton to avoid B008 linting error
@@ -204,14 +204,12 @@ async def upload_attachment(
         finally:
             # Always clean up temp file/dir
             import shutil
+
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     except Exception as e:
         logger.error(f"Error processing upload: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, 
-            detail="Failed to upload file. Please try again."
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to upload file. Please try again.") from e
 
 
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
@@ -263,7 +261,7 @@ async def list_attachments(
 
     except ValueError:
         logger.error("Attachment metadata contract violation in list_attachments", exc_info=True)
-        raise HTTPException(status_code=500, detail="Invalid attachment metadata in storage")
+        raise HTTPException(status_code=500, detail="Invalid attachment metadata in storage") from None
     except Exception as e:
         logger.error(f"Error listing attachments: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to list attachments") from e
@@ -333,13 +331,12 @@ async def update_attachment_metadata_endpoint(
 ):
     """
     Update metadata for a specific attachment.
-    
+
     DEPRECATED: This endpoint is not implemented. Attachment metadata
     (conversation_id) is set at upload time and should not be changed.
     """
     raise HTTPException(
-        status_code=501,
-        detail="Attachment metadata updates are not supported. Metadata is set at upload time."
+        status_code=501, detail="Attachment metadata updates are not supported. Metadata is set at upload time."
     )
 
 
@@ -445,7 +442,6 @@ async def download_attachment(
     file_id: str = Path(..., description="The file ID"),
 ):
     """Download the original attachment file."""
-    from fastapi.responses import FileResponse
 
     # Validate agent exists
     try:
@@ -474,6 +470,7 @@ async def download_attachment(
             raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
 
         from framework.services.s3_service import get_s3_service
+
         s3_service = get_s3_service(current_user.tenant_name)
 
         # Get file content directly from S3
@@ -494,7 +491,7 @@ async def download_attachment(
             content=file_content,
             media_type=media_type,
             headers={
-                "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
+                "Content-Disposition": f'inline; filename="{metadata["original_name"]}"',
                 "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
             },
         )
@@ -610,14 +607,12 @@ async def upload_universal_attachment(
         finally:
             # Always clean up temp file/dir
             import shutil
+
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     except Exception as e:
         logger.error(f"Error processing universal upload: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, 
-            detail="Failed to upload file. Please try again."
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to upload file. Please try again.") from e
 
 
 # Universal attachment listing (no agent requirement)
@@ -645,10 +640,7 @@ async def list_universal_attachments(
         )
 
         # Convert to response format
-        attachments = [
-            _to_attachment_response(att)
-            for att in results
-        ]
+        attachments = [_to_attachment_response(att) for att in results]
 
         return AttachmentListResponse(
             attachments=attachments,
@@ -788,7 +780,6 @@ async def download_universal_attachment(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Download the original attachment file."""
-    from fastapi.responses import FileResponse
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
@@ -805,6 +796,7 @@ async def download_universal_attachment(
             raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
 
         from framework.services.s3_service import get_s3_service
+
         s3_service = get_s3_service(current_user.tenant_name)
 
         # Get file content directly from S3
@@ -825,7 +817,7 @@ async def download_universal_attachment(
             content=file_content,
             media_type=media_type,
             headers={
-                "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
+                "Content-Disposition": f'inline; filename="{metadata["original_name"]}"',
                 "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
             },
         )

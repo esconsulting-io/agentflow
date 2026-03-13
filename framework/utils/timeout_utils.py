@@ -54,7 +54,7 @@ async def run_with_timeout(
     try:
         # Check if func is async (coroutine function) or sync
         import inspect
-        
+
         if inspect.iscoroutinefunction(func):
             # Async function - call directly with wait_for
             result = await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)

@@ -31,9 +31,7 @@ async def lifespan(app: FastAPI):
 
     if application.main_agent:
         logger.info(f"Application initialized with main agent: {application.main_agent.name}")
-        logger.info(
-            f"Database-backed registry contains {await application.registry.get_agent_count()} agents"
-        )
+        logger.info(f"Database-backed registry contains {await application.registry.get_agent_count()} agents")
     else:
         logger.info("Application initialized (no pre-warmed tenant — lazy loading enabled)")
     logger.info("Database-backed registry connected to endpoints")
@@ -83,8 +81,8 @@ async def _load_public_knowledge_bases_from_database() -> None:
             result = await session.execute(
                 sa.select(KnowledgeBaseModel).where(
                     sa.and_(
-                        KnowledgeBaseModel.is_active == True,
-                        KnowledgeBaseModel.is_public == True,
+                        KnowledgeBaseModel.is_active,
+                        KnowledgeBaseModel.is_public,
                     )
                 )
             )
@@ -158,5 +156,3 @@ def _cleanup_services():
         logger.debug("Service cleanup completed")
     except Exception as e:
         logger.error(f"Error cleaning up services: {e}", exc_info=True)
-
-

@@ -12,8 +12,8 @@ from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
-from framework.logging.enhanced_logger import get_logger
 from framework.knowledge.search_models import SearchParams
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -37,35 +37,33 @@ async def search_knowledge_bases_by_ids(
 ) -> dict[str, Any]:
     """
     Convenience function to search KBs by ID list.
-    
+
     This is a thin wrapper that loads KBs from the registry/database
     and calls search_multiple_kbs. Use this when you have KB IDs rather
     than KnowledgeBase objects.
-    
+
     Args:
         query: Search query string
         kb_ids: List of knowledge base IDs or names to search
         limit: Maximum results to return
         search_type: "semantic", "keyword", or "hybrid"
         ... (other params passed through to search_multiple_kbs)
-        
+
     Returns:
         Dict with keys: results, total_results, search_metadata
     """
     # Load KBs from registry first (fast), fallback to database
     all_kbs = KnowledgeBase.list()
-    
+
     if not all_kbs:
         logger.info("KB registry empty, loading from database...")
         from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
+
         all_kbs = await list_kbs_from_database(limit=100)
-    
+
     # Filter to requested KBs
-    knowledge_bases = [
-        kb for kb in all_kbs
-        if kb.id in kb_ids or kb.name in kb_ids
-    ]
-    
+    knowledge_bases = [kb for kb in all_kbs if kb.id in kb_ids or kb.name in kb_ids]
+
     if not knowledge_bases:
         return {
             "results": [],
@@ -78,7 +76,7 @@ async def search_knowledge_bases_by_ids(
                 "knowledge_bases_searched": [],
             },
         }
-    
+
     return await search_multiple_kbs(
         query=query,
         knowledge_bases=knowledge_bases,
@@ -122,13 +120,13 @@ async def search_multiple_kbs(
 ) -> dict[str, Any]:
     """
     Search multiple knowledge bases and return fused results.
-    
+
     This function handles:
     - Parallel KB initialization and search (with concurrency limit)
     - Per-KB timeout handling
     - Cross-KB RRF fusion for consistent ranking
     - Standardized response format
-    
+
     Args:
         query: Search query string
         knowledge_bases: List of KnowledgeBase instances to search
@@ -136,13 +134,14 @@ async def search_multiple_kbs(
         search_type: "semantic", "keyword", or "hybrid"
         ... (other search parameters passed through to KB.search)
         max_concurrency: Max parallel KB searches (default: 5)
-        
+
     Returns:
         Dict with keys: results, total_results, search_metadata
     """
     import time
+
     start_time = time.time()
-    
+
     if not knowledge_bases:
         return {
             "results": [],
@@ -156,7 +155,7 @@ async def search_multiple_kbs(
                 "knowledge_bases_searched": [],
             },
         }
-    
+
     effective_per_kb_limit = per_kb_limit or limit
 
     # Build SearchParams for cleaner API
@@ -182,12 +181,12 @@ async def search_multiple_kbs(
         rerank=rerank,
         reranker_model=reranker_model,
     )
-    
+
     # Track per-KB results and errors
     per_kb_errors: list[dict[str, Any]] = []
     per_kb_timings: list[dict[str, Any]] = []
     semaphore = asyncio.Semaphore(max_concurrency)
-    
+
     async def search_single_kb(kb: KnowledgeBase) -> tuple[str, list[Document], float]:
         """Search a single KB with timeout and error handling."""
         async with semaphore:
@@ -197,57 +196,61 @@ async def search_multiple_kbs(
                 # Ensure KB is initialized
                 if not kb._initialized:
                     await kb.initialize()
-                
+
                 # Execute search with timeout
                 results = await asyncio.wait_for(
                     kb.search(query=query, params=search_params),
                     timeout=kb_timeout,
                 )
-                
+
                 duration_ms = round((time.time() - kb_start) * 1000, 2)
                 logger.info(f"KB '{kb.name}' search returned {len(results)} documents in {duration_ms}ms")
                 return kb.name, results, duration_ms
-                
+
             except asyncio.TimeoutError:
                 duration_ms = round((time.time() - kb_start) * 1000, 2)
-                per_kb_errors.append({
-                    "kb_id": kb.id,
-                    "kb_name": kb.name,
-                    "error": "timeout",
-                    "message": f"Search exceeded {kb_timeout}s",
-                })
+                per_kb_errors.append(
+                    {
+                        "kb_id": kb.id,
+                        "kb_name": kb.name,
+                        "error": "timeout",
+                        "message": f"Search exceeded {kb_timeout}s",
+                    }
+                )
                 logger.warning(f"KB '{kb.name}' search timed out after {kb_timeout}s")
                 return kb.name, [], duration_ms
-                
+
             except Exception as e:
                 duration_ms = round((time.time() - kb_start) * 1000, 2)
-                per_kb_errors.append({
-                    "kb_id": kb.id,
-                    "kb_name": kb.name,
-                    "error": type(e).__name__,
-                    "message": str(e)[:500],
-                })
+                per_kb_errors.append(
+                    {
+                        "kb_id": kb.id,
+                        "kb_name": kb.name,
+                        "error": type(e).__name__,
+                        "message": str(e)[:500],
+                    }
+                )
                 logger.warning(f"Error searching KB '{kb.name}': {e}")
                 return kb.name, [], duration_ms
-    
+
     # Search all KBs in parallel
     search_tasks = [search_single_kb(kb) for kb in knowledge_bases]
     per_kb_results = await asyncio.gather(*search_tasks)
-    
+
     # Record timings
     for kb_name, docs, duration_ms in per_kb_results:
-        per_kb_timings.append({
-            "kb_name": kb_name,
-            "duration_ms": duration_ms,
-            "result_count": len(docs),
-        })
-    
+        per_kb_timings.append(
+            {
+                "kb_name": kb_name,
+                "duration_ms": duration_ms,
+                "result_count": len(docs),
+            }
+        )
+
     # Prepare results for fusion (only KBs with results)
-    fusion_input: list[tuple[str, list[Document]]] = [
-        (kb_name, docs) for kb_name, docs, _ in per_kb_results if docs
-    ]
+    fusion_input: list[tuple[str, list[Document]]] = [(kb_name, docs) for kb_name, docs, _ in per_kb_results if docs]
     kb_names_searched = [kb_name for kb_name, docs, _ in per_kb_results if docs]
-    
+
     if not fusion_input:
         return {
             "results": [],
@@ -263,16 +266,16 @@ async def search_multiple_kbs(
                 "kb_timings": per_kb_timings,
             },
         }
-    
+
     # Apply cross-KB RRF fusion
     fused_documents = fuse_cross_kb_results(fusion_input, k=rrf_k or 60)
-    
+
     # Limit results
     final_documents = fused_documents[:limit]
-    
+
     # Format results for response
     formatted_results = _format_search_results(final_documents, knowledge_bases)
-    
+
     return {
         "results": formatted_results,
         "total_results": len(formatted_results),
@@ -306,11 +309,11 @@ def _format_search_results(
 ) -> list[dict[str, Any]]:
     """
     Format documents into the standard search result shape.
-    
+
     Output matches the structure expected by RetrievalResult and API responses.
     """
     kb_name_to_id = {kb.name: kb.id for kb in knowledge_bases}
-    
+
     formatted = []
     for i, doc in enumerate(documents):
         metadata = getattr(doc, "metadata", {}) or {}
@@ -318,39 +321,41 @@ def _format_search_results(
             metadata = metadata.model_dump()
         elif not isinstance(metadata, dict):
             metadata = dict(metadata) if hasattr(metadata, "items") else {}
-        
+
         # Flatten custom metadata if present
         if "custom" in metadata and isinstance(metadata["custom"], dict):
             custom_data = metadata.pop("custom")
             metadata = {**metadata, **custom_data}
-        
+
         content = getattr(doc, "content", "")
         source_file = metadata.get("source_file") or metadata.get("filename") or "unknown"
         score = metadata.get("score", metadata.get("rrf_score", 0.0))
         chunk_index = metadata.get("chunk_number", metadata.get("chunk_index", i))
-        
+
         # Get KB info from fusion sources
         fusion_sources = metadata.get("fusion_sources", [])
         kb_name = metadata.get("kb_name")
         if not kb_name and fusion_sources:
             kb_name = fusion_sources[0]
         kb_id = metadata.get("kb_id") or kb_name_to_id.get(kb_name)
-        
-        formatted.append({
-            "kb_id": kb_id,
-            "kb_name": kb_name or "",
-            "chunk": {
-                "id": getattr(doc, "id", f"doc_{i}"),
-                "content": content,
-                "metadata": metadata,
-                "source_file": source_file,
-                "chunk_index": chunk_index,
-                "char_count": len(content),
-                "word_count": len(content.split()),
-            },
-            "score": float(score),
-        })
-    
+
+        formatted.append(
+            {
+                "kb_id": kb_id,
+                "kb_name": kb_name or "",
+                "chunk": {
+                    "id": getattr(doc, "id", f"doc_{i}"),
+                    "content": content,
+                    "metadata": metadata,
+                    "source_file": source_file,
+                    "chunk_index": chunk_index,
+                    "char_count": len(content),
+                    "word_count": len(content.split()),
+                },
+                "score": float(score),
+            }
+        )
+
     # Ensure sorted by score
     formatted.sort(key=lambda x: x["score"], reverse=True)
     return formatted

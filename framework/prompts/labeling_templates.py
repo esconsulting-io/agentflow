@@ -80,17 +80,3 @@ LABELING_TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 __all__ = ["LABELING_TEMPLATES"]
-
-
-
-
-
-
-
-
-
-
-
-
-
-

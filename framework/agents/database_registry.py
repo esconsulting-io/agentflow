@@ -76,7 +76,9 @@ class DatabaseBackedRegistry:
             for agent in agents:
                 self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
 
-            logger.info(f"Registry initialized for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents")
+            logger.info(
+                f"Registry initialized for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
+            )
         except Exception as e:
             logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {e}")
             raise
@@ -244,7 +246,7 @@ class DatabaseBackedRegistry:
                 return all_agents
 
             # Filter out system agents if not wanted
-            return [agent for agent in all_agents if getattr(agent, 'implementation_type', 'system') != 'system']
+            return [agent for agent in all_agents if getattr(agent, "implementation_type", "system") != "system"]
         except Exception as e:
             logger.error(f"Error listing active agents: {e}")
             raise
@@ -317,7 +319,9 @@ class DatabaseBackedRegistry:
             self._name_to_id_cache[tenant_key] = {}
             for agent in agents:
                 self._name_to_id_cache[tenant_key][agent.name] = agent.agent_id
-            logger.info(f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents")
+            logger.info(
+                f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
+            )
         except Exception as e:
             logger.error(f"Error refreshing name cache: {e}")
 
@@ -379,7 +383,7 @@ class DatabaseBackedRegistry:
         expired_count = 0
         current_time = time.time()
 
-        for agent_id, (agent, timestamp) in tenant_cache.items():
+        for _agent_id, (_agent, timestamp) in tenant_cache.items():
             if current_time - timestamp >= self._cache_ttl:
                 expired_count += 1
 
@@ -409,7 +413,7 @@ class DatabaseBackedRegistry:
         current_time = time.time()
         expired = []
 
-        for agent_id, (agent, timestamp) in tenant_cache.items():
+        for agent_id, (_agent, timestamp) in tenant_cache.items():
             if current_time - timestamp >= self._cache_ttl:
                 expired.append(agent_id)
 

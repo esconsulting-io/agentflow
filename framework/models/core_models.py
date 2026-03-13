@@ -53,6 +53,7 @@ class HistoryMessage(BaseModel):
 
 # === REQUEST/RESPONSE MODELS ===
 
+
 class ToolRequest(BaseModel):
     """Request to a tool."""
 

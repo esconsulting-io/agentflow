@@ -5,6 +5,7 @@ Common functions used by both file and URL KB creation endpoints.
 Reduces code duplication and centralizes business logic.
 """
 
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -26,49 +27,48 @@ async def validate_kb_config(
 ) -> None:
     """
     Validate KB configuration parameters.
-    
+
     Args:
         name: KB name
         description: KB description (optional)
         chunk_size: Chunk size
         overlap_percentage: Overlap as percentage (0.0-1.0, e.g., 0.15 = 15%)
         vector_db_type: Vector DB type
-        
+
     Raises:
         HTTPException: If validation fails
     """
     # Name validation
     if not name or not name.strip():
         raise HTTPException(status_code=400, detail="KB name is required")
-    
+
     if len(name) > 255:
         raise HTTPException(status_code=400, detail="KB name must be less than 255 characters")
-    
+
     # Description validation (optional but recommended)
     if description and len(description) > 1000:
         raise HTTPException(status_code=400, detail="Description must be less than 1000 characters")
-    
+
     # Check for duplicate
     from app.endpoints.knowledge_bases.helpers import get_kb_by_name_from_database
-    
+
     existing_kb = await get_kb_by_name_from_database(name)
     if existing_kb:
         raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
-    
+
     # Chunk size validation
     if chunk_size < 100 or chunk_size > 10000:
         raise HTTPException(status_code=400, detail="chunk_size must be between 100 and 10000")
-    
+
     # Overlap percentage validation
     if overlap_percentage < 0.0 or overlap_percentage >= 1.0:
-        raise HTTPException(status_code=400, detail="overlap_percentage must be between 0.0 and 1.0 (e.g., 0.15 for 15%)")
-    
+        raise HTTPException(
+            status_code=400, detail="overlap_percentage must be between 0.0 and 1.0 (e.g., 0.15 for 15%)"
+        )
+
     # Vector DB validation (only pgvector supported)
     if vector_db_type != "pgvector":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Only 'pgvector' is supported. Got: '{vector_db_type}'"
-        )
+        raise HTTPException(status_code=400, detail=f"Only 'pgvector' is supported. Got: '{vector_db_type}'")
 
 
 def apply_adaptive_chunking_defaults(
@@ -80,52 +80,50 @@ def apply_adaptive_chunking_defaults(
 ) -> tuple[int, float, str]:
     """
     Apply adaptive chunking defaults based on content type.
-    
+
     Only overrides chunk_size and strategy if user left defaults unchanged.
     overlap_percentage is always passed through (user controls this).
-    
+
     Args:
         source_type: Source type (file, pdf, docx, website, etc.)
         file_paths: Optional file paths for analysis
         chunk_size: Current chunk size
         overlap_percentage: Overlap as percentage (0.15 = 15%)
         chunking_strategy: Current chunking strategy
-        
+
     Returns:
         Tuple of (chunk_size, overlap_percentage, chunking_strategy)
     """
     # Only override if using defaults
-    using_defaults = (chunk_size == 1200 and not chunking_strategy)
-    
+    using_defaults = chunk_size == 1200 and not chunking_strategy
+
     if not using_defaults:
         # User has customized - don't override
         return chunk_size, overlap_percentage, chunking_strategy or "recursive"
-    
+
     # Analyze files if provided
     if file_paths:
         import os
-        
+
         ext_counts: dict[str, int] = {}
         total_size = 0
-        
+
         for p in file_paths:
-            try:
+            with contextlib.suppress(Exception):
                 total_size += os.path.getsize(p)
-            except Exception:
-                pass
-            
+
             try:
                 ext = Path(p).suffix.lower().lstrip(".")
                 if ext:
                     ext_counts[ext] = ext_counts.get(ext, 0) + 1
             except Exception:
                 pass
-        
+
         # Find predominant extension
         predominant_ext = ""
         if ext_counts:
             predominant_ext = max(ext_counts.items(), key=lambda kv: kv[1])[0]
-        
+
         # Apply heuristics (optimize chunk_size and strategy, keep user's overlap_percentage)
         if predominant_ext in ("md", "markdown"):
             return 1000, overlap_percentage, "markdown"
@@ -139,18 +137,18 @@ def apply_adaptive_chunking_defaults(
             return 1400, overlap_percentage, "recursive"
         elif predominant_ext in ("py", "js", "ts", "java", "cpp", "c", "go", "rs"):
             return 1500, overlap_percentage, "code"
-        
+
         # Check corpus size
         size_mb = total_size / (1024 * 1024) if total_size else 0
         if size_mb > 50:
             # Large corpus - increase chunk size moderately
             chunk_size = min(2000, max(chunk_size, 1500))
             return chunk_size, overlap_percentage, "recursive"
-    
+
     # Website defaults
     if source_type == "website":
         return 1200, overlap_percentage, "html"
-    
+
     # Default for generic files
     return 1200, overlap_percentage, "recursive"
 
@@ -185,10 +183,10 @@ def create_kb_instance(
 ) -> KnowledgeBase:
     """
     Create KnowledgeBase instance with all configuration.
-    
+
     Implicit enable pattern: KnowledgeBase.__init__ derives enable flags from models/schemas.
     No redundant enable flag computation here - single source of truth in KnowledgeBase.
-    
+
     Returns:
         Configured KnowledgeBase instance (not yet saved to database)
     """
@@ -231,15 +229,15 @@ async def process_and_index_kb(
 ) -> dict[str, Any]:
     """
     Process files, upload to S3, and index in PGVector.
-    
+
     Enrichment is integrated into the chunking pipeline (before embedding).
-    
+
     Args:
         kb: KnowledgeBase instance to process
         saved_files: List of local file paths
         vector_db_type: Vector DB type
         tenant: Tenant name for S3 bucket scoping
-        
+
     Returns:
         Processing result dict with file count and status
     """
@@ -250,137 +248,125 @@ async def process_and_index_kb(
             "files_uploaded": 0,
             "status": "completed",
         }
-    
+
     s3_service = get_s3_service(tenant)
-    
+
     logger.info(f"Uploading {len(saved_files)} files to S3 for KB '{kb.name}'")
-    
+
     # Upload files to S3
     s3_keys = []
     for file_path in saved_files:
         try:
             s3_key, etag = await s3_service.upload_kb_file(
-                kb_id=kb.id,
-                local_file_path=file_path,
-                original_filename=Path(file_path).name
+                kb_id=kb.id, local_file_path=file_path, original_filename=Path(file_path).name
             )
             s3_keys.append(s3_key)
             logger.info(f"Uploaded {Path(file_path).name} → {s3_key}")
         except Exception as e:
             logger.error(f"Failed to upload {file_path} to S3: {e}")
-    
+
     # Save KB metadata to database
     await kb.save_to_database()
     logger.info(f"Saved KB '{kb.name}' metadata to database")
-    
+
     # Initialize KB (this calls build_or_load which processes from source_paths)
     await kb.initialize()
     logger.info(f"KB '{kb.name}' initialized and indexed from source_paths")
-    
+
     # NOTE: We skip the incremental S3 processing loop to avoid double-processing
     # build_or_load() already processed all files from source_paths
     # The incremental loop is only needed for refresh operations, not initial creation
-    
+
     logger.info(f"PGVector KB '{kb.name}' indexed with {len(saved_files)} files")
-    
+
     return {
         "files_uploaded": len(s3_keys),
         "status": "completed",
     }
 
 
-
-
 def parse_json_field(field_value: str | None, field_name: str) -> Any:
     """
     Parse JSON string field safely.
-    
+
     Args:
         field_value: JSON string value
         field_name: Field name for error messages
-        
+
     Returns:
         Parsed JSON value
-        
+
     Raises:
         HTTPException: If JSON is invalid
     """
     if not field_value or not field_value.strip():
         return None
-    
+
     try:
         return json.loads(field_value)
     except json.JSONDecodeError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid JSON in {field_name}: {e.msg}"
-        ) from e
+        raise HTTPException(status_code=400, detail=f"Invalid JSON in {field_name}: {e.msg}") from e
 
 
 def parse_multi_vector_fields(multi_vector_fields: str | None) -> list[str] | None:
     """
     Parse and validate multi_vector_fields JSON array.
-    
+
     Args:
         multi_vector_fields: JSON array string
-        
+
     Returns:
         List of field names or None
-        
+
     Raises:
         HTTPException: If invalid format
     """
     if not multi_vector_fields or not multi_vector_fields.strip():
         return None
-    
+
     parsed = parse_json_field(multi_vector_fields, "multi_vector_fields")
-    
+
     if parsed is None:
         return None
-    
+
     # Strict validation
     if not isinstance(parsed, list):
         raise HTTPException(
-            status_code=400,
-            detail='multi_vector_fields must be a JSON array (e.g., ["title","summary"])'
+            status_code=400, detail='multi_vector_fields must be a JSON array (e.g., ["title","summary"])'
         )
-    
+
     if not all(isinstance(x, str) for x in parsed):
-        raise HTTPException(
-            status_code=400,
-            detail='multi_vector_fields must be an array of strings'
-        )
-    
+        raise HTTPException(status_code=400, detail="multi_vector_fields must be an array of strings")
+
     return parsed
 
 
 def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | None:
     """
     Parse and validate field_alphas JSON object.
-    
+
     Args:
         default_field_alphas: JSON object string
-        
+
     Returns:
         Dict of field weights or None
-        
+
     Raises:
         HTTPException: If invalid format or values out of range
     """
     if not default_field_alphas or not default_field_alphas.strip():
         return None
-    
+
     parsed = parse_json_field(default_field_alphas, "default_field_alphas")
-    
+
     if parsed is None:
         return None
-    
+
     if not isinstance(parsed, dict):
         raise HTTPException(
-            status_code=400,
-            detail="default_field_alphas must be a JSON object mapping field -> number"
+            status_code=400, detail="default_field_alphas must be a JSON object mapping field -> number"
         )
-    
+
     # Validate each value is a number between 0 and 1
     result = {}
     for k, v in parsed.items():
@@ -391,10 +377,9 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
             result[str(k)] = fv
         except (ValueError, TypeError) as e:
             raise HTTPException(
-                status_code=400,
-                detail=f"default_field_alphas['{k}'] must be a number between 0 and 1"
+                status_code=400, detail=f"default_field_alphas['{k}'] must be a number between 0 and 1"
             ) from e
-    
+
     return result
 
 
@@ -405,30 +390,30 @@ async def generate_kb_description_if_missing(
 ) -> str:
     """
     Auto-generate KB description if missing and enrichment is enabled.
-    
+
     Args:
         description: Current description (may be None/empty)
         enable_llm_enrichment: Whether LLM enrichment is enabled
         saved_files: List of file paths for analysis
-        
+
     Returns:
         Description (original or generated)
     """
     if description and description.strip():
         return description
-    
+
     if not enable_llm_enrichment or not saved_files:
         return description or ""
-    
+
     try:
-        from framework.llm.llm_protocol import LLMService
         from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-        
+        from framework.llm.llm_protocol import LLMService
+
         llm_service = ServiceRegistry.get("llm_service", LLMService)
-        
+
         # Sample file names for context
         file_list_preview = "\n".join([f"- {Path(p).name}" for p in saved_files[:20]])
-        
+
         prompt = (
             "You are summarizing a knowledge base composed of uploaded documents.\n"
             "Write a concise 2-4 sentence description suitable for end-users.\n"
@@ -436,30 +421,30 @@ async def generate_kb_description_if_missing(
             f"Files (sample):\n{file_list_preview}\n\n"
             "Return only the description."
         )
-        
+
         completion = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=DEFAULT_ENRICHMENT_LLM_MODEL,
             temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
             stream=False,
         )
-        
+
         if completion and hasattr(completion, "choices") and completion.choices:
             generated = (completion.choices[0].message.content or "").strip()
             if generated:
                 logger.info(f"Auto-generated KB description: {generated[:100]}...")
                 return generated
-    
+
     except Exception as e:
         logger.warning(f"Failed to auto-generate KB description: {e}")
-    
+
     return description or ""
 
 
 async def register_kb_in_registry(kb: KnowledgeBase) -> None:
     """
     Register KB in in-process registry for immediate availability.
-    
+
     Args:
         kb: KnowledgeBase instance
     """
@@ -481,4 +466,3 @@ __all__ = [
     "generate_kb_description_if_missing",
     "register_kb_in_registry",
 ]
-

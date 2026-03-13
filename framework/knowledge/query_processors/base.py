@@ -51,7 +51,7 @@ class BaseQueryProcessor(ABC):
     ):
         """
         Initialize the query processor with configuration.
-        
+
         Args:
             config: Processor configuration
             llm_service: Optional LLM service. If None, will be fetched from ServiceRegistry on first use.
@@ -68,7 +68,7 @@ class BaseQueryProcessor(ABC):
     def _get_llm_service(self) -> "LLMService":
         """
         Get the LLM service, initializing from ServiceRegistry if needed.
-        
+
         Raises:
             QueryProcessorError: If LLM service is not available
         """
@@ -76,13 +76,11 @@ class BaseQueryProcessor(ABC):
             try:
                 from framework.llm.llm_protocol import LLMService
                 from framework.services import ServiceRegistry
-                
+
                 self._llm_service = ServiceRegistry.get("llm_service", LLMService)
             except Exception as e:
                 logger.error(f"Failed to get LLM service from registry: {e}")
-                raise QueryProcessorError(
-                    "LLM service not available", self.processor_type, "initialization"
-                ) from e
+                raise QueryProcessorError("LLM service not available", self.processor_type, "initialization") from e
         return self._llm_service
 
     @abstractmethod

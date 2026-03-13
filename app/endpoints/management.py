@@ -44,6 +44,7 @@ router = APIRouter(
     tags=["agent-management"],
 )
 
+
 def _get_tool_by_identifier(agent, tool_identifier: str):
     """Look up a tool by ID first, then by name."""
     return agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
@@ -80,7 +81,7 @@ async def _apply_agent_config_updates(
 ) -> AgentConfigResponse:
     """
     Apply config updates to an agent and return the updated response.
-    
+
     Shared logic for PATCH and PUT agent config endpoints.
     """
     db = await get_database()
@@ -113,8 +114,7 @@ async def _apply_agent_config_updates(
 
 @router.get("/{agent_id}", response_model=AgentInfo)
 async def get_agent_info(
-    agent_id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user)
+    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """Get basic information about an agent."""
     try:
@@ -128,8 +128,7 @@ async def get_agent_info(
 
         # Resolve icon metadata
         icon_metadata = IconResolver.get_icon_metadata(
-            icon=getattr(agent, "icon", None),
-            icon_type=getattr(agent, "icon_type", None)
+            icon=getattr(agent, "icon", None), icon_type=getattr(agent, "icon_type", None)
         )
 
         return AgentInfo(
@@ -161,7 +160,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
             *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
             return_exceptions=True,
         )
-        for cfg, agent in zip(agent_configs, loaded_agents):
+        for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
             if isinstance(agent, Exception) or agent is None:
                 continue
             tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
@@ -189,7 +188,7 @@ async def list_agents(current_user: Auth0User = Depends(get_current_user)):
 async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     """
     Delete an agent from the database.
-    
+
     This will permanently remove the agent and invalidate any cached instances.
     System agents (MainAgent, MeetingsAgent, SalesforceAgent, etc.) are protected
     and cannot be deleted.
@@ -197,18 +196,17 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     try:
         # System agent UUIDs
         SYSTEM_AGENT_IDS = [
-            '314c9222-262c-4110-822f-f81e34b7859f',  # MainAgent
-            '038f1be6-fe25-4fc2-af2b-6c9666705ec1',  # MeetingsAgent
-            '7fa82919-7a1f-4a8e-ab07-7ab97498d2ed',  # SalesforceAgent
-            'a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c',  # EmailsAgent
-            'd7908fea-8020-4832-be39-7e329947662e',  # WordOfTheDayAgent
+            "314c9222-262c-4110-822f-f81e34b7859f",  # MainAgent
+            "038f1be6-fe25-4fc2-af2b-6c9666705ec1",  # MeetingsAgent
+            "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",  # SalesforceAgent
+            "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",  # EmailsAgent
+            "d7908fea-8020-4832-be39-7e329947662e",  # WordOfTheDayAgent
         ]
 
         # Prevent deletion of system agents
         if agent_id in SYSTEM_AGENT_IDS:
             raise HTTPException(
-                status_code=403,
-                detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
+                status_code=403, detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
             )
 
         # Get database connection
@@ -234,7 +232,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
 
         # Invalidate cache in registry
         registry = get_agent_registry()
-        if hasattr(registry, 'invalidate_cache'):
+        if hasattr(registry, "invalidate_cache"):
             await registry.invalidate_cache(agent_id)
 
         logger.info(f"Deleted agent: {agent.name} ({agent_id})")
@@ -265,7 +263,7 @@ async def patch_agent_config(
 ) -> AgentConfigResponse:
     """
     Update main agent configuration (partial update, authenticated).
-    
+
     Allows updating system prompt, capabilities, LLM settings.
     Requires authentication.
     """
@@ -286,10 +284,10 @@ async def update_agent_config(
 ) -> AgentConfigResponse:
     """
     Update agent configuration (full update, authenticated).
-    
+
     This endpoint now persists changes to the database, matching PATCH behavior.
     Requires authentication. All provided fields will be updated.
-    
+
     Note: This is now equivalent to PATCH. Consider using PATCH for partial updates.
     """
     try:
@@ -308,8 +306,7 @@ async def update_agent_config(
 
 @router.get("/{agent_id}/tools", response_model=list[ToolInfo])
 async def list_tools(
-    agent_id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user)
+    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """List all tools available to an agent.
 
@@ -424,7 +421,7 @@ async def register_tool(
 ):
     """
     Create and register a new tool with an agent.
-    
+
     Tool will be saved to database and survive server restarts.
     """
     try:
@@ -778,7 +775,7 @@ async def persist_tool(
         decorator_lines = [
             "from framework.decorators import tool",
             "",
-            f"@tool(name=\"{request.name}\", description=\"{request.description}\", icon=\"{request.icon or ''}\", icon_color=\"{request.icon_color or ''}\")",
+            f'@tool(name="{request.name}", description="{request.description}", icon="{request.icon or ""}", icon_color="{request.icon_color or ""}")',
         ]
         code = request.function_code.strip()
         contents = "\n".join(decorator_lines) + "\n" + code + "\n"

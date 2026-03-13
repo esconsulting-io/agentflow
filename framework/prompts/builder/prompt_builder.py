@@ -3,7 +3,7 @@ Prompt builder for assembling system prompts from blocks.
 
 Usage:
     from framework.prompts import build_prompt
-    
+
     result = build_prompt(agent_name="MainAgent")
     print(result.prompt)
 """
@@ -12,14 +12,14 @@ import inspect
 from datetime import datetime
 from typing import Any
 
+import litellm
+
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.blocks import BLOCKS, DYNAMIC_BLOCKS, get_block_category
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.models import PromptBlock, PromptResult
 from framework.prompts.registry import get_agent_blocks, list_agents
-
-import litellm
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 
 logger = get_logger()
 
@@ -35,7 +35,7 @@ def build_prompt(
 ) -> PromptResult:
     """
     Build a system prompt from blocks.
-    
+
     Args:
         blocks: List of block IDs to include. If None, uses agent defaults.
         agent_name: Agent name for getting default blocks.
@@ -43,36 +43,36 @@ def build_prompt(
         custom_instructions: Custom instructions to append.
         include_datetime: Whether to include datetime block.
         block_overrides: Override content for specific blocks.
-    
+
     Returns:
         PromptResult with assembled prompt and metadata.
     """
     if blocks is None:
         blocks = get_agent_blocks(agent_name)
-    
+
     if include_datetime and "datetime" not in blocks:
         blocks = blocks + ["datetime"]
-    
+
     context = dict(context) if context else {}
     context["agent_name"] = agent_name
     block_overrides = block_overrides or {}
-    
+
     prompt = Prompt()
     blocks_used: list[str] = []
-    
+
     for block_id in blocks:
         content = _render_block(block_id, context, block_overrides.get(block_id))
         if content:
             prompt.add_block(block_id, content)
             blocks_used.append(block_id)
-    
+
     if custom_instructions:
         prompt.add_block("custom_instructions", custom_instructions)
         blocks_used.append("custom_instructions")
-    
+
     prompt_text = prompt.render()
     token_count = _estimate_tokens(prompt_text, model=token_count_model)
-    
+
     return PromptResult(
         prompt=prompt_text,
         blocks_used=blocks_used,
@@ -89,10 +89,10 @@ def _render_block(block_id: str, context: dict[str, Any], override: dict[str, An
     """Render a single block's content."""
     if override and "content" in override:
         return override["content"] or ""
-    
+
     if block_id in BLOCKS:
         return BLOCKS[block_id]
-    
+
     if block_id in DYNAMIC_BLOCKS:
         generator = DYNAMIC_BLOCKS[block_id]
         try:
@@ -103,7 +103,7 @@ def _render_block(block_id: str, context: dict[str, Any], override: dict[str, An
         except Exception as e:
             logger.warning(f"Failed to render dynamic block '{block_id}': {e}")
             return ""
-    
+
     # Block not found - log for debugging
     logger.debug(f"Block '{block_id}' not found in BLOCKS or DYNAMIC_BLOCKS")
     return ""
@@ -121,28 +121,32 @@ def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
 def list_available_blocks(agent_name: str = "default") -> list[PromptBlock]:
     """List all available blocks with metadata."""
     result: list[PromptBlock] = []
-    
+
     for block_id, content in BLOCKS.items():
-        result.append(PromptBlock(
-            id=block_id,
-            name=block_id.replace("_", " ").title(),
-            description=f"{block_id.replace('_', ' ').title()} prompt block",
-            category=get_block_category(block_id),
-            content=content,
-            block_type="static",
-        ))
-    
+        result.append(
+            PromptBlock(
+                id=block_id,
+                name=block_id.replace("_", " ").title(),
+                description=f"{block_id.replace('_', ' ').title()} prompt block",
+                category=get_block_category(block_id),
+                content=content,
+                block_type="static",
+            )
+        )
+
     for block_id, generator in DYNAMIC_BLOCKS.items():
-        result.append(PromptBlock(
-            id=block_id,
-            name=block_id.replace("_", " ").title(),
-            description=f"Dynamic {block_id.replace('_', ' ')} context",
-            category="context",
-            content="",
-            block_type="dynamic",
-            generator_function=generator.__name__,
-        ))
-    
+        result.append(
+            PromptBlock(
+                id=block_id,
+                name=block_id.replace("_", " ").title(),
+                description=f"Dynamic {block_id.replace('_', ' ')} context",
+                category="context",
+                content="",
+                block_type="dynamic",
+                generator_function=generator.__name__,
+            )
+        )
+
     return result
 
 
@@ -178,12 +182,12 @@ def build_prompt_preview(
 ) -> dict[str, Any]:
     """Build a prompt preview for the frontend."""
     builder = PromptBuilder(agent_name)
-    
+
     for block_id in builder.blocks:
         builder.blocks[block_id].enabled = block_id in selected_blocks
-    
+
     builder.set_datetime(include_datetime)
-    
+
     if block_overrides:
         builder.set_block_overrides(block_overrides)
     if custom_blocks:
@@ -192,12 +196,12 @@ def build_prompt_preview(
         builder.set_block_order(block_order)
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
-    
+
     result = builder.build()
-    
+
     dynamic_sections = {bid: {"type": "dynamic"} for bid in result.blocks_used if bid in DYNAMIC_BLOCKS}
     static_sections = {bid: {"type": "static"} for bid in result.blocks_used if bid in BLOCKS}
-    
+
     return {
         "preview": result.prompt,
         "full_prompt": result.prompt,
@@ -219,18 +223,18 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     """Validate a prompt configuration."""
     errors: list[str] = []
     warnings: list[str] = []
-    
+
     if agent_name not in list_agents() and agent_name != "default":
         warnings.append(f"Agent '{agent_name}' not in registry")
-    
+
     selected_blocks = blocks_config.get("selected_blocks", [])
     if not selected_blocks:
         errors.append("No blocks selected")
-    
+
     missing_core = [b for b in ["role", "communication"] if b not in selected_blocks]
     if missing_core:
         warnings.append(f"Missing recommended core blocks: {missing_core}")
-    
+
     return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
 
 
@@ -238,7 +242,7 @@ def get_block_details(block_id: str, agent_name: str = "default") -> dict[str, A
     """Get detailed information about a specific block."""
     if block_id not in BLOCKS and block_id not in DYNAMIC_BLOCKS:
         return None
-    
+
     if block_id in BLOCKS:
         content = BLOCKS[block_id]
         is_dynamic = False
@@ -252,9 +256,9 @@ def get_block_details(block_id: str, agent_name: str = "default") -> dict[str, A
             content = ""
         is_dynamic = True
         generator = gen_fn.__name__
-    
+
     category = get_block_category(block_id)
-    
+
     return {
         "id": block_id,
         "name": block_id.replace("_", " ").title(),
@@ -269,7 +273,7 @@ def get_block_details(block_id: str, agent_name: str = "default") -> dict[str, A
 class PromptBuilder:
     """
     Builder class for assembling system prompts with advanced configuration.
-    
+
     Provides features beyond build_prompt():
     - Enable/disable individual blocks
     - Custom block ordering
@@ -308,9 +312,17 @@ class PromptBuilder:
                     generator=DYNAMIC_BLOCKS[block_id].__name__,
                 )
 
-    def add_block(self, block_id: str, name: str, category: Any, content: str | None = None,
-                  generator: str | None = None, description: str | None = None,
-                  tags: list[str] | None = None, priority: int = 0) -> "PromptBuilder":
+    def add_block(
+        self,
+        block_id: str,
+        name: str,
+        category: Any,
+        content: str | None = None,
+        generator: str | None = None,
+        description: str | None = None,
+        tags: list[str] | None = None,
+        priority: int = 0,
+    ) -> "PromptBuilder":
         """Add a block to the builder."""
         cat_str = category.value if hasattr(category, "value") else str(category)
         content_str = content or ""
@@ -369,31 +381,33 @@ class PromptBuilder:
         if additional_context:
             context.update(additional_context)
         context["agent_name"] = self.agent_name
-        
+
         enabled_blocks = [b for b in self.blocks.values() if b.enabled]
-        
+
         for cb_data in self.custom_blocks:
-            enabled_blocks.append(PromptBlock(
-                id=cb_data.get("id", f"custom_{len(enabled_blocks)}"),
-                name=cb_data.get("name", "Custom Block"),
-                category="core",
-                block_type="static",
-                content=cb_data.get("content", ""),
-                priority=cb_data.get("priority", 0),
-                enabled=True,
-            ))
-        
+            enabled_blocks.append(
+                PromptBlock(
+                    id=cb_data.get("id", f"custom_{len(enabled_blocks)}"),
+                    name=cb_data.get("name", "Custom Block"),
+                    category="core",
+                    block_type="static",
+                    content=cb_data.get("content", ""),
+                    priority=cb_data.get("priority", 0),
+                    enabled=True,
+                )
+            )
+
         enabled_blocks.sort(key=lambda b: -b.priority)
-        
+
         if self.block_order:
             block_map = {b.id: b for b in enabled_blocks}
             ordered = [block_map[bid] for bid in self.block_order if bid in block_map]
             ordered.extend([b for b in enabled_blocks if b.id not in set(self.block_order)])
             enabled_blocks = ordered
-        
+
         prompt = Prompt()
         blocks_used: list[str] = []
-        
+
         for block in enabled_blocks:
             content = self._render_block_content(block, context)
             if content:
@@ -407,20 +421,21 @@ class PromptBuilder:
                 blocks_used.append("datetime")
             except Exception:
                 pass
-        
+
         if examples:
             from framework.prompts.blocks import get_examples_context
+
             examples_content = get_examples_context(examples)
             if examples_content:
                 prompt.add(examples_content)
                 blocks_used.append("examples_context")
-        
+
         if self.custom_instructions:
             prompt.add_block("custom_instructions", self.custom_instructions)
             blocks_used.append("custom_instructions")
-        
+
         prompt_text = prompt.render()
-        
+
         return PromptResult(
             prompt=prompt_text,
             blocks_used=blocks_used,
@@ -438,7 +453,7 @@ class PromptBuilder:
         override = self.block_overrides.get(block.id)
         if override and "content" in override:
             return override["content"] or ""
-        
+
         # Delegate to shared render function
         return _render_block(block.id, context, override)
 

@@ -1,6 +1,7 @@
 """
 Conversation service for managing conversations, messages, and chat history.
 """
+
 import uuid
 from typing import Any
 
@@ -17,8 +18,7 @@ logger = get_logger()
 
 
 class ConversationService:
-    """Service for managing conversations and messages.
-    """
+    """Service for managing conversations and messages."""
 
     DEFAULT_SEQ_BLOCK_SIZE = 65536
     MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
@@ -37,20 +37,22 @@ class ConversationService:
     def _deserialize_last_response_state(value: Any) -> tuple[str, str] | None:
         if not isinstance(value, dict):
             return None
-        provider = ConversationService._normalize_last_response_provider(
-            value.get("provider")
-        )
+        provider = ConversationService._normalize_last_response_provider(value.get("provider"))
         response_id = value.get("response_id")
         if provider is None or not isinstance(response_id, str) or not response_id.strip():
             return None
         return provider, response_id.strip()
 
     @staticmethod
-    async def create_conversation(user_id: str | None = None, conversation_id: str | None = None,
-                                  title: str | None = None, agent_id: str | None = None,
-                                  agent_config: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None) -> ConversationData | None:
-        """Create a new conversation.
-        """
+    async def create_conversation(
+        user_id: str | None = None,
+        conversation_id: str | None = None,
+        title: str | None = None,
+        agent_id: str | None = None,
+        agent_config: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> ConversationData | None:
+        """Create a new conversation."""
         conversation = ConversationData(
             conversation_id=conversation_id or f"conv_{uuid.uuid4().hex[:12]}",
             user_id=user_id,  # Auth0 user ID string
@@ -115,10 +117,10 @@ class ConversationService:
         return await ConversationService.get_conversation(conversation_id)
 
     @staticmethod
-    async def list_conversations(user_id: str | None = None, limit: int = 50,
-                                 offset: int = 0, agent_id: str | None = None) -> list[ConversationData]:
-        """List conversations with pagination.
-        """
+    async def list_conversations(
+        user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
+    ) -> list[ConversationData]:
+        """List conversations with pagination."""
         db = await get_database()
         return await db.list_conversations(user_id=user_id, limit=limit, offset=offset, agent_id=agent_id)
 

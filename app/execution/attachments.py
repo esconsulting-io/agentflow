@@ -65,16 +65,10 @@ def format_message_with_attachments(
 
     if isinstance(enhanced_content, list):
         vision_message_parts = enhanced_content
-        text_parts = [
-            p["text"]
-            for p in enhanced_content
-            if isinstance(p, dict) and p.get("type") == "text"
-        ]
+        text_parts = [p["text"] for p in enhanced_content if isinstance(p, dict) and p.get("type") == "text"]
         enhanced_message = "\n".join(text_parts)
         if has_images:
             enhanced_message += "\n\n[Note: This message includes image attachments]"
         return enhanced_message, vision_message_parts
 
     return str(enhanced_content), None
-
-

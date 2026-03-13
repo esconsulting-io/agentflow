@@ -12,7 +12,6 @@ Replaces the no-op reranker with actual learned reranking.
 """
 
 import litellm
-from typing import Any
 
 from framework.knowledge.base import Document
 from framework.logging.enhanced_logger import get_logger
@@ -23,17 +22,17 @@ logger = get_logger()
 class LiteLLMReranker:
     """
     Reranker using LiteLLM's multi-provider rerank API.
-    
+
     Usage:
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
-        
+
         reranked = await reranker.rerank(
             query="machine learning",
             documents=search_results,
             top_n=10
         )
     """
-    
+
     def __init__(
         self,
         model: str = "cohere/rerank-english-v3.0",
@@ -42,7 +41,7 @@ class LiteLLMReranker:
     ):
         """
         Initialize LiteLLM reranker.
-        
+
         Args:
             model: LiteLLM rerank model identifier
             top_n: Number of top results to return after reranking
@@ -51,7 +50,7 @@ class LiteLLMReranker:
         self.model = model
         self.top_n = top_n
         self.return_documents = return_documents
-        
+
         # Extract provider for custom_llm_provider parameter
         self.provider = None
         if "cohere" in model:
@@ -60,9 +59,9 @@ class LiteLLMReranker:
             self.provider = "together_ai"
         elif "azure" in model:
             self.provider = "azure_ai"
-        
+
         logger.info(f"LiteLLMReranker initialized with model: {model}")
-    
+
     async def rerank(
         self,
         query: str,
@@ -71,25 +70,25 @@ class LiteLLMReranker:
     ) -> list[Document]:
         """
         Rerank documents using LiteLLM rerank API.
-        
+
         Args:
             query: Query text to rerank against
             documents: List of Document objects to rerank
             top_n: Override default top_n
-            
+
         Returns:
             Reranked documents (top_n best matches)
         """
         if not documents:
             return []
-        
+
         top_n = top_n or self.top_n
-        
+
         try:
             # Prepare documents for reranking
             # LiteLLM rerank accepts either strings or dicts with "text" key
             doc_texts = [doc.content for doc in documents]
-            
+
             # Call LiteLLM rerank
             response = await litellm.arerank(
                 model=self.model,
@@ -99,10 +98,10 @@ class LiteLLMReranker:
                 custom_llm_provider=self.provider,
                 return_documents=self.return_documents,
             )
-            
+
             # Map reranked results back to original documents
             reranked_docs = []
-            
+
             for result in response.results:
                 # Handle both object and dict responses
                 if isinstance(result, dict):
@@ -111,23 +110,21 @@ class LiteLLMReranker:
                 else:
                     index = result.index
                     relevance_score = result.relevance_score
-                
+
                 # result.index points to original document position
                 original_doc = documents[index]
-                
+
                 # Update score in metadata (metadata is now always a dict)
                 if isinstance(original_doc.metadata, dict):
                     original_doc.metadata["rerank_score"] = relevance_score
                     original_doc.metadata["rerank_index"] = index
-                
+
                 reranked_docs.append(original_doc)
-            
-            logger.info(
-                f"Reranked {len(documents)} → {len(reranked_docs)} documents using {self.model}"
-            )
-            
+
+            logger.info(f"Reranked {len(documents)} → {len(reranked_docs)} documents using {self.model}")
+
             return reranked_docs
-        
+
         except Exception as e:
             logger.error(f"LiteLLM reranking failed: {e}", exc_info=True)
             # Fallback: return original documents
@@ -136,4 +133,3 @@ class LiteLLMReranker:
 
 
 __all__ = ["LiteLLMReranker"]
-

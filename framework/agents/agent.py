@@ -3,6 +3,7 @@ Agent base class with tool management, sub-agent support, and LLM integration.
 
 All execution follows the Executable protocol (run() → _do() → events).
 """
+
 import asyncio
 import json
 import time
@@ -32,6 +33,14 @@ from framework.database.base import (
     is_execution_response_part_type,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
+from framework.llm.llm_protocol import LLMService, ResponseMetadata
+from framework.llm.retry_manager import RetryManager
+from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig
+from framework.models.core_models import RetryStrategy
+from framework.models.enums import ExecutionType, MessageRole
+from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -39,30 +48,14 @@ from framework.prompts.context_aggregation import (
 )
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.registry import global_tool_registry
+from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.discovery import import_internal_capability_modules
-
-from ..llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
-from ..llm.llm_protocol import LLMService, ResponseMetadata
-from ..llm.retry_manager import RetryManager
-from ..logging.enhanced_logger import get_logger
-from ..models.agent_models import AgentConfig
-from ..models.core_models import RetryStrategy
-from ..models.enums import ExecutionType, MessageRole
-from ..models.executable import (
-    Event,
-    EventMetadata,
-    EventType,
-    Executable,
-    ExecutionContext,
-    ExecutionMetrics,
-)
-from ..services import ServiceRegistry
-from ..tools.tool import Tool
-from ..tools.tool_manager import ToolManager
-from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
+from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
     pass
@@ -75,7 +68,7 @@ RuntimePromptBlockBuilder = Callable[[], Awaitable[str]]
 class Agent(Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
-    
+
     Configuration is managed through AgentConfig, which can come from:
     - Decorators (@agent, @sub_agent) - stored as class._agent_config
     - Constructor arguments - merged with class config
@@ -225,7 +218,6 @@ class Agent(Executable):
         self._sub_agents_cache: dict[str, Agent] = {}
         self._registered_knowledge_bases: list[str] = []
 
-
     @property
     def role(self) -> ExecutionType:
         """Agents have AGENT role."""
@@ -242,11 +234,13 @@ class Agent(Executable):
         """
         Register capability tools (retrieval, planning, reflection) if any capability is enabled.
         """
-        has_any_capability = any((
-            self.config.enable_retrieval,
-            self.config.enable_planning,
-            self.config.enable_reflection,
-        ))
+        has_any_capability = any(
+            (
+                self.config.enable_retrieval,
+                self.config.enable_planning,
+                self.config.enable_reflection,
+            )
+        )
         if not has_any_capability:
             self._register_agent_specific_tools()
             return
@@ -254,7 +248,6 @@ class Agent(Executable):
             capability_tools = global_tool_registry.get_capability_tools()
 
             if not capability_tools:
-
                 import_internal_capability_modules()
                 capability_tools = global_tool_registry.get_capability_tools()
 
@@ -342,9 +335,7 @@ class Agent(Executable):
         )
         return result.prompt
 
-    def _get_runtime_prompt_configuration(
-        self, request_context: dict[str, Any] | None
-    ) -> dict[str, Any] | None:
+    def _get_runtime_prompt_configuration(self, request_context: dict[str, Any] | None) -> dict[str, Any] | None:
         """Resolve per-request prompt configuration by canonical agent ID key."""
         if not isinstance(request_context, dict):
             return None
@@ -359,9 +350,7 @@ class Agent(Executable):
         config = prompt_configurations.get(self._db_agent_id)
         return config if isinstance(config, dict) else None
 
-    def _build_configured_system_prompt(
-        self, prompt_config: dict[str, Any]
-    ) -> str | None:
+    def _build_configured_system_prompt(self, prompt_config: dict[str, Any]) -> str | None:
         """Build a runtime prompt from stored prompt configuration."""
         selected_blocks = prompt_config.get("selected_blocks")
         if not isinstance(selected_blocks, list) or not selected_blocks:
@@ -397,14 +386,10 @@ class Agent(Executable):
             result = builder.build(additional_context=self.config.additional_context)
             return result.prompt
         except Exception as e:
-            logger.warning(
-                f"Failed to build configured system prompt for '{self.name}': {e}"
-            )
+            logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
             return None
 
-    def _build_system_messages(
-        self, *, request_context: dict[str, Any] | None
-    ) -> list[dict[str, Any]]:
+    def _build_system_messages(self, *, request_context: dict[str, Any] | None) -> list[dict[str, Any]]:
         """
         Build the system message(s) to prepend for an LLM call.
 
@@ -413,11 +398,7 @@ class Agent(Executable):
         per-request context in a second system message.
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
-        configured_prompt = (
-            self._build_configured_system_prompt(prompt_config)
-            if prompt_config
-            else None
-        )
+        configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
         base_prompt = configured_prompt or self.system_prompt
         messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
 
@@ -436,9 +417,7 @@ class Agent(Executable):
             )
 
         if extra_blocks:
-            messages.append(
-                {"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)}
-            )
+            messages.append({"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)})
 
         return messages
 
@@ -482,9 +461,7 @@ class Agent(Executable):
 
         base_style = base_style.strip().lower() if isinstance(base_style, str) else "default"
         about_user = about_user.strip() if isinstance(about_user, str) else ""
-        custom_instructions = (
-            custom_instructions.strip() if isinstance(custom_instructions, str) else ""
-        )
+        custom_instructions = custom_instructions.strip() if isinstance(custom_instructions, str) else ""
 
         if base_style == "default" and not about_user and not custom_instructions:
             return None
@@ -492,7 +469,7 @@ class Agent(Executable):
         lines: list[str] = [
             "<user_editable_context>",
             "The user provided the following information about themselves. This profile is shown in all conversations, but is usually not relevant.",
-            'Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.',
+            "Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.",
         ]
 
         if about_user:
@@ -523,9 +500,7 @@ class Agent(Executable):
         """
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
         block_builders = (
-            self.runtime_prompt_block_builders
-            if isinstance(self.runtime_prompt_block_builders, dict)
-            else {}
+            self.runtime_prompt_block_builders if isinstance(self.runtime_prompt_block_builders, dict) else {}
         )
         if not block_builders:
             return ctx
@@ -550,7 +525,7 @@ class Agent(Executable):
             *(block_builders[key]() for key in missing_keys),
             return_exceptions=True,
         )
-        for key, result in zip(missing_keys, results):
+        for key, result in zip(missing_keys, results, strict=False):
             if isinstance(result, Exception):
                 logger.warning(
                     "Runtime prompt block '%s' failed for agent '%s': %s",
@@ -764,6 +739,7 @@ class Agent(Executable):
         self._sub_agents[agent.name] = agent
 
         if getattr(agent, "role", None) == ExecutionType.SUB_AGENT:
+
             async def sub_agent_tool_wrapper(
                 message: str = "",
                 model: str | None = None,
@@ -874,9 +850,7 @@ class Agent(Executable):
         try:
             from framework.agents.agent_factory import AgentFactory
 
-            sub_agent = await AgentFactory.create_from_db(
-                agent_id, llm_service=self._llm_service
-            )
+            sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
             if sub_agent:
                 self._sub_agents_cache[agent_id] = sub_agent
                 return sub_agent
@@ -921,11 +895,19 @@ class Agent(Executable):
         """List available knowledge bases."""
         return self._registered_knowledge_bases.copy()
 
-    async def plan(self, query: str, conversation_history: list[dict[str, Any]] | None = None,
-                   call_id: str | None = None, verbose: bool | None = None, parent_call_id: str | None = None,
-                   root_call_id: str | None = None, conversation_id: str | None = None,
-                   message_id: str | None = None, model_override: str | None = None,
-                   temperature_override: float | None = None) -> AsyncIterator[Event]:
+    async def plan(
+        self,
+        query: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+    ) -> AsyncIterator[Event]:
         """Execute planning capability."""
         tool = self.tool_manager.get_tool("planning")
         if tool is None:
@@ -956,10 +938,17 @@ class Agent(Executable):
         ):
             yield event
 
-    async def retrieve(self, query: str, conversation_history: list[dict[str, Any]] | None = None,
-                       call_id: str | None = None, verbose: bool | None = None, parent_call_id: str | None = None,
-                       root_call_id: str | None = None, conversation_id: str | None = None,
-                       message_id: str | None = None) -> AsyncIterator[Event]:
+    async def retrieve(
+        self,
+        query: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+    ) -> AsyncIterator[Event]:
         """Execute retrieval capability."""
         tool = self.tool_manager.get_tool("retrieval")
         if tool is None:
@@ -984,11 +973,20 @@ class Agent(Executable):
         ):
             yield event
 
-    async def reflect(self, response: str, original_query: str, conversation_history: list[dict[str, Any]] | None = None,
-                      call_id: str | None = None, verbose: bool | None = None, parent_call_id: str | None = None,
-                      root_call_id: str | None = None, conversation_id: str | None = None,
-                      message_id: str | None = None, model_override: str | None = None,
-                      temperature_override: float | None = None) -> AsyncIterator[Event]:
+    async def reflect(
+        self,
+        response: str,
+        original_query: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+    ) -> AsyncIterator[Event]:
         """Execute reflection capability."""
         tool = self.tool_manager.get_tool("reflection")
         if tool is None:
@@ -1020,8 +1018,9 @@ class Agent(Executable):
         ):
             yield event
 
-    async def call_tool(self, tool_or_name: Union[str, "Tool"], arguments: dict[str, Any],
-                        context: ExecutionContext | None = None) -> AsyncIterator[Event]:
+    async def call_tool(
+        self, tool_or_name: Union[str, "Tool"], arguments: dict[str, Any], context: ExecutionContext | None = None
+    ) -> AsyncIterator[Event]:
         """Call a tool and stream its events."""
         self._ensure_initialized()
         if isinstance(tool_or_name, str):
@@ -1089,9 +1088,8 @@ class Agent(Executable):
             scoped_parts = list(root_parts)
             for call_id in root_agent_call_ids:
                 for child in children_by_parent.get(call_id, []):
-                    if (
-                        is_execution_request_part_type(child.part_type)
-                        or is_execution_response_part_type(child.part_type)
+                    if is_execution_request_part_type(child.part_type) or is_execution_response_part_type(
+                        child.part_type
                     ):
                         scoped_parts.append(child)
             scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
@@ -1661,6 +1659,7 @@ class Agent(Executable):
             # Check cancellation during streaming for responsive cancellation
             if context.cancellation_token and context.cancellation_token.is_set():
                 from framework.cancellation import OperationCancelled
+
                 raise OperationCancelled(context.call_id)
 
             if not getattr(chunk, "choices", None):
@@ -1736,9 +1735,7 @@ class Agent(Executable):
 
         # Filter out incomplete tool calls (e.g., fragments without a resolved function name).
         tool_calls_list = [
-            tc
-            for tc in tool_calls_buffer.values()
-            if tc.get("id") and tc.get("function", {}).get("name")
+            tc for tc in tool_calls_buffer.values() if tc.get("id") and tc.get("function", {}).get("name")
         ]
 
         # If the completed event carried a structured summary that wasn't already
@@ -1815,7 +1812,12 @@ class Agent(Executable):
                 # Some streaming fragments may omit the tool call id; in that case, append to
                 # the most recently seen tool call entry.
                 delta_id = getattr(delta, "id", None)
-                if not delta_id and getattr(delta, "function", None) and getattr(delta.function, "arguments", None) and tool_calls_buffer:
+                if (
+                    not delta_id
+                    and getattr(delta, "function", None)
+                    and getattr(delta.function, "arguments", None)
+                    and tool_calls_buffer
+                ):
                     last_key = next(reversed(tool_calls_buffer))
                     tool_calls_buffer[last_key]["function"]["arguments"] += delta.function.arguments
                     continue
@@ -1840,21 +1842,32 @@ class Agent(Executable):
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
 
-    async def _do(self, input: str, context: ExecutionContext, max_turns: int | None = None,
-                  model_override: str | None = None, temperature_override: float | None = None,
-                  max_tokens_override: int | None = None, top_p_override: float | None = None,
-                  frequency_penalty_override: float | None = None, presence_penalty_override: float | None = None,
-                  reasoning_effort: str | None = None,
-                  enable_retrieval: bool | None = None, enable_planning: bool | None = None,
-                  enable_reflection: bool | None = None, selected_tools: list[str] | None = None,
-                  request_context: dict[str, Any] | None = None,
-                  **kwargs) -> AsyncIterator[Event]:
+    async def _do(
+        self,
+        input: str,
+        context: ExecutionContext,
+        max_turns: int | None = None,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
+        enable_retrieval: bool | None = None,
+        enable_planning: bool | None = None,
+        enable_reflection: bool | None = None,
+        selected_tools: list[str] | None = None,
+        request_context: dict[str, Any] | None = None,
+        **kwargs,
+    ) -> AsyncIterator[Event]:
         """Main agent orchestration: LLM conversation, tool execution, memory management."""
         self._ensure_initialized()
         execution_start = time.perf_counter()
 
         # Set agent context for KB access filtering in tools
         from framework.context.tool_context import set_agent_id
+
         set_agent_id(self.config.agent_id)
 
         try:
@@ -1894,13 +1907,14 @@ class Agent(Executable):
         if not context.conversation_history and context.conversation_id and not context.parent_call_id:
             try:
                 result = await self._rebuild_llm_history_from_parts(
-                    context.conversation_id, parent_call_id=None, include_seq_map=True,
+                    context.conversation_id,
+                    parent_call_id=None,
+                    include_seq_map=True,
                 )
                 context.conversation_history, history_seq_map = result
             except Exception as e:
                 logger.warning(
-                    f"Failed to rebuild LLM history from parts for conversation "
-                    f"'{context.conversation_id}': {e}"
+                    f"Failed to rebuild LLM history from parts for conversation '{context.conversation_id}': {e}"
                 )
         context.conversation_history_seq_map = history_seq_map
         if history_seq_map is not None and len(history_seq_map) != len(context.conversation_history):
@@ -2002,7 +2016,11 @@ class Agent(Executable):
                 temperature_override=temperature_override,
             ):
                 yield event
-                if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("name") == "planning":
+                if (
+                    event.type == EventType.START
+                    and isinstance(event.content, dict)
+                    and event.content.get("name") == "planning"
+                ):
                     planning_call_id = event.call_id
                 if (
                     event.type == EventType.END
@@ -2056,11 +2074,7 @@ class Agent(Executable):
                             # final_response in the terminal marker, synthesize a visible delta
                             # so UI timelines keep assistant text/tool ordering intact.
                             if not content_buffer:
-                                synthetic_seq = (
-                                    event.seq
-                                    if isinstance(event.seq, int)
-                                    else context.next_seq()
-                                )
+                                synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                 content_buffer = final_response
                                 content_segment_start_seq = synthetic_seq
                                 yield Event.delta(
@@ -2074,13 +2088,9 @@ class Agent(Executable):
                             # If we already streamed text, append only the missing suffix.
                             # This avoids duplicate text when providers also echo final_response.
                             elif final_response.startswith(content_buffer):
-                                missing_suffix = final_response[len(content_buffer):]
+                                missing_suffix = final_response[len(content_buffer) :]
                                 if missing_suffix:
-                                    synthetic_seq = (
-                                        event.seq
-                                        if isinstance(event.seq, int)
-                                        else context.next_seq()
-                                    )
+                                    synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                     content_buffer = final_response
                                     yield Event.delta(
                                         call_id=context.call_id,
@@ -2181,7 +2191,11 @@ class Agent(Executable):
                         temperature_override=temperature_override,
                     ):
                         yield event
-                        if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("name") == "reflection":
+                        if (
+                            event.type == EventType.START
+                            and isinstance(event.content, dict)
+                            and event.content.get("name") == "reflection"
+                        ):
                             reflection_call_id = event.call_id
                         if (
                             event.type == EventType.END
@@ -2271,11 +2285,7 @@ class Agent(Executable):
                         final_response = event.content.get("final_response", "")
                         if isinstance(final_response, str) and final_response:
                             if not forced_content_buffer:
-                                synthetic_seq = (
-                                    event.seq
-                                    if isinstance(event.seq, int)
-                                    else context.next_seq()
-                                )
+                                synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                 forced_content_buffer = final_response
                                 forced_content_segment_start_seq = synthetic_seq
                                 yield Event.delta(
@@ -2287,13 +2297,9 @@ class Agent(Executable):
                                     seq=synthetic_seq,
                                 )
                             elif final_response.startswith(forced_content_buffer):
-                                missing_suffix = final_response[len(forced_content_buffer):]
+                                missing_suffix = final_response[len(forced_content_buffer) :]
                                 if missing_suffix:
-                                    synthetic_seq = (
-                                        event.seq
-                                        if isinstance(event.seq, int)
-                                        else context.next_seq()
-                                    )
+                                    synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                                     forced_content_buffer = final_response
                                     yield Event.delta(
                                         call_id=context.call_id,
@@ -2331,9 +2337,7 @@ class Agent(Executable):
                     raise RuntimeError(f"{error_type}: {error_message}")
 
             if forced_tool_calls:
-                raise RuntimeError(
-                    "Invariant violation: forced no-tools turn returned tool calls."
-                )
+                raise RuntimeError("Invariant violation: forced no-tools turn returned tool calls.")
 
             if not forced_content_buffer:
                 raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
@@ -2354,9 +2358,7 @@ class Agent(Executable):
                 seq=forced_content_segment_start_seq,
                 phase="final_no_tools",
             )
-            context.conversation_history.append(
-                {"role": MessageRole.ASSISTANT, "content": forced_content_buffer}
-            )
+            context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": forced_content_buffer})
             if context.conversation_history_seq_map is not None:
                 context.conversation_history_seq_map.append(None)
             completed = True

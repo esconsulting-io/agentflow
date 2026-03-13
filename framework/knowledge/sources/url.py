@@ -123,7 +123,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         """
         # Step 1: Fetch all URLs and prepare metadata
         urls_to_process = []
-        
+
         async with aiohttp.ClientSession() as session:
             for url in self.urls:
                 try:
@@ -146,11 +146,13 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                     if self.kb_metadata:
                         chunking_metadata.update(self.kb_metadata)
 
-                    urls_to_process.append({
-                        "url": url,
-                        "content": content,
-                        "metadata": chunking_metadata,
-                    })
+                    urls_to_process.append(
+                        {
+                            "url": url,
+                            "content": content,
+                            "metadata": chunking_metadata,
+                        }
+                    )
 
                 except Exception as e:
                     logger.error(f"Error fetching URL {url}: {e}")
@@ -160,28 +162,25 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         if self.enrichment_schema and urls_to_process:
             try:
                 from framework.knowledge.enrichment import EnrichmentProcessor
-                
+
                 processor = EnrichmentProcessor(self.enrichment_schema)
-                
+
                 # Prepare batch items: (content, context) tuples
                 batch_items = [
-                    (
-                        url_data["content"],
-                        {"url": url_data["url"], "source_type": "html"}
-                    )
+                    (url_data["content"], {"url": url_data["url"], "source_type": "html"})
                     for url_data in urls_to_process
                 ]
-                
+
                 # Batch enrich in parallel
                 enrichment_results = await processor.enrich_batch(batch_items)
-                
+
                 # Apply enrichment results to metadata
-                for url_data, result in zip(urls_to_process, enrichment_results):
+                for url_data, result in zip(urls_to_process, enrichment_results, strict=False):
                     if result["success"]:
                         url_data["metadata"].update(result["metadata"])
                     else:
                         logger.warning(f"Enrichment failed for {url_data['url']}: {result.get('warnings', [])}")
-                        
+
             except Exception as e:
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
@@ -211,9 +210,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                                 enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                             ),
                             "character_count": (
-                                enhanced_doc.quality_metrics.character_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
                         },
                     )

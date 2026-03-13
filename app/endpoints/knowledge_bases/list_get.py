@@ -38,9 +38,7 @@ async def _load_agents_for_kb_usage() -> list:
 
 
 @router.get("")
-async def list_knowledge_bases(
-    current_user: Auth0User | None = Depends(get_optional_user)
-):
+async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_optional_user)):
     try:
         # Load KBs from database
         db = await get_database()
@@ -50,9 +48,7 @@ async def list_knowledge_bases(
                 query = sa.select(KnowledgeBaseModel).limit(100)
             else:
                 # Unauthenticated: show only public KBs
-                query = sa.select(KnowledgeBaseModel).where(
-                    KnowledgeBaseModel.is_public == True
-                ).limit(100)
+                query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.is_public).limit(100)
 
             result = await session.execute(query)
             kb_records = result.scalars().all()
@@ -126,10 +122,7 @@ async def list_knowledge_bases(
 
 
 @router.get("/{id}")
-async def get_knowledge_base(
-    id: str = Path(...),
-    current_user: Auth0User | None = Depends(get_optional_user)
-):
+async def get_knowledge_base(id: str = Path(...), current_user: Auth0User | None = Depends(get_optional_user)):
     try:
         # Load KB from database (PGVector migration requirement)
         kb = await KnowledgeBase.load_from_database(id)
@@ -162,17 +155,20 @@ async def get_knowledge_base(
                 for doc in documents:
                     # Build file info from PGVector data
                     from pathlib import Path as PathLibPath
+
                     filename = PathLibPath(doc["source_file"]).name if doc["source_file"] else doc["document_id"]
 
-                    files_data.append({
-                        "filename": filename,
-                        "filepath": doc["source_file"] or doc["document_id"],
-                        "document_id": doc["document_id"],
-                        "s3_key": doc.get("s3_key"),
-                        "file_hash": doc.get("file_hash"),
-                        "chunk_count": doc.get("chunk_count", 0),
-                        "size_bytes": 0,  # Not tracked in PGVector
-                    })
+                    files_data.append(
+                        {
+                            "filename": filename,
+                            "filepath": doc["source_file"] or doc["document_id"],
+                            "document_id": doc["document_id"],
+                            "s3_key": doc.get("s3_key"),
+                            "file_hash": doc.get("file_hash"),
+                            "chunk_count": doc.get("chunk_count", 0),
+                            "size_bytes": 0,  # Not tracked in PGVector
+                        }
+                    )
                     # Estimate size from chunk count
                     total_size += doc.get("chunk_count", 0) * 500  # Rough estimate
             except Exception as e:

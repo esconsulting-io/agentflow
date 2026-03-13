@@ -87,26 +87,26 @@ class TenantToolState:
                 for tool_data in user_tools:
                     try:
                         config = tool_data.configuration or {}
-                        approval_cfg = ApprovalConfig(enabled=True) if config.get('require_approval') else None
+                        approval_cfg = ApprovalConfig(enabled=True) if config.get("require_approval") else None
 
                         tool = Tool(
                             name=tool_data.name,
                             description=tool_data.description,
                             function_code=tool_data.function_code,
-                            tags=config.get('tags', []),
-                            group=config.get('group'),
-                            icon=config.get('icon'),
-                            icon_type=config.get('icon_type'),
-                            icon_color=config.get('icon_color'),
-                            icon_variant=config.get('icon_variant'),
-                            animation_type=config.get('animation_type'),
-                            secure_execution=config.get('secure_execution', True),
-                            execution_timeout=config.get('execution_timeout'),
-                            llm_usage=config.get('llm_usage'),
-                            credentials=config.get('credentials'),
+                            tags=config.get("tags", []),
+                            group=config.get("group"),
+                            icon=config.get("icon"),
+                            icon_type=config.get("icon_type"),
+                            icon_color=config.get("icon_color"),
+                            icon_variant=config.get("icon_variant"),
+                            animation_type=config.get("animation_type"),
+                            secure_execution=config.get("secure_execution", True),
+                            execution_timeout=config.get("execution_timeout"),
+                            llm_usage=config.get("llm_usage"),
+                            credentials=config.get("credentials"),
                             approval_config=approval_cfg,
-                            args_schema=config.get('args_schema'),
-                            param_descriptions=config.get('param_descriptions'),
+                            args_schema=config.get("args_schema"),
+                            param_descriptions=config.get("param_descriptions"),
                         )
 
                         self._user_tools[tool.name] = tool

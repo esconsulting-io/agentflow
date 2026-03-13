@@ -7,8 +7,8 @@ This module provides REST API endpoints for email operations:
 - POST /emails/query - Query emails using fetchEmails filters
 """
 
-import logging
 import base64
+import logging
 import mimetypes
 from typing import Any
 
@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.attachments import get_attachment_metadata
+from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.s3_service import get_s3_service
 from tools.graphql.client_singleton import get_graphql_client
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
@@ -31,6 +32,7 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 # GraphQL queries & mutations
 # ---------------------------------------------------------------------------
+
 
 def _build_fetch_emails_query(*, include_snippet: bool) -> str:
     snippet_field = "\n    snippet" if include_snippet else ""
@@ -51,6 +53,7 @@ query FetchEmails($input: FetchEmailsInput) {{
   }}
 }}
 """
+
 
 FETCH_RELATED_EMAILS_QUERY = _build_fetch_emails_query(include_snippet=True)
 FETCH_RELATED_EMAILS_TIMELINE_QUERY = _build_fetch_emails_query(include_snippet=False)
@@ -75,6 +78,7 @@ mutation SendEmail($input: SendEmailInput!) {
 }
 """
 
+
 class RelatedEmailRecipient(BaseModel):
     email: str | None = None
 
@@ -88,15 +92,12 @@ def normalize_ids(values: list[str] | None) -> list[str]:
 def normalize_emails(values: list[str] | None) -> list[str]:
     if not values:
         return []
-    return [
-        value.strip().lower()
-        for value in values
-        if isinstance(value, str) and value.strip()
-    ]
+    return [value.strip().lower() for value in values if isinstance(value, str) and value.strip()]
 
 
 class CreateDraftRequest(BaseModel):
     """Request to create an email draft"""
+
     to: str = Field(..., description="Recipient email address")
     subject: str = Field(..., description="Email subject line")
     body: str = Field(..., description="Email body content (can be HTML)")
@@ -110,6 +111,7 @@ class CreateDraftRequest(BaseModel):
 
 class CreateDraftResponse(BaseModel):
     """Response after creating an email draft"""
+
     success: bool = Field(..., description="Whether draft was created successfully")
     draft_id: str | None = Field(None, description="Gmail draft ID")
     gmail_url: str | None = Field(None, description="URL to open draft in Gmail")
@@ -118,6 +120,7 @@ class CreateDraftResponse(BaseModel):
 
 class SendEmailRequest(BaseModel):
     """Request to send an email"""
+
     to: str = Field(..., description="Recipient email address")
     subject: str = Field(..., description="Email subject line")
     body: str = Field(..., description="Email body content (can be HTML)")
@@ -131,6 +134,7 @@ class SendEmailRequest(BaseModel):
 
 class SendEmailResponse(BaseModel):
     """Response after sending an email"""
+
     success: bool = Field(..., description="Whether email was sent successfully")
     message_id: str | None = Field(None, description="Provider message ID (if available)")
     message: str = Field(..., description="Status message")
@@ -329,19 +333,14 @@ async def create_email_draft(
                 success=True,
                 draft_id=draft_id,
                 gmail_url=gmail_url,
-                message=draft_result_dict.get("message", "Draft created successfully")
+                message=draft_result_dict.get("message", "Draft created successfully"),
             )
         else:
             error_msg = (
-                draft_result_dict.get("message", "Unknown error")
-                if draft_result_dict
-                else "No response from server"
+                draft_result_dict.get("message", "Unknown error") if draft_result_dict else "No response from server"
             )
             return CreateDraftResponse(
-                success=False,
-                draft_id=None,
-                gmail_url=None,
-                message=f"Failed to create draft: {error_msg}"
+                success=False, draft_id=None, gmail_url=None, message=f"Failed to create draft: {error_msg}"
             )
 
     except HTTPException:
@@ -353,7 +352,7 @@ async def create_email_draft(
             request.subject,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to create email draft")
+        raise HTTPException(status_code=500, detail="Failed to create email draft") from None
 
 
 @router.post("/send", response_model=SendEmailResponse)
@@ -379,15 +378,11 @@ async def send_email(
             return SendEmailResponse(
                 success=True,
                 message_id=send_result.get("message_id"),
-                message=send_result.get("message") or f"Email sent successfully to {request.to}"
+                message=send_result.get("message") or f"Email sent successfully to {request.to}",
             )
         message_id = send_result.get("message_id") if isinstance(send_result, dict) else None
         message = send_result.get("message") if isinstance(send_result, dict) else None
-        return SendEmailResponse(
-            success=False,
-            message_id=message_id,
-            message=message or "Failed to send email"
-        )
+        return SendEmailResponse(success=False, message_id=message_id, message=message or "Failed to send email")
 
     except HTTPException:
         raise
@@ -398,7 +393,7 @@ async def send_email(
             request.subject,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to send email")
+        raise HTTPException(status_code=500, detail="Failed to send email") from None
 
 
 @router.post("/query", response_model=list[RelatedEmail])
@@ -496,5 +491,4 @@ async def query_emails(
             sender_emails,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to fetch related emails")
-
+        raise HTTPException(status_code=500, detail="Failed to fetch related emails") from None

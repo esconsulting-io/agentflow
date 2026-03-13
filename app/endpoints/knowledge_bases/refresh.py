@@ -1,8 +1,8 @@
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -14,17 +14,17 @@ async def refresh_knowledge_base(
     kb = await get_kb_from_database(id)
 
     # Refresh from S3 incrementally
-    if not (hasattr(kb, '_db_backed') and kb._db_backed):
+    if not (hasattr(kb, "_db_backed") and kb._db_backed):
         raise HTTPException(
             status_code=400,
-            detail="Knowledge base is not database-backed. Only PGVector KBs with S3 storage support refresh."
+            detail="Knowledge base is not database-backed. Only PGVector KBs with S3 storage support refresh.",
         )
-    
+
     logger.info(f"Refreshing PGVector KB '{kb.name}' from S3 incrementally")
     refresh_result = await kb.refresh_from_s3()
-    
+
     kb.updated_at = utc_now_naive()
-    
+
     result = {
         "message": f"Knowledge base '{id}' refresh completed",
         "name": kb.name,
@@ -47,45 +47,35 @@ async def refresh_single_document(
 ):
     """
     Refresh a single document in a knowledge base.
-    
+
     Only works for PGVector KBs with S3 storage. Downloads the file,
     checks if it changed, and re-processes only if needed.
     """
     kb = await get_kb_from_database(id)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-    
+
     if kb.vector_db_type != "pgvector":
         raise HTTPException(
-            status_code=400,
-            detail="Single document refresh only supported for PGVector knowledge bases"
+            status_code=400, detail="Single document refresh only supported for PGVector knowledge bases"
         )
-    
-    if not (hasattr(kb, '_db_backed') and kb._db_backed):
-        raise HTTPException(
-            status_code=400,
-            detail="Knowledge base is not database-backed"
-        )
-    
+
+    if not (hasattr(kb, "_db_backed") and kb._db_backed):
+        raise HTTPException(status_code=400, detail="Knowledge base is not database-backed")
+
     # Get document info to find S3 key
     doc_info = await kb.vector_db.get_document_info(document_id)
     if not doc_info:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Document '{document_id}' not found in knowledge base"
-        )
-    
+        raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
+
     s3_key = doc_info.get("s3_key")
     if not s3_key:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Document '{document_id}' has no S3 key"
-        )
-    
+        raise HTTPException(status_code=400, detail=f"Document '{document_id}' has no S3 key")
+
     # Process the file
     logger.info(f"Refreshing document '{document_id}' from S3 key: {s3_key}")
     result = await kb.process_file_incrementally(s3_key, force_reprocess=False)
-    
+
     return {
         "message": f"Document '{document_id}' refresh completed",
         "kb_name": kb.name,

@@ -11,9 +11,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from framework.attachments.parsers import get_parser
 import litellm
+
 from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.attachments.parsers import get_parser
 from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
@@ -75,7 +76,7 @@ async def ingest_file(
     # Validate file size
     file_size = os.path.getsize(file_path)
     if file_size > MAX_FILE_SIZE:
-        raise ValueError(f"File too large: {file_size / 1024 / 1024:.1f}MB " f"(max: {MAX_FILE_SIZE / 1024 / 1024}MB)")
+        raise ValueError(f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_FILE_SIZE / 1024 / 1024}MB)")
 
     # Detect file type
     ext = Path(original_filename).suffix.lower()
@@ -92,7 +93,7 @@ async def ingest_file(
         # Estimate tokens and validate context size
         estimated_tokens = estimate_tokens(parsed_content["text"])
         if estimated_tokens > MAX_CONTEXT_TOKENS:
-            raise ValueError(f"File content too large: {estimated_tokens:,} tokens " f"(max: {MAX_CONTEXT_TOKENS:,})")
+            raise ValueError(f"File content too large: {estimated_tokens:,} tokens (max: {MAX_CONTEXT_TOKENS:,})")
 
         # Generate unique file ID
         file_id = str(uuid.uuid4())
@@ -166,16 +167,16 @@ async def ingest_file(
 
 async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
     """Save metadata for a single attachment to database."""
-    from framework.database.connection import get_database, set_current_tenant
     from framework.database.base import AttachmentData
+    from framework.database.connection import get_database, set_current_tenant
     from framework.utils.datetime_utils import utc_now_naive
-    
+
     # Set tenant context if provided (ensures correct DB for background tasks)
     if tenant:
         set_current_tenant(tenant)
-    
+
     db = await get_database()
-    
+
     # Parse uploaded_at if it's a string, ensure naive datetime for DB
     uploaded_at = metadata.get("uploaded_at")
     if isinstance(uploaded_at, str):
@@ -184,10 +185,10 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
         uploaded_at = parsed.replace(tzinfo=None)
     elif uploaded_at is None:
         uploaded_at = utc_now_naive()
-    elif hasattr(uploaded_at, 'tzinfo') and uploaded_at.tzinfo is not None:
+    elif hasattr(uploaded_at, "tzinfo") and uploaded_at.tzinfo is not None:
         # Strip timezone if datetime is already parsed but tz-aware
         uploaded_at = uploaded_at.replace(tzinfo=None)
-    
+
     attachment_data = AttachmentData(
         attachment_id=metadata["file_id"],
         conversation_id=metadata["conversation_id"],
@@ -205,7 +206,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
         },
         uploaded_at=uploaded_at,
     )
-    
+
     await db.create_attachment(attachment_data)
     logger.debug(f"Saved attachment {metadata['file_id']} to database")
 
@@ -213,17 +214,17 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
 async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
     """Get metadata for a specific attachment from database."""
     from framework.database.connection import get_database, set_current_tenant
-    
+
     # Set tenant context if provided
     if tenant:
         set_current_tenant(tenant)
-    
+
     db = await get_database()
     attachment = await db.get_attachment(file_id)
-    
+
     if not attachment:
         return None
-    
+
     # Convert to dict format expected by callers
     return {
         "file_id": attachment.attachment_id,
@@ -252,7 +253,7 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
         Dict with keys: 'metadata' and 'content', or None if not found
     """
     from framework.database.connection import set_current_tenant
-    
+
     normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
     if not normalized_file_id:
         raise ValueError("file_id is required")
@@ -327,11 +328,11 @@ async def search_attachment_files(
         List of matching attachment metadata
     """
     from framework.database.connection import get_database, set_current_tenant
-    
+
     # Set tenant context if provided
     if tenant:
         set_current_tenant(tenant)
-    
+
     db = await get_database()
     attachments = await db.search_attachments(
         query=query,
@@ -339,30 +340,32 @@ async def search_attachment_files(
         conversation_id=conversation_id if conversation_id else None,
         limit=limit,
     )
-    
+
     # Convert to dict format and optionally filter by agent_id (stored in metadata)
     results = []
     for att in attachments:
         att_agent_id = att.metadata.get("agent_id") if att.metadata else None
-        
+
         # Skip if agent_id filter is provided and doesn't match
         if agent_id and att_agent_id != agent_id:
             continue
-            
-        results.append({
-            "file_id": att.attachment_id,
-            "original_name": att.filename,
-            "file_type": att.file_type,
-            "file_size": att.file_size,
-            "conversation_id": att.conversation_id,
-            "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
-            "file_path": att.file_path,
-            "agent_id": att_agent_id,
-            "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
-            "summary": att.metadata.get("summary") if att.metadata else None,
-            "s3_key": att.metadata.get("s3_key") if att.metadata else None,
-        })
-    
+
+        results.append(
+            {
+                "file_id": att.attachment_id,
+                "original_name": att.filename,
+                "file_type": att.file_type,
+                "file_size": att.file_size,
+                "conversation_id": att.conversation_id,
+                "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
+                "file_path": att.file_path,
+                "agent_id": att_agent_id,
+                "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
+                "summary": att.metadata.get("summary") if att.metadata else None,
+                "s3_key": att.metadata.get("s3_key") if att.metadata else None,
+            }
+        )
+
     return results[:limit]
 
 
@@ -378,7 +381,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
         True if deleted successfully, False if not found
     """
     from framework.database.connection import get_database, set_current_tenant
-    
+
     normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
     if not normalized_file_id:
         raise ValueError("file_id is required")
@@ -435,8 +438,9 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
         Number of attachments deleted
     """
     from datetime import timedelta
+
     from framework.database.connection import get_database, set_current_tenant
-    
+
     if not isinstance(days, int) or days <= 0:
         raise ValueError("days must be a positive integer")
 
@@ -446,15 +450,15 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
         raise ValueError("tenant is required to cleanup attachments")
 
     set_current_tenant(normalized_tenant)
-    
+
     db = await get_database()
     # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
     cutoff_date = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
-    
+
     # Get all attachments and filter by date
     # Note: In production, this should be a database query with date filter
     all_attachments = await db.search_attachments(limit=10000)
-    
+
     to_delete = []
     for att in all_attachments:
         if not hasattr(att, "attachment_id"):
@@ -488,10 +492,10 @@ async def link_attachment_to_part(file_id: str, part_id: str, tenant: str | None
         True if updated successfully, False if not found
     """
     from framework.database.connection import get_database, set_current_tenant
-    
+
     # Set tenant context if provided
     if tenant:
         set_current_tenant(tenant)
-    
+
     db = await get_database()
     return await db.update_attachment_part(file_id, part_id)

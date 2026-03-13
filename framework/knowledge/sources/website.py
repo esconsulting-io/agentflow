@@ -286,38 +286,38 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         pages_to_process = []
         for url, (content, metadata) in crawled_content.items():
             if content.strip():
-                pages_to_process.append({
-                    "url": url,
-                    "content": content,
-                    "metadata": metadata
-                })
+                pages_to_process.append({"url": url, "content": content, "metadata": metadata})
 
         if self.enrichment_schema and pages_to_process:
             try:
                 from framework.knowledge.enrichment import EnrichmentProcessor
-                
+
                 processor = EnrichmentProcessor(self.enrichment_schema)
-                
+
                 # Prepare batch items: (content, context) tuples
                 batch_items = [
                     (
                         page_data["content"],
-                        {"url": page_data["url"], "source_type": "website", "crawl_depth": page_data["metadata"].get("depth", 0)}
+                        {
+                            "url": page_data["url"],
+                            "source_type": "website",
+                            "crawl_depth": page_data["metadata"].get("depth", 0),
+                        },
                     )
                     for page_data in pages_to_process
                 ]
-                
+
                 # Batch enrich in parallel
                 enrichment_results = await processor.enrich_batch(batch_items)
-                
+
                 # Apply enrichment results to metadata
-                for page_data, result in zip(pages_to_process, enrichment_results):
+                for page_data, result in zip(pages_to_process, enrichment_results, strict=False):
                     if result["success"]:
                         page_data["metadata"].update(result["metadata"])
                         logger.info(f"Enriched {page_data['url']} with: {list(result['metadata'].keys())}")
                     else:
                         logger.warning(f"Enrichment failed for {page_data['url']}: {result.get('warnings', [])}")
-                        
+
             except Exception as e:
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
@@ -360,7 +360,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             for enhanced_doc in enhanced_chunks:
                 # Convert to base Document format for compatibility
                 document_id = enhanced_doc.metadata.get("url") or enhanced_doc.metadata.get("source_file") or url
-                
+
                 yield Document(
                     id=enhanced_doc.id,
                     content=enhanced_doc.content,

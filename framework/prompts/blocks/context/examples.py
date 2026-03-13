@@ -20,7 +20,7 @@ def get_examples_context(examples: list[dict[str, Any]]) -> str:
 
     examples_text = "\n<examples>\n"
     for i, example in enumerate(examples):
-        examples_text += f"Example {i+1}:\n"
+        examples_text += f"Example {i + 1}:\n"
 
         # Format input
         examples_text += "Input: "

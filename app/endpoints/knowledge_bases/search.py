@@ -198,15 +198,17 @@ async def search_multiple_knowledge_bases(
     documents = []
     for item in result.get("results", []):
         chunk = item.get("chunk", {})
-        documents.append({
-            "id": chunk.get("id", ""),
-            "content": chunk.get("content", ""),
-            "metadata": chunk.get("metadata", {}),
-            "source_file": chunk.get("source_file", ""),
-            "chunk_index": chunk.get("chunk_index", 0),
-            "char_count": chunk.get("char_count", 0),
-            "word_count": chunk.get("word_count", 0),
-        })
+        documents.append(
+            {
+                "id": chunk.get("id", ""),
+                "content": chunk.get("content", ""),
+                "metadata": chunk.get("metadata", {}),
+                "source_file": chunk.get("source_file", ""),
+                "chunk_index": chunk.get("chunk_index", 0),
+                "char_count": chunk.get("char_count", 0),
+                "word_count": chunk.get("word_count", 0),
+            }
+        )
 
     return {
         "documents": documents,

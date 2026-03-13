@@ -13,12 +13,12 @@ All operations are scoped to the authenticated user's tenant bucket.
 
 import os
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, Depends
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi import Path as FastAPIPath
 from pydantic import BaseModel
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 
 logger = get_logger()

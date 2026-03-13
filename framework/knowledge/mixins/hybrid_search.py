@@ -8,7 +8,7 @@ consistent hybrid search behavior combining semantic and keyword search.
 import asyncio
 import logging
 from abc import abstractmethod
-from typing import Any, Literal
+from typing import Literal
 
 from framework.knowledge.base import Document
 from framework.knowledge.mixins.context_expansion import (
@@ -157,7 +157,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
         # Sort deterministically and limit
         results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-        
+
         if context_window > 0:
             return results
         return results[:top_k]
@@ -194,8 +194,13 @@ class HybridSearchMixin(MetadataFilterMixin):
         # Apply per-field embedding blending if configured
         if field_alphas:
             semantic_results = await self._apply_field_blending(
-                semantic_results, query_embedding, field_alphas, query_field_embeddings,
-                top_k, metadata_filters, filters_sql
+                semantic_results,
+                query_embedding,
+                field_alphas,
+                query_field_embeddings,
+                top_k,
+                metadata_filters,
+                filters_sql,
             )
 
         # Fuse results with RRF
@@ -226,14 +231,14 @@ class HybridSearchMixin(MetadataFilterMixin):
         """Apply title embedding blending to semantic results."""
         if not hasattr(self, "title_index") or self.title_index is None:
             return semantic_results
-        
+
         try:
             import numpy as np
 
             query_title_emb = query_title_embedding or query_embedding
             q_arr = np.array([query_title_emb], dtype=np.float32)
             distances, faiss_ids = self.title_index.search(q_arr, top_k * 2)
-            
+
             title_scores = {}
             for fid, dist in zip(faiss_ids[0], distances[0], strict=False):
                 if fid != -1:
@@ -243,7 +248,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                             title_scores.get(doc.id, 0.0),
                             distance_to_similarity(dist),
                         )
-            
+
             return blend_title_scores(semantic_results, title_scores, title_alpha)
         except Exception as e:
             logger.warning(f"Title alpha blending failed: {e}")
@@ -262,20 +267,25 @@ class HybridSearchMixin(MetadataFilterMixin):
         """Apply per-field embedding blending to semantic results."""
         # Normalize alphas
         field_alphas = normalize_field_alphas(field_alphas)
-        
+
         # Try FAISS indices path
         if hasattr(self, "field_indices") and isinstance(self.field_indices, dict):
             return self._apply_faiss_field_blending(
                 semantic_results, query_embedding, field_alphas, query_field_embeddings, top_k
             )
-        
+
         # Try PGVector field scores path
         if hasattr(self, "get_field_scores") and callable(self.get_field_scores):
             return await self._apply_pgvector_field_blending(
-                semantic_results, query_embedding, field_alphas, query_field_embeddings,
-                top_k, metadata_filters, filters_sql
+                semantic_results,
+                query_embedding,
+                field_alphas,
+                query_field_embeddings,
+                top_k,
+                metadata_filters,
+                filters_sql,
             )
-        
+
         return semantic_results
 
     def _apply_faiss_field_blending(
@@ -294,16 +304,16 @@ class HybridSearchMixin(MetadataFilterMixin):
                 idx = self.field_indices.get(field)
                 if not idx:
                     continue
-                
+
                 q_emb = None
                 if query_field_embeddings and field in query_field_embeddings:
                     q_emb = query_field_embeddings[field]
                 if q_emb is None:
                     q_emb = query_embedding
-                
+
                 q_arr = np.array([q_emb], dtype=np.float32)
                 distances, faiss_ids = idx.search(q_arr, top_k * 2)
-                
+
                 field_scores = {}
                 for fid, dist in zip(faiss_ids[0], distances[0], strict=False):
                     if fid != -1:
@@ -313,11 +323,11 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 field_scores.get(doc.id, 0.0),
                                 distance_to_similarity(dist),
                             )
-                
+
                 semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
         except Exception as e:
             logger.warning(f"FAISS field blending failed: {e}")
-        
+
         return semantic_results
 
     async def _apply_pgvector_field_blending(
@@ -338,15 +348,13 @@ class HybridSearchMixin(MetadataFilterMixin):
                     q_emb = query_field_embeddings[field]
                 if q_emb is None:
                     q_emb = query_embedding
-                
-                field_scores = await self.get_field_scores(
-                    field, q_emb, top_k * 2, metadata_filters, filters_sql
-                )
-                
+
+                field_scores = await self.get_field_scores(field, q_emb, top_k * 2, metadata_filters, filters_sql)
+
                 semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
         except Exception as e:
             logger.warning(f"PGVector field blending failed: {e}")
-        
+
         return semantic_results
 
     # Keep _expand_context_window as a compatibility wrapper

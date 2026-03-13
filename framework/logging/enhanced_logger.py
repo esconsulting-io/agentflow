@@ -219,7 +219,9 @@ class DatadogHandler(logging.Handler):
             entry["error"] = {
                 "kind": str(record.exc_info[0]),
                 "message": str(record.exc_info[1]),
-                "stack": self.format(record) if self.formatter else logging.Formatter().formatException(record.exc_info),
+                "stack": self.format(record)
+                if self.formatter
+                else logging.Formatter().formatException(record.exc_info),
             }
 
         return entry

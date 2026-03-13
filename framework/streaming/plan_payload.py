@@ -121,8 +121,7 @@ def compute_plan_render_meta(content: dict[str, Any] | None) -> tuple[bool, int,
     steps = content.get("steps")
     step_count = len(steps) if isinstance(steps, list) else 0
     has_header = any(
-        isinstance(content.get(key), str) and content.get(key, "").strip()
-        for key in ("title", "summary", "goal")
+        isinstance(content.get(key), str) and content.get(key, "").strip() for key in ("title", "summary", "goal")
     )
 
     unit_count = step_count + (1 if has_header else 0)

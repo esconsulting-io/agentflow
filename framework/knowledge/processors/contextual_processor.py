@@ -23,8 +23,7 @@ logger = get_logger()
 
 @dataclass
 class ContextualConfig:
-    """Configuration for contextual processing.
-    """
+    """Configuration for contextual processing."""
 
     model: str | None = None  # Must be provided
     max_context_tokens: int = 8000
@@ -40,7 +39,7 @@ class ContxtProcessor:
     This implements Anthropic's contextual retrieval approach:
     1. For each chunk, generate explanatory context using the full document
     2. Prepend this context to the chunk before embedding
-    
+
     For very long documents, the processor will summarize the document first
     to fit within token limits before generating chunk context.
 
@@ -171,19 +170,18 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
         self, document_content: str, chunk: Document, document_id: str | None = None
     ) -> Document:
         """Generate contextual information for a single chunk.
-        
+
         For very long documents (> max_context_tokens * 4 characters), the document
         is first summarized to fit within token limits.
         """
         max_tokens = self.config.max_context_tokens
         doc_text = document_content
-        
+
         # Summarize very long documents to fit within token limits
         if isinstance(doc_text, str) and len(doc_text) > max_tokens * 4:
             try:
                 summary_prompt = (
-                    f"Summarize the following document succinctly (<={max_tokens} tokens):\n\n"
-                    + document_content
+                    f"Summarize the following document succinctly (<={max_tokens} tokens):\n\n" + document_content
                 )
                 summary_resp = await self.llm_service.create_chat_completion(
                     messages=[{"role": "user", "content": summary_prompt}],
@@ -195,7 +193,7 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
                     doc_text = summary_resp.choices[0].message.content.strip()
             except Exception:
                 pass  # Use full content if summarization fails
-        
+
         prompt = self._build_context_prompt(doc_text, chunk.content)
         messages = [{"role": "user", "content": prompt}]
 
@@ -214,11 +212,7 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
 
         contextualized_content = f"{context}\n\n{chunk.content}"
 
-        base_md = (
-            chunk.metadata.model_dump()
-            if hasattr(chunk.metadata, "model_dump")
-            else dict(chunk.metadata)
-        )
+        base_md = chunk.metadata.model_dump() if hasattr(chunk.metadata, "model_dump") else dict(chunk.metadata)
         base_md.update(
             {
                 "original_content": chunk.content,

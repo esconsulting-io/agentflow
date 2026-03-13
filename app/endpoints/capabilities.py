@@ -45,11 +45,7 @@ async def _collect_capability_result(events: AsyncIterator[Any]) -> Any:
         if event.type.value != "delta" or not event.content:
             continue
         if isinstance(event.content, str):
-            result_content = (
-                result_content + event.content
-                if isinstance(result_content, str)
-                else event.content
-            )
+            result_content = result_content + event.content if isinstance(result_content, str) else event.content
         elif isinstance(event.content, dict) and "result" in event.content:
             result_content = event.content["result"]
     return result_content
@@ -138,8 +134,6 @@ async def call_planning_capability(
         )
     )
     return {"result": result}
-
-
 
 
 @router.post("/{agent_id}/capability/reflect")

@@ -39,12 +39,7 @@ def _cache_identity() -> str:
 
         tenant_id = get_tenant_id()
         user_id = get_user_id()
-        if (
-            isinstance(tenant_id, str)
-            and tenant_id.strip()
-            and isinstance(user_id, str)
-            and user_id.strip()
-        ):
+        if isinstance(tenant_id, str) and tenant_id.strip() and isinstance(user_id, str) and user_id.strip():
             context_key = f"{tenant_id.strip()}:{user_id.strip()}"
             return hashlib.sha256(context_key.encode("utf-8")).hexdigest()
     except Exception:
@@ -52,9 +47,7 @@ def _cache_identity() -> str:
     return "anonymous"
 
 
-async def _get_cached_runtime_block(
-    *, cache_key: str, ttl_seconds: int, fetcher: Callable[[], Awaitable[str]]
-) -> str:
+async def _get_cached_runtime_block(*, cache_key: str, ttl_seconds: int, fetcher: Callable[[], Awaitable[str]]) -> str:
     now = time.monotonic()
     cached = _runtime_context_cache.get(cache_key)
     if cached and cached[0] > now:
@@ -82,20 +75,49 @@ async def _get_cached_runtime_block(
 
 # Field definitions for each object type
 ACCOUNT_FIELDS = [
-    "Id", "Name", "Website", "Industry", "Type", "AnnualRevenue",
-    "BillingCity", "BillingState", "BillingCountry", "Phone",
-    "Owner.Name", "Description"
+    "Id",
+    "Name",
+    "Website",
+    "Industry",
+    "Type",
+    "AnnualRevenue",
+    "BillingCity",
+    "BillingState",
+    "BillingCountry",
+    "Phone",
+    "Owner.Name",
+    "Description",
 ]
 
 OPPORTUNITY_FIELDS = [
-    "Id", "Name", "StageName", "Amount", "CloseDate", "Probability",
-    "Account.Name", "Account.Id", "Owner.Name", "Type", "Description"
+    "Id",
+    "Name",
+    "StageName",
+    "Amount",
+    "CloseDate",
+    "Probability",
+    "Account.Name",
+    "Account.Id",
+    "Owner.Name",
+    "Type",
+    "Description",
 ]
 
 CONTACT_FIELDS = [
-    "Id", "Name", "FirstName", "LastName", "Email", "Phone", "Title",
-    "Account.Name", "Account.Id", "Owner.Name", "MailingCity", "MailingState"
+    "Id",
+    "Name",
+    "FirstName",
+    "LastName",
+    "Email",
+    "Phone",
+    "Title",
+    "Account.Name",
+    "Account.Id",
+    "Owner.Name",
+    "MailingCity",
+    "MailingState",
 ]
+
 
 def _safe_str(value: Any) -> str:
     try:
@@ -144,16 +166,7 @@ async def _build_sfdc_user_context_block() -> str:
         if gql is None:
             return ""
 
-        me_query = (
-            "query Me {\n"
-            "  me {\n"
-            "    userId\n"
-            "    email\n"
-            "    title\n"
-            "    department\n"
-            "  }\n"
-            "}"
-        )
+        me_query = "query Me {\n  me {\n    userId\n    email\n    title\n    department\n  }\n}"
         owned_accounts_query = (
             "query GetOwnedAccounts($userId: String!) {\n"
             "  getOwnedAccounts(query: { userId: $userId }) {\n"
@@ -162,14 +175,7 @@ async def _build_sfdc_user_context_block() -> str:
             "  }\n"
             "}"
         )
-        rep_hierarchy_query = (
-            "query GetRepHierarchy {\n"
-            "  getRepHierarchy {\n"
-            "    reps\n"
-            "    tree\n"
-            "  }\n"
-            "}"
-        )
+        rep_hierarchy_query = "query GetRepHierarchy {\n  getRepHierarchy {\n    reps\n    tree\n  }\n}"
         fiscal_quarters_query = (
             "query GetAllFiscalQuarters {\n"
             "  getAllFiscalQuarters {\n"
@@ -203,21 +209,11 @@ async def _build_sfdc_user_context_block() -> str:
             variables={"userId": user_id},
             bearer_token_override=bearer,
         )
-        owned_accounts = (
-            (owned or {}).get("getOwnedAccounts")
-            if isinstance(owned, dict)
-            else None
-        )
+        owned_accounts = (owned or {}).get("getOwnedAccounts") if isinstance(owned, dict) else None
         account_count = len(owned_accounts) if isinstance(owned_accounts, list) else None
 
-        hierarchy_data = await gql.execute(
-            "GetRepHierarchy", rep_hierarchy_query, bearer_token_override=bearer
-        )
-        rep_h = (
-            (hierarchy_data or {}).get("getRepHierarchy")
-            if isinstance(hierarchy_data, dict)
-            else None
-        )
+        hierarchy_data = await gql.execute("GetRepHierarchy", rep_hierarchy_query, bearer_token_override=bearer)
+        rep_h = (hierarchy_data or {}).get("getRepHierarchy") if isinstance(hierarchy_data, dict) else None
         reps = rep_h.get("reps") if isinstance(rep_h, dict) else None
         tree = rep_h.get("tree") if isinstance(rep_h, dict) else None
 
@@ -236,15 +232,9 @@ async def _build_sfdc_user_context_block() -> str:
             fiscal_quarters_query,
             bearer_token_override=bearer,
         )
-        fiscal, rep_overview = await asyncio.gather(
-            fiscal_task, fetch_rep_overview()
-        )
+        fiscal, rep_overview = await asyncio.gather(fiscal_task, fetch_rep_overview())
 
-        q_list = (
-            (fiscal or {}).get("getAllFiscalQuarters")
-            if isinstance(fiscal, dict)
-            else None
-        )
+        q_list = (fiscal or {}).get("getAllFiscalQuarters") if isinstance(fiscal, dict) else None
 
         lines: list[str] = ["<salesforce_context>"]
 
@@ -434,11 +424,11 @@ async def _collect_sfdc_context_entries(
 async def get_sfdc_context(context_ids: list[dict[str, str]]) -> str:
     """
     Fetch and format SFDC context for the given record IDs.
-    
+
     Args:
         context_ids: List of dicts with 'type' and 'id' keys
                     e.g., [{"type": "account", "id": "001xxx"}, {"type": "contact", "id": "003xxx"}]
-    
+
     Returns:
         Formatted context string ready for prompt inclusion
     """
@@ -491,18 +481,18 @@ async def _fetch_account_context(sf_client, account_id: str) -> str | None:
     """Fetch and format account context."""
     fields = ", ".join(ACCOUNT_FIELDS)
     soql = f"SELECT {fields} FROM Account WHERE Id = '{account_id}' LIMIT 1"
-    
+
     result = await run_in_threadpool(sf_client.sf.query, soql)
     records = result.get("records", [])
-    
+
     if not records:
         return None
-    
+
     rec = records[0]
     name = rec.get("Name", "Unknown")
-    
+
     lines = [f'<account_context id="{account_id}" name="{name}">']
-    
+
     if rec.get("Industry"):
         lines.append(f"- Industry: {rec['Industry']}")
     if rec.get("Website"):
@@ -513,7 +503,7 @@ async def _fetch_account_context(sf_client, account_id: str) -> str | None:
         lines.append(f"- Annual Revenue: ${rec['AnnualRevenue']:,.0f}")
     if rec.get("Phone"):
         lines.append(f"- Phone: {rec['Phone']}")
-    
+
     # Location
     location_parts = []
     if rec.get("BillingCity"):
@@ -524,18 +514,18 @@ async def _fetch_account_context(sf_client, account_id: str) -> str | None:
         location_parts.append(rec["BillingCountry"])
     if location_parts:
         lines.append(f"- Location: {', '.join(location_parts)}")
-    
+
     # Owner
     if rec.get("Owner") and rec["Owner"].get("Name"):
         lines.append(f"- Owner: {rec['Owner']['Name']}")
-    
+
     if rec.get("Description"):
         desc = rec["Description"][:200] + "..." if len(rec.get("Description", "")) > 200 else rec["Description"]
         lines.append(f"- Description: {desc}")
-    
+
     lines.append(f"To query more about this account: SELECT ... FROM Account WHERE Id = '{account_id}'")
     lines.append("</account_context>")
-    
+
     return "\n".join(lines)
 
 
@@ -543,18 +533,18 @@ async def _fetch_opportunity_context(sf_client, opp_id: str) -> str | None:
     """Fetch and format opportunity context."""
     fields = ", ".join(OPPORTUNITY_FIELDS)
     soql = f"SELECT {fields} FROM Opportunity WHERE Id = '{opp_id}' LIMIT 1"
-    
+
     result = await run_in_threadpool(sf_client.sf.query, soql)
     records = result.get("records", [])
-    
+
     if not records:
         return None
-    
+
     rec = records[0]
     name = rec.get("Name", "Unknown")
-    
+
     lines = [f'<opportunity_context id="{opp_id}" name="{name}">']
-    
+
     if rec.get("Account") and rec["Account"].get("Name"):
         lines.append(f"- Account: {rec['Account']['Name']}")
     if rec.get("StageName"):
@@ -569,14 +559,14 @@ async def _fetch_opportunity_context(sf_client, opp_id: str) -> str | None:
         lines.append(f"- Type: {rec['Type']}")
     if rec.get("Owner") and rec["Owner"].get("Name"):
         lines.append(f"- Owner: {rec['Owner']['Name']}")
-    
+
     if rec.get("Description"):
         desc = rec["Description"][:200] + "..." if len(rec.get("Description", "")) > 200 else rec["Description"]
         lines.append(f"- Description: {desc}")
-    
+
     lines.append(f"To query more about this opportunity: SELECT ... FROM Opportunity WHERE Id = '{opp_id}'")
     lines.append("</opportunity_context>")
-    
+
     return "\n".join(lines)
 
 
@@ -584,18 +574,18 @@ async def _fetch_contact_context(sf_client, contact_id: str) -> str | None:
     """Fetch and format contact context."""
     fields = ", ".join(CONTACT_FIELDS)
     soql = f"SELECT {fields} FROM Contact WHERE Id = '{contact_id}' LIMIT 1"
-    
+
     result = await run_in_threadpool(sf_client.sf.query, soql)
     records = result.get("records", [])
-    
+
     if not records:
         return None
-    
+
     rec = records[0]
     name = rec.get("Name", "Unknown")
-    
+
     lines = [f'<contact_context id="{contact_id}" name="{name}">']
-    
+
     if rec.get("Account") and rec["Account"].get("Name"):
         lines.append(f"- Account: {rec['Account']['Name']}")
     if rec.get("Email"):
@@ -604,7 +594,7 @@ async def _fetch_contact_context(sf_client, contact_id: str) -> str | None:
         lines.append(f"- Title: {rec['Title']}")
     if rec.get("Phone"):
         lines.append(f"- Phone: {rec['Phone']}")
-    
+
     # Location
     location_parts = []
     if rec.get("MailingCity"):
@@ -613,12 +603,11 @@ async def _fetch_contact_context(sf_client, contact_id: str) -> str | None:
         location_parts.append(rec["MailingState"])
     if location_parts:
         lines.append(f"- Location: {', '.join(location_parts)}")
-    
+
     if rec.get("Owner") and rec["Owner"].get("Name"):
         lines.append(f"- Owner: {rec['Owner']['Name']}")
-    
+
     lines.append(f"To query more about this contact: SELECT ... FROM Contact WHERE Id = '{contact_id}'")
     lines.append("</contact_context>")
-    
-    return "\n".join(lines)
 
+    return "\n".join(lines)

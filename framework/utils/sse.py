@@ -12,8 +12,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-from typing import Any
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import StreamingResponse
 
@@ -96,14 +95,10 @@ def safe_json_serialize(
         # Handle basic JSON-serializable containers first
         if isinstance(obj, dict):
             return {
-                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-                for k, v in obj.items()
+                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for k, v in obj.items()
             }
         if isinstance(obj, (list, tuple, set)):
-            return [
-                safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-                for item in obj
-            ]
+            return [safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for item in obj]
 
         # Prefer Pydantic BaseModel serialization when available to avoid deep, non-serializable internals
         try:
@@ -236,9 +231,7 @@ def create_sse_response(
                         continue
 
                     if event.seq is None:
-                        raise ValueError(
-                            f"Event missing seq (call_id={event.call_id}, type={event.type.value})"
-                        )
+                        raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
                     event_data = event_to_base_dict(event)
                     if event.metadata:

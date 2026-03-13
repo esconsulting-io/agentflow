@@ -1,6 +1,5 @@
 # Fix OpenMP library conflict that can cause segfaults when using FAISS + sentence-transformers
 # This must be set before importing torch-based libraries
-import os
 
 # Ensure env defaults are applied from the centralized config module.
 # `config.settings` sets KMP_DUPLICATE_LIB_OK before any torch-based imports.

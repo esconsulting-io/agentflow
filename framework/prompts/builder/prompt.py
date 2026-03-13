@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import TypeAlias
 
-
 BlockInput: TypeAlias = str | tuple[str, str | None]
 
 
@@ -28,7 +27,7 @@ class Prompt:
         self._parts: list[str] = []
         self._sep = sep
 
-    def add(self, text: str | None) -> "Prompt":
+    def add(self, text: str | None) -> Prompt:
         if text is None:
             return self
         s = str(text).strip()
@@ -37,7 +36,7 @@ class Prompt:
         self._parts.append(s)
         return self
 
-    def add_block(self, block_id: str, content: str | None) -> "Prompt":
+    def add_block(self, block_id: str, content: str | None) -> Prompt:
         if content is None:
             return self
         s = str(content).strip()
@@ -51,7 +50,7 @@ class Prompt:
         blocks: Iterable[BlockInput],
         *,
         render: Callable[[str], str | None] | None = None,
-    ) -> "Prompt":
+    ) -> Prompt:
         for item in blocks:
             if isinstance(item, tuple) and len(item) == 2:
                 block_id, content = item
@@ -83,5 +82,3 @@ class Prompt:
 
 
 __all__ = ["Prompt", "BlockInput"]
-
-

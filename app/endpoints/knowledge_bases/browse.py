@@ -5,9 +5,10 @@ from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.search_models import SearchParams
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.knowledge.base import Document as KBDocument
+
 
 @router.get("/{id}/content")
 async def browse_kb_content(
@@ -93,9 +94,9 @@ async def browse_kb_content(
                         clause = "chunk_metadata->>'source_file' LIKE $${sf}$$"
                         sf_value = f"%{source_file}"
                         if where_sql:
-                            where_sql = f"({where_sql}) AND ({clause.replace('$${sf}$$', f'${len(params)+1}')} )"
+                            where_sql = f"({where_sql}) AND ({clause.replace('$${sf}$$', f'${len(params) + 1}')} )"
                         else:
-                            where_sql = clause.replace("$${sf}$$", f"${len(params)+1}")
+                            where_sql = clause.replace("$${sf}$$", f"${len(params) + 1}")
                         params.append(sf_value)
                     count_sql = f"SELECT COUNT(*) FROM {vdb.table_name} " + (f"WHERE {where_sql}" if where_sql else "")
                     offset = (page - 1) * page_size
@@ -197,16 +198,18 @@ async def browse_kb_content(
                 chunks_list = []
                 for i, chunk in enumerate(documents):
                     content = chunk.content or ""
-                    chunks_list.append({
-                        "id": getattr(chunk, "id", f"chunk_{i}"),
-                        "content": content,
-                        "source_file": chunk.metadata.get("source_file", "unknown"),
-                        "chunk_index": chunk.metadata.get("chunk_number", i),
-                        "metadata": chunk.metadata,
-                        "char_count": len(content),
-                        "word_count": len(content.split()) if content else 0,
-                    })
-                
+                    chunks_list.append(
+                        {
+                            "id": getattr(chunk, "id", f"chunk_{i}"),
+                            "content": content,
+                            "source_file": chunk.metadata.get("source_file", "unknown"),
+                            "chunk_index": chunk.metadata.get("chunk_number", i),
+                            "metadata": chunk.metadata,
+                            "char_count": len(content),
+                            "word_count": len(content.split()) if content else 0,
+                        }
+                    )
+
                 # Flatten pagination to root level to match frontend ContentBrowseResponse
                 total_pages = (total_count + page_size - 1) // page_size if total_count > 0 else 0
                 content_result = {

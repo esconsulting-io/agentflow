@@ -46,9 +46,7 @@ async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name)
-        )
+        result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name))
         record = result.scalar_one_or_none()
 
     if not record:

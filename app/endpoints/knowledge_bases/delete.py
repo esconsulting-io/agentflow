@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
@@ -23,27 +23,23 @@ async def delete_knowledge_base(
 
     # Delete from database (PostgreSQL + vector chunks)
     try:
+        import sqlalchemy as sa
+
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
-        import sqlalchemy as sa
-        
+
         db = await get_database()
-        
+
         # Delete chunks first (FK constraint)
         async with db.async_session_factory() as session:
-            await session.execute(
-                sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"),
-                {"kb_id": kb.id}
-            )
+            await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb.id})
             await session.commit()
-        
+
         # Delete KB record
         async with db.async_session_factory() as session:
-            await session.execute(
-                sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id)
-            )
+            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id))
             await session.commit()
-        
+
         logger.info(f"Deleted KB '{kb.name}' (ID: {kb.id}) from database")
     except Exception as e:
         logger.warning(f"Could not delete KB from database: {e}")

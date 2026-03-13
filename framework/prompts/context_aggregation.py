@@ -376,5 +376,3 @@ __all__ = [
     "add_prompt_context",
     "extract_turn_input_content",
 ]
-
-

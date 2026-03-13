@@ -167,7 +167,7 @@ class MetadataExtractor:
             )
 
             from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-            
+
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,

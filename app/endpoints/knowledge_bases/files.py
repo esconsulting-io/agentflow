@@ -2,17 +2,13 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 from framework.utils.file_utils import get_file_metadata
 
 
 @router.get("/{id}/files")
-async def list_kb_files(
-    id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user)
-):
+async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
     try:
         kb = await get_kb_from_database(id)
 
@@ -21,25 +17,26 @@ async def list_kb_files(
             await kb.initialize()
 
         files_data: list[dict] = []
-        
+
         # Use PGVector's list_documents for database-backed KBs
         if kb.vector_db_type == "pgvector":
             try:
                 documents = await kb.vector_db.list_documents()
                 s3_service = get_s3_service(current_user.tenant_name)
-                
+
                 for doc in documents:
                     # Get filename from source_file
                     from pathlib import Path as PathLibPath
+
                     filename = PathLibPath(doc["source_file"]).name if doc["source_file"] else doc["document_id"]
-                    
+
                     # Get file metadata from S3 if available
                     size_bytes = 0
                     size_mb = 0.0
                     # Extract file type from extension
                     suffix = PathLibPath(filename).suffix.lstrip(".")
                     file_type = suffix.upper() if suffix else "UNKNOWN"
-                    
+
                     if doc.get("s3_key"):
                         try:
                             s3_metadata = await s3_service.get_file_metadata(doc["s3_key"])
@@ -47,32 +44,34 @@ async def list_kb_files(
                             size_mb = round(size_bytes / (1024 * 1024), 2)
                         except Exception as e:
                             logger.debug(f"Could not get S3 metadata for {doc['s3_key']}: {e}")
-                    
+
                     # Ensure last_modified is never null - use created_at as fallback, then empty string
                     last_modified = ""
                     if doc.get("updated_at"):
                         last_modified = doc["updated_at"].isoformat()
                     elif doc.get("created_at"):
                         last_modified = doc["created_at"].isoformat()
-                    
-                    files_data.append({
-                        "filename": filename,
-                        "filepath": doc["source_file"] or doc["document_id"],
-                        "document_id": doc["document_id"],
-                        "s3_key": doc.get("s3_key"),
-                        "file_hash": doc.get("file_hash"),
-                        "chunk_count": doc.get("chunk_count", 0),
-                        "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else "",
-                        "last_modified": last_modified,
-                        "processing_status": "processed",
-                        "s3_status": "uploaded" if doc.get("s3_key") else "processed",
-                        "size_bytes": size_bytes,
-                        "size_mb": size_mb,
-                        "file_type": file_type,
-                    })
+
+                    files_data.append(
+                        {
+                            "filename": filename,
+                            "filepath": doc["source_file"] or doc["document_id"],
+                            "document_id": doc["document_id"],
+                            "s3_key": doc.get("s3_key"),
+                            "file_hash": doc.get("file_hash"),
+                            "chunk_count": doc.get("chunk_count", 0),
+                            "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else "",
+                            "last_modified": last_modified,
+                            "processing_status": "processed",
+                            "s3_status": "uploaded" if doc.get("s3_key") else "processed",
+                            "size_bytes": size_bytes,
+                            "size_mb": size_mb,
+                            "file_type": file_type,
+                        }
+                    )
             except Exception as e:
                 logger.error(f"Error getting files from PGVector for KB '{id}': {e}")
-                raise HTTPException(status_code=500, detail=f"Error retrieving files from database: {str(e)}")
+                raise HTTPException(status_code=500, detail=f"Error retrieving files from database: {str(e)}") from e
         else:
             # Fallback to source_paths for FAISS/other KBs
             for file_path in kb.source_paths:

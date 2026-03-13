@@ -50,7 +50,6 @@ async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
                 for root, _, filenames in _os.walk(extract_dir):
                     for fn in filenames:
                         full = _os.path.join(root, fn)
-                        
 
                         ext = Path(full).suffix.lower()
                         if ext not in SUPPORTED_FILE_TYPES:
@@ -60,7 +59,6 @@ async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
                 data = await f.read()
                 if not data:
                     continue
-                
 
                 ext = Path(filename).suffix or ""
                 tmp = await save_temp_file(data, suffix=ext or "", prefix="kb_preview_")
@@ -77,8 +75,6 @@ async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
 
 
 def _source_type_from_ext(path: str) -> str:
-    
-
     ext = Path(path).suffix.lower()
     if ext == ".pdf":
         return "pdf"
@@ -132,7 +128,6 @@ async def preview_knowledge_base(
 
         # Parse JSON inputs if provided
         default_metadata: dict[str, Any] | None = None
-        per_file_meta: dict[str, dict[str, Any]] | None = None
         try:
             if kb_metadata:
                 import json
@@ -286,8 +281,6 @@ async def preview_knowledge_base(
             except Exception as e:
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
 
-            
-
             return {
                 "filename": Path(file_path).name,
                 "original_name": original_name or Path(file_path).name,
@@ -404,7 +397,7 @@ async def preview_knowledge_base(
                 f"Samples:\n{preview_blob}"
             )
             from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-            
+
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,

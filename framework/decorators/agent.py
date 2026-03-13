@@ -2,17 +2,17 @@
 Agent decorator for configuring Agent classes with common settings.
 @agent(name="MyAgent", description="...", enable_planning=True, ...)
 """
+
 import inspect
 from collections.abc import Callable
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
 
 if TYPE_CHECKING:
-    from framework.agents.agent import Agent
-    from framework.agents.sub_agent import SubAgent
+    pass
 
 logger = get_logger()
 
@@ -25,13 +25,13 @@ def agent(
     description: str | None = None,
     system_prompt: str | None = None,
     llm_config: dict[str, Any] | None = None,
-        max_tokens: int | None = None,
-        top_p: float | None = None,
-        frequency_penalty: float | None = None,
-        presence_penalty: float | None = None,
-        icon: str | None = None,
-        icon_type: str | None = None,
-        label: str | None = None,
+    max_tokens: int | None = None,
+    top_p: float | None = None,
+    frequency_penalty: float | None = None,
+    presence_penalty: float | None = None,
+    icon: str | None = None,
+    icon_type: str | None = None,
+    label: str | None = None,
     enable_planning: bool = False,
     planning_llm_config: dict[str, Any] | None = None,
     planning_prompt_template: str | None = None,
@@ -90,16 +90,13 @@ def agent(
         # Import here to avoid circular imports at module load time
         from framework.agents.agent import Agent
         from framework.agents.sub_agent import SubAgent
-        
+
         agent_name = name or cls.__name__
         agent_description = description
 
         if agent_description is None:
             docstring = inspect.getdoc(cls)
-            if docstring:
-                agent_description = docstring.split("\n")[0].strip()
-            else:
-                agent_description = f"Agent: {agent_name}"
+            agent_description = docstring.split("\n")[0].strip() if docstring else f"Agent: {agent_name}"
 
         if not issubclass(cls, Agent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from Agent")
@@ -117,7 +114,7 @@ def agent(
                 llm_config=planning_llm_config or {},
                 prompt_template=planning_prompt_template,
             )
-        
+
         reflection_config_obj = None
         if reflection_llm_config or reflection_prompt_template or max_reflection_attempts:
             reflection_config_obj = ReflectionConfig(
@@ -139,7 +136,7 @@ def agent(
             "custom_instructions": custom_instructions,
             "additional_context": additional_context_for_prompt,
         }
-        
+
         # Add optional fields only if provided
         if llm_config is not None:
             config_kwargs["llm_config"] = llm_config
@@ -161,7 +158,8 @@ def agent(
             # Convert list of dicts to list of names if needed
             config_kwargs["knowledge_bases"] = (
                 [kb if isinstance(kb, str) else kb.get("name", "") for kb in knowledge_bases]
-                if knowledge_bases else None
+                if knowledge_bases
+                else None
             )
 
         # Create AgentConfig instance (validates at decoration time)
@@ -173,6 +171,7 @@ def agent(
         return decorator
     else:
         return decorator(cls)
+
 
 def get_agent_config(cls: type) -> AgentConfig | None:
     """Get the AgentConfig from a decorated class."""

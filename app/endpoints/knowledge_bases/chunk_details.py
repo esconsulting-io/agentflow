@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
@@ -45,6 +45,6 @@ async def get_chunk_details(
             "status": "error",
             "message": f"Error retrieving chunk details: {str(e)}",
         }
-    
+
     logger.info(f"Retrieved details for chunk '{chunk_id}' from KB '{id}'")
     return chunk_details

@@ -7,8 +7,9 @@ This module contains endpoints for executing agents, tools, and sub-agents
 import asyncio
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -89,11 +90,11 @@ IMAGE_FILE_TYPES = {
 
 def _update_vision_message_text(vision_parts: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
     """Update or insert the text part in a vision message parts list.
-    
+
     Args:
         vision_parts: List of vision message parts (text, image_url, etc.)
         text: The text content to set
-        
+
     Returns:
         Updated list with the text part replaced or inserted at the beginning
     """
@@ -279,6 +280,7 @@ def _build_runtime_kwargs(
 
     return kwargs
 
+
 async def _ensure_conversation_exists(
     *,
     conversation_id: str,
@@ -385,14 +387,14 @@ async def _generate_title_background(conversation_id: str, user_message: str):
 
 @router.post("/{agent_id}/chat")
 async def chat_with_agent(
-    request: BaseAgentRequest, 
+    request: BaseAgentRequest,
     agent_id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """
     Execute an agent with the given message (tenant-scoped with bearer token).
-    
+
     Requires authentication. Bearer token is propagated to tools that need user context.
     """
     # Streaming and non-streaming paths share most prep logic
@@ -413,7 +415,7 @@ async def chat_with_agent(
             if selected_model := user_settings.get("model", {}).get("selectedModel"):
                 request.model_override = selected_model
         conversation_id, message_id = extract_client_ids(request)
-        
+
         # Ensure conversation exists (race-safe under concurrent first writes).
         agent_config = None
         if hasattr(agent, "config") and hasattr(agent.config, "model_dump"):
@@ -465,10 +467,7 @@ async def chat_with_agent(
             raise HTTPException(status_code=400, detail="No valid attachments found")
 
         # Auto-select vision model if images present
-        has_images = any(
-            fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES
-            for fc in file_contents
-        )
+        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)
         if has_images and not request.model_override:
             request.model_override = get_default_vision_model()
 
@@ -486,12 +485,12 @@ async def chat_with_agent(
         # Both can run concurrently since they don't depend on each other.
         sfdc_entities: list[dict[str, Any]] = []
         kb_results = None
-        
+
         async def _fetch_sfdc():
             if request.sfdc_context_ids:
                 return await get_sfdc_entity_contexts(request.sfdc_context_ids)
             return []
-        
+
         async def _search_kb():
             if request.knowledge_base_ids:
                 search_result = await search_knowledge_bases_by_ids(
@@ -505,7 +504,7 @@ async def chat_with_agent(
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
             return None
-        
+
         # Run in parallel if either needed
         if request.sfdc_context_ids or request.knowledge_base_ids:
             sfdc_entities, kb_results = await asyncio.gather(_fetch_sfdc(), _search_kb())
@@ -541,19 +540,15 @@ async def chat_with_agent(
             messages_for_count = [{"role": "user", "content": updated_vision_parts}]
         else:
             messages_for_count = [{"role": "user", "content": llm_input}]
-        token_counter_fn = cast(
-            Callable[..., int] | None, getattr(litellm, "token_counter", None)
-        )
+        token_counter_fn = cast(Callable[..., int] | None, getattr(litellm, "token_counter", None))
         total_tokens: int | None = None
         if token_counter_fn is not None:
             try:
-                total_tokens = token_counter_fn(
-                    model=token_count_model, messages=messages_for_count
-                )
+                total_tokens = token_counter_fn(model=token_count_model, messages=messages_for_count)
             except Exception as e:
                 logger.debug(f"Token counting failed for model '{token_count_model}': {e}")
                 total_tokens = None
-        
+
         if total_tokens is not None and total_tokens > max_context_tokens:
             context_details = []
             if request.attachment_ids and file_contents:
@@ -600,6 +595,7 @@ async def chat_with_agent(
             runtime_blocks["salesforce_context"] = sfdc_block
 
         from framework.prompts.blocks import get_knowledge_bases_context
+
         kb_context = get_knowledge_bases_context()
         if kb_context:
             runtime_blocks = request_context.get("runtime_prompt_blocks")
@@ -665,7 +661,7 @@ async def run_tool_directly(
     agent_id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
     try:
@@ -673,9 +669,9 @@ async def run_tool_directly(
             current_user=current_user,
             credentials=credentials,
         )
-        
+
         agent = await get_agent_by_id(agent_id)
-        
+
         # Try to look up tool by ID (UUID) first, then by name
         tool = None
         is_uuid = False
@@ -712,7 +708,7 @@ async def run_tool_directly(
 
         if request.stream:
             return create_sse_response(event_generator)
-        
+
         events = await collect_events_to_json(event_generator)
         return {"events": events}
 
@@ -729,7 +725,7 @@ async def run_sub_agent_directly(
     agent_id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security)
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     try:
@@ -737,7 +733,7 @@ async def run_sub_agent_directly(
             current_user=current_user,
             credentials=credentials,
         )
-        
+
         agent = await get_agent_by_id(agent_id)
         sub_agent = await agent.get_sub_agent(subagent_id)
 
@@ -849,7 +845,7 @@ async def get_all_conversation_titles(current_user: Auth0User = Depends(get_curr
             limit=1000,
             offset=0,
         )
-        
+
         # Return as dict keyed by conversation_id
         titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
         return {"titles": titles}
@@ -875,10 +871,10 @@ async def list_conversations(
             offset=offset,
             agent_id=agent_id,
         )
-        
+
         # Convert to response format
         conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
-        
+
         return ConversationListResponse(
             conversations=conversation_summaries,
             total=len(conversation_summaries),
@@ -911,7 +907,7 @@ async def get_full_conversation(
                 status_code=404,
                 detail=f"Conversation not found: {conversation_id}",
             )
-        
+
         parts = await ConversationService.get_conversation_parts(conversation_id)
 
         conversation_summary = _to_conversation_summary(conversation)
@@ -962,10 +958,10 @@ async def update_conversation_title(
 
         # Persist to database
         await ConversationService.update_conversation(conversation_id, title=new_title)
-        
+
         # Update in-memory cache
         await title_service.set_title(conversation_id, new_title)
-        
+
         return {"conversation_id": conversation_id, "title": new_title}
     except HTTPException:
         raise
@@ -1009,7 +1005,7 @@ async def generate_conversation_title(
         title = await title_service.generate_title(str(seed_message), conversation_id)
         if not title:
             raise HTTPException(status_code=500, detail="Title generation failed")
-        
+
         logger.info(f"Generated title for {conversation_id}: '{title}'")
         return {"conversation_id": conversation_id, "title": title}
     except HTTPException:
@@ -1027,7 +1023,7 @@ async def compress_conversation_history(
 ):
     """
     Compress (summarize) conversation history on-demand.
-    
+
     This endpoint:
     1. Loads full conversation from database
     2. Applies memory management (system + persisted summary + recent N messages)
@@ -1048,7 +1044,7 @@ async def compress_conversation_history(
         try:
             # Get agent
             agent = await get_agent_by_id(agent_id)
-            
+
             # Emit start event
             yield Event.start(
                 call_id=call_id,
@@ -1062,11 +1058,14 @@ async def compress_conversation_history(
                 ),
                 seq=ctx.next_seq(),
             )
-            
+
             # Load conversation history from conversation_parts
             from framework.agents.agent import Agent
+
             result = await Agent._rebuild_llm_history_from_parts(
-                conversation_id, parent_call_id=None, include_seq_map=True,
+                conversation_id,
+                parent_call_id=None,
+                include_seq_map=True,
             )
             message_dicts, seq_map = result
             for md in message_dicts:
@@ -1078,18 +1077,18 @@ async def compress_conversation_history(
                 content=f"Loaded {len(message_dicts)} messages from database...",
                 seq=ctx.next_seq(),
             )
-            
+
             memory_manager = ConversationMemoryManager(
                 MemoryConfig.from_agent(agent),
                 llm_service=agent.llm_service,
             )
-            
+
             yield Event.delta(
                 call_id=call_id,
                 content="Applying memory management...",
                 seq=ctx.next_seq(),
             )
-            
+
             pruned = await memory_manager.manage_conversation_history(
                 message_dicts,
                 conversation_id=conversation_id,
@@ -1098,12 +1097,12 @@ async def compress_conversation_history(
                 force_refresh_summary=True,
             )
             checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
-            
+
             summary_msg = next(
                 (m for m in pruned if "<conversation_summary>" in m.get("content", "")),
                 None,
             )
-            
+
             # Emit success with details
             result = {
                 "conversation_id": conversation_id,
@@ -1114,30 +1113,24 @@ async def compress_conversation_history(
                 "messages_dropped": len(message_dicts) - len(pruned),
                 "checkpoint_persisted": isinstance(checkpoint, dict),
                 "checkpoint_covered_until_seq": (
-                    checkpoint.get("covered_until_seq")
-                    if isinstance(checkpoint, dict)
-                    else None
+                    checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
                 ),
-                "checkpoint_updated_at": (
-                    checkpoint.get("updated_at")
-                    if isinstance(checkpoint, dict)
-                    else None
-                ),
+                "checkpoint_updated_at": (checkpoint.get("updated_at") if isinstance(checkpoint, dict) else None),
             }
-            
+
             yield Event.delta(
                 call_id=call_id,
                 content=result,
                 seq=ctx.next_seq(),
             )
-            
+
             # Emit end event
             yield Event.end(
                 call_id=call_id,
                 result=result,
                 seq=ctx.next_seq(),
             )
-            
+
         except Exception as e:
             logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
             yield Event.error(
@@ -1146,5 +1139,5 @@ async def compress_conversation_history(
                 error_type=type(e).__name__,
                 seq=ctx.next_seq(),
             )
-    
+
     return create_sse_response(compress_stream())

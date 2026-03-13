@@ -1,7 +1,9 @@
 """
 Access control service for resource authorization.
 """
+
 import asyncio
+
 from fastapi import HTTPException, status
 
 from framework.database.connection import get_database
@@ -19,11 +21,11 @@ class AccessControlService:
         user_id: str | None = None,
     ) -> bool:
         """Verify user has access to conversation.
-        
+
         Args:
             conversation_id: Conversation ID to check
             user_id: Optional Auth0 user ID for user-level filtering
-            
+
         Returns:
             True if access is allowed
         """
@@ -37,11 +39,11 @@ class AccessControlService:
     @staticmethod
     async def require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
         """Require conversation access or raise 404.
-        
+
         Args:
             conversation_id: Conversation ID to check
             user_id: Optional Auth0 user ID for user-level filtering
-            
+
         Raises:
             HTTPException: If access is denied
         """
@@ -50,20 +52,17 @@ class AccessControlService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
     @staticmethod
-    async def filter_accessible_conversations(
-        conversation_ids: list[str],
-        user_id: str | None = None
-    ) -> list[str]:
+    async def filter_accessible_conversations(conversation_ids: list[str], user_id: str | None = None) -> list[str]:
         """
         Filter a list of conversation IDs to only those accessible by user.
-        
+
         Note: In database-per-tenant architecture, all conversations in the
         database belong to the tenant. This filters by user if provided.
-        
+
         Args:
             conversation_ids: List of conversation IDs to check
             user_id: Optional Auth0 user ID for user-level filtering
-            
+
         Returns:
             List of accessible conversation IDs
         """
@@ -74,9 +73,7 @@ class AccessControlService:
 
         async def check_one(conv_id: str) -> tuple[str, bool]:
             async with sem:
-                ok = await AccessControlService.verify_conversation_access(
-                    conv_id, user_id
-                )
+                ok = await AccessControlService.verify_conversation_access(conv_id, user_id)
                 return conv_id, ok
 
         results = await asyncio.gather(*(check_one(cid) for cid in conversation_ids))
@@ -84,10 +81,6 @@ class AccessControlService:
 
 
 # Convenience function for endpoints
-async def require_conversation_access(
-    conversation_id: str,
-    user_id: str | None = None
-) -> None:
-    """Require conversation access or raise 404.
-    """
+async def require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+    """Require conversation access or raise 404."""
     await AccessControlService.require_conversation_access(conversation_id, user_id)

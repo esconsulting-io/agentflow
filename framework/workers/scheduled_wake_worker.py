@@ -55,7 +55,6 @@ def _format_duration(seconds: int) -> str:
     return f"{hours} {hour_unit} {minutes} {minute_unit}"
 
 
-
 def _coerce_utc_datetime(value: Any, field_name: str) -> datetime:
     if not isinstance(value, datetime):
         raise ValueError(f"{field_name} must be a datetime")
@@ -155,9 +154,7 @@ class ScheduledWakeWorker(PollingWorker):
                     error_message=error_message,
                 )
                 if not failed:
-                    raise RuntimeError(
-                        f"Failed to mark scheduled wakeup '{wakeup_id}' as terminally failed"
-                    ) from exc
+                    raise RuntimeError(f"Failed to mark scheduled wakeup '{wakeup_id}' as terminally failed") from exc
 
                 logger.error(
                     "Scheduled wake-up failed permanently",
@@ -180,9 +177,7 @@ class ScheduledWakeWorker(PollingWorker):
                 error_message=error_message,
             )
             if not rescheduled:
-                raise RuntimeError(
-                    f"Failed to reschedule scheduled wakeup '{wakeup_id}' after error"
-                ) from exc
+                raise RuntimeError(f"Failed to reschedule scheduled wakeup '{wakeup_id}' after error") from exc
 
             logger.warning(
                 "Scheduled wake-up retry scheduled",

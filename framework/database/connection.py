@@ -154,9 +154,7 @@ async def get_database() -> DatabaseInterface:
         except Exception:
             tenant_name = None
     if not tenant_name:
-        raise RuntimeError(
-            "Tenant is required. Set tenant via Auth0 request context or set TENANT env var."
-        )
+        raise RuntimeError("Tenant is required. Set tenant via Auth0 request context or set TENANT env var.")
 
     existing = _tenant_database_instances.get(tenant_name)
     if existing is not None:

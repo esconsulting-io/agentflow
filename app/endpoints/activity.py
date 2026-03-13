@@ -276,7 +276,7 @@ async def _fetch_meeting_attendees_with_fallback(
     )
 
     out: dict[str, set[str]] = {}
-    for meeting_uuid, result in zip(meeting_uuids, fallback_results):
+    for meeting_uuid, result in zip(meeting_uuids, fallback_results, strict=False):
         if isinstance(result, Exception):
             logger.debug(
                 "Meeting detail fallback lookup failed for uuid=%s: %s",
@@ -300,14 +300,10 @@ def _email_row_to_item(row: dict[str, Any]) -> ActivityTimelineItem:
         direction=row.get("direction"),
         body_s3_key=row.get("bodyS3Key"),
         from_recipients=[
-            RelatedEmailRecipient(email=r.get("email"))
-            for r in (row.get("from") or [])
-            if isinstance(r, dict)
+            RelatedEmailRecipient(email=r.get("email")) for r in (row.get("from") or []) if isinstance(r, dict)
         ],
         to_recipients=[
-            RelatedEmailRecipient(email=r.get("email"))
-            for r in (row.get("to") or [])
-            if isinstance(r, dict)
+            RelatedEmailRecipient(email=r.get("email")) for r in (row.get("to") or []) if isinstance(r, dict)
         ],
     )
 
@@ -392,11 +388,16 @@ async def _fetch_emails_for_contact(
             "input": {
                 "filters": [
                     *_build_email_date_filters(days),
-                    {"bool": {"should": [
-                        {"term": {"from.email": contact_lower}},
-                        {"term": {"to.email": contact_lower}},
-                        {"term": {"cc.email": contact_lower}},
-                    ], "minimum_should_match": 1}},
+                    {
+                        "bool": {
+                            "should": [
+                                {"term": {"from.email": contact_lower}},
+                                {"term": {"to.email": contact_lower}},
+                                {"term": {"cc.email": contact_lower}},
+                            ],
+                            "minimum_should_match": 1,
+                        }
+                    },
                 ],
                 "sorting": {"field": "messageTimestamp", "order": "desc"},
                 "limit": limit * 5,
@@ -479,10 +480,7 @@ async def _fetch_meetings_for_contact(
         bearer_token=bearer_token,
     )
     contact_lower = contact_email.lower()
-    return [
-        m for m in all_meetings
-        if contact_lower in {e.lower() for e in m.attendee_emails}
-    ]
+    return [m for m in all_meetings if contact_lower in {e.lower() for e in m.attendee_emails}]
 
 
 async def _resolve_contact(
@@ -606,7 +604,9 @@ async def query_activity_timeline(
     try:
         if contact_id:
             contact_email, resolved_account_id = await _resolve_contact(
-                client=client, contact_id=contact_id, bearer_token=bearer_token,
+                client=client,
+                contact_id=contact_id,
+                bearer_token=bearer_token,
             )
             account_id = resolved_account_id
         else:
@@ -619,7 +619,7 @@ async def query_activity_timeline(
         raise
     except Exception:
         logger.error("Activity timeline scope resolution failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="Failed to load activity timeline data")
+        raise HTTPException(status_code=502, detail="Failed to load activity timeline data") from None
 
     try:
         timeline: list[ActivityTimelineItem] = []
@@ -629,25 +629,38 @@ async def query_activity_timeline(
         if include_emails:
             fetch_coros["email"] = (
                 _fetch_emails_for_contact(
-                    client=client, contact_email=contact_email,
-                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                    client=client,
+                    contact_email=contact_email,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
                 )
                 if contact_email
                 else _fetch_emails_for_account(
-                    client=client, account_id=account_id,
-                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                    client=client,
+                    account_id=account_id,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
                 )
             )
         if include_meetings and account_id:
             fetch_coros["meeting"] = (
                 _fetch_meetings_for_contact(
-                    client=client, account_id=account_id, contact_email=contact_email,
-                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                    client=client,
+                    account_id=account_id,
+                    contact_email=contact_email,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
                 )
                 if contact_email
                 else _fetch_meetings_for_account(
-                    client=client, account_id=account_id,
-                    days=request.days, limit=request.limit, bearer_token=bearer_token,
+                    client=client,
+                    account_id=account_id,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
                 )
             )
 
@@ -674,4 +687,4 @@ async def query_activity_timeline(
         raise
     except Exception:
         logger.error("Activity timeline failed unexpectedly", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to load activity timeline data")
+        raise HTTPException(status_code=500, detail="Failed to load activity timeline data") from None

@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Any, Dict, cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import litellm
 
@@ -20,11 +21,10 @@ from config.settings import (
     LITELLM_MAX_BUDGET,
 )
 from framework.cancellation import OperationCancelled
-from framework.logging.enhanced_logger import get_logger
 from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import get_model_context_window, get_model_spec, map_reasoning_effort_for_model
+from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import TenantLLMService
-from types import SimpleNamespace
 
 logger = get_logger()
 
@@ -38,9 +38,7 @@ logger = get_logger()
 _litellm_any = cast(Any, litellm)
 
 
-def _litellm_token_counter(
-    *, model: str, messages: list[dict] | None = None, text: str | None = None
-) -> int:
+def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:
     fn = getattr(_litellm_any, "token_counter", None)
     if not callable(fn):
         raise RuntimeError("LiteLLM token_counter is unavailable")
@@ -60,23 +58,22 @@ def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
 # USAGE/COST UTILITIES
 # ============================================================================
 
+
 def _create_usage_object(input_tokens: int, output_tokens: int, model: str) -> Any:
     """
     Create a minimal response object for LiteLLM cost calculation.
     """
     usage = SimpleNamespace(
-        prompt_tokens=input_tokens,
-        completion_tokens=output_tokens,
-        total_tokens=input_tokens + output_tokens
+        prompt_tokens=input_tokens, completion_tokens=output_tokens, total_tokens=input_tokens + output_tokens
     )
-    
+
     return SimpleNamespace(usage=usage)
 
 
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
     """
     Normalize LLM parameters based on model-specific requirements.
-    
+
     Uses MODEL_REGISTRY from model_registry.py as the single source of truth
     for temperature and other model-specific configurations.
     """
@@ -99,8 +96,7 @@ class InvalidPreviousResponseIdError(RuntimeError):
         self.previous_response_id = previous_response_id
         self.cause = cause
         super().__init__(
-            f"Responses API previous_response_id '{previous_response_id}' was not found for "
-            f"model '{model}'"
+            f"Responses API previous_response_id '{previous_response_id}' was not found for model '{model}'"
         )
 
 
@@ -143,12 +139,12 @@ class LiteLLMService:
         _litellm_any.num_retries = retry_attempts
         _litellm_any.request_timeout = request_timeout
         _litellm_any.modify_params = True
-        
+
         # Set budget limits to prevent runaway costs
         _litellm_any.max_budget = LITELLM_MAX_BUDGET
         _litellm_any.budget_duration = LITELLM_BUDGET_DURATION
         logger.info(f"Budget limit: ${_litellm_any.max_budget} per {_litellm_any.budget_duration}")
-        
+
         # Only enable verbose logging if explicitly requested
         if os.getenv("LITELLM_DEBUG", "0") == "1":
             _litellm_any.set_verbose = True
@@ -167,10 +163,12 @@ class LiteLLMService:
         # Tenant LLM service for multi-tenant API key management
         # Lazy initialization (only created when tenant_id is provided)
         self._tenant_llm_service = None
-        
+
         # Semantic caching configuration (for completions, embeddings, rerank)
-        enable_semantic_cache = os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
-        
+        enable_semantic_cache = (
+            os.getenv("LITELLM_SEMANTIC_CACHE", str(DEFAULT_ENABLE_SEMANTIC_CACHE)).lower() == "true"
+        )
+
         if enable_semantic_cache:
             try:
                 # Use in-memory cache for simplicity (can upgrade to Redis/S3 later)
@@ -323,9 +321,7 @@ class LiteLLMService:
                         # Create a temporary response object for input cost calculation
                         try:
                             temp_response = _create_usage_object(input_tokens, 0, model)
-                            input_cost = _litellm_completion_cost(
-                                completion_response=temp_response, model=model
-                            )
+                            input_cost = _litellm_completion_cost(completion_response=temp_response, model=model)
                             input_cost_added = input_cost
                             context.add_llm_metrics(
                                 input_tokens,
@@ -374,13 +370,11 @@ class LiteLLMService:
                     ):
                         # Use LiteLLM token counting for accurate streaming metrics
                         try:
-                            token_count = _litellm_token_counter(
-                                model=model, text=choice.delta.content
-                            )
+                            token_count = _litellm_token_counter(model=model, text=choice.delta.content)
                         except Exception:
                             # If token counting fails for this chunk, estimate as 1 token
                             token_count = 1
-                        
+
                         output_tokens += token_count
         except OperationCancelled:
             # Preserve cooperative cancellation semantics for upstream handling.
@@ -393,25 +387,23 @@ class LiteLLMService:
         # After streaming completes, calculate total cost and finalize metrics
         if context is not None and hasattr(context, "add_llm_metrics"):
             total_tokens_used = input_tokens + output_tokens
-            
+
             # Calculate total cost using LiteLLM
             total_cost: float | None = None
             if self.enable_cost_tracking and total_tokens_used > 0 and model:
                 try:
                     response_obj = _create_usage_object(input_tokens, output_tokens, model)
-                    total_cost = _litellm_completion_cost(
-                        completion_response=response_obj, model=model
-                    )
+                    total_cost = _litellm_completion_cost(completion_response=response_obj, model=model)
                 except Exception as e:
                     logger.warning(f"Failed to calculate cost for streaming request: {e}")
-            
+
             # Calculate context window usage
             context_window_size = None
             context_usage_percentage = None
             if self.enable_token_counting and context_window is not None:
                 context_window_size = context_window
                 context_usage_percentage = (total_tokens_used / context_window) * 100.0
-            
+
             # Add final metrics to context WITHOUT double-counting input tokens/cost
             if self.enable_cost_tracking and total_cost is not None:
                 incremental_cost = max(0.0, total_cost - input_cost_added)
@@ -425,12 +417,10 @@ class LiteLLMService:
                 context_window_size,
                 context_usage_percentage,
             )
-            
+
             # Add primary metrics for frontend/persistence with strict invariants.
             if context_window_size is None or context_usage_percentage is None:
-                raise RuntimeError(
-                    f"Missing context metrics for model '{model}' in streaming completion"
-                )
+                raise RuntimeError(f"Missing context metrics for model '{model}' in streaming completion")
             context.add_custom_metric("primary_input_tokens", input_tokens)
             context.add_custom_metric("primary_output_tokens", output_tokens)
             context.add_custom_metric("primary_total_tokens", total_tokens_used)
@@ -474,10 +464,12 @@ class LiteLLMService:
         """
         # Use provided model or fall back to default
         target_model = model or self.default_model
-        
+
         # Validate model is provided
         if not target_model:
-            raise ValueError("Model must be specified either as parameter or as default_model in LiteLLMCompletionService")
+            raise ValueError(
+                "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
+            )
 
         # Handle JSON response_format first by prepending a strict JSON guardrail.
         working_messages = list(messages)
@@ -547,39 +539,36 @@ class LiteLLMService:
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
 
         # Add reasoning parameters with model-specific mapping
-        if reasoning_effort is not None:
-            effective_reasoning_effort = reasoning_effort
-        else:
-            effective_reasoning_effort = DEFAULT_CHAT_REASONING_EFFORT
+        effective_reasoning_effort = reasoning_effort if reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
 
         if effective_reasoning_effort is not None:
             # Map reasoning effort based on model capabilities via model registry
             mapped_effort = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
-            
+
             if mapped_effort is not None:
                 litellm_params["reasoning_effort"] = mapped_effort
-                
+
                 # Anthropic extended thinking requires temperature=1.0
                 # When reasoning_effort is set for Claude models, LiteLLM translates it to
                 # Anthropic's "thinking" parameter which enforces this constraint
                 if "anthropic" in target_model.lower() or "claude" in target_model.lower():
                     litellm_params["temperature"] = 1.0
-        
+
         # Inject tenant-aware API key if tenant_id is provided
         if tenant_id:
             # Lazy init tenant service instance (import is at top of file)
             if self._tenant_llm_service is None:
                 self._tenant_llm_service = TenantLLMService()
-            
+
             # Extract provider from model (e.g., "openai/gpt-4o" -> "openai")
-            provider = target_model.split('/')[0] if '/' in target_model else 'openai'
-            
+            provider = target_model.split("/")[0] if "/" in target_model else "openai"
+
             # Get API key for this tenant/provider
             api_key = await self._tenant_llm_service.get_api_key(tenant_id, provider)
             if api_key:
                 litellm_params["api_key"] = api_key
                 logger.debug(f"Injected API key for tenant {tenant_id}, provider {provider}")
-        
+
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
@@ -589,7 +578,7 @@ class LiteLLMService:
         reasoning_info = (
             f", reasoning_effort={effective_reasoning_effort or 'default'}" if effective_reasoning_effort else ""
         )
-        tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get('tools') else ", tools=0"
+        tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get("tools") else ", tools=0"
         tool_choice_info = f", tool_choice={litellm_params.get('tool_choice', 'none')}"
         logger.info(
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}{tools_info}{tool_choice_info}"
@@ -676,27 +665,27 @@ class LiteLLMService:
         """Monitor and log LiteLLM overhead duration from response headers."""
         try:
             overhead_ms = None
-            
+
             # Try to access overhead header from response
             if hasattr(result, "headers"):
                 overhead_ms = result.headers.get("x-litellm-overhead-duration-ms")
             elif hasattr(result, "_response") and hasattr(result._response, "headers"):
                 overhead_ms = result._response.headers.get("x-litellm-overhead-duration-ms")
-            
+
             if overhead_ms is not None:
                 logger.debug(f"LiteLLM overhead: {float(overhead_ms):.1f}ms")
         except Exception:
             pass  # Don't fail the request if monitoring fails
-    
-    def get_cache_stats(self) -> Dict[str, Any]:
+
+    def get_cache_stats(self) -> dict[str, Any]:
         """Get cache statistics."""
         return {
             "overhead_monitoring": {
                 "status": "enabled" if self.enable_overhead_monitoring else "disabled",
-                "description": "Basic overhead tracking via response headers"
+                "description": "Basic overhead tracking via response headers",
             }
         }
-    
+
     # ========================================================================
     # RESPONSES API
     # ========================================================================
@@ -716,9 +705,7 @@ class LiteLLMService:
             return False
         message = str(error).lower()
         response_marker = f"response with id={previous_response_id}".lower()
-        return "not found" in message and (
-            response_marker in message or "response with id=" in message
-        )
+        return "not found" in message and (response_marker in message or "response with id=" in message)
 
     @staticmethod
     def _normalize_message_role(raw_role: Any) -> str:
@@ -775,12 +762,14 @@ class LiteLLMService:
         for tool in tools:
             func = tool.get("function")
             if func and isinstance(func, dict):
-                converted.append({
-                    "type": "function",
-                    "name": func["name"],
-                    "description": func.get("description", ""),
-                    "parameters": func.get("parameters", {}),
-                })
+                converted.append(
+                    {
+                        "type": "function",
+                        "name": func["name"],
+                        "description": func.get("description", ""),
+                        "parameters": func.get("parameters", {}),
+                    }
+                )
             else:
                 converted.append(tool)
         return converted
@@ -858,16 +847,20 @@ class LiteLLMService:
                 tool_call_id = msg.get("tool_call_id")
                 if not isinstance(tool_call_id, str) or not tool_call_id.strip():
                     raise ValueError("Tool message missing required tool_call_id")
-                items.append({
-                    "type": "function_call_output",
-                    "call_id": tool_call_id,
-                    "output": content,
-                })
+                items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": tool_call_id,
+                        "output": content,
+                    }
+                )
             # Skip other roles (e.g. function) -- not used in our codebase
         return items
 
     async def _adapt_responses_stream(
-        self, stream, response_metadata: ResponseMetadata,
+        self,
+        stream,
+        response_metadata: ResponseMetadata,
     ):
         """
         Normalize Responses API streaming events to chat-completion-compatible chunks.
@@ -887,25 +880,29 @@ class LiteLLMService:
             # --- Text deltas ---
             if "output_text.delta" in et:
                 yield SimpleNamespace(
-                    choices=[SimpleNamespace(
-                        delta=SimpleNamespace(content=event.delta, tool_calls=None, reasoning_content=None),
-                        finish_reason=None,
-                    )]
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(content=event.delta, tool_calls=None, reasoning_content=None),
+                            finish_reason=None,
+                        )
+                    ]
                 )
 
             # --- Reasoning summary deltas ---
             elif "reasoning_summary_text.delta" in et or "reasoning.delta" in et:
                 yield SimpleNamespace(
-                    choices=[SimpleNamespace(
-                        delta=SimpleNamespace(
-                            content=None,
-                            tool_calls=None,
-                            reasoning_content=event.delta,
-                            reasoning_summary_index=getattr(event, "summary_index", None),
-                            reasoning_item_id=getattr(event, "item_id", None),
-                        ),
-                        finish_reason=None,
-                    )]
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(
+                                content=None,
+                                tool_calls=None,
+                                reasoning_content=event.delta,
+                                reasoning_summary_index=getattr(event, "summary_index", None),
+                                reasoning_item_id=getattr(event, "item_id", None),
+                            ),
+                            finish_reason=None,
+                        )
+                    ]
                 )
 
             # --- Function-call argument deltas ---
@@ -923,7 +920,11 @@ class LiteLLMService:
                 item = getattr(event, "item", None)
                 if item and getattr(item, "type", "") == "function_call":
                     idx = getattr(event, "output_index", 0)
-                    item_dict = item if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
+                    item_dict = (
+                        item
+                        if isinstance(item, dict)
+                        else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
+                    )
                     tool_calls_by_index[idx] = {
                         "id": item_dict.get("call_id", item_dict.get("id", "")),
                         "function": {
@@ -961,15 +962,18 @@ class LiteLLMService:
                 for idx, tc in sorted(tool_calls_by_index.items())
             ]
             yield SimpleNamespace(
-                choices=[SimpleNamespace(
-                    delta=SimpleNamespace(content=None, tool_calls=tc_list, reasoning_content=None),
-                    finish_reason="tool_calls",
-                )]
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=None, tool_calls=tc_list, reasoning_content=None),
+                        finish_reason="tool_calls",
+                    )
+                ]
             )
 
     @staticmethod
     def _extract_reasoning_from_output(
-        output_items: list, response_metadata: ResponseMetadata,
+        output_items: list,
+        response_metadata: ResponseMetadata,
     ) -> None:
         """Extract reasoning summary from response output items.
 
@@ -1033,10 +1037,7 @@ class LiteLLMService:
         previous_response_id = response_metadata.get("previous_response_id")
 
         # Build input: minimal continuation for server-side state, full history otherwise
-        use_previous = (
-            previous_response_id
-            and self._supports_previous_response_id(target_model)
-        )
+        use_previous = previous_response_id and self._supports_previous_response_id(target_model)
         if use_previous:
             continuation_tool_outputs = self._trailing_tool_outputs(messages)
             if continuation_tool_outputs:
@@ -1164,7 +1165,7 @@ class LiteLLMService:
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.
-        
+
         Args:
             message_sets: List of message lists (one per item to process)
             model: Model to use for all completions
@@ -1172,7 +1173,7 @@ class LiteLLMService:
             max_concurrent: Maximum concurrent LLM calls (default: 10)
             stream: Whether to stream responses (default: False for batch)
             ... (all other params same as create_chat_completion)
-            
+
         Returns:
             List of dicts
         """
@@ -1180,20 +1181,22 @@ class LiteLLMService:
             return []
         if cancellation_token and cancellation_token.is_set():
             from framework.cancellation import OperationCancelled
+
             raise OperationCancelled("batch")
-        
+
         if stream:
             logger.warning("Streaming not recommended for batch operations - using non-streaming mode")
             stream = False
-        
+
         semaphore = asyncio.Semaphore(max_concurrent)
-        
+
         async def process_single(messages: list[dict]) -> dict[str, Any]:
             """Process a single completion with error handling"""
             async with semaphore:
                 try:
                     if cancellation_token and cancellation_token.is_set():
                         from framework.cancellation import OperationCancelled
+
                         raise OperationCancelled("batch")
                     result: Any = await self.create_chat_completion(
                         messages=messages,
@@ -1212,12 +1215,12 @@ class LiteLLMService:
                         reasoning_effort=reasoning_effort,
                         tenant_id=tenant_id,
                     )
-                    
+
                     # Extract content and usage
                     content: str | None = None
                     usage: dict | None = None
                     cost: float | None = None
-                    
+
                     try:
                         if hasattr(result, "choices") and result.choices:
                             choice0 = result.choices[0]
@@ -1230,7 +1233,7 @@ class LiteLLMService:
                                 content = msg.get("content", "")
                     except Exception:
                         content = None
-                    
+
                     try:
                         usage_obj = getattr(result, "usage", None)
                         if usage_obj:
@@ -1239,29 +1242,27 @@ class LiteLLMService:
                                 "completion_tokens": getattr(usage_obj, "completion_tokens", None),
                                 "total_tokens": getattr(usage_obj, "total_tokens", None),
                             }
-                            
+
                             # Calculate cost
                             if self.enable_cost_tracking:
                                 try:
-                                    cost = _litellm_completion_cost(
-                                        completion_response=result, model=model
-                                    )
+                                    cost = _litellm_completion_cost(completion_response=result, model=model)
                                 except Exception:
                                     cost = None
                         elif isinstance(result, dict) and result.get("usage"):
                             usage = result.get("usage")
                     except Exception:
                         usage = None
-                    
+
                     return {
                         "success": True,
                         "content": content,
                         "usage": usage,
                         "cost": cost,
                         "model": model,
-                        "error": None
+                        "error": None,
                     }
-                
+
                 except Exception as e:
                     if type(e).__name__ == "OperationCancelled":
                         return {
@@ -1279,40 +1280,43 @@ class LiteLLMService:
                         "usage": None,
                         "cost": None,
                         "model": model,
-                        "error": str(e)
+                        "error": str(e),
                     }
-        
+
         # Process all items in parallel with concurrency control
         tasks = [process_single(messages) for messages in message_sets]
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        
+
         # Convert any unexpected exceptions to error results
         final_results = []
-        for i, result in enumerate(results):
+        for _i, result in enumerate(results):
             if isinstance(result, Exception):
                 logger.error(f"Unexpected error in batch completion: {result}")
-                final_results.append({
-                    "success": False,
-                    "content": None,
-                    "usage": None,
-                    "cost": None,
-                    "model": model,
-                    "error": f"Unexpected error: {str(result)}"
-                })
+                final_results.append(
+                    {
+                        "success": False,
+                        "content": None,
+                        "usage": None,
+                        "cost": None,
+                        "model": model,
+                        "error": f"Unexpected error: {str(result)}",
+                    }
+                )
             else:
                 final_results.append(result)
         if cancellation_token and cancellation_token.is_set():
             from framework.cancellation import OperationCancelled
+
             raise OperationCancelled("batch")
-        
+
         # Calculate aggregate stats
         total_succeeded = sum(1 for r in final_results if r["success"])
         total_failed = len(final_results) - total_succeeded
         total_cost = sum(r.get("cost", 0) or 0 for r in final_results)
-        
+
         logger.info(
             f"Batch completion finished: {total_succeeded}/{len(message_sets)} succeeded, "
             f"{total_failed} failed, total_cost=${total_cost:.4f}"
         )
-        
+
         return final_results

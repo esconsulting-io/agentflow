@@ -7,11 +7,12 @@ stable, frontend-friendly shape without duplicating conversion logic across endp
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 
 def _is_pydantic_model(obj: Any) -> bool:
-    return hasattr(obj, "model_dump") and callable(getattr(obj, "model_dump"))
+    return hasattr(obj, "model_dump") and callable(obj.model_dump)
 
 
 def document_to_chunk(doc: Any) -> dict[str, Any]:
@@ -83,5 +84,3 @@ def search_documents_payload(docs: list[Any]) -> list[dict[str, Any]]:
         chunk = document_to_chunk(doc)
         documents.append(chunk)
     return documents
-
-

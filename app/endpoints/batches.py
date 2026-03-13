@@ -1,6 +1,7 @@
 """
 Batch job management endpoints
 """
+
 from __future__ import annotations
 
 import csv
@@ -8,17 +9,13 @@ import io
 import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
-from framework.batch.job_store import get_status, get_results, mark_cancelled
+
+from app.endpoints.completions import MAX_RESULTS_LIMIT, CompletionRequest, submit_async_operation
+from framework.batch.job_store import get_results, get_status, mark_cancelled
+from framework.batch.models import JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.batch.models import JobStatusResponse, JobResultsResponse, OperationJobResponse
-
-from .completions import (
-    CompletionRequest,
-    MAX_RESULTS_LIMIT,
-    submit_async_operation,
-)
 
 router = APIRouter(
     prefix="/api/batches",
@@ -167,4 +164,3 @@ async def cancel_batch(
         "status": "cancelled",
         "message": "Batch cancellation requested",
     }
-
