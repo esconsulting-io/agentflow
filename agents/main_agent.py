@@ -6,7 +6,6 @@ from framework.prompts import build_prompt
 from framework.prompts.blocks import build_available_skills_runtime_block
 from framework.prompts.registry import get_agent_blocks
 
-
 # Build the MainAgent base prompt without available_skills.
 # available_skills is injected at request time via runtime_prompt_block_builders.
 _main_agent_base_blocks = [b for b in get_agent_blocks("MainAgent") if b != "available_skills"]

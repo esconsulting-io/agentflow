@@ -44,7 +44,7 @@ class TestPostgreSQLIntegration:
     async def test_agent_persistence_crud(self):
         """Test complete agent CRUD operations using direct database calls."""
         db = await get_database()
-        
+
         # Create test agent
         test_agent = AgentConfig(
             agent_id=f"test-agent-{uuid.uuid4().hex[:8]}",

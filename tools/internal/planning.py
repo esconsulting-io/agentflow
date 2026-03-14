@@ -52,7 +52,7 @@ async def planning(
     """
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LLMService)
-    
+
     # Use default planning LLM config
     llm_config = DEFAULT_PLANNING_LLM_CONFIG.copy()
 

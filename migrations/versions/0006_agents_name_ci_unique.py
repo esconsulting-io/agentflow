@@ -5,9 +5,8 @@ Revises: 0005_conversation_next_seq
 Create Date: 2026-02-20
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0006_agents_name_ci_unique"
 down_revision = "0005_conversation_next_seq"

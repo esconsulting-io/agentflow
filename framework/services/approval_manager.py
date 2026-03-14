@@ -1,6 +1,7 @@
 """
 Approval manager for user approval workflows in tool calling.
 """
+
 import asyncio
 import inspect
 import time
@@ -63,7 +64,9 @@ class ApprovalManager:
         )
         return future
 
-    async def request_approval(self, request: ApprovalRequest, config: ApprovalConfig | None = None) -> ApprovalResponse:
+    async def request_approval(
+        self, request: ApprovalRequest, config: ApprovalConfig | None = None
+    ) -> ApprovalResponse:
         """Request approval for a tool call and wait for response."""
         start_time = time.time()
         config = config or self.default_config
@@ -185,12 +188,12 @@ class ApprovalManager:
             return persisted
         return in_memory
 
-    async def get_pending_approvals(self, approver_id: str | None = None, include_expired: bool = False) -> list[ApprovalRequest]:
+    async def get_pending_approvals(
+        self, approver_id: str | None = None, include_expired: bool = False
+    ) -> list[ApprovalRequest]:
         """Get pending approval requests, optionally filtered by approver."""
         requests_by_id: dict[str, ApprovalRequest] = dict(self.pending_requests)
-        needs_durable_lookup = not requests_by_id or any(
-            request.conversation_id for request in requests_by_id.values()
-        )
+        needs_durable_lookup = not requests_by_id or any(request.conversation_id for request in requests_by_id.values())
         if needs_durable_lookup:
             for req in await ArtifactService.list_approval_requests():
                 requests_by_id[req.id] = req
@@ -206,7 +209,9 @@ class ApprovalManager:
             pending.append(req)
         return sorted(pending, key=lambda r: r.timestamp, reverse=True)
 
-    async def cancel_approval(self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system") -> bool:
+    async def cancel_approval(
+        self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system"
+    ) -> bool:
         """Cancel a pending approval request."""
         request = await self.get_approval_request(request_id)
         if not request:
@@ -236,9 +241,7 @@ class ApprovalManager:
     async def cleanup_expired_requests(self):
         """Clean up expired approval requests."""
         expired_requests = [
-            request
-            for request in await self.get_pending_approvals(include_expired=True)
-            if request.is_expired()
+            request for request in await self.get_pending_approvals(include_expired=True) if request.is_expired()
         ]
         for request in expired_requests:
             await self._resolve_request(
@@ -340,7 +343,9 @@ class ApprovalManager:
             stats.auto_approved_count += 1
 
         if response_time > 0:
-            stats.avg_response_time = (stats.avg_response_time * (stats.total_requests - 1) + response_time) / stats.total_requests
+            stats.avg_response_time = (
+                stats.avg_response_time * (stats.total_requests - 1) + response_time
+            ) / stats.total_requests
 
         stats.success_rate = stats.calculate_success_rate()
 

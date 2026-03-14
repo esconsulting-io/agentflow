@@ -3,10 +3,9 @@ from typing import Any
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from framework.utils.datetime_utils import utc_now_naive
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.utils.datetime_utils import utc_now_naive
 
 
 @router.put("/{id}")
@@ -38,30 +37,30 @@ async def update_knowledge_base(
             try:
                 kb.animation_type = animation_type
                 updated_fields.append("animation_type")
-            except Exception:
-                pass
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Invalid animation_type for KB '{id}': {e}")
         # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
         # They are passed to kb.search() method, not stored on the KB instance
         if (cs := request.get("chunk_size")) is not None:
             try:
                 kb.chunk_size = int(cs)
                 updated_fields.append("chunk_size")
-            except Exception:
-                pass
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Invalid chunk_size for KB '{id}': {e}")
         if (op := request.get("overlap_percentage")) is not None:
             try:
                 kb.overlap_percentage = float(op)
                 updated_fields.append("overlap_percentage")
-            except Exception:
-                pass
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Invalid overlap_percentage for KB '{id}': {e}")
 
         kb.updated_at = utc_now_naive()
-        
+
         # Save changes to database (critical - this was missing!)
         if updated_fields:
             await kb.save_to_database()
             logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
-        
+
         # No manifest persistence (database is the source of truth)
 
         result = {
@@ -118,7 +117,6 @@ async def update_kb_files(
                     # Fallback: comma-separated
                     names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
             # Map basenames (with and without random prefix) to full paths in current kb
-            
 
             def _strip_random_prefix(filename: str) -> str:
                 # If filename starts with 8-hex chars + '_' then strip that prefix
@@ -196,8 +194,6 @@ async def update_kb_files_json(
                 parts = [s.strip() for s in raw.split(",") if s.strip()]
                 names = parts if parts else [raw]
 
-            
-
             # Support matching either the stored filename (with random prefix) or the original basename
             def _strip_random_prefix(filename: str) -> str:
                 import re
@@ -230,7 +226,6 @@ async def update_kb_files_json(
                 )
 
             # Sanitize and validate paths; allow only paths under uploads/knowledge_bases
-            
 
             sanitized: list[str] = []
             kb_root = Path("uploads/knowledge_bases").resolve(strict=False)
@@ -244,7 +239,7 @@ async def update_kb_files_json(
                         raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
                 except AttributeError:  # Fallback for older Python: manual check
                     if kb_root not in sp.parents and sp != kb_root:
-                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
+                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}") from None
                 sanitized.append(str(sp))
 
             if action == "append":
@@ -258,7 +253,7 @@ async def update_kb_files_json(
             )
 
         kb.updated_at = utc_now_naive()
-        
+
         # Save changes to database (critical - this was missing!)
         await kb.save_to_database()
         logger.info(f"Saved KB '{id}' file updates to database")
@@ -274,4 +269,4 @@ async def update_kb_files_json(
         }
     except Exception as e:
         logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}") from e

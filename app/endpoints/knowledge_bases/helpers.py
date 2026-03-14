@@ -1,6 +1,10 @@
 """Helper functions for knowledge base endpoints."""
 
+import asyncio
+
 from fastapi import HTTPException
+
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 
@@ -10,13 +14,13 @@ logger = get_logger()
 async def get_kb_from_database(kb_id: str) -> KnowledgeBase:
     """
     Load a knowledge base from the database.
-    
+
     Args:
         kb_id: Knowledge base ID
-        
+
     Returns:
         KnowledgeBase instance
-        
+
     Raises:
         HTTPException: If KB not found (404)
     """
@@ -29,60 +33,66 @@ async def get_kb_from_database(kb_id: str) -> KnowledgeBase:
 async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
     """
     Load a knowledge base by name from the database.
-    
+
     Args:
         name: Knowledge base name
-        
+
     Returns:
         KnowledgeBase instance or None if not found
     """
+    import sqlalchemy as sa
+
     from framework.database.connection import get_database
     from framework.database.migration_models import KnowledgeBaseModel
-    import sqlalchemy as sa
-    
+
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name)
-        )
+        result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name))
         record = result.scalar_one_or_none()
-        
+
     if not record:
         return None
-        
+
     return await KnowledgeBase.load_from_database(record.id)
 
 
 async def list_kbs_from_database(limit: int = 100) -> list[KnowledgeBase]:
     """
     List all knowledge bases from the database.
-    
+
     Args:
         limit: Maximum number of KBs to return
-        
+
     Returns:
         List of KnowledgeBase instances
     """
+    import sqlalchemy as sa
+
     from framework.database.connection import get_database
     from framework.database.migration_models import KnowledgeBaseModel
-    import sqlalchemy as sa
-    
+
     db = await get_database()
     async with db.async_session_factory() as session:
         query = sa.select(KnowledgeBaseModel).limit(limit)
         result = await session.execute(query)
         kb_records = result.scalars().all()
-    
-    # Load each KB from database
-    kbs = []
-    for record in kb_records:
-        try:
-            kb = await KnowledgeBase.load_from_database(record.id)
-            if kb:
-                kbs.append(kb)
-        except Exception as e:
-            logger.warning(f"Failed to load KB {record.id} ({record.name}): {e}")
-            continue
-    
-    return kbs
 
+    # Load KBs concurrently (bounded to avoid exhausting the DB pool)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+
+    async def _load(record_id: str) -> KnowledgeBase | None:
+        async with sem:
+            return await KnowledgeBase.load_from_database(record_id)
+
+    results = await asyncio.gather(
+        *(_load(record.id) for record in kb_records),
+        return_exceptions=True,
+    )
+    kbs = []
+    for record, result in zip(kb_records, results, strict=True):
+        if isinstance(result, Exception):
+            logger.warning(f"Failed to load KB {record.id} ({record.name}): {result}")
+        elif result:
+            kbs.append(result)
+
+    return kbs

@@ -29,4 +29,25 @@ from app.endpoints.knowledge_bases import (
     update,
 )
 
-__all__ = ["router", "doc_router", "logger"]
+__all__ = [
+    "router",
+    "doc_router",
+    "logger",
+    # Submodule imports below are side-effect imports that register routes
+    "browse",
+    "chunk_details",
+    "create_from_files",
+    "create_from_url",
+    "delete",
+    "document_viewer",
+    "documents",
+    "files",
+    "filter",
+    "list_get",
+    "preview",
+    "processors",
+    "refresh",
+    "search",
+    "summary",
+    "update",
+]

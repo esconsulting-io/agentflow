@@ -29,24 +29,30 @@ Stay grounded in actual tool output. The caller owns the final user-facing actio
 2. The records search/list tools read warehouse-backed Elasticsearch documents through the API.
    - This is not direct Salesforce querying.
    - Do not invent Salesforce field semantics if the warehouse metadata does not support them.
-3. `search_records(...)` is the default resolver when the user starts with a fuzzy name or is not sure whether the target is an account, contact, or opportunity.
+3. **Entity information tools** return a comprehensive briefing for a single entity in one call. Use these when the task requires understanding an entity, not just fetching a record row.
+   - `get_contact_information(contact_id=...)` requires the contact UUID. Returns profile, associated account, and engagement data (recent emails with body previews, email counts, recent and upcoming meetings).
+   - `get_account_information(account_id=...)` requires the account UUID. Returns profile (revenue, health, renewal date, owner), key contacts, open opportunities, engagement data, support tickets, and segments.
+   - `get_opportunity_information(opportunity_id=...)` requires the opportunity UUID. Returns deal details, parent account, associated contacts, and engagement data.
+   - All three require a UUID. Use `search_records` first to resolve a human-readable name, email, or domain to the UUID, then pass it to the information tool.
+   - These tools do not replace `search_records` for fuzzy name resolution or `list_records` for filtered lists.
+4. `search_records(...)` is the default resolver when the user starts with a fuzzy name or is not sure whether the target is an account, contact, or opportunity.
    - `objects` is required.
    - Default to `objects=["accounts"]` unless the user explicitly asks about contacts, opportunities, or the type is genuinely unknown.
-4. `list_records(object_type=...)` is the primary filtered search tool once the object type is known.
+5. `list_records(object_type=...)` is the primary filtered search tool once the object type is known.
    - Use `rep_ids=["self"]` for the current user.
    - Use explicit rep IDs when the task is about a specific rep or book of business.
    - Use `field_filters` only after you know the correct field names.
-5. `get_record_fields(object_type=...)` is the metadata authority.
+6. `get_record_fields(object_type=...)` is the metadata authority.
    - Skip it for built-in fields already listed in the prompt.
    - Use it before filtering on custom columns.
    - Use it before updating a custom field by name.
    - Use it before drilling into or interpreting a metric field.
-6. `get_record(object_type=..., record_id=...)` is for single-record detail once you already have the record ID.
-7. `list_views(...)` and `get_view(...)` expose saved records table views from the API.
+7. `get_record(object_type=..., record_id=...)` is for single-record detail once you already have the record ID. Use the entity information tools instead when you need engagement data, related entities, or support context alongside the record.
+8. `list_views(...)` and `get_view(...)` expose saved records table views from the API.
    - Use them when the user asks about "my view", a named records view, or how their records table is configured.
    - `get_view(...)` returns a best-effort `list_records_input` you can reuse with `list_records(...)`.
-8. `record_metric_drilldown(...)` expands metric fields into meetings or email thread evidence.
-9. `update_record_field(...)`, `update_account_owner(...)`, `update_contact_account(...)`, and `create_contact(...)` are the supported write tools.
+9. `record_metric_drilldown(...)` expands metric fields into meetings or email thread evidence.
+10. `update_record_field(...)`, `update_account_owner(...)`, `update_contact_account(...)`, and `create_contact(...)` are the supported write tools.
 
 If required data is missing from the warehouse contract, say that plainly instead of inferring from legacy CRM habits.
 
@@ -146,16 +152,51 @@ For deeper response examples, load:
 ## Default Decision Order
 
 1. Resolve the object type.
-2. Resolve the exact record ID.
-3. Load field metadata only if custom columns, metric fields, picklist options, or unfamiliar fields matter.
-4. Fetch the detail record only when search results are not enough.
-5. Use metric drilldown only for metrics that need underlying evidence.
-6. Load view metadata when the user is asking about a saved records view or wants records shown the way a view is configured.
-7. Use write tools only after the target record and field are unambiguous.
+2. If the task is about understanding a specific entity and you already have the UUID, call the matching `get_*_information` tool directly. This returns profile, engagement, related entities, and support context in a single call.
+3. If you have a human-readable name, email, or domain but not a UUID, use `search_records(...)` first to resolve it, then pass the UUID to the information tool. If the task is about filtering or listing records, use `list_records(...)`.
+4. Resolve the exact record ID when needed for further operations.
+5. Load field metadata only if custom columns, metric fields, picklist options, or unfamiliar fields matter.
+6. Fetch the detail record via `get_record(...)` only when the information tools are not sufficient and search results do not cover the need.
+7. Use metric drilldown only for metrics that need underlying evidence.
+8. Load view metadata when the user is asking about a saved records view or wants records shown the way a view is configured.
+9. Use write tools only after the target record and field are unambiguous.
 
 ## Operating Patterns
 
-### 1) Find the right record
+### 1) Get a comprehensive entity briefing
+
+Use this when the task is about understanding an entity: "tell me about this account," "who is this contact," "what's the status of this opportunity," or when you need context before taking an action like drafting an email or preparing for a meeting.
+
+Preferred path:
+1. Determine which entity type the request targets.
+2. If you already have the UUID, call the information tool directly.
+3. If you only have a name, email, or domain, resolve it first:
+   - `search_records(query="Acme Corp", objects=["accounts"])` → use the returned `id` as the account UUID
+   - `search_records(query="john@acme.com", objects=["contacts"])` → use the returned `id` as the contact UUID
+   - `search_records(query="Acme Upsell Q2", objects=["opportunities"])` → use the returned `id` as the opportunity UUID
+4. Call the matching information tool with the resolved UUID:
+   - `get_contact_information(contact_id=<uuid>)`
+   - `get_account_information(account_id=<uuid>)`
+   - `get_opportunity_information(opportunity_id=<uuid>)`
+5. The response includes profile data, custom fields, engagement data (emails and meetings), related entities, and support tickets where applicable.
+
+Example: user says "tell me about Acme Corp":
+1. `search_records(query="Acme Corp", objects=["accounts"])` → returns `{"id": "abc-123", "display_name": "Acme Corp", ...}`
+2. `get_account_information(account_id="abc-123")` → returns full briefing
+
+Example: user says "who is john@acme.com?":
+1. `search_records(query="john@acme.com", objects=["contacts"])` → returns `{"id": "def-456", "email": "john@acme.com", ...}`
+2. `get_contact_information(contact_id="def-456")` → returns full briefing
+
+When to use this instead of `get_record`:
+- The task asks about engagement, relationships, or context, not just a record row.
+- You need to understand the full picture before deciding the next step.
+
+When to use `get_record` instead:
+- You only need the basic warehouse fields, custom fields, or metrics for a record you already identified.
+- The task is about a specific field value, not broad context.
+
+### 2) Find the right record
 
 Preferred path:
 1. Start with `search_records(...)` when the user gives a fuzzy account, person, or opportunity name.
@@ -168,7 +209,7 @@ When using object-type-based tools, prefer:
 - `contacts`
 - `opportunities`
 
-### 2) Work with custom columns
+### 3) Work with custom columns
 
 Preferred path:
 1. Call `get_record_fields(object_type=...)`.
@@ -177,7 +218,7 @@ Preferred path:
 
 For built-in fields already listed in the prompt, skip metadata and go straight to `list_records(...)`, `get_record(...)`, or `update_record_field(...)`.
 
-### 3) Work with metrics
+### 4) Work with metrics
 
 Preferred path:
 1. Call `get_record_fields(object_type=...)`.
@@ -191,7 +232,7 @@ Interpretation rules:
 
 If the metric config or drilldown is missing, say that plainly instead of inventing the calculation.
 
-### 4) Apply rep scoping
+### 5) Apply rep scoping
 
 Use rep scoping only when the task is actually about ownership or book-of-business scope.
 
@@ -200,7 +241,7 @@ Preferred path:
 2. Use explicit rep IDs when the caller gives them.
 3. Keep rep scoping at the search tool level instead of inventing owner filters yourself.
 
-### 5) Update a mapped field
+### 6) Update a mapped field
 
 Preferred path:
 1. Resolve the record.
@@ -211,7 +252,7 @@ Preferred path:
 
 Do not write to metric fields or readonly fields.
 
-### 6) Work with saved views
+### 7) Work with saved views
 
 Preferred path:
 1. Call `list_views(...)` when the user refers to "my view", a named records view, or their accounts/opportunities table.
@@ -220,7 +261,7 @@ Preferred path:
 4. Reuse `get_view(...).view.list_records_input` with `list_records(...)` when the user wants the records shown the same way the saved view is configured.
 5. If `unsupported_filters` is present, say plainly that the view uses filter types the records tool cannot replay exactly yet.
 
-### 7) Use the supported mutations
+### 8) Use the supported mutations
 
 - `update_account_owner(...)` for account reassignment
 - `update_contact_account(...)` for contact-account relationship changes
@@ -230,13 +271,21 @@ Only call these when the request is explicitly mutating data.
 
 ## Request Patterns
 
+### "Tell me about this account/contact/opportunity"
+
+Path:
+1. Resolve the entity UUID via `search_records(...)` if you only have a name, email, or domain.
+2. Call the matching information tool with the UUID: `get_account_information(account_id=...)`, `get_contact_information(contact_id=...)`, or `get_opportunity_information(opportunity_id=...)`.
+3. Report the key profile fields, engagement summary, related entities, and any notable signals (upcoming meetings, open tickets, stale engagement).
+
 ### "Find this account/contact/opportunity"
 
 Path:
 1. Use `search_records(...)` when the object type is not certain.
 2. Pass explicit `objects`, defaulting to `["accounts"]` unless the request clearly targets another object type.
 3. Use `list_records(object_type=...)` once the object type is clear.
-4. Include the returned `object_type`, `id`, and best display field in the answer.
+4. If the user then asks to learn more about a specific result, use the matching information tool instead of `get_record`.
+5. Include the returned `object_type`, `id`, and best display field in the answer.
 
 ### "Filter my accounts by a custom field"
 

@@ -5,6 +5,7 @@ This module provides REST-style endpoints that forward authenticated requests
 to the Syncly GraphQL API, automatically filtering tasks by the logged-in user.
 """
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -44,16 +45,12 @@ class CreateTaskRequest(BaseModel):
     source: str = Field("syncly", description="Source identifier")
     description: str | None = Field(None, description="Task description")
     dueAt: str | None = Field(None, description="ISO datetime for due date")
-    assignee_user_ids: list[str] | None = Field(
-        None, description="Array of user IDs to assign"
-    )
+    assignee_user_ids: list[str] | None = Field(None, description="Array of user IDs to assign")
     record_type: str | None = Field(None, description="CRM record type")
     record_uuid: str | None = Field(None, description="CRM record UUID")
     meeting_uuid: str | None = Field(None, description="Meeting UUID")
     is_agenda: bool | None = Field(None, description="Whether this is an agenda item")
-    is_follow_up: bool | None = Field(
-        None, description="Whether this is a follow-up task"
-    )
+    is_follow_up: bool | None = Field(None, description="Whether this is a follow-up task")
 
 
 class UpdateTaskRequest(BaseModel):
@@ -62,9 +59,7 @@ class UpdateTaskRequest(BaseModel):
     name: str | None = Field(None, description="New task name")
     description: str | None = Field(None, description="New task description")
     dueAt: str | None = Field(None, description="New due date (ISO datetime)")
-    assignee_user_ids: list[str] | None = Field(
-        None, description="New array of assignee user IDs"
-    )
+    assignee_user_ids: list[str] | None = Field(None, description="New array of assignee user IDs")
 
 
 # --- Helper Functions ---
@@ -91,11 +86,7 @@ def extract_bearer_token(request: Request) -> str:
         )
 
     # Remove "Bearer " prefix if present
-    bearer_token = (
-        auth_header.replace("Bearer ", "")
-        if auth_header.startswith("Bearer ")
-        else auth_header
-    )
+    bearer_token = auth_header.replace("Bearer ", "") if auth_header.startswith("Bearer ") else auth_header
 
     return bearer_token
 
@@ -172,13 +163,13 @@ async def list_tasks(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch tasks from GraphQL API: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error listing tasks: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list tasks",
-        )
+        ) from e
 
 
 @router.post("/")
@@ -254,13 +245,13 @@ async def create_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to create task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error creating task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create task",
-        )
+        ) from e
 
 
 @router.get("/{task_uuid}")
@@ -304,22 +295,20 @@ async def get_task(
         if "task" in response:
             return {"task": response["task"]}
 
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Task not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
     except ToolError as e:
         logger.error(f"GraphQL error fetching task: {e}")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error fetching task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to fetch task",
-        )
+        ) from e
 
 
 @router.patch("/{task_uuid}")
@@ -354,54 +343,56 @@ async def update_task(
         # Extract Auth0 token from request
         bearer_token = extract_bearer_token(request)
 
-        results = []
+        # Build mutation tasks for all provided fields, then execute concurrently
+        mutations: list[tuple[str, str, dict]] = []
 
-        # Call specific mutations based on which fields are provided
         if updates.name is not None:
-            response = await client.execute(
+            mutations.append((
                 "ChangeTaskName",
                 CHANGE_TASK_NAME_MUTATION,
                 {"input": {"uuid": task_uuid, "name": updates.name}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
         if updates.description is not None:
-            response = await client.execute(
+            mutations.append((
                 "ChangeTaskDescription",
                 CHANGE_TASK_DESCRIPTION_MUTATION,
                 {"input": {"uuid": task_uuid, "description": updates.description}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
         if updates.dueAt is not None:
-            response = await client.execute(
+            mutations.append((
                 "SetDueDateTask",
                 SET_DUE_DATE_TASK_MUTATION,
                 {"input": {"uuid": task_uuid, "dueAt": updates.dueAt}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
         if updates.assignee_user_ids is not None:
-            response = await client.execute(
+            mutations.append((
                 "ChangeAssignees",
                 CHANGE_ASSIGNEES_MUTATION,
                 {"input": {"uuid": task_uuid, "assignees": updates.assignee_user_ids}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
-        if not results:
+        if not mutations:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No fields provided to update",
             )
+
+        results = await asyncio.gather(
+            *(
+                client.execute(op_name, query, variables, profile="default", bearer_token_override=bearer_token)
+                for op_name, query, variables in mutations
+            ),
+            return_exceptions=True,
+        )
+        # Log all mutation errors, then re-raise the first
+        errors = [(mutations[i][0], result) for i, result in enumerate(results) if isinstance(result, Exception)]
+        if errors:
+            for op_name, err in errors:
+                logger.error(f"Task mutation '{op_name}' failed for task {task_uuid}: {err}")
+            raise errors[0][1]
 
         # Return the last result (or combined if multiple)
         if len(results) == 1:
@@ -418,13 +409,13 @@ async def update_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to update task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error updating task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update task",
-        )
+        ) from e
 
 
 @router.post("/{task_uuid}/toggle")
@@ -475,13 +466,13 @@ async def toggle_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to toggle task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error toggling task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to toggle task",
-        )
+        ) from e
 
 
 @router.delete("/{task_uuid}")
@@ -529,11 +520,10 @@ async def delete_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to delete task: {e.message}",
-        )
+        ) from e
     except Exception as e:
         logger.error(f"Unexpected error deleting task: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete task",
-        )
-
+        ) from e

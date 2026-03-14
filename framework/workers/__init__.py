@@ -9,13 +9,13 @@ appropriate tenant database.
 Usage:
     # In your worker script:
     from framework.workers import TenantWorker
-    
+
     class MyWorker(TenantWorker):
         async def run(self):
             async with self.db.session() as session:
                 # Do work scoped to tenant...
                 pass
-    
+
     if __name__ == "__main__":
         import asyncio
         worker = MyWorker()

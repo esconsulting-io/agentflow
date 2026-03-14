@@ -3,6 +3,7 @@ Batch processing models.
 
 Shared Pydantic models for batch job management across the application.
 """
+
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 
 class JobStatusResponse(BaseModel):
     """Response model for batch job status."""
-    
+
     job_id: str = Field(..., description="Unique job identifier")
     status: str = Field(..., description="Job status: queued, processing, completed, failed, cancelled")
     progress: dict[str, Any] = Field(..., description="Progress information with processed/total/percent")
@@ -24,7 +25,7 @@ class JobStatusResponse(BaseModel):
 
 class JobResultsResponse(BaseModel):
     """Response model for batch job results."""
-    
+
     job_id: str = Field(..., description="Unique job identifier")
     status: str = Field(..., description="Job status")
     offset: int = Field(..., description="Result offset for pagination")
@@ -34,7 +35,7 @@ class JobResultsResponse(BaseModel):
 
 class OperationJobResponse(BaseModel):
     """Response model when submitting a batch job."""
-    
+
     job_id: str = Field(..., description="Unique job identifier")
     status: str = Field(default="queued", description="Initial job status")
     total_items: int = Field(..., description="Total number of items to process")
@@ -45,4 +46,3 @@ __all__ = [
     "JobResultsResponse",
     "OperationJobResponse",
 ]
-

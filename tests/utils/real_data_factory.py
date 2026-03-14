@@ -13,25 +13,23 @@ Following our own guidelines:
 - ❌ No trivial mock data
 """
 
-import asyncio
 import os
 import tempfile
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Dict, List
 
 from framework import tool
 from framework.agents.agent import Agent
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,
 )
-from framework.services.approval_manager import ApprovalManager
 from framework.services import ServiceRegistry
-from framework.logging.enhanced_logger import get_logger
+from framework.services.approval_manager import ApprovalManager
 
 logger = get_logger()
 
@@ -80,7 +78,7 @@ class RealTestDataFactory:
             if not os.path.exists(file_path):
                 raise FileNotFoundError(f"File not found: {file_path}")
 
-            with open(file_path, "r") as f:
+            with open(file_path) as f:
                 content = f.read()
 
             return f"File content ({len(content)} chars): {content[:100]}..."
@@ -247,7 +245,7 @@ class RealTestDataFactory:
         return kb
 
     @staticmethod
-    async def create_test_files(count: int = 3, base_dir: str | None = None) -> List[str]:
+    async def create_test_files(count: int = 3, base_dir: str | None = None) -> list[str]:
         """
         Create REAL test files that can be used for file operations testing.
 
@@ -299,7 +297,7 @@ Size: {len(f"Test file content {i}")} characters
         return manager
 
     @staticmethod
-    async def setup_complete_test_environment() -> Dict[str, Any]:
+    async def setup_complete_test_environment() -> dict[str, Any]:
         """
         Set up a complete test environment with all real components.
 
@@ -337,7 +335,7 @@ Size: {len(f"Test file content {i}")} characters
         return environment
 
     @staticmethod
-    async def cleanup_test_environment(environment: Dict[str, Any]) -> None:
+    async def cleanup_test_environment(environment: dict[str, Any]) -> None:
         """
         Clean up test environment resources.
 

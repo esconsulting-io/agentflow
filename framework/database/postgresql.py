@@ -181,9 +181,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to update conversation {conversation_id}: {e}", exc_info=True)
             raise
 
-    async def merge_conversation_metadata(
-        self, conversation_id: str, metadata_delta: dict[str, Any]
-    ) -> None:
+    async def merge_conversation_metadata(self, conversation_id: str, metadata_delta: dict[str, Any]) -> None:
         """Atomically merge metadata_delta into a conversation's metadata using JSONB ||.
 
         Avoids a read-before-write by issuing a single UPDATE with a JSONB merge
@@ -270,11 +268,10 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def list_conversations(
         self, user_id: str | None = None, limit: int = 50, offset: int = 0, agent_id: str | None = None
     ) -> list[ConversationData]:
-        """List conversations with pagination, optionally filtered by user.
-        """
+        """List conversations with pagination, optionally filtered by user."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation).where(Conversation.is_active == True)
+                stmt = select(Conversation).where(Conversation.is_active)
 
                 if user_id:
                     stmt = stmt.where(Conversation.user_id == user_id)
@@ -332,9 +329,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.commit()
                 return int(row.start_seq)
         except SQLAlchemyError as e:
-            logger.error(
-                f"Failed to reserve seq block for conversation {conversation_id}: {e}"
-            )
+            logger.error(f"Failed to reserve seq block for conversation {conversation_id}: {e}")
             raise
 
     # Conversation Parts operations
@@ -419,20 +414,16 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(ConversationPart).where(
-                    ConversationPart.conversation_id == conversation_id
-                )
+                stmt = select(ConversationPart).where(ConversationPart.conversation_id == conversation_id)
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
                     else:
                         stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
-                stmt = (
-                    stmt.order_by(
-                        ConversationPart.seq,
-                        ConversationPart.started_at,
-                        ConversationPart.part_id,
-                    )
+                stmt = stmt.order_by(
+                    ConversationPart.seq,
+                    ConversationPart.started_at,
+                    ConversationPart.part_id,
                 )
                 if limit is not None:
                     stmt = stmt.limit(limit)
@@ -445,7 +436,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
-    async def get_parts_by_parent_call_id(self, parent_call_id: str, *, limit: int | None = None) -> list[ConversationPartData]:
+    async def get_parts_by_parent_call_id(
+        self, parent_call_id: str, *, limit: int | None = None
+    ) -> list[ConversationPartData]:
         """Get parts for a specific parent_call_id ordered by seq ASC."""
         try:
             async with self.async_session_factory() as session:
@@ -681,7 +674,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     # Attachment operations
     async def create_attachment(self, attachment: AttachmentData) -> AttachmentData:
         """Create a new attachment record.
-        
+
         Handles idempotency: if attachment_id already exists, returns existing record.
         """
 
@@ -873,11 +866,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get all artifacts for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                stmt = (
-                    select(Artifact)
-                    .where(Artifact.conversation_id == conversation_id)
-                    .order_by(Artifact.created_at)
-                )
+                stmt = select(Artifact).where(Artifact.conversation_id == conversation_id).order_by(Artifact.created_at)
                 result = await session.execute(stmt)
                 artifacts = result.scalars().all()
 
@@ -1002,8 +991,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     name=(agent.name or "").strip(),
                     description=agent.description,
                     icon=agent.icon,
-                    created_by_user_id=getattr(agent, 'created_by_user_id', None),  # Auth0 user ID string
-                    implementation_type=getattr(agent, 'implementation_type', 'system'),
+                    created_by_user_id=getattr(agent, "created_by_user_id", None),  # Auth0 user ID string
+                    implementation_type=getattr(agent, "implementation_type", "system"),
                     tool_count=agent.tool_count,
                     sub_agent_count=agent.sub_agent_count,
                     llm_config=agent.llm_config,
@@ -1053,7 +1042,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return None
                 stmt = select(Agent).where(
                     func.lower(Agent.name) == normalized_name.lower(),
-                    Agent.is_active == True,
+                    Agent.is_active,
                 )
                 result = await session.execute(stmt)
                 db_agent = result.scalar_one_or_none()
@@ -1100,7 +1089,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 stmt = select(Agent)
 
                 if active_only:
-                    stmt = stmt.where(Agent.is_active == True)
+                    stmt = stmt.where(Agent.is_active)
 
                 stmt = stmt.order_by(desc(Agent.updated_at))
                 if limit is not None:
@@ -1133,14 +1122,14 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def upsert_agent(self, agent_data: dict[str, Any]) -> AgentConfig:
         """
         Insert or update an agent based on agent_id or name.
-        
+
         If agent_id is provided and exists, updates that agent.
         If name is provided and exists, updates that agent.
         Otherwise, creates a new agent.
-        
+
         Args:
             agent_data: Dictionary with agent fields. Must include either 'agent_id' or 'name'.
-            
+
         Returns:
             The created or updated AgentConfig.
         """
@@ -1174,7 +1163,8 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                     # Update existing agent
                     self._apply_updates(
-                        db_agent, agent_data,
+                        db_agent,
+                        agent_data,
                         skip_keys={"agent_id", "created_at"},
                         skip_none=True,
                     )
@@ -1183,6 +1173,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 else:
                     # Create new agent
                     import uuid
+
                     agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
                     normalized_name = str(agent_data.get("name") or "").strip()
                     await self._assert_agent_name_available(session, name=normalized_name)
@@ -1233,7 +1224,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     select(Agent)
                     .where(
                         and_(
-                            Agent.is_active == True,
+                            Agent.is_active,
                             or_(
                                 Agent.name.ilike(f"%{query}%"),
                                 Agent.description.ilike(f"%{query}%"),
@@ -1269,7 +1260,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 stmt = (
                     select(Agent)
-                    .where(and_(Agent.is_active == True, capability_map[capability] == True))
+                    .where(and_(Agent.is_active, capability_map[capability]))
                     .order_by(desc(Agent.updated_at))
                     .limit(limit)
                 )
@@ -1373,7 +1364,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 stmt = select(ToolModel).where(
                     and_(
                         ToolModel.name == name,
-                        ToolModel.is_active == True,
+                        ToolModel.is_active,
                     )
                 )
                 result = await session.execute(stmt)
@@ -1393,7 +1384,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return None
 
                 self._apply_updates(
-                    db_tool, updates,
+                    db_tool,
+                    updates,
                     skip_keys={"tool_id", "created_at"},
                     skip_none=True,
                 )
@@ -1433,11 +1425,10 @@ class PostgreSQLDatabase(DatabaseInterface):
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        """List tools with optional filtering.
-        """
+        """List tools with optional filtering."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(ToolModel).where(ToolModel.is_active == True)
+                stmt = select(ToolModel).where(ToolModel.is_active)
 
                 if is_system_tool is not None:
                     stmt = stmt.where(ToolModel.is_system_tool == is_system_tool)
@@ -1455,10 +1446,10 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def upsert_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
         """
         Insert or update a tool based on tool_id or name (globally unique).
-        
+
         Args:
             tool_data: Dictionary with tool fields. Must include name.
-            
+
         Returns:
             The created or updated tool data.
         """
@@ -1481,7 +1472,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if db_tool:
                     # Update existing tool
                     self._apply_updates(
-                        db_tool, tool_data,
+                        db_tool,
+                        tool_data,
                         skip_keys={"tool_id", "created_at"},
                         skip_none=True,
                     )
@@ -1490,6 +1482,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 else:
                     # Create new tool
                     import uuid as uuid_module
+
                     tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
 
                     db_tool = ToolModel(
@@ -1541,9 +1534,11 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
         """Assign a tool to an agent in the agent_tools junction table."""
         import json
+
         try:
             async with self.async_session_factory() as session:
                 from sqlalchemy import text
+
                 # Serialize config to JSON string for asyncpg
                 config_json = json.dumps(config or {})
                 await session.execute(
@@ -1569,6 +1564,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 from sqlalchemy import text
+
                 result = await session.execute(
                     text("SELECT tool_name FROM agent_tools WHERE agent_id = :agent_id AND is_active = true"),
                     {"agent_id": agent_id},
@@ -1585,9 +1581,11 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def assign_kb_to_agent(self, agent_id: str, kb_id: str, config: dict[str, Any] | None = None) -> bool:
         """Assign a knowledge base to an agent in the agent_kbs junction table."""
         import json
+
         try:
             async with self.async_session_factory() as session:
                 from sqlalchemy import text
+
                 # Serialize config to JSON string for asyncpg
                 config_json = json.dumps(config or {})
                 await session.execute(
@@ -1613,9 +1611,10 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 from sqlalchemy import text
+
                 result = await session.execute(
                     text("""
-                        UPDATE agent_kbs 
+                        UPDATE agent_kbs
                         SET is_active = false, updated_at = CURRENT_TIMESTAMP
                         WHERE agent_id = :agent_id AND kb_id = CAST(:kb_id AS uuid)
                     """),
@@ -1635,6 +1634,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         try:
             async with self.async_session_factory() as session:
                 from sqlalchemy import text
+
                 result = await session.execute(
                     text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
                     {"agent_id": agent_id},
@@ -1701,10 +1701,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 normalized_user_id = user_id.strip() if isinstance(user_id, str) else None
 
                 tokens = [t for t in query.split() if len(t) >= 2] or [query]
-                escaped_tokens = [
-                    t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                    for t in tokens
-                ]
+                escaped_tokens = [t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for t in tokens]
                 token_conditions = [
                     or_(
                         Conversation.title.ilike(f"%{t}%"),
@@ -1728,11 +1725,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if normalized_user_id:
                     conditions.append(Conversation.user_id == normalized_user_id)
 
-                matching_ids = (
-                    select(Conversation.conversation_id)
-                    .where(and_(*conditions))
-                    .distinct()
-                )
+                matching_ids = select(Conversation.conversation_id).where(and_(*conditions)).distinct()
 
                 search_stmt = (
                     select(Conversation)
@@ -1805,7 +1798,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get usage stats: {e}")
             raise
 
-
     # User settings operations
     async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
         """Get user settings by Auth0 user ID."""
@@ -1821,7 +1813,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
         """Create or update user settings.
-        
+
         Args:
             user_id: Auth0 user ID string
             settings: Settings dictionary
@@ -1853,16 +1845,11 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Access control operations
-    async def verify_conversation_access(
-        self, conversation_id: str, user_id: str | None = None
-    ) -> bool:
-        """Verify user has access to conversation within this tenant's database.
-        """
+    async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
+        """Verify user has access to conversation within this tenant's database."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation).where(
-                    Conversation.conversation_id == conversation_id
-                )
+                stmt = select(Conversation).where(Conversation.conversation_id == conversation_id)
 
                 if user_id:
                     stmt = stmt.where(Conversation.user_id == user_id)
@@ -1942,9 +1929,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             name=db_agent.name,
             description=db_agent.description,
             icon=db_agent.icon,
-            icon_type=getattr(db_agent, 'icon_type', 'heroicon'),
+            icon_type=getattr(db_agent, "icon_type", "heroicon"),
             created_by_user_id=db_agent.created_by_user_id,  # Auth0 user ID string
-            implementation_type=getattr(db_agent, 'implementation_type', 'system'),
+            implementation_type=getattr(db_agent, "implementation_type", "system"),
             tool_count=db_agent.tool_count,
             sub_agent_count=db_agent.sub_agent_count,
             llm_config=db_agent.llm_config or {},
@@ -1965,7 +1952,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             updated_at=db_agent.updated_at,
             is_active=db_agent.is_active,
         )
-
 
     def _user_settings_to_data(self, db_settings: UserSettings) -> UserSettingsData:
         """Convert SQLAlchemy UserSettings to UserSettingsData."""

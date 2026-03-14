@@ -2329,3 +2329,336 @@ async def create_contact(
             "updated_at": contact.get("updatedAt"),
         },
     }
+
+
+# ─── Entity Information Tools ───
+
+ENTITY_INFO_AGENT_NAMES = [RECORDS_AGENT_NAME, "EmailsAgent", "MeetingsAgent"]
+
+CONTACT_INFORMATION_QUERY = """
+query ContactInformation($contactId: String!) {
+  contactInformation(contactId: $contactId) {
+    contact {
+      id
+      name
+      first_name
+      last_name
+      email
+      title
+      phone
+      custom_fields
+      external_ids
+    }
+    account {
+      id
+      name
+      domain
+      owner_name
+    }
+    engagement {
+      emails {
+        sent_last_30d
+        received_last_30d
+        recent {
+          subject
+          date
+          direction
+          recipients
+          body_preview
+        }
+      }
+      meetings {
+        count_last_30d
+        recent {
+          title
+          date
+          attendees {
+            name
+            email
+            title
+          }
+          purpose
+        }
+        upcoming {
+          title
+          date
+          attendees {
+            name
+            email
+            title
+          }
+          purpose
+        }
+      }
+    }
+  }
+}
+"""
+
+ACCOUNT_INFORMATION_QUERY = """
+query AccountInformation($accountId: String!) {
+  accountInformation(accountId: $accountId) {
+    account {
+      id
+      name
+      domain
+      owner_user_id
+      owner_name
+      revenue
+      health_flag
+      customer_start_date
+      renewal_date
+      custom_fields
+      external_ids
+    }
+    key_contacts {
+      id
+      name
+      email
+      title
+    }
+    open_opportunities {
+      id
+      name
+      stage
+      amount
+      close_date
+    }
+    engagement {
+      emails {
+        sent_last_30d
+        received_last_30d
+        recent {
+          subject
+          date
+          direction
+          recipients
+          body_preview
+        }
+      }
+      meetings {
+        count_last_30d
+        unique_attendees_last_30d
+        recent_meeting {
+          title
+          date
+          attendees {
+            name
+            email
+            title
+          }
+          purpose
+        }
+        next_meeting {
+          title
+          date
+          attendees {
+            name
+            email
+            title
+          }
+          purpose
+        }
+      }
+    }
+    support {
+      open_ticket_count
+      recent_tickets {
+        id
+        title
+        status
+        priority
+        created_at
+      }
+    }
+    segments {
+      id
+      name
+      group_name
+    }
+  }
+}
+"""
+
+OPPORTUNITY_INFORMATION_QUERY = """
+query OpportunityInformation($opportunityId: String!) {
+  opportunityInformation(opportunityId: $opportunityId) {
+    opportunity {
+      id
+      name
+      stage
+      amount
+      close_date
+      is_closed
+      is_won
+      custom_fields
+      external_ids
+    }
+    account {
+      id
+      name
+      domain
+      owner_name
+    }
+    contacts {
+      id
+      name
+      email
+      title
+    }
+    engagement {
+      emails {
+        sent_last_30d
+        received_last_30d
+        recent {
+          subject
+          date
+          direction
+          recipients
+          body_preview
+        }
+      }
+      meetings {
+        count_last_30d
+        recent_meeting {
+          title
+          date
+          attendees {
+            name
+            email
+            title
+          }
+          purpose
+        }
+        next_meeting {
+          title
+          date
+          attendees {
+            name
+            email
+            title
+          }
+          purpose
+        }
+      }
+    }
+  }
+}
+"""
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=ENTITY_INFO_AGENT_NAMES,
+    name="get_contact_information",
+    label="Get Contact Information",
+    description="Get comprehensive information about a contact including profile details, associated account, and recent engagement (emails, meetings). Requires a contact UUID. Use search_records to resolve a name or email to a contact ID first.",
+    tags=["records", "contacts", "information", "graphql"],
+    group="Records",
+    icon="user",
+    icon_type="heroicon",
+    source_type="records",
+)
+async def get_contact_information(contact_id: str) -> dict[str, Any]:
+    """
+    Get rich context about a contact for agent decision-making.
+
+    Args:
+        contact_id: Contact UUID from the warehouse. Use search_records to resolve a name or email first.
+    """
+    normalized = _require_non_empty_string(
+        contact_id, field_name="contact_id", tool_name="get_contact_information"
+    )
+    response = await execute_graphql(
+        "ContactInformation",
+        CONTACT_INFORMATION_QUERY,
+        {"contactId": normalized},
+        tool_name="get_contact_information",
+    )
+    payload = _extract_required_payload(
+        response, "contactInformation", tool_name="get_contact_information"
+    )
+    if payload is None:
+        raise ToolError(
+            f"No contact found for contact_id `{normalized}`",
+            tool_name="get_contact_information",
+        )
+    return payload
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=ENTITY_INFO_AGENT_NAMES,
+    name="get_account_information",
+    label="Get Account Information",
+    description="Get comprehensive information about an account including profile, key contacts, open opportunities, engagement data (emails, meetings), support tickets, and segments. Requires an account UUID. Use search_records to resolve a name or domain to an account ID first.",
+    tags=["records", "accounts", "information", "graphql"],
+    group="Records",
+    icon="building_office",
+    icon_type="heroicon",
+    source_type="records",
+)
+async def get_account_information(account_id: str) -> dict[str, Any]:
+    """
+    Get rich context about an account for agent decision-making.
+
+    Args:
+        account_id: Account UUID from the warehouse. Use search_records to resolve a name or domain first.
+    """
+    normalized = _require_non_empty_string(
+        account_id, field_name="account_id", tool_name="get_account_information"
+    )
+    response = await execute_graphql(
+        "AccountInformation",
+        ACCOUNT_INFORMATION_QUERY,
+        {"accountId": normalized},
+        tool_name="get_account_information",
+    )
+    payload = _extract_required_payload(
+        response, "accountInformation", tool_name="get_account_information"
+    )
+    if payload is None:
+        raise ToolError(
+            f"No account found for account_id `{normalized}`",
+            tool_name="get_account_information",
+        )
+    return payload
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=ENTITY_INFO_AGENT_NAMES,
+    name="get_opportunity_information",
+    label="Get Opportunity Information",
+    description="Get comprehensive information about an opportunity including deal details, associated account, contacts, and engagement data (emails, meetings). Requires an opportunity UUID. Use search_records to resolve a name to an opportunity ID first.",
+    tags=["records", "opportunities", "information", "graphql"],
+    group="Records",
+    icon="currency_dollar",
+    icon_type="heroicon",
+    source_type="records",
+)
+async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
+    """
+    Get rich context about an opportunity for agent decision-making.
+
+    Args:
+        opportunity_id: Opportunity UUID from the warehouse. Use search_records to resolve a name first.
+    """
+    normalized = _require_non_empty_string(
+        opportunity_id, field_name="opportunity_id", tool_name="get_opportunity_information"
+    )
+    response = await execute_graphql(
+        "OpportunityInformation",
+        OPPORTUNITY_INFORMATION_QUERY,
+        {"opportunityId": normalized},
+        tool_name="get_opportunity_information",
+    )
+    payload = _extract_required_payload(
+        response, "opportunityInformation", tool_name="get_opportunity_information"
+    )
+    if payload is None:
+        raise ToolError(
+            f"No opportunity found for opportunity_id `{normalized}`",
+            tool_name="get_opportunity_information",
+        )
+    return payload

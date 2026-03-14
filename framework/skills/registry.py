@@ -9,9 +9,9 @@ Progressive disclosure for LLM context:
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-import unicodedata
 from typing import Any
 
 import yaml
@@ -204,9 +204,7 @@ class SkillRegistry:
             normalized_name = unicodedata.normalize("NFKC", name.strip())
 
             if len(normalized_name) > MAX_SKILL_NAME_LENGTH:
-                errors.append(
-                    f"Skill name '{normalized_name}' exceeds {MAX_SKILL_NAME_LENGTH} characters"
-                )
+                errors.append(f"Skill name '{normalized_name}' exceeds {MAX_SKILL_NAME_LENGTH} characters")
             if normalized_name != normalized_name.lower():
                 errors.append(f"Skill name '{normalized_name}' must be lowercase")
             if normalized_name.startswith("-") or normalized_name.endswith("-"):
@@ -221,18 +219,13 @@ class SkillRegistry:
 
             normalized_dir_name = unicodedata.normalize("NFKC", skill_dir.name)
             if normalized_name != normalized_dir_name:
-                errors.append(
-                    f"Directory name '{skill_dir.name}' must match skill name '{normalized_name}'"
-                )
+                errors.append(f"Directory name '{skill_dir.name}' must match skill name '{normalized_name}'")
 
         description = metadata.get("description")
         if not isinstance(description, str) or not description.strip():
             errors.append("Field 'description' must be a non-empty string")
         elif len(description) > MAX_DESCRIPTION_LENGTH:
-            errors.append(
-                f"Description exceeds {MAX_DESCRIPTION_LENGTH} characters "
-                f"({len(description)} chars)"
-            )
+            errors.append(f"Description exceeds {MAX_DESCRIPTION_LENGTH} characters ({len(description)} chars)")
 
         compatibility = metadata.get("compatibility")
         if compatibility is not None:
@@ -240,8 +233,7 @@ class SkillRegistry:
                 errors.append("Field 'compatibility' must be a string")
             elif len(compatibility) > MAX_COMPATIBILITY_LENGTH:
                 errors.append(
-                    f"Compatibility exceeds {MAX_COMPATIBILITY_LENGTH} characters "
-                    f"({len(compatibility)} chars)"
+                    f"Compatibility exceeds {MAX_COMPATIBILITY_LENGTH} characters ({len(compatibility)} chars)"
                 )
 
         metadata_field = metadata.get("metadata")
@@ -259,4 +251,3 @@ class SkillRegistry:
 
 
 global_skill_registry = SkillRegistry()
-

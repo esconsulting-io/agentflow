@@ -159,7 +159,7 @@ class ConversationMemoryManager:
 
         raw_seq_map = seq_map or [None] * len(history)
         last_seq = 0
-        for msg, seq in zip(history, raw_seq_map):
+        for msg, seq in zip(history, raw_seq_map, strict=False):
             if isinstance(seq, int) and seq > last_seq:
                 last_seq = seq
             if msg.get("role") in (MessageRole.SYSTEM, "system"):
@@ -187,9 +187,7 @@ class ConversationMemoryManager:
         target_covered_seq = conversation_seqs[target_covered_count - 1] if conversation_seqs else 0
         can_persist = bool(conversation_id and seq_map and persist_checkpoint)
 
-        existing_checkpoint = (
-            await self._load_checkpoint(conversation_id) if can_persist else None
-        )
+        existing_checkpoint = await self._load_checkpoint(conversation_id) if can_persist else None
 
         try:
             summary_text = await self._resolve_summary_text(
@@ -261,9 +259,7 @@ class ConversationMemoryManager:
             )
             return await self._summarize_messages(old_msgs)
 
-        covered_count = self._count_messages_covered_by_seq(
-            conversation_seqs, existing_checkpoint.covered_until_seq
-        )
+        covered_count = self._count_messages_covered_by_seq(conversation_seqs, existing_checkpoint.covered_until_seq)
         if covered_count > target_covered_count:
             logger.info(
                 "Checkpoint coverage exceeds target (covered=%d, target=%d); rebuilding summary",
@@ -401,7 +397,7 @@ class ConversationMemoryManager:
         formatted = self._format_messages(messages)
         conversation_text = "\n".join(formatted)
         if len(conversation_text) > self.MAX_FORMATTED_SUMMARY_CHARS:
-            conversation_text = conversation_text[-self.MAX_FORMATTED_SUMMARY_CHARS:]
+            conversation_text = conversation_text[-self.MAX_FORMATTED_SUMMARY_CHARS :]
 
         prompt = self._build_summary_prompt(
             conversation_text=conversation_text,

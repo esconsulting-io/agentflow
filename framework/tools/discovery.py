@@ -7,9 +7,9 @@ be reused and tested without duplicating logic in startup code.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import importlib
 import pkgutil
+from dataclasses import dataclass, field
 
 
 @dataclass(slots=True)
@@ -93,5 +93,3 @@ def import_internal_capability_modules() -> ToolDiscoveryResult:
         except Exception as e:
             result.failed_modules[module] = str(e)
     return result
-
-

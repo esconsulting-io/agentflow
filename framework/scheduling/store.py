@@ -4,9 +4,10 @@ Durable storage operations for scheduled agent wake-ups.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator
+from typing import Any
 
 import sqlalchemy as sa
 
@@ -37,9 +38,7 @@ async def _wakeup_session() -> AsyncIterator[Any]:
     db = await get_database()
     factory = getattr(db, "async_session_factory", None)
     if factory is None:
-        raise RuntimeError(
-            "Scheduled wakeups require a database backend exposing async_session_factory."
-        )
+        raise RuntimeError("Scheduled wakeups require a database backend exposing async_session_factory.")
     async with factory() as session:
         yield session
 

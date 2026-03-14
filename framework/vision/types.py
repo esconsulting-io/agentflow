@@ -4,7 +4,7 @@ Vision Types and Constants
 Defines all vision-specific types, enums, and configuration constants.
 """
 
-from typing import Any, Union
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -41,7 +41,7 @@ class VisionConfig(BaseModel):
 
 
 # Type aliases for better readability
-VisionMessageContent = Union[str, list[dict[str, Any]]]
+VisionMessageContent = str | list[dict[str, Any]]
 ImageContentPart = dict[str, Any]  # {"type": "image_url", "image_url": {...}}
 TextContentPart = dict[str, Any]  # {"type": "text", "text": "..."}
 

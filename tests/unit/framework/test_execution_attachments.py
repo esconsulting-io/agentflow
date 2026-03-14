@@ -4,7 +4,6 @@ import pytest
 
 from app.execution import attachments as attachments_module
 
-
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 

@@ -287,12 +287,11 @@ def ensure_tools_loaded():
 
     Use this for tests that depend on tools being available in the global registry.
     """
-    from framework.registry import global_tool_registry
-    
     # Tools are loaded automatically via @tool decorators when modules are imported
     # This fixture simply ensures the tools package is imported
     import tools  # noqa: F401
-    
+    from framework.registry import global_tool_registry
+
     # Verify tools are available
     tools_list = global_tool_registry.list_all_tools()
     if not tools_list:

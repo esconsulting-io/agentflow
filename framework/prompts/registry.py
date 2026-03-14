@@ -71,11 +71,11 @@ def get_agent_blocks(agent_name: str) -> list[str]:
     """Get default block list for an agent."""
     if agent_name in AGENT_BLOCKS:
         return AGENT_BLOCKS[agent_name].copy()
-    
+
     for key, blocks in AGENT_BLOCKS.items():
         if key.lower() == agent_name.lower():
             return blocks.copy()
-    
+
     return AGENT_BLOCKS["default"].copy()
 
 

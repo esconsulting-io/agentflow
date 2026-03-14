@@ -5,8 +5,9 @@ Task executor for LLM batch operations.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from framework.llm.batch_service import BatchLLMService
 from framework.logging.enhanced_logger import get_logger
@@ -115,7 +116,7 @@ async def execute_operation(
     )
 
     normalized: list[dict[str, Any]] = []
-    for idx, (item, result) in enumerate(zip(config.items, results)):
+    for idx, (item, result) in enumerate(zip(config.items, results, strict=False)):
         normalized.append(
             {
                 "index": idx,
@@ -127,5 +128,3 @@ async def execute_operation(
         )
 
     return normalized
-
-

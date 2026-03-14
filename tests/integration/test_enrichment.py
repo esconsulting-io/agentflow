@@ -54,11 +54,11 @@ class TestEnrichmentEndToEnd:
         request_data = {
             "content": """
             Hi Support Team,
-            
+
             I'm trying to upgrade my subscription but the payment keeps failing.
             This is urgent - I need Pro features for a client demo tomorrow.
             Can someone please help ASAP?
-            
+
             Thanks, Sarah
             """,
             "fields": [
@@ -96,12 +96,12 @@ class TestEnrichmentEndToEnd:
         request_data = {
             "content": """
             Q4 Planning Meeting
-            
+
             - Product roadmap review
             - Engineering needs 2 new developers
             - Finance approved $200K budget
             - Sales team expansion plans
-            
+
             Action: Update roadmap by Friday
             """,
             "fields": [

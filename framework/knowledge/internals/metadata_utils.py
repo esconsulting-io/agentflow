@@ -189,7 +189,7 @@ class frozendict(dict):
     def __delitem__(self, key):
         raise TypeError("'frozendict' object does not support item deletion")
 
-    def update(self, *args, **kwargs):
+    def update(self, *_args, **_kwargs):
         raise TypeError("'frozendict' object does not support update")
 
     def clear(self):

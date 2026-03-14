@@ -4,19 +4,21 @@ Email Tools for EmailsAgent
 GraphQL-based tools for email search, detail, threads, inbox management, drafting, and sending.
 """
 
-from typing import Any, Literal
-import logging
-import re
-import html
+import asyncio
 import base64
+import html
+import logging
 import mimetypes
+import re
+from typing import Any, Literal
 
-from framework.decorators import tool
-from framework.base_client import depends_on_client
-from framework.exceptions import ToolError
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
-from framework.services.s3_service import get_s3_service
+from framework.base_client import depends_on_client
 from framework.context.tool_context import get_tenant_id
+from framework.decorators import tool
+from framework.exceptions import ToolError
+from framework.services.s3_service import get_s3_service
 from tools.internal.graphql_helper import execute_graphql
 
 EMAILS_AGENT_NAME = "EmailsAgent"
@@ -318,36 +320,42 @@ async def _resolve_tool_attachments(
             tool_name="emails",
         )
 
+    # Filter valid IDs
+    valid_ids = [fid for raw in attachments if (fid := str(raw or "").strip())]
+    if not valid_ids:
+        return []
+
     s3_service = get_s3_service(tenant_id)
-    resolved: list[dict[str, str]] = []
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-    for attachment_ref in attachments:
-        file_id = str(attachment_ref or "").strip()
-        if not file_id:
-            continue
+    async def _resolve_one(file_id: str) -> dict[str, str]:
+        async with sem:
+            metadata = await get_attachment_metadata(file_id)
+            if not metadata:
+                raise ToolError(f"Attachment {file_id} not found", tool_name="emails")
 
-        metadata = await get_attachment_metadata(file_id)
-        if not metadata:
-            raise ToolError(f"Attachment {file_id} not found", tool_name="emails")
+            s3_key = metadata.get("s3_key")
+            if not s3_key:
+                raise ToolError(f"Attachment {file_id} is missing storage key", tool_name="emails")
 
-        s3_key = metadata.get("s3_key")
-        if not s3_key:
-            raise ToolError(f"Attachment {file_id} is missing storage key", tool_name="emails")
+            content_bytes = await s3_service.download_file(s3_key, return_content=True)
+            if not isinstance(content_bytes, (bytes, bytearray)):
+                raise ToolError(f"Attachment {file_id} content could not be loaded", tool_name="emails")
 
-        content_bytes = await s3_service.download_file(s3_key, return_content=True)
-        if not isinstance(content_bytes, (bytes, bytearray)):
-            raise ToolError(f"Attachment {file_id} content could not be loaded", tool_name="emails")
+            filename = str(metadata.get("original_name") or file_id)
+            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            return {
+                "fileId": file_id,
+                "name": filename,
+                "contentType": content_type,
+                "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
+            }
 
-        filename = str(metadata.get("original_name") or file_id)
-        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        resolved.append({
-            "fileId": file_id,
-            "name": filename,
-            "contentType": content_type,
-            "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
-        })
-
-    return resolved
+    results = await asyncio.gather(*(_resolve_one(fid) for fid in valid_ids), return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
+    return [r for r in results if not isinstance(r, BaseException)]
 
 
 async def _fetch_email_detail(

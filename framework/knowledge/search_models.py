@@ -23,35 +23,35 @@ class SearchType(Enum):
 class ResultSource(Enum):
     """
     Source of a search result - how the document was found.
-    
+
     Different from SearchType which is the search mode/strategy.
     ResultSource indicates which retrieval method(s) returned this result.
     """
-    
+
     SEMANTIC = "semantic"  # Found via semantic/vector search
-    KEYWORD = "keyword"    # Found via keyword/BM25 search
-    BOTH = "both"          # Found in both semantic and keyword results
-    FUSED = "fused"        # Result of multi-query RRF fusion
-    UNKNOWN = "unknown"    # Fallback when source cannot be determined
+    KEYWORD = "keyword"  # Found via keyword/BM25 search
+    BOTH = "both"  # Found in both semantic and keyword results
+    FUSED = "fused"  # Result of multi-query RRF fusion
+    UNKNOWN = "unknown"  # Fallback when source cannot be determined
 
 
 class DocumentSourceType(Enum):
     """
     Type of document source for KB ingestion.
-    
+
     This indicates the format/origin of documents added to a knowledge base.
     """
-    
-    FILE = "file"          # Generic text file
-    PDF = "pdf"            # PDF document
-    DOCX = "docx"          # Word document
+
+    FILE = "file"  # Generic text file
+    PDF = "pdf"  # PDF document
+    DOCX = "docx"  # Word document
     POWERPOINT = "powerpoint"  # PowerPoint/PPTX
-    EXCEL = "excel"        # Excel/XLSX
-    URL = "url"            # Single URL/webpage
-    WEBSITE = "website"    # Crawled website (multiple pages)
-    CODE = "code"          # Source code files
+    EXCEL = "excel"  # Excel/XLSX
+    URL = "url"  # Single URL/webpage
+    WEBSITE = "website"  # Crawled website (multiple pages)
+    CODE = "code"  # Source code files
     MARKDOWN = "markdown"  # Markdown files
-    HTML = "html"          # HTML content
+    HTML = "html"  # HTML content
 
 
 from framework.knowledge.search_config import validate_search_config
@@ -61,12 +61,12 @@ from framework.knowledge.search_config import validate_search_config
 class SearchParams:
     """
     Encapsulates all search parameters for KnowledgeBase.search().
-    
+
     This is the primary search configuration object, providing:
     - Type safety and validation
     - Clean API ergonomics
     - All search features in one place
-    
+
     Example:
         params = SearchParams(
             query="my question",
@@ -76,77 +76,77 @@ class SearchParams:
         )
         results = await kb.search(params)
     """
-    
+
     # Core parameters
     query: str = ""  # Required for search execution
     top_k: int = 10  # Number of results to return
     limit: int | None = None  # Deprecated alias for top_k (for backwards compatibility)
     search_type: SearchType | str = SearchType.HYBRID
     similarity_threshold: float | None = None  # Uses YAML config default if None
-    
+
     # Query enhancement
     enable_query_rewrite: bool = False
     enable_query_expansion: bool = False
     enable_hyde: bool = False
     enable_query_processors: bool | None = None
     query_processor_config: dict[str, dict[str, Any]] | None = None
-    
+
     # Result processing
     enable_mmr: bool = True
     mmr_lambda: float = 0.5
     enable_surrounding_chunks: bool = False
     neighboring_chunks_count: int = 0
-    
+
     # Filtering
     metadata_filters: dict[str, Any] | None = None
     filters_sql: str | None = None
-    
+
     # Fusion tuning
     alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
     rrf_k: int = 60
-    
+
     # Reranking
     rerank: bool | None = None
     reranker_model: str | None = None
-    
+
     # Multi-vector
     title_alpha: float | None = None
     field_alphas: dict[str, float] | None = None
-    
+
     # Freshness
     freshness_boost: bool | None = None
     freshness_half_life_days: float | None = None
-    
+
     # Additional parameters (for pass-through to lower layers)
     additional_params: dict[str, Any] = field(default_factory=dict)
-    
+
     def __post_init__(self):
         """Validate and normalize parameters after initialization."""
         # Handle deprecated 'limit' alias -> 'top_k'
         if self.limit is not None:
             self.top_k = self.limit
             self.limit = None  # Clear the alias
-        
+
         # Normalize search_type to SearchType enum
         if isinstance(self.search_type, str):
             try:
                 self.search_type = SearchType(self.search_type.lower())
             except ValueError:
                 valid_types = [t.value for t in SearchType]
-                raise ValueError(f"Invalid search_type '{self.search_type}'. Valid types: {valid_types}")
-        
+                raise ValueError(f"Invalid search_type '{self.search_type}'. Valid types: {valid_types}") from None
+
         # Auto-enable surrounding chunks if count specified
         if self.neighboring_chunks_count > 0:
             self.enable_surrounding_chunks = True
-        
+
         # Validate alpha range
         if not (0.0 <= self.alpha <= 1.0):
             raise ValueError("alpha must be between 0.0 and 1.0")
-        
+
         # Validate rrf_k
         if self.rrf_k <= 0:
             raise ValueError("rrf_k must be positive")
-        
+
         # Apply YAML config validation
         config = {
             "similarity_threshold": self.similarity_threshold or 0.5,
@@ -154,15 +154,15 @@ class SearchParams:
             "context_window": self.neighboring_chunks_count,
         }
         validated = validate_search_config(config)
-        
+
         if self.similarity_threshold is None:
             self.similarity_threshold = validated["similarity_threshold"]
         self.top_k = validated["top_k"]
         self.neighboring_chunks_count = validated["context_window"]
-        
+
         # Build additional_params from optional fields
         self._build_additional_params()
-    
+
     def _build_additional_params(self):
         """Build additional_params dict from optional fields."""
         if self.filters_sql is not None:
@@ -179,7 +179,7 @@ class SearchParams:
             self.additional_params["title_alpha"] = self.title_alpha
         if self.field_alphas is not None:
             self.additional_params["field_alphas"] = self.field_alphas
-    
+
     def get_enhanced_filters(self) -> dict[str, Any] | None:
         """Get metadata filters for the search."""
         return self.metadata_filters
@@ -200,7 +200,9 @@ class SearchParams:
             "query": query_preview,
             "top_k": self.top_k,
             "similarity_threshold": self.similarity_threshold,
-            "search_type": str(self.search_type.value) if isinstance(self.search_type, SearchType) else str(self.search_type),
+            "search_type": str(self.search_type.value)
+            if isinstance(self.search_type, SearchType)
+            else str(self.search_type),
             "enable_query_expansion": self.enable_query_expansion,
             "enable_hyde": self.enable_hyde,
             "enable_surrounding_chunks": self.enable_surrounding_chunks,
@@ -208,10 +210,11 @@ class SearchParams:
             "enable_mmr": self.enable_mmr,
             "has_metadata_filters": bool(self.get_enhanced_filters()),
         }
-    
+
     def with_query(self, query: str) -> "SearchParams":
         """Return a copy with the query set (for fluent API)."""
         import copy
+
         params = copy.copy(self)
         params.query = query
         return params
@@ -262,20 +265,22 @@ class SearchResult:
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
         metadata_dict = dict(self.document.metadata) if isinstance(self.document.metadata, dict) else {}
-        
+
         existing_source = metadata_dict.get("source")
         source_value = self.source_type.value if isinstance(self.source_type, ResultSource) else str(self.source_type)
-        
+
         # Add search metadata fields directly at top level
-        metadata_dict.update({
-            "score": float(self.score),
-            "knowledge_base": kb_name,
-            "source_query": self.source_query,
-            "source_type": source_value,
-            "neighboring_chunks_applied": enable_surrounding_chunks,
-            **self.processing_metadata,
-        })
-        
+        metadata_dict.update(
+            {
+                "score": float(self.score),
+                "knowledge_base": kb_name,
+                "source_query": self.source_query,
+                "source_type": source_value,
+                "neighboring_chunks_applied": enable_surrounding_chunks,
+                **self.processing_metadata,
+            }
+        )
+
         # Only set "source" if fusion didn't already set it
         if existing_source:
             metadata_dict["source"] = existing_source  # Preserve fusion value
@@ -333,7 +338,6 @@ class SearchResponse:
 
 # Import SearchQuality from search_config
 from framework.knowledge.search_config import SearchQuality
-
 
 # ============ FACTORY FUNCTIONS ============
 
@@ -405,4 +409,3 @@ def create_search_request(query: str, quality: SearchQuality = SearchQuality.BAL
 def create_research_search_request(query: str, **overrides) -> SearchParams:
     """Deprecated: Use create_research_params instead."""
     return create_research_params(query=query, **overrides)
-

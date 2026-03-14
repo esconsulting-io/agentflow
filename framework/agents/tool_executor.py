@@ -3,6 +3,7 @@ ToolExecutor - Handles concurrent tool execution with event streaming.
 
 Extracted from Agent to reduce complexity and improve maintainability.
 """
+
 import asyncio
 import contextlib
 import dataclasses
@@ -49,7 +50,7 @@ def remap_history_seq_map(
 class ToolExecutor:
     """
     Handles concurrent execution of tool calls with event streaming.
-    
+
     This class is responsible for:
     - Executing multiple tool calls concurrently
     - Streaming events back to the caller
@@ -67,7 +68,7 @@ class ToolExecutor:
     ):
         """
         Initialize the ToolExecutor.
-        
+
         Args:
             tool_manager: The agent's tool manager for looking up tools.
             sub_agents: Dictionary of registered sub-agents.
@@ -99,7 +100,7 @@ class ToolExecutor:
     ) -> "AsyncIterator[Event]":
         """
         Execute tool calls concurrently and yield events.
-        
+
         Args:
             tool_calls: List of tool calls to execute.
             context: Execution context with conversation state.
@@ -112,7 +113,7 @@ class ToolExecutor:
             presence_penalty_override: Optional presence_penalty override.
             reasoning_effort: Optional reasoning_effort override.
             request_context: Request context for personalization.
-        
+
         Yields:
             Event: Stream of execution events.
         """
@@ -156,9 +157,7 @@ class ToolExecutor:
                 return "running"
             return status
 
-        def _build_non_blocking_result(
-            *, status: str, job_id: str, tool_call_id: str
-        ) -> dict[str, str]:
+        def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
             return {
                 "status": status,
                 "task_id": job_id,
@@ -206,9 +205,8 @@ class ToolExecutor:
         if context.conversation_history is None:
             context.conversation_history = []
 
-        if (
-            isinstance(context.conversation_history_seq_map, list)
-            and len(context.conversation_history_seq_map) != len(context.conversation_history)
+        if isinstance(context.conversation_history_seq_map, list) and len(context.conversation_history_seq_map) != len(
+            context.conversation_history
         ):
             logger.warning(
                 "conversation_history_seq_map length mismatch in ToolExecutor "
@@ -273,9 +271,7 @@ class ToolExecutor:
                 )
                 tool_blocking = tool_args.get("blocking", True)
                 if not isinstance(tool_blocking, bool):
-                    raise ValueError(
-                        f"Invalid 'blocking' value for '{tool_name}': expected boolean."
-                    )
+                    raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
 
                 # Record execution start in database
                 if context.conversation_id:
@@ -308,10 +304,7 @@ class ToolExecutor:
                     sub_agent = self.sub_agents[tool_name]
                     # Write the delegated query as a user part inside the sub-agent scope
                     delegated_query = (
-                        tool_args.get("query")
-                        or tool_args.get("message")
-                        or tool_args.get("input")
-                        or str(tool_args)
+                        tool_args.get("query") or tool_args.get("message") or tool_args.get("input") or str(tool_args)
                     )
                     current_seq = context.seq_counter  # capture before next_seq() advances it
                     if context.conversation_id:
@@ -339,6 +332,7 @@ class ToolExecutor:
                             )
                             if prior_parts:
                                 from framework.agents.agent import Agent
+
                                 scoped_history = Agent._build_sub_agent_scoped_history(prior_parts)
                         except Exception as e:
                             _record_context_error("ConversationService.get_sub_agent_history", e)
@@ -534,7 +528,11 @@ class ToolExecutor:
                         # same child-part structure used by _persist_background_interaction_event.
                         if is_user_interaction_event and context.conversation_id and not is_sub_agent:
                             try:
-                                payload = event_with_seq.content if isinstance(event_with_seq.content, dict) else {"value": event_with_seq.content}
+                                payload = (
+                                    event_with_seq.content
+                                    if isinstance(event_with_seq.content, dict)
+                                    else {"value": event_with_seq.content}
+                                )
                                 await ExecutionService.record_text_segment(
                                     conversation_id=context.conversation_id,
                                     call_id=event_with_seq.call_id,
@@ -620,21 +618,17 @@ class ToolExecutor:
                     try:
                         tool_result_data = tool_results.get(tool_call_id, {})
                         result = tool_result_data.get("result")
-                        was_request_cancelled = bool(
-                            context.cancellation_token and context.cancellation_token.is_set()
-                        )
+                        was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
                         is_background_pending = (
                             isinstance(result, dict)
                             and result.get("mode") == "non_blocking"
                             and str(result.get("status")) in {"running", "queued", "processing"}
                         )
                         is_cancelled_result = (
-                            isinstance(result, dict)
-                            and str(result.get("error_type") or "") == "OperationCancelled"
+                            isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
                         )
                         is_cancelled = is_cancelled_result or (
-                            was_request_cancelled
-                            and (is_background_pending or not tool_result_data.get("success"))
+                            was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
                         )
                         if isinstance(result, dict):
                             output_data = result
@@ -704,7 +698,9 @@ class ToolExecutor:
                     _tool_history_seq(str(call.get("id") or ""))
                     if _tool_history_seq(str(call.get("id") or "")) is not None
                     else 0
-                ) if call.get("id") else 0,
+                )
+                if call.get("id")
+                else 0,
                 str(call.get("id") or ""),
             ),
         ):
@@ -735,14 +731,15 @@ class ToolExecutor:
                     seq=_tool_history_seq(tool_call_id),
                 )
 
-        if isinstance(context.conversation_history_seq_map, list) and tool_request_part_seqs:
-            if (
+        if (
+            isinstance(context.conversation_history_seq_map, list)
+            and tool_request_part_seqs
+            and (
                 0 <= assistant_tool_turn_index < len(context.conversation_history_seq_map)
                 and context.conversation_history_seq_map[assistant_tool_turn_index] is None
-            ):
-                context.conversation_history_seq_map[assistant_tool_turn_index] = min(
-                    tool_request_part_seqs.values()
-                )
+            )
+        ):
+            context.conversation_history_seq_map[assistant_tool_turn_index] = min(tool_request_part_seqs.values())
 
         # Prune conversation history if needed
         pre_prune_history = list(context.conversation_history)
@@ -761,4 +758,3 @@ class ToolExecutor:
             prior_seq_map=pre_prune_seq_map,
             pruned_history=context.conversation_history,
         )
-

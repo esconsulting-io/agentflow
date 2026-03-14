@@ -1,6 +1,7 @@
 """
 Conversation title generation service with database integration.
 """
+
 from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
@@ -57,19 +58,19 @@ class ConversationTitleService:
             logger.debug(
                 f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}..."
             )
-            
+
             # Use title-specific configuration for optimal cost/performance
             from config.settings import (
                 DEFAULT_TITLE_LLM_MODEL,
                 DEFAULT_TITLE_LLM_TEMPERATURE,
                 DEFAULT_TITLE_MAX_TOKENS,
             )
-            
+
             logger.debug(
                 f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
                 f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
             )
-            
+
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
                 model=DEFAULT_TITLE_LLM_MODEL,
@@ -177,7 +178,7 @@ class ConversationTitleService:
         """Manually set a title for a conversation (database-backed)."""
         # Update in-memory cache
         self._conversation_titles[conversation_id] = title
-        
+
         # Persist to database
         await self._persist_title_to_database(conversation_id, title)
 
@@ -185,21 +186,18 @@ class ConversationTitleService:
         """Get all conversation titles (database-backed)."""
         try:
             from framework.services.conversation_service import ConversationService
-            
+
             # Fetch from database
             conversations = await ConversationService.list_conversations(limit=1000, offset=0)
-            
+
             # Build titles dict from database
-            db_titles = {
-                conv.conversation_id: conv.title or "New Conversation"
-                for conv in conversations
-            }
-            
+            db_titles = {conv.conversation_id: conv.title or "New Conversation" for conv in conversations}
+
             # Update in-memory cache with database values
             self._conversation_titles.update(db_titles)
-            
+
             return db_titles
-            
+
         except Exception as e:
             logger.warning(f"Failed to fetch titles from database: {e}")
             # Fallback to in-memory cache

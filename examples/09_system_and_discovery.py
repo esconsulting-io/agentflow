@@ -6,6 +6,7 @@ System health, info, and listing all agents/tools.
 
 import asyncio
 import os
+
 import httpx
 
 
@@ -26,11 +27,11 @@ async def main():
     # =========================================================================
     # SYSTEM HEALTH AND INFO
     # =========================================================================
-    
+
     print("=" * 60)
     print("SYSTEM STATUS")
     print("=" * 60)
-    
+
     # Check if API is reachable
     root = await api_get("/")
     print(f"API reachable: {root.get('status') == 'ok'}")
@@ -45,18 +46,18 @@ async def main():
             print(f"  - {component}: {status.get('status', 'unknown')}")
         else:
             print(f"  - {component}: {status}")
-    
+
     # Note: /system/info is not currently mounted in the main FastAPI app.
     # Use concrete endpoints instead.
-    
+
     # =========================================================================
     # LIST ALL AGENTS
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("ALL AGENTS")
     print("=" * 60)
-    
+
     agents = await api_get("/agents")
     print(f"Found {len(agents)} agents:\n")
 
@@ -64,15 +65,15 @@ async def main():
         print(f"  {agent.get('name')}")
         print(f"    ID: {agent.get('id')}")
         print()
-    
+
     # =========================================================================
     # LIST TOOLS ACROSS AGENTS
     # =========================================================================
-    
+
     print("=" * 60)
     print("TOOLS ACROSS AGENTS")
     print("=" * 60)
-    
+
     all_tools: list[dict] = []
     for agent in agents:
         agent_id = agent.get("id")
@@ -89,30 +90,30 @@ async def main():
     print(f"Found {len(all_tools)} tools across agents:\n")
     for tool in all_tools[:15]:
         print(f"  - [{tool.get('agent_name')}] {tool.get('name')}: {tool.get('description')}")
-    
+
     # =========================================================================
     # LIST TOOLS FOR SPECIFIC AGENT
     # =========================================================================
-    
+
     print("=" * 60)
     print("TOOLS FOR SPECIFIC AGENT")
     print("=" * 60)
-    
+
     if agents:
         first = agents[0]
         agent_tools = await api_get(f"/agent/{first.get('id')}/tools")
         print(f"Tools for {first.get('name')}: {len(agent_tools)}")
         for tool in agent_tools[:10]:
             print(f"  - {tool.get('name')}")
-    
+
     # =========================================================================
     # LIST CONVERSATIONS
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("CONVERSATIONS")
     print("=" * 60)
-    
+
     conversations = await api_get("/api/conversations", params={"limit": 10, "offset": 0})
     convs = conversations.get("conversations", [])
     print(f"Found {len(convs)} conversations:\n")
@@ -121,11 +122,11 @@ async def main():
         print(f"  {conv.get('title') or 'Untitled'}")
         print(f"    ID: {conv.get('conversation_id')}")
         print()
-    
+
     # =========================================================================
     # DETAILED CONVERSATION VIEW
     # =========================================================================
-    
+
     if convs:
         print("=" * 60)
         print("CONVERSATION DETAILS")

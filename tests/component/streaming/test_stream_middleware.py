@@ -33,19 +33,19 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 from framework.streaming.artifact_middleware import (
-    ArtifactMiddleware,
-    TAG_OPEN_PATTERN,
-    SELF_CLOSING_PATTERN,
-    PARTIAL_TAG_PATTERN,
     MAX_BUFFER_SIZE,
+    PARTIAL_TAG_PATTERN,
+    SELF_CLOSING_PATTERN,
+    TAG_OPEN_PATTERN,
+    ArtifactMiddleware,
 )
 from framework.streaming.artifact_parsers import (
     ALL_BUFFERED_TAGS,
     ARTIFACT_TYPES,
+    SELF_CLOSING_TAGS,
     STREAMING_ARTIFACT_TYPES,
     UI_COMPONENT_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,
-    SELF_CLOSING_TAGS,
 )
 
 
@@ -88,7 +88,7 @@ class TestTagRegistries:
     def test_self_closing_tags_defined(self):
         """Test that self-closing tags are properly defined."""
         expected = {"badge", "cite"}
-        assert SELF_CLOSING_TAGS == expected
+        assert expected == SELF_CLOSING_TAGS
 
     def test_all_buffered_tags_is_union(self):
         """Test that ALL_BUFFERED_TAGS is the union of artifact and UI tags."""
@@ -96,7 +96,7 @@ class TestTagRegistries:
 
     def test_unbuffered_ui_component_tags_defined(self):
         """Test tags that intentionally stream through without middleware buffering."""
-        assert UNBUFFERED_UI_COMPONENT_TAGS == {
+        assert {
             "table",
             "line_chart",
             "bar_chart",
@@ -104,12 +104,13 @@ class TestTagRegistries:
             "sparkline",
             "calendar",
             "meetings",
-            "activity_timeline",
-        }
+            "account_activity_timeline",
+            "contact_activity_timeline",
+        } == UNBUFFERED_UI_COMPONENT_TAGS
 
     def test_streaming_artifact_types_defined(self):
         """Test artifact types that are visible before close."""
-        assert STREAMING_ARTIFACT_TYPES == {
+        assert {
             "draft_email",
             "draft_meeting_invite",
             "draft_slack_message",
@@ -121,7 +122,7 @@ class TestTagRegistries:
             "draft_account_summary",
             "account_summary",
             "company_news",
-        }
+        } == STREAMING_ARTIFACT_TYPES
 
     def test_no_overlap_between_artifact_and_ui(self):
         """Test that artifact types and UI components don't overlap."""
@@ -300,10 +301,10 @@ class TestUIComponentBuffering:
         """Test that task_list tag is buffered until complete."""
         result1 = await middleware.process_chunk("<task_list>")
         assert result1 == ""
-        
+
         result2 = await middleware.process_chunk('[{"title":"Step 1"}]')
         assert result2 == ""
-        
+
         result3 = await middleware.process_chunk("</task_list>")
         assert '<task_list>[{"title":"Step 1"}]</task_list>' in result3
 
@@ -312,7 +313,7 @@ class TestUIComponentBuffering:
         """Test highlight tag buffering."""
         result1 = await middleware.process_chunk("Important: <highlight>")
         assert result1 == "Important: "
-        
+
         result2 = await middleware.process_chunk("Critical info!</highlight>")
         assert result2 == "<highlight>Critical info!</highlight>"
 
@@ -326,14 +327,14 @@ class TestUIComponentBuffering:
     async def test_multiple_ui_tags_in_sequence(self, middleware):
         """Test multiple UI component tags processed correctly."""
         content = "Text <highlight>Important</highlight> more <timeline>{}</timeline> end"
-        
+
         # Process in chunks
         result = ""
         for i in range(0, len(content), 10):
             chunk = content[i:i+10]
             result += await middleware.process_chunk(chunk)
         result += await middleware.flush()
-        
+
         assert "<highlight>Important</highlight>" in result
         assert "<timeline>{}</timeline>" in result
 
@@ -452,13 +453,13 @@ class TestPartialTagHandling:
     async def test_streaming_timeline_character_by_character(self, middleware):
         """Test timeline tag streamed character by character."""
         full_content = "<timeline>{}</timeline>"
-        
+
         accumulated = ""
         for char in full_content:
             result = await middleware.process_chunk(char)
             accumulated += result
         accumulated += await middleware.flush()
-        
+
         assert "<timeline>{}</timeline>" in accumulated
 
 
@@ -484,11 +485,11 @@ class TestBufferSafeguards:
         # Start a tag that will never close
         await middleware.process_chunk("<timeline>")
         assert middleware.in_tag is True
-        
+
         # Add content exceeding max buffer
         large_content = "x" * (MAX_BUFFER_SIZE + 1000)
         result = await middleware.process_chunk(large_content)
-        
+
         # Buffer should have been flushed
         assert middleware.in_tag is False
         assert "<timeline>" in result
@@ -498,7 +499,7 @@ class TestBufferSafeguards:
         """Test that incomplete tags are flushed at stream end."""
         await middleware.process_chunk("<timeline>partial content")
         assert middleware.in_tag is True
-        
+
         # Flush at stream end
         result = await middleware.flush()
         assert "<timeline>partial content" in result
@@ -557,14 +558,14 @@ And a chart:
 <sparkline values="1,2,3" />
 
 The end."""
-        
+
         # Process in chunks
         result = ""
         for i in range(0, len(content), 20):
             chunk = content[i:i+20]
             result += await middleware.process_chunk(chunk)
         result += await middleware.flush()
-        
+
         assert "# Header" in result
         assert "<highlight>Critical data</highlight>" in result
         assert '<sparkline values="1,2,3" />' in result
@@ -1201,8 +1202,8 @@ class TestUnbufferedStreamingTags:
 
     @pytest.mark.asyncio
     async def test_partial_activity_timeline_chunks_pass_through(self, middleware):
-        chunk1 = 'Before <activity_timeline>[{"type":"email","id":"e_1"'
-        chunk2 = '}]</activity_timeline> after'
+        chunk1 = 'Before <account_activity_timeline>{"account_id":"acc_1"'
+        chunk2 = ',"types":["email","meeting"]}</account_activity_timeline> after'
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)
@@ -1335,14 +1336,14 @@ class TestAllUIComponentTags:
     async def test_content_bearing_tags_buffered(self, middleware, tag):
         """Test that all content-bearing UI tags are buffered correctly."""
         content = f"<{tag}>test content</{tag}>"
-        
+
         # Stream in chunks to test buffering
         result = ""
         for i in range(0, len(content), 5):
             chunk = content[i:i+5]
             result += await middleware.process_chunk(chunk)
         result += await middleware.flush()
-        
+
         # Complete tag should be in output
         assert f"<{tag}>" in result
         assert f"</{tag}>" in result

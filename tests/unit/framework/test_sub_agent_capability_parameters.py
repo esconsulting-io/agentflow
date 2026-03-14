@@ -18,8 +18,8 @@ pytestmark = [
     pytest.mark.smoke,
 ]
 
-from framework.agents.sub_agent import SubAgent
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 
 

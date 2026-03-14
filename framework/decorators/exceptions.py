@@ -15,4 +15,3 @@ class InvalidAgentDefinitionError(Exception):
 
 
 __all__ = ["InvalidAgentDefinitionError"]
-

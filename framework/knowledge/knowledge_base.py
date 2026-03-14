@@ -8,38 +8,46 @@ Storage:
 
 Usage:
     from framework.knowledge.search_models import SearchParams
-    
+
     kb = KnowledgeBase(name="docs", description="...", source_paths=["file.pdf"])
     await kb.save_to_database()
     await kb.initialize()
-    
+
     params = SearchParams(limit=10, search_type="hybrid", enable_mmr=True)
     results = await kb.search("query", params=params)
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
+
 import sqlalchemy as sa
 
 if TYPE_CHECKING:
     from framework.knowledge.kb_config import KBConfig
 
 # Import knowledge base components
-from framework.knowledge.base import BaseKnowledgeSource, BaseVectorDB
+from framework.knowledge.base import BaseEmbedder, BaseKnowledgeSource, BaseReranker, BaseVectorDB
 from framework.knowledge.base import Document as BaseDocument
+
+# Import constants
+from framework.knowledge.constants import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_CONTEXT_MAX_CHARS,
+)
 
 # Import Embedder types
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
-from framework.knowledge.query_rewriters import LLMQueryRewriter
 
 # Import Query Processors
 from framework.knowledge.query_processors import MultiQueryProcessor, QueryPipeline
+from framework.knowledge.query_rewriters import LLMQueryRewriter
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
 
@@ -48,15 +56,6 @@ from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
 # Import VDB types
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-
-# Import constants
-from framework.knowledge.constants import (
-    DEFAULT_CHUNK_SIZE,
-    DEFAULT_CONTEXT_MAX_CHARS,
-    DEFAULT_TITLE_ALPHA,
-    DEFAULT_FIELD_ALPHAS,
-    RERANKER_EXPANSION_FACTOR,
-)
 
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
@@ -76,7 +75,7 @@ class KnowledgeBase:
 
     Simple, powerful interface for document storage and retrieval with advanced features.
     All search types are universally supported by the framework.
-    
+
     Can be initialized with either:
     1. KBConfig object: KnowledgeBase(config=KBConfig(...))
     2. Keyword arguments: KnowledgeBase(name="...", description="...", ...)
@@ -92,6 +91,7 @@ class KnowledgeBase:
     def _tenant_key(cls) -> str:
         """Get the current tenant key for KB registry scoping."""
         from framework.database.connection import get_current_tenant
+
         return get_current_tenant() or "_default"
 
     def __init__(
@@ -147,7 +147,7 @@ class KnowledgeBase:
     ):
         """
         Initialize the knowledge base.
-        
+
         Can be initialized with either a KBConfig object or individual parameters.
         If config is provided, individual parameters are ignored.
 
@@ -158,7 +158,7 @@ class KnowledgeBase:
             ... (see KBConfig for full parameter documentation)
         """
         from framework.knowledge.kb_config import KBConfig
-        
+
         # If config provided, use it; otherwise build from kwargs
         if config is not None:
             cfg = config
@@ -203,22 +203,21 @@ class KnowledgeBase:
                 exclude_patterns=exclude_patterns,
                 include_patterns=include_patterns,
             )
-        
+
         # Store config for reference
         self._config = cfg
-        
+
         # Initialize from config
         self._init_from_config(cfg)
-    
+
     def _init_from_config(self, cfg: "KBConfig") -> None:
         """Initialize KB properties from a KBConfig object."""
-        from framework.knowledge.kb_config import KBConfig
-        
+
         # Basic properties
         self._id = str(uuid.uuid4())
         self.name = cfg.name
         self.description = cfg.description
-        
+
         # Ownership / Tenant properties
         self._is_public = cfg.is_public
         self._created_by_user_id = cfg.created_by_user_id
@@ -244,6 +243,7 @@ class KnowledgeBase:
 
         # Enrichment configuration
         from framework.knowledge.enrichment import EnrichmentSchema
+
         if isinstance(cfg.enrichment_schema, dict):
             self.enrichment_schema = EnrichmentSchema.from_dict(cfg.enrichment_schema)
         else:
@@ -258,9 +258,7 @@ class KnowledgeBase:
         # Multi-vector configuration
         self.multi_vector_fields: list[str] = list(cfg.multi_vector_fields) if cfg.multi_vector_fields else []
         self.default_title_alpha: float = cfg.default_title_alpha if cfg.default_title_alpha is not None else 0.1
-        self.default_field_alphas: dict[str, float] = (
-            dict(cfg.default_field_alphas) if cfg.default_field_alphas else {}
-        )
+        self.default_field_alphas: dict[str, float] = dict(cfg.default_field_alphas) if cfg.default_field_alphas else {}
         if self.default_field_alphas:
             self.default_field_alphas = {
                 field: float(alpha)
@@ -269,15 +267,14 @@ class KnowledgeBase:
             }
 
         # If contextual mode is "field", ensure context is in multi-vector fields
-        if self.contextual_model and self.contextual_mode == "field":
-            if "context" not in self.multi_vector_fields:
-                self.multi_vector_fields.append("context")
+        if self.contextual_model and self.contextual_mode == "field" and "context" not in self.multi_vector_fields:
+            self.multi_vector_fields.append("context")
 
         # Reranking configuration
         self.reranker_model = cfg.reranker_model
         self.reranker_top_n = cfg.reranker_top_n
 
-        # Query processing configuration  
+        # Query processing configuration
         self.enable_query_processors = cfg.enable_query_processors if cfg.enable_query_processors is not None else True
         self.query_processor_config = dict(cfg.query_processor_config) if cfg.query_processor_config else {}
 
@@ -307,15 +304,15 @@ class KnowledgeBase:
 
         # Track last update time
         self.updated_at = datetime.now(timezone.utc)
-    
+
     @classmethod
     def from_config(cls, config: "KBConfig") -> "KnowledgeBase":
         """
         Create a KnowledgeBase from a KBConfig object.
-        
+
         Args:
             config: KBConfig with all configuration parameters
-            
+
         Returns:
             Configured KnowledgeBase instance
         """
@@ -325,19 +322,17 @@ class KnowledgeBase:
     def chunk_overlap(self) -> int:
         """Calculate chunk overlap from overlap_percentage."""
         return int(self.chunk_size * self.overlap_percentage)
-    
+
     def _create_chunking_config(self) -> Any:
         """Create a ChunkingConfig from KB settings."""
         from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
-        
+
         # Convert strategy string to enum if provided
         strategy_enum = ChunkingStrategy.RECURSIVE  # Default
         if self.chunking_strategy:
-            try:
+            with contextlib.suppress(ValueError, KeyError):
                 strategy_enum = ChunkingStrategy(self.chunking_strategy)
-            except (ValueError, KeyError):
-                pass  # Use default
-        
+
         return ChunkingConfig(
             strategy=strategy_enum,
             chunk_size=self.chunk_size,
@@ -346,7 +341,7 @@ class KnowledgeBase:
 
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
-        if not hasattr(self.vector_db, 'document_count'):
+        if not hasattr(self.vector_db, "document_count"):
             return False
         count = await self.vector_db.document_count()
         return count > 0
@@ -355,17 +350,17 @@ class KnowledgeBase:
         """Factory method to create the appropriate vector DB."""
         if self.vector_db_type != "pgvector":
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}. Only 'pgvector' is supported.")
-        
+
         # API verified: pgvector extension via asyncpg
         embedding_dim = None
-        if hasattr(self.embedder, 'get_embedding_dimension'):
+        if hasattr(self.embedder, "get_embedding_dimension"):
             embedding_dim = self.embedder.get_embedding_dimension()
-        
+
         return PGVectorDB(
             kb_id=self._id,
             table_name="kb_documents",
             embedding_dim=embedding_dim,
-            additional_vector_fields=self.multi_vector_fields
+            additional_vector_fields=self.multi_vector_fields,
         )
 
     def _create_source(self) -> BaseKnowledgeSource:
@@ -474,16 +469,17 @@ class KnowledgeBase:
             )
 
     @property
-    def embedder(self):
+    def embedder(self) -> BaseEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
             import os
-            from config.settings import DEFAULT_EMBEDDING_PROVIDER, DEFAULT_EMBEDDING_MODEL
-            
+
+            from config.settings import DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_PROVIDER
+
             # Check runtime env var, fall back to default
             embedding_provider = os.getenv("EMBEDDING_PROVIDER", DEFAULT_EMBEDDING_PROVIDER)
             embedding_model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-            
+
             if embedding_provider == "local" and not embedding_model:
                 # API verified: sentence-transformers v2.2+
                 self._embedder = SentenceTransformerEmbedder()
@@ -500,60 +496,58 @@ class KnowledgeBase:
                         "vertex": "vertex_ai/textembedding-gecko",
                     }
                     final_model = model_map.get(embedding_provider.lower(), "openai/text-embedding-3-small")
-                
+
                 # API verified: litellm v1.0+
                 self._embedder = LiteLLMEmbedder(model=final_model)
-        
+
         return self._embedder
 
     @property
-    def source(self):
+    def source(self) -> BaseKnowledgeSource:
         """Get the knowledge source, creating if needed."""
         if self._source is None:
             self._source = self._create_source()
         return self._source
 
     @property
-    def vector_db(self):
+    def vector_db(self) -> BaseVectorDB:
         """Get the vector database, creating if needed."""
         if self._vector_db is None:
             self._vector_db = self._create_vector_db()
         return self._vector_db
 
     @property
-    def reranker(self):
+    def reranker(self) -> BaseReranker | None:
         """Get the reranker, creating if needed."""
         if not self.reranker_model:
             return None
-        
+
         if self._reranker is None:
             import os
-            from config.settings import DEFAULT_RERANKER_PROVIDER, DEFAULT_RERANKER_MODEL
-            
+
+            from config.settings import DEFAULT_RERANKER_MODEL, DEFAULT_RERANKER_PROVIDER
+
             reranker_provider = os.getenv("RERANKER_PROVIDER", DEFAULT_RERANKER_PROVIDER)
             if not reranker_provider:
                 reranker_provider = "cohere"
-            
+
             reranker_model_override = os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL)
-            
+
             if reranker_provider:
                 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-                
-                if reranker_model_override:
-                    final_reranker_model = reranker_model_override
-                else:
-                    final_reranker_model = "cohere/rerank-english-v3.0"
-                
+
+                final_reranker_model = reranker_model_override or "cohere/rerank-english-v3.0"
+
                 # API verified: cohere rerank v3.0
                 self._reranker = LiteLLMReranker(
                     model=final_reranker_model,
                     top_n=self.reranker_top_n,
                 )
-        
+
         return self._reranker
 
     @property
-    def query_rewriter(self):
+    def query_rewriter(self) -> LLMQueryRewriter:
         """Get query rewriter for conversation-aware query enhancement."""
         if self._query_rewriter is None:
             llm_service = ServiceRegistry.get("llm_service")
@@ -561,7 +555,7 @@ class KnowledgeBase:
         return self._query_rewriter
 
     @property
-    def query_pipeline(self):
+    def query_pipeline(self) -> QueryPipeline | None:
         """Get the query processing pipeline, creating if needed."""
         if self._query_pipeline is None and self.enable_query_processors:
             from framework.knowledge.query_processors.base import QueryProcessorConfig
@@ -569,7 +563,7 @@ class KnowledgeBase:
 
             self._query_pipeline = QueryPipeline()
             config = self.query_processor_config
-            
+
             if config.get("multi_query", {}).get("enabled", True) and ServiceRegistry.has("llm_service"):
                 processor_config = QueryProcessorConfig(
                     enabled=True,
@@ -579,16 +573,15 @@ class KnowledgeBase:
                 )
                 multi_processor = MultiQueryProcessor(config=processor_config)
                 self._query_pipeline.add_processor(multi_processor)
-            
+
             if not self._query_pipeline.processors:
                 self._query_pipeline = None
-        
+
         return self._query_pipeline
 
     @property
-    def contextual_processor(self):
-        """Get the contextual processor, creating if needed.
-        """
+    def contextual_processor(self) -> ContxtProcessor | None:
+        """Get the contextual processor, creating if needed."""
         if self._contextual_processor is None and self.contextual_model:
             try:
                 config = ContextualConfig(
@@ -613,9 +606,9 @@ class KnowledgeBase:
         async with self._init_lock:
             if self._initialized:
                 return
-            
+
             await self.embedder.initialize()  # type: ignore[attr-defined]
-            
+
             if not self._db_backed:
                 await self.save_to_database()
 
@@ -659,7 +652,7 @@ class KnowledgeBase:
                 final_docs = await self._apply_contextual_retrieval(docs_to_embed)
 
                 contents = [doc.content.replace("\x00", "\ufffd") for doc in final_docs]
-                
+
                 await self.embedder.initialize()  # type: ignore[attr-defined]
                 embeddings = await self.embedder.embed_documents(contents)
                 title_embeddings = None
@@ -667,7 +660,7 @@ class KnowledgeBase:
                 if self.multi_vector_fields:
                     titles = [d.metadata.get("title") or d.metadata.get("section_title") or "" for d in final_docs]
                     title_embeddings = await self.embedder.embed_documents(titles)
-                    
+
                     for field in self.multi_vector_fields:
                         if field in ("title", "section_title"):
                             continue
@@ -675,9 +668,9 @@ class KnowledgeBase:
                         field_embs = await self.embedder.embed_documents(values)
                         additional_field_embeddings[field] = field_embs
 
-                from collections import defaultdict
                 import hashlib
-                
+                from collections import defaultdict
+
                 doc_groups = defaultdict(list)
                 for i, doc in enumerate(final_docs):
                     src_file = (
@@ -686,20 +679,20 @@ class KnowledgeBase:
                         or (doc.id.rsplit("_", 1)[0] if "_" in doc.id else "unknown")
                     )
                     doc_groups[src_file].append((i, doc))
-                
+
                 for source_file, doc_indices in doc_groups.items():
                     doc_chunks = [doc for _, doc in doc_indices]
                     doc_embeddings = [embeddings[i] for i, _ in doc_indices]
                     doc_title_embeddings = None
                     if title_embeddings is not None:
                         doc_title_embeddings = [title_embeddings[i] for i, _ in doc_indices]
-                    
+
                     doc_additional_field_embeddings: dict[str, list[list[float]]] | None = None
                     if additional_field_embeddings:
                         doc_additional_field_embeddings = {}
                         for field, embs in additional_field_embeddings.items():
                             doc_additional_field_embeddings[field] = [embs[i] for i, _ in doc_indices]
-                    
+
                     file_hash = None
                     for path in self.source_paths:
                         if os.path.basename(path) == os.path.basename(source_file) or path == source_file:
@@ -709,34 +702,33 @@ class KnowledgeBase:
                                 break
                             except Exception:
                                 pass
-                    
+
                     if not file_hash:
                         content = "".join(chunk.content for chunk in doc_chunks)
                         file_hash = hashlib.sha256(content.encode()).hexdigest()
-                    
-                    effective_source_file = (
-                        doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
-                    )
-                    
+
+                    effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
+
                     import uuid as _uuid
+
                     canonical_key = f"{self.id}/{effective_source_file}"
                     document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
-                    
+
                     filename = os.path.basename(effective_source_file)
                     document_id = os.path.splitext(filename)[0]
-                    
+
                     # Handle URLs with empty basenames (like homepages)
                     if not document_id and effective_source_file:
                         # For URLs, use a hash if we can't extract a good ID
                         document_id = hashlib.md5(effective_source_file.encode()).hexdigest()[:16]
                         logger.warning(f"Generated fallback document_id for: {effective_source_file}")
-                    
+
                     s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
-                    
+
                     for _idx, _chunk in enumerate(doc_chunks):
                         canonical_id = f"{self.id}:{document_uuid}:{_idx}"
                         _chunk.id = canonical_id
-                        
+
                         if hasattr(_chunk, "metadata"):
                             if hasattr(_chunk.metadata, "chunk_index"):
                                 _chunk.metadata.chunk_index = _idx
@@ -748,7 +740,7 @@ class KnowledgeBase:
                                 _chunk.metadata["chunk_index"] = _idx
                                 _chunk.metadata["document_uuid"] = document_uuid
                                 _chunk.metadata["source_file"] = effective_source_file
-                    
+
                     await self.vector_db.add_document_chunks(
                         document_id=document_id,
                         chunks=doc_chunks,
@@ -781,36 +773,37 @@ class KnowledgeBase:
         await self.build_or_load()
 
     async def process_file_incrementally(
-        self, 
-        s3_key: str, 
+        self,
+        s3_key: str,
         force_reprocess: bool = False,
         skip_if_exists: bool = False,
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
         # API verified: boto3 S3 client v1.26+
-        from framework.database.connection import get_current_tenant
-        from framework.services.s3_service import get_s3_service
         import hashlib
         from pathlib import Path
-        
+
+        from framework.database.connection import get_current_tenant
+        from framework.services.s3_service import get_s3_service
+
         tenant = get_current_tenant()
         if not tenant:
             return {"status": "error", "message": "Tenant context not available for S3 access"}
         s3_service = get_s3_service(tenant)
-        
+
         document_id = Path(s3_key).stem
-        
+
         local_path = await s3_service.download_kb_file(s3_key)
-        
+
         try:
             with open(local_path, "rb") as f:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
-            
-            s3_metadata = await s3_service.get_kb_file_metadata(s3_key)
-            
+
+            await s3_service.get_kb_file_metadata(s3_key)
+
             if not force_reprocess:
                 existing_info = await self.vector_db.get_document_info(document_id)
-                
+
                 should_skip = False
                 if skip_if_exists and existing_info:
                     should_skip = True
@@ -818,7 +811,7 @@ class KnowledgeBase:
                 elif existing_info and existing_info.get("file_hash") == file_hash:
                     should_skip = True
                     reason = "file unchanged (hash match)"
-                
+
                 if should_skip:
                     os.remove(local_path)
                     return {
@@ -828,9 +821,9 @@ class KnowledgeBase:
                         "chunk_count": existing_info.get("chunk_count") if existing_info else 0,
                         "reason": reason,
                     }
-            
+
             from framework.knowledge.sources.file import FileKnowledgeSource
-            
+
             chunk_cfg = self._create_chunking_config()
             source = FileKnowledgeSource(
                 paths=[local_path],
@@ -838,73 +831,73 @@ class KnowledgeBase:
                 enrichment_schema=self.enrichment_schema,
                 kb_metadata=self.kb_metadata,
             )
-            
+
             chunks = []
             async for doc in source.load():
                 chunks.append(doc)
-            
+
             if not chunks:
                 os.remove(local_path)
                 return {"status": "error", "message": "No chunks extracted from file"}
-            
+
             for chunk in chunks:
                 if hasattr(chunk.metadata, "source_file"):
                     chunk.metadata.source_file = s3_key
                 elif isinstance(chunk.metadata, dict):
                     chunk.metadata["source_file"] = s3_key
-            
+
             chunks = await self._apply_contextual_retrieval(chunks)
-            
+
             await self.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
-            
+
             existing = await self.vector_db.document_exists(document_id)
             if existing:
                 await self.vector_db.delete_document_chunks(document_id)
                 status = "updated"
             else:
                 status = "added"
-            
+
             source_file = chunks[0].metadata.get("source_file", Path(s3_key).name) if chunks else Path(s3_key).name
-            
+
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
                 chunks=chunks,
                 embeddings=embeddings,
                 file_hash=file_hash,
                 s3_key=s3_key,
-                source_file=source_file
+                source_file=source_file,
             )
-            
+
             os.remove(local_path)
-            
+
             return {
                 "status": status,
                 "document_id": document_id,
                 "file_hash": file_hash,
                 "chunk_count": len(chunks),
-                "s3_key": s3_key
+                "s3_key": s3_key,
             }
         finally:
             if os.path.exists(local_path):
                 os.remove(local_path)
-    
+
     async def refresh_from_s3(self) -> dict[str, Any]:
         """Refresh KB by processing all files from S3 incrementally."""
         if not self._db_backed or not self._s3_prefix:
             return {"status": "error", "message": "KB is not database-backed"}
-        
+
         from framework.database.connection import get_current_tenant
         from framework.services.s3_service import get_s3_service
-        
+
         tenant = get_current_tenant()
         if not tenant:
             return {"status": "error", "message": "Tenant context not available for S3 access"}
         s3_service = get_s3_service(tenant)
-        
+
         files = await s3_service.list_kb_files(self._id)
-        
+
         results = {
             "added": 0,
             "updated": 0,
@@ -912,18 +905,18 @@ class KnowledgeBase:
             "errors": 0,
             "total_chunks": 0,
         }
-        
+
         for file_meta in files:
             s3_key = file_meta["key"]
             result = await self.process_file_incrementally(s3_key)
-            
+
             status = result.get("status")
             if status in results:
                 results[status] += 1
-            
+
             if result.get("chunk_count"):
                 results["total_chunks"] += result["chunk_count"]
-        
+
         return results
 
     async def add_content(
@@ -940,27 +933,24 @@ class KnowledgeBase:
         provided = sum(1 for x in [path, url, text, s3_key] if x is not None)
         if provided != 1:
             return {"status": "error", "message": "Provide exactly one of: path, url, text, or s3_key"}
-        
+
         if not self._initialized:
             await self.initialize()
-        
+
         if s3_key:
-            return await self.process_file_incrementally(
-                s3_key=s3_key,
-                force_reprocess=force_reprocess
-            )
-        
+            return await self.process_file_incrementally(s3_key=s3_key, force_reprocess=force_reprocess)
+
         elif path:
-            from pathlib import Path
             import hashlib
-            
+            from pathlib import Path
+
             file_path = Path(path)
             if not file_path.exists():
                 return {"status": "error", "message": f"File not found: {path}"}
-            
+
             with open(file_path, "rb") as f:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
-            
+
             document_id = file_path.stem
             if skip_if_exists and not force_reprocess:
                 existing = await self.vector_db.get_document_info(document_id)
@@ -971,9 +961,9 @@ class KnowledgeBase:
                         "document_id": document_id,
                         "file_hash": file_hash,
                     }
-            
+
             from framework.knowledge.sources.file import FileKnowledgeSource
-            
+
             chunk_cfg = self._create_chunking_config()
             source = FileKnowledgeSource(
                 paths=[str(file_path)],
@@ -981,18 +971,18 @@ class KnowledgeBase:
                 enrichment_schema=self.enrichment_schema,
                 kb_metadata=metadata or {},
             )
-            
+
             chunks = []
             async for doc in source.load():
                 chunks.append(doc)
-            
+
             if not chunks:
                 return {"status": "error", "message": "No chunks extracted from file"}
-            
+
             await self.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
-            
+
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
                 chunks=chunks,
@@ -1001,23 +991,23 @@ class KnowledgeBase:
                 s3_key=f"knowledge_bases/{self.id}/{file_path.name}",
                 source_file=file_path.name,
             )
-            
+
             return {
                 "status": "added",
                 "document_id": document_id,
                 "chunk_count": len(chunks),
                 "file_hash": file_hash,
             }
-        
+
         elif url:
             return {"status": "error", "message": "URL support not yet implemented. Use create-from-files endpoint."}
-        
+
         elif text:
             import hashlib
-            
+
             text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
             document_id = f"text_{text_hash}"
-            
+
             if skip_if_exists and not force_reprocess:
                 existing = await self.vector_db.document_exists(document_id)
                 if existing:
@@ -1026,29 +1016,27 @@ class KnowledgeBase:
                         "message": "Text content already exists",
                         "document_id": document_id,
                     }
-            
+
             from framework.knowledge.chunking import DocumentSplitter
-            
+
             chunk_cfg = self._create_chunking_config()
             chunker = DocumentSplitter.create_chunker(chunk_cfg)
-            
+
             chunk_metadata = metadata or {}
             chunk_metadata["source_file"] = f"text_{text_hash}.txt"
             chunk_metadata["document_type"] = "text"
-            
+
             chunks = await chunker.chunk_text_with_metadata(
-                text=text,
-                source_path=f"text_{text_hash}.txt",
-                metadata=chunk_metadata
+                text=text, source_path=f"text_{text_hash}.txt", metadata=chunk_metadata
             )
-            
+
             if not chunks:
                 return {"status": "error", "message": "No chunks extracted from text"}
-            
+
             await self.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
-            
+
             file_hash = hashlib.sha256(text.encode()).hexdigest()
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
@@ -1058,49 +1046,47 @@ class KnowledgeBase:
                 s3_key=f"knowledge_bases/{self.id}/text_{text_hash}.txt",
                 source_file=f"text_{text_hash}.txt",
             )
-            
+
             return {
                 "status": "added",
                 "document_id": document_id,
                 "chunk_count": len(chunks),
                 "file_hash": file_hash,
             }
-        
+
         return {"status": "error", "message": "No content source provided"}
 
     async def upsert(
-        self,
-        content_hash: str,
-        documents: list[Document],
-        metadata: dict[str, Any] | None = None
+        self, content_hash: str, documents: list[Document], metadata: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Upsert documents by content hash."""
         if not documents:
             return {"status": "error", "message": "No documents provided"}
-        
+
         if not self._initialized:
             await self.initialize()
-        
+
         document_id = content_hash
-        
+
         if metadata:
             for doc in documents:
                 if isinstance(doc.metadata, dict):
                     doc.metadata.update(metadata)
-        
+
         await self.embedder.initialize()
         contents = [doc.content for doc in documents]
         embeddings = await self.embedder.embed_documents(contents)
-        
+
         import hashlib
+
         content_str = "".join(contents)
         file_hash = hashlib.sha256(content_str.encode()).hexdigest()
-        
+
         existing = await self.vector_db.document_exists(document_id)
-        
+
         if existing:
             await self.vector_db.delete_document_chunks(document_id)
-        
+
         await self.vector_db.add_document_chunks(
             document_id=document_id,
             chunks=documents,
@@ -1109,7 +1095,7 @@ class KnowledgeBase:
             s3_key=f"knowledge_bases/{self.id}/{content_hash}",
             source_file=content_hash,
         )
-        
+
         return {
             "status": "updated" if existing else "added",
             "document_id": document_id,
@@ -1121,26 +1107,26 @@ class KnowledgeBase:
         """Check if KB exists and has data."""
         count = await self.get_count()
         return count > 0
-    
+
     async def get_count(self) -> int:
         """Get number of chunks in KB."""
         if not self._initialized:
             await self.initialize()
-        
+
         if hasattr(self.vector_db, "document_count"):
             return await self.vector_db.document_count()
         return 0
-    
+
     async def delete_by_id(self, document_id: str) -> bool:
         """Delete document by ID."""
         count = await self.vector_db.delete_document_chunks(document_id)
         return count > 0
-    
-    async def delete_by_metadata(self, metadata: dict[str, Any]) -> bool:
+
+    async def delete_by_metadata(self, _metadata: dict[str, Any]) -> bool:
         """Delete documents by metadata (not yet implemented)."""
         return False
 
-    async def optimize(self, force_recreate: bool = False) -> dict[str, Any]:
+    async def optimize(self, _force_recreate: bool = False) -> dict[str, Any]:
         """Optimize vector database indexes and BM25 corpus."""
         results = {
             "kb_name": self.name,
@@ -1149,17 +1135,17 @@ class KnowledgeBase:
             "bm25_rebuilt": False,
             "document_count": 0,
         }
-        
+
         if not self._initialized:
             await self.initialize()
-        
+
         results["document_count"] = await self.get_count()
-        
+
         # API verified: asyncpg connection pool
         async with self.vector_db._pool.acquire() as conn:
             await self.vector_db._rebuild_bm25_from_pg(conn)
         results["bm25_rebuilt"] = True
-        
+
         results["vector_index_optimized"] = True
         return results
 
@@ -1192,7 +1178,7 @@ class KnowledgeBase:
             if not document_content:
                 processed_docs.extend(chunks)
                 continue
-            
+
             mode = self.contextual_mode.lower()
             if mode == "prepend":
                 processed_chunks = await self.contextual_processor.process_document(
@@ -1215,14 +1201,14 @@ class KnowledgeBase:
                         if len(ctx) > self.context_max_chars:
                             ctx = ctx[: self.context_max_chars].rstrip()
                     ctx_by_id[pc.id] = ctx
-                
+
                 for c in chunks:
                     ctx = ctx_by_id.get(c.id, "")
                     if hasattr(c.metadata, "update"):
                         c.metadata.update({"context": ctx})
                     elif isinstance(c.metadata, dict):
                         c.metadata["context"] = ctx
-                
+
                 processed_docs.extend(chunks)
             elif mode == "overview":
                 processed_docs.extend(chunks)
@@ -1248,7 +1234,7 @@ class KnowledgeBase:
                 processed_docs.append(overview_doc)
             else:
                 processed_docs.extend(chunks)
-        
+
         return processed_docs
 
     def _apply_global_chunk_numbering(self, documents: list[BaseDocument]) -> None:
@@ -1288,10 +1274,10 @@ class KnowledgeBase:
     def _validate_search_type(self, search_type: str | SearchType) -> SearchType:
         """
         Validate and normalize search type to SearchType enum.
-        
+
         Args:
             search_type: Search type as string or SearchType enum
-            
+
         Returns:
             Normalized search type as SearchType enum
         """
@@ -1303,42 +1289,42 @@ class KnowledgeBase:
                 return SearchType(search_type.lower())
             except ValueError:
                 valid_types = [t.value for t in SearchType]
-                raise ValueError(f"Invalid search_type '{search_type}'. Valid types: {valid_types}")
+                raise ValueError(f"Invalid search_type '{search_type}'. Valid types: {valid_types}") from None
         else:
             raise TypeError(f"search_type must be str or SearchType enum, got {type(search_type).__name__}")
-    
+
     async def search(
         self,
         query: str,
         params: SearchParams | None = None,
     ) -> list[Document]:
         """Search the knowledge base using SearchOrchestrator.
-        
+
         Args:
             query: Search query string
             params: SearchParams object with all search configuration.
                     If None, uses default SearchParams.
-        
+
         Returns:
             List of Document objects matching the search query
-            
+
         Example:
             from framework.knowledge.search_models import SearchParams
-            
+
             # With explicit params
             params = SearchParams(limit=10, search_type="hybrid", enable_mmr=True)
             results = await kb.search("my query", params=params)
-            
+
             # With default params
             results = await kb.search("my query")
         """
         # Use default params if none provided
         if params is None:
             params = SearchParams()
-        
+
         # Set the query on params (SearchParams now includes query field)
         params.query = query
-        
+
         # Apply KB-level defaults for title_alpha and field_alphas if not set
         if params.title_alpha is None and self.default_title_alpha is not None:
             params.additional_params["title_alpha"] = self.default_title_alpha
@@ -1377,7 +1363,7 @@ class KnowledgeBase:
     def to_dict(self) -> dict[str, Any]:
         """Serialize KB metadata for LLM discovery and UI display."""
         multi_backend_supported = False
-        if hasattr(self, '_vector_db') and self._vector_db:
+        if hasattr(self, "_vector_db") and self._vector_db:
             vector_db = self.vector_db
             multi_backend_supported = isinstance(vector_db, PGVectorDB)
 
@@ -1427,11 +1413,11 @@ class KnowledgeBase:
         """Get comprehensive statistics for this knowledge base."""
         total_chunks = 0
         status = "not_initialized"
-        
+
         if self._initialized and self._vector_db:
             total_chunks = await self._vector_db.document_count()
             status = "ready"
-        
+
         return {
             "total_documents": total_chunks,
             "total_chunks": total_chunks,
@@ -1444,27 +1430,26 @@ class KnowledgeBase:
         """Save KB to PostgreSQL."""
         from framework.database.connection import get_database
         from framework.knowledge.kb_persistence import build_kb_config_dict
-        
+
         db = await get_database()
-        
+
         config = build_kb_config_dict(self)
-        
+
         # Dynamic bucket name using tenant
         if not self._tenant:
             raise ValueError("KnowledgeBase requires tenant for S3 bucket")
         environment = os.getenv("ENVIRONMENT", "dev")
         s3_bucket = f"syncly-{environment}-{self._tenant}-pipeline"
         s3_prefix = f"knowledge_bases/{self._id}/"
-        
+
         async with db.async_session_factory() as session:
-            from framework.database.migration_models import KnowledgeBaseModel
             import uuid
-            
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id)
-            )
+
+            from framework.database.migration_models import KnowledgeBaseModel
+
+            result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id))
             existing = result.scalar_one_or_none()
-            
+
             if existing:
                 existing.name = self.name
                 existing.is_public = self.is_public
@@ -1487,33 +1472,31 @@ class KnowledgeBase:
                     extra_metadata=self.kb_metadata,
                 )
                 session.add(kb_record)
-            
+
             await session.commit()
-        
+
         return self._id
-    
+
     @classmethod
     async def load_from_database(cls, kb_id: str) -> Optional["KnowledgeBase"]:
         """Load KB from PostgreSQL by UUID."""
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
-        
+
         db = await get_database()
-        
+
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
-            )
+            result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
             record = result.scalar_one_or_none()
-            
+
             if not record:
                 return None
-            
+
             if not record.config:
                 raise ValueError(f"KB {kb_id} has no config in database - corrupted record")
-            
+
             config = record.config
-            
+
             kb = cls(
                 name=record.name,
                 description=record.description or "",
@@ -1551,12 +1534,12 @@ class KnowledgeBase:
                 exclude_patterns=config.get("exclude_patterns"),
                 include_patterns=config.get("include_patterns"),
             )
-            
+
             kb._id = str(record.id)
             kb._db_backed = True
             kb._s3_bucket = record.s3_bucket
             kb._s3_prefix = record.s3_prefix
-            
+
             return kb
 
     @classmethod
@@ -1564,18 +1547,16 @@ class KnowledgeBase:
         """Load KB from PostgreSQL by name."""
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
-        
+
         db = await get_database()
-        
+
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name)
-            )
+            result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name))
             record = result.scalar_one_or_none()
-            
+
             if not record:
                 return None
-            
+
             # Delegate to load_from_database with the found ID
             return await cls.load_from_database(str(record.id))
 
@@ -1688,7 +1669,7 @@ class KnowledgeBase:
 
         if hasattr(vdb, "_pool"):
             await vdb._ensure_pool()
-            
+
             async with vdb._pool.acquire() as conn:
                 rows = await conn.fetch(
                     f"SELECT id, content, chunk_metadata FROM {vdb.table_name} WHERE kb_id = $1::uuid", self.id
@@ -1717,7 +1698,7 @@ class KnowledgeBase:
     def is_public(self) -> bool:
         """Check if this KB is public."""
         return self._is_public
-    
+
     @property
     def created_by_user_id(self) -> str | None:
         """Get user ID that created this KB."""

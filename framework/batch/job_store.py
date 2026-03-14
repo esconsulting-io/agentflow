@@ -5,9 +5,10 @@ Batch job store for LLM operations.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any
 
 import sqlalchemy as sa
 
@@ -376,13 +377,7 @@ async def get_results(
     records: list[dict[str, Any]] = []
     for row in rows:
         item_data = row.item_data if isinstance(row.item_data, dict) else json.loads(row.item_data)
-        result_data = (
-            row.result
-            if isinstance(row.result, dict)
-            else json.loads(row.result)
-            if row.result
-            else None
-        )
+        result_data = row.result if isinstance(row.result, dict) else json.loads(row.result) if row.result else None
         records.append(
             {
                 "index": row.item_index,
@@ -400,10 +395,10 @@ async def get_results(
 async def get_job(job_id: str) -> dict[str, Any] | None:
     """
     Get a job by ID with its request payload.
-    
+
     Args:
         job_id: The job ID to fetch
-        
+
     Returns:
         Job dict with request_payload, or None if not found
     """
@@ -424,16 +419,16 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
         row = result.first()
         if not row:
             return None
-        
+
         job = dict(row._mapping)
-        
+
         # Parse metadata to get request payload
         metadata = job.get("metadata")
         if metadata:
             if isinstance(metadata, str):
                 metadata = json.loads(metadata)
             job["request_payload"] = metadata.get("config", {})
-        
+
         return job
 
 
@@ -443,11 +438,11 @@ async def get_pending_jobs(
 ) -> list[dict[str, Any]]:
     """
     Get pending (queued) jobs, optionally filtered by tenant.
-    
+
     Args:
         tenant_id: Optional tenant scope for queued jobs
         limit: Maximum number of jobs to return
-        
+
     Returns:
         List of pending job dicts
     """
@@ -467,7 +462,7 @@ async def get_pending_jobs(
             ),
             {"limit": limit},
         )
-        
+
         rows = result.fetchall()
         jobs = []
         for row in rows:
@@ -499,7 +494,7 @@ async def get_pending_jobs(
             if isinstance(metadata, dict):
                 job["request_payload"] = metadata.get("config", {})
             jobs.append(job)
-        
+
         return jobs
 
 
@@ -513,9 +508,7 @@ async def recover_stale_async_jobs(
     recovered = 0
     async with db.async_session_factory() as session:
         try:
-            tenant_clause = (
-                "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
-            )
+            tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
             result = await session.execute(
                 sa.text(
                     f"""

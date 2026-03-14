@@ -11,7 +11,6 @@ import uuid
 
 import httpx
 
-
 # =============================================================================
 # DEFINE TOOLS AS FUNCTIONS
 # =============================================================================
@@ -21,12 +20,12 @@ import httpx
 async def calculate(operation: str, a: float, b: float) -> float:
     """
     Performs basic arithmetic calculations.
-    
+
     Args:
         operation: One of 'add', 'subtract', 'multiply', 'divide'
         a: First number
         b: Second number
-        
+
     Returns:
         Result of the calculation
     """
@@ -45,10 +44,10 @@ async def calculate(operation: str, a: float, b: float) -> float:
 async def get_weather(city: str) -> dict:
     """
     Get current weather for a location.
-    
+
     Args:
         city: Name of the city
-        
+
     Returns:
         Weather data including temperature and conditions
     """

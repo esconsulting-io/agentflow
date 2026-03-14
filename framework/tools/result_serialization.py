@@ -63,5 +63,3 @@ def tool_result_to_json_string(result: Any, *, tool_name: str | None = None) -> 
         return json.dumps(
             {"error_message": f"Serialization failed unexpectedly: {str(e)}", "error_type": "SerializationError"}
         )
-
-

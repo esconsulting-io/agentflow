@@ -5,9 +5,8 @@ Revises: 0006_agents_name_ci_unique
 Create Date: 2026-02-25
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0007_scheduled_wakeups"
 down_revision = "0006_agents_name_ci_unique"

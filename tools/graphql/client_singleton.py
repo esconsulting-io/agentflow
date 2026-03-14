@@ -10,8 +10,8 @@ from typing import Any
 import httpx
 from dotenv import dotenv_values, load_dotenv
 
-from framework.exceptions import ToolError
 from framework.base_client import BaseClientSingleton, client
+from framework.exceptions import ToolError
 
 logger = logging.getLogger(__name__)
 

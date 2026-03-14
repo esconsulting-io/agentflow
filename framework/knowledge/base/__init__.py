@@ -7,7 +7,7 @@ bases used across the knowledge system.
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from pydantic import BaseModel  # type: ignore
 
@@ -100,11 +100,11 @@ class BaseEmbedder(ABC):
 class BaseVectorDB(ABC):
     """
     Base vector database interface.
-    
+
     Defines core operations for document storage and retrieval with vector embeddings.
     Implementations should support multi-vector fields for advanced retrieval.
     """
-    
+
     @abstractmethod
     async def add_documents(
         self,
@@ -158,11 +158,11 @@ class BaseVectorDB(ABC):
         """Delete all chunks for a document. Returns count deleted."""
         pass
 
-    async def get_document_info(self, document_id: str) -> dict[str, Any] | None:
+    async def get_document_info(self, _document_id: str) -> dict[str, Any] | None:
         """Get document metadata (file_hash, chunk_count, etc.). Optional."""
         return None
 
-    async def load(self, path: str):
+    async def load(self, path: str):  # noqa: B027
         """Optional: Initialize/bootstrap the vector database."""
         pass
 

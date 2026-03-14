@@ -1,6 +1,5 @@
 # Fix OpenMP library conflict that can cause segfaults when using FAISS + sentence-transformers
 # This must be set before importing torch-based libraries
-import os
 
 # Ensure env defaults are applied from the centralized config module.
 # `config.settings` sets KMP_DUPLICATE_LIB_OK before any torch-based imports.
@@ -90,7 +89,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                         pass
                     return _Vector(vec)
 
-                def encode(self, inputs, convert_to_numpy=False, show_progress_bar=False):
+                def encode(self, inputs, _convert_to_numpy=False, _show_progress_bar=False):
                     if isinstance(inputs, list):
                         return [self._embed_text(text) for text in inputs]
                     return self._embed_text(inputs)

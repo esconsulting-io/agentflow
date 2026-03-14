@@ -2,10 +2,9 @@ import os
 
 from flashrank import Ranker, RerankRequest
 
+from framework.knowledge.base import BaseReranker, Document
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
-
-from ..base import BaseReranker, Document
 
 logger = get_logger()
 

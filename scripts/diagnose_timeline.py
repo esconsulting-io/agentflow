@@ -1,13 +1,13 @@
 """End-to-end diagnostic: simulates timeline builder + frontend processing."""
 import asyncio
-import sys
 import os
+import sys
 
 # Add the agentflow directory to the path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 
 async def main():
@@ -79,13 +79,13 @@ async def main():
         agent_parts = [p for p in turn_parts if p.part_type == "agent"]
         root_call_id = agent_parts[0].call_id if agent_parts else None
 
-        print(f"\n=== Agent parts (root-level) ===")
+        print("\n=== Agent parts (root-level) ===")
         for ap in agent_parts:
             print(f"  seq={ap.seq} call_id=...{(ap.call_id or '')[-12:]} content_len={len(ap.content or '')}")
 
         exec_parts = children_by_parent.get(root_call_id, []) if root_call_id else []
         exec_parts = [p for p in exec_parts if p.part_type in ("tool_request", "sub_agent_request")]
-        print(f"\n=== Exec parts (children of root agent) ===")
+        print("\n=== Exec parts (children of root agent) ===")
         for ep in exec_parts:
             print(f"  seq={ep.seq} type={ep.part_type} call_id=...{(ep.call_id or '')[-12:]} tool={ep.tool_name}")
 
@@ -150,7 +150,7 @@ async def main():
         # Sort
         unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e["type"] == "start" else 1))
 
-        print(f"\n=== Unified events (sorted by seq) ===")
+        print("\n=== Unified events (sorted by seq) ===")
         for i, ev in enumerate(unified_events):
             cid = "..." + (ev["call_id"] or "")[-12:]
             pcid = "..." + (ev.get("parent_call_id") or "NULL")[-12:]
@@ -160,7 +160,7 @@ async def main():
             print(f"  {i:>2}. seq={ev['seq']:>4} {ev['type']:<6} call_type={ev.get('call_type',''):<10} call_id={cid:<15} parent={pcid:<15} ts={ts}{extra}")
 
         # ===== SIMULATE FRONTEND processTimelineEvents =====
-        print(f"\n=== Frontend simulation ===")
+        print("\n=== Frontend simulation ===")
         containers = {}
         root_containers = []
         for ev in unified_events:
@@ -199,7 +199,7 @@ async def main():
             print(f"    Delta events: {len(delta_events)}")
             for d in delta_events:
                 print(f"      seq={d['seq']} ts={str(d.get('timestamp',''))[-15:]} content_len={d.get('content_len','?')}")
-            
+
             child_tools = sa["children"]
             print(f"    Child tool containers: {len(child_tools)}")
             for ct in child_tools:
@@ -218,7 +218,7 @@ async def main():
                         tool_start_times.append(t.timestamp() * 1000)
 
                 sorted_deltas = sorted(delta_events, key=lambda d: datetime.fromisoformat(d["timestamp"]).timestamp() if d.get("timestamp") else 0)
-                
+
                 segments = []
                 current_seg = []
                 for delta in sorted_deltas:
@@ -243,10 +243,10 @@ async def main():
                     if se and se.get("timestamp"):
                         ts_val = datetime.fromisoformat(se["timestamp"]).timestamp() * 1000
                         items.append(("tool", ts_val, f"{ct.get('call_name', '?')}"))
-                
+
                 items.sort(key=lambda x: x[1])
-                print(f"\n    Final ordered items (interleaved):")
-                for item_type, ts, desc in items:
+                print("\n    Final ordered items (interleaved):")
+                for item_type, _ts, desc in items:
                     print(f"      [{item_type:<4}] {desc}")
 
     await engine.dispose()

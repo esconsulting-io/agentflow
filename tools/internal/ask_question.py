@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
+
 from typing_extensions import NotRequired, TypedDict
 
 from config.settings import MASTER_AGENT_NAME

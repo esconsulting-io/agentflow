@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from alembic import op
 
-
 revision = "0011_remove_legacy_execution_part_types"
 down_revision = "0010_exec_request_response"
 branch_labels = None

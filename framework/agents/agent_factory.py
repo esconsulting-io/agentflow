@@ -40,15 +40,11 @@ class AgentFactory:
         try:
             from agents import register_agent_implementations
         except Exception as exc:
-            raise RuntimeError(
-                "Failed to import agent implementations bootstrap module 'agents'."
-            ) from exc
+            raise RuntimeError("Failed to import agent implementations bootstrap module 'agents'.") from exc
 
         register_agent_implementations()
         if not cls._implementations:
-            raise RuntimeError(
-                "Agent implementation bootstrap completed but no implementations were registered."
-            )
+            raise RuntimeError("Agent implementation bootstrap completed but no implementations were registered.")
 
     @classmethod
     def register_implementation(cls, agent_name: str, implementation_class: type[Agent]) -> None:
@@ -103,27 +99,27 @@ class AgentFactory:
             raise ValueError(f"Agent {agent_id} not found in database")
 
         # Check implementation type: 'system' (code-defined) or 'user' (UI-created)
-        implementation_type = getattr(agent_data, 'implementation_type', 'system')
-        
-        if implementation_type == 'user':
+        implementation_type = getattr(agent_data, "implementation_type", "system")
+
+        if implementation_type == "user":
             # User-created agent: No Python class, use base SubAgent
             from framework.agents.sub_agent import SubAgent
-            
+
             logger.info(f"Creating user-defined agent '{agent_data.name}' without Python class")
-            
+
             agent = SubAgent(
                 config=agent_data,
                 llm_service=llm_service,
             )
-            
+
             # Store database agent_id
             agent._db_agent_id = agent_id
-            
+
             # Initialize to register capability tools
             agent._ensure_initialized()
-            
+
             # Load tool assignments from metadata
-            tool_assignments = agent_data.metadata.get('tool_assignments', []) if agent_data.metadata else []
+            tool_assignments = agent_data.metadata.get("tool_assignments", []) if agent_data.metadata else []
             if tool_assignments:
                 tenant_state = await global_tool_registry.get_tenant_state()
                 for tool_name in tool_assignments:
@@ -135,10 +131,10 @@ class AgentFactory:
                         logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
                     else:
                         logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
-            
+
             logger.info(f"Created user agent '{agent.name}' with {len(tool_assignments)} assigned tools")
             return agent
-        
+
         # System agent: Has Python class
         # Look up implementation by agent name
         agent_name = agent_data.name
@@ -174,8 +170,8 @@ class AgentFactory:
         scoped_tool_ids = {t.id for t in scoped_tools}
 
         # Remove tools that aren't in the scoped set for this tenant
-        for name in list(agent.tool_manager._tools_by_name.keys()):
-            tool = agent.tool_manager._tools_by_name[name]
+        for name in list(agent.tool_manager.tools.keys()):
+            tool = agent.tool_manager.tools[name]
             if tool.id not in scoped_tool_ids:
                 agent.tool_manager.remove_tool(name)
 
@@ -211,7 +207,7 @@ class AgentFactory:
 
             # Fetch tool names first, then close session before registering tools
             tool_names: list[str] = []
-            
+
             if hasattr(db, "async_session_factory"):
                 from sqlalchemy import text
 
@@ -259,7 +255,7 @@ class AgentFactory:
 
             # Fetch KB IDs from junction table
             kb_ids: list[str] = []
-            
+
             if hasattr(db, "async_session_factory"):
                 from sqlalchemy import text
 
@@ -303,7 +299,7 @@ class AgentFactory:
             # Fetch relationship IDs first, then close the session before loading sub-agents
             # This prevents connection pool exhaustion from nested create_from_db calls
             child_ids: list[str] = []
-            
+
             if hasattr(db, "async_session_factory"):
                 from sqlalchemy import text
 
@@ -314,10 +310,10 @@ class AgentFactory:
                     )
                     relationships = result.fetchall()
                     child_ids = [str(row[0]) for row in relationships]
-            
+
             if not child_ids:
                 return
-                
+
             logger.info(f"Loading {len(child_ids)} sub-agents for master agent '{master_agent.name}'")
 
             # Load all sub-agents concurrently — each create_from_db opens its own session
@@ -326,7 +322,7 @@ class AgentFactory:
                 *(cls.create_from_db(cid, llm_service=master_agent._llm_service) for cid in unique_ids),
                 return_exceptions=True,
             )
-            for child_id, result in zip(unique_ids, results):
+            for child_id, result in zip(unique_ids, results, strict=False):
                 if isinstance(result, ValueError):
                     logger.error(f"Invariant violation loading sub-agent {child_id}: {result}")
                     raise result

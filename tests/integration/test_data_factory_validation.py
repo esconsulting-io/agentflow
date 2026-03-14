@@ -8,7 +8,6 @@ and validates that we're following our own guidelines.
 This is a meta-test that ensures we're not creating more useless tests.
 """
 
-import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -77,7 +76,7 @@ class TestRealDataFactoryValidation:
             assert os.path.exists(path), f"Source file should exist: {path}"
 
             # Check that files have real content (not empty/fake)
-            with open(path, "r") as f:
+            with open(path) as f:
                 content = f.read()
                 assert len(content) > 50, f"File should have meaningful content: {path}"
 
@@ -96,7 +95,7 @@ class TestRealDataFactoryValidation:
             assert os.path.exists(file_path), f"Test file should exist: {file_path}"
 
             # Check file has real content
-            with open(file_path, "r") as f:
+            with open(file_path) as f:
                 content = f.read()
                 assert len(content) > 20, "Test file should have meaningful content"
                 assert "Test file" in content, "Should contain expected content"
@@ -136,8 +135,9 @@ class TestRealDataFactoryValidation:
         """Test that our validator actually catches fake/bad test data."""
 
         # Create a fake approval request (the kind we DON'T want)
-        from framework.models.approval_models import ApprovalRequest
         from datetime import datetime
+
+        from framework.models.approval_models import ApprovalRequest
 
         fake_request = ApprovalRequest(
             id="test-approval-123",  # ❌ Fake hardcoded ID

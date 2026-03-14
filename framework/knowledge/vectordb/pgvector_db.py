@@ -3,7 +3,7 @@ PGVector vector database implementation using shared hybrid search components.
 
 This implementation integrates PostgreSQL with the pgvector extension as a
 vector database backend, while reusing the HybridSearchMixin to provide
-keyword search via PostgreSQL full-text search (FTS), result fusion, and 
+keyword search via PostgreSQL full-text search (FTS), result fusion, and
 context-window features consistent with other backends.
 
 Notes:
@@ -25,7 +25,7 @@ from typing import Any, Literal
 
 import asyncpg
 
-from framework.database.connection import get_current_tenant, _build_tenant_database_url
+from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import BaseVectorDB, Document
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.mixins import HybridSearchMixin
@@ -60,7 +60,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 self._dsn = tenant_dsn.replace("postgresql+asyncpg://", "postgresql://")
             else:
                 self._dsn = os.getenv("DATABASE_URL")
-        
+
         if not self._dsn:
             raise ValueError(
                 "DATABASE_URL is required but not configured. "
@@ -129,7 +129,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta ON {self.table_name} USING GIN (chunk_metadata);"
             )
-            
+
             # Create vector index for ANN search
             await self._create_vector_index(conn)
 
@@ -148,49 +148,46 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     async def _create_vector_index(self, conn) -> None:
         """
         Create optimal vector index for ANN search.
-        
+
         Tries HNSW first (better performance), falls back to IVFFlat if unavailable.
         """
         index_name_hnsw = f"idx_{self.table_name}_emb_hnsw"
         index_name_ivf = f"idx_{self.table_name}_emb_ivf"
-        
+
         # Check if HNSW index already exists
         index_exists = await conn.fetchval(f"""
             SELECT EXISTS (
-                SELECT 1 FROM pg_indexes 
+                SELECT 1 FROM pg_indexes
                 WHERE indexname = '{index_name_hnsw}'
             );
         """)
-        
+
         # Try HNSW first (better recall and performance)
         try:
             if not index_exists:
                 logger.info(f"Creating HNSW index for {self.table_name}...")
-            
+
             await conn.execute(f"""
                 CREATE INDEX IF NOT EXISTS {index_name_hnsw}
-                ON {self.table_name} 
-                USING hnsw (embedding vector_cosine_ops) 
+                ON {self.table_name}
+                USING hnsw (embedding vector_cosine_ops)
                 WITH (m = 16, ef_construction = 64);
             """)
-            
+
             if not index_exists:
-                logger.info(f"HNSW index created successfully")
+                logger.info("HNSW index created successfully")
             else:
                 logger.debug(f"HNSW index already exists for {self.table_name}")
             return
         except Exception as e:
             logger.warning(f"HNSW index creation failed (may not be supported): {e}")
-        
+
         # Fall back to IVFFlat
         try:
             # Calculate optimal lists parameter based on dataset size
-            count_result = await conn.fetchval(
-                f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1",
-                self.kb_id
-            )
+            count_result = await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
             total_records = count_result or 0
-            
+
             # Dynamic lists calculation (from Agno)
             if total_records < 1000:
                 num_lists = max(int(total_records / 100), 1)
@@ -198,19 +195,20 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 num_lists = max(int(total_records / 1000), 1)
             else:
                 from math import sqrt
+
                 num_lists = max(int(sqrt(total_records)), 1)
-            
+
             logger.info(f"Creating IVFFlat index with {num_lists} lists for {total_records} records...")
             await conn.execute(f"""
                 CREATE INDEX IF NOT EXISTS {index_name_ivf}
-                ON {self.table_name} 
-                USING ivfflat (embedding vector_cosine_ops) 
+                ON {self.table_name}
+                USING ivfflat (embedding vector_cosine_ops)
                 WITH (lists = {num_lists});
             """)
-            logger.info(f"IVFFlat index created successfully")
+            logger.info("IVFFlat index created successfully")
         except Exception as e:
             logger.warning(f"Vector index creation failed: {e}")
-    
+
     async def fetch_document_chunks(self, document_id: str) -> list[Document]:
         """
         Fetch all chunks for a given logical document (document_id), ordered by chunk_index.
@@ -368,11 +366,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
 
         await self._bootstrap()
-        
+
         # Build canonical ID mapping for all documents
         canonical_ids = []
         records = []
-        for i, (doc, emb) in enumerate(zip(documents, embeddings, strict=False)):
+        for _i, (doc, emb) in enumerate(zip(documents, embeddings, strict=False)):
             md = doc.metadata or {}
             # Normalize metadata to a JSON-serializable dict
             # Prefer flattened mapping so custom fields are top-level (for filters_sql)
@@ -397,13 +395,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             # Expect document_uuid and chunk_index in metadata (set during chunking)
             doc_uuid = md.get("document_uuid")
             chunk_idx = md.get("chunk_index")
-            
+
             if doc_uuid is None or chunk_idx is None:
                 raise ValueError(
                     f"Document missing required metadata fields. "
                     f"document_uuid={doc_uuid}, chunk_index={chunk_idx}, doc_id={doc.id}"
                 )
-            
+
             canonical_id = f"{self.kb_id}:{doc_uuid}:{int(chunk_idx)}"
             canonical_ids.append(canonical_id)
             records.append((canonical_id, self.kb_id, doc.content, json.dumps(md, default=_json_default), emb_vec))
@@ -484,7 +482,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     ) -> None:
         """
         Add chunks for a specific document with file tracking.
-        
+
         Args:
             document_id: Unique identifier for the source document
             chunks: List of Document objects (chunks)
@@ -497,61 +495,64 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         """
         if not chunks or not embeddings:
             return
-        
+
         if len(chunks) != len(embeddings):
             raise ValueError(f"Chunks ({len(chunks)}) and embeddings ({len(embeddings)}) count mismatch")
-        
+
         await self._bootstrap()
-        
+
         # Compute canonical document_uuid for all chunks
         import uuid as _uuid
+
         canonical_filename = os.path.basename(source_file) if source_file else document_id
         canonical_key = f"{self.kb_id}/{canonical_filename}"
         document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
         kb_id = self.kb_id  # Store for use in update loops
-        
+
         # Validate required parameters
         if not document_id:
             raise ValueError("document_id is required")
         if not source_file:
             raise ValueError("source_file is required")
-        
+
         normalized_document_id = document_id
         normalized_source_file = source_file
 
         records = []
-        for i, (chunk, emb) in enumerate(zip(chunks, embeddings)):
+        for i, (chunk, emb) in enumerate(zip(chunks, embeddings, strict=False)):
             # Ensure chunk has document_id and chunk_index in metadata
             md = chunk.metadata or {}
             if hasattr(md, "model_dump"):
                 md = md.model_dump()
             elif not isinstance(md, dict):
                 md = dict(md)
-            
+
             # Add tracking metadata
             md["document_id"] = normalized_document_id or document_id
             md["chunk_index"] = i
-            
+
             # Extract source_file from metadata (chunking process sets this correctly)
             chunk_source_file = md.get("source_file") or normalized_source_file or normalized_document_id or document_id
-            
+
             emb_vec = "[" + ", ".join(str(float(x)) for x in emb) + "]"
             # Canonical chunk ID: {kb_id}:{document_uuid}:{chunk_index}
             canonical_id = f"{self.kb_id}:{document_uuid}:{i}"
-            
-            records.append((
-                canonical_id,
-                self.kb_id,
-                normalized_document_id or document_id,
-                i,  # chunk_index
-                chunk.content,
-                json.dumps(md),
-                chunk_source_file,  # Use source_file from metadata, not parameter
-                s3_key,
-                file_hash,
-                emb_vec,
-            ))
-        
+
+            records.append(
+                (
+                    canonical_id,
+                    self.kb_id,
+                    normalized_document_id or document_id,
+                    i,  # chunk_index
+                    chunk.content,
+                    json.dumps(md),
+                    chunk_source_file,  # Use source_file from metadata, not parameter
+                    s3_key,
+                    file_hash,
+                    emb_vec,
+                )
+            )
+
         # Deduplicate records by ID
         seen_ids = set()
         unique_records = []
@@ -560,14 +561,14 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             if canonical_id not in seen_ids:
                 unique_records.append(record)
                 seen_ids.add(canonical_id)
-        
+
         if len(records) != len(unique_records):
             logger.info(f"Deduplicated {len(records) - len(unique_records)} duplicate chunks")
-        
+
         async with self._pool.acquire() as conn:
             await conn.executemany(
                 f"""
-                INSERT INTO {self.table_name} 
+                INSERT INTO {self.table_name}
                 (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key, file_hash, embedding)
                 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector)
                 ON CONFLICT (id) DO UPDATE SET
@@ -578,9 +579,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     s3_key = EXCLUDED.s3_key,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                unique_records
+                unique_records,
             )
-            
+
             # Update optional title embedding column if present/configured
             if title_embeddings is not None and any(
                 f in self.additional_vector_fields for f in ["title", "section_title"]
@@ -592,17 +593,15 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 )
                 if col:
                     updates = []
-                    for i, (chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
+                    for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
                         updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
-                    try:
+                    with contextlib.suppress(Exception):
                         await conn.executemany(
                             f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                             updates,
                         )
-                    except Exception:
-                        pass
-            
+
             # Update generic additional field embeddings
             if additional_field_embeddings:
                 for field, embs in additional_field_embeddings.items():
@@ -610,61 +609,57 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         continue
                     col = f"{field}_embedding"
                     updates = []
-                    for i, (chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
+                    for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
                         updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
-                    try:
+                    with contextlib.suppress(Exception):
                         await conn.executemany(
                             f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
                             updates,
                         )
-                    except Exception:
-                        pass
-        
+
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
-    
+
     async def delete_document_chunks(self, document_id: str) -> int:
         """
         Delete all chunks for a specific document.
-        
+
         Args:
             document_id: Document identifier
-            
+
         Returns:
             Number of chunks deleted
         """
         await self._ensure_pool()
-        
+
         async with self._pool.acquire() as conn:
             result = await conn.execute(
-                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                self.kb_id,
-                document_id
+                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, document_id
             )
-            
+
             # Extract row count from result
             deleted_count = int(result.split()[-1]) if result and result.startswith("DELETE") else 0
-            
+
         logger.info(f"Deleted {deleted_count} chunks for document '{document_id}' from KB '{self.kb_id}'")
-        
+
         return deleted_count
-    
+
     async def get_document_info(self, document_id: str) -> dict[str, Any] | None:
         """
         Get file tracking info for a document.
-        
+
         Args:
             document_id: Document identifier
-            
+
         Returns:
             Dict with file_hash, s3_key, chunk_count, etc. or None if not found
         """
         await self._ensure_pool()
-        
+
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"""
-                SELECT 
+                SELECT
                     file_hash,
                     s3_key,
                     source_file,
@@ -678,12 +673,12 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 GROUP BY file_hash, s3_key, source_file, file_modified_at, s3_etag
                 """,
                 self.kb_id,
-                document_id
+                document_id,
             )
-            
+
             if not row:
                 return None
-            
+
             return {
                 "document_id": document_id,
                 "file_hash": row["file_hash"],
@@ -695,33 +690,33 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
             }
-    
+
     async def document_exists(self, document_id: str) -> bool:
         """
         Check if a document is already indexed.
-        
+
         Args:
             document_id: Document identifier
-            
+
         Returns:
             True if document has chunks in the database
         """
         info = await self.get_document_info(document_id)
         return info is not None
-    
+
     async def list_documents(self) -> list[dict[str, Any]]:
         """
         List all documents in this KB with their metadata.
-        
+
         Returns:
             List of document info dicts
         """
         await self._ensure_pool()
-        
+
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
-                SELECT 
+                SELECT
                     document_id,
                     source_file,
                     s3_key,
@@ -734,9 +729,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 GROUP BY document_id, source_file, s3_key, file_hash
                 ORDER BY MAX(updated_at) DESC
                 """,
-                self.kb_id
+                self.kb_id,
             )
-            
+
             return [
                 {
                     "document_id": row["document_id"],
@@ -749,25 +744,21 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 }
                 for row in rows
             ]
-    
-    async def update_document_metadata(
-        self,
-        document_id: str,
-        metadata: dict[str, Any]
-    ) -> int:
+
+    async def update_document_metadata(self, document_id: str, metadata: dict[str, Any]) -> int:
         """
         Update metadata for all chunks of a document without reprocessing.
-        
+
         Merges new metadata with existing (doesn't overwrite entirely).
         Useful for post-processing enrichment like adding categories, tags, sentiment.
-        
+
         Args:
             document_id: Document identifier
             metadata: New metadata to merge (e.g., {"category": "support", "priority": "high"})
-            
+
         Returns:
             Number of chunks updated
-            
+
         Example:
             # Add category after initial ingestion
             updated = await kb.vector_db.update_document_metadata(
@@ -776,14 +767,14 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
         """
         await self._ensure_pool()
-        
+
         import json
-        
+
         async with self._pool.acquire() as conn:
             # Merge new metadata with existing using JSONB || operator
             # AsyncPG expects JSON as string for JSONB type
             metadata_json = json.dumps(metadata)
-            
+
             result = await conn.execute(
                 f"""
                 UPDATE {self.table_name}
@@ -793,60 +784,57 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 """,
                 metadata_json,
                 self.kb_id,
-                document_id
+                document_id,
             )
-            
+
             # Extract updated count from result string
             updated_count = int(result.split()[-1]) if result and result.startswith("UPDATE") else 0
-            
+
         logger.info(f"Updated metadata for {updated_count} chunks in document '{document_id}'")
         return updated_count
-    
-    async def delete_by_metadata(
-        self,
-        metadata_filter: dict[str, Any]
-    ) -> int:
+
+    async def delete_by_metadata(self, metadata_filter: dict[str, Any]) -> int:
         """
         Delete all chunks matching a metadata filter.
-        
+
         Useful for bulk cleanup operations (e.g., remove all test documents,
         delete all chunks with certain category).
-        
+
         Args:
             metadata_filter: Metadata to match (e.g., {"category": "test"})
-            
+
         Returns:
             Number of chunks deleted
-            
+
         Example:
             # Remove all test documents
             deleted = await kb.vector_db.delete_by_metadata({"test": True})
-            
+
             # Remove old documents
             deleted = await kb.vector_db.delete_by_metadata({"year": "2020"})
         """
         await self._ensure_pool()
-        
+
         import json
-        
+
         async with self._pool.acquire() as conn:
             # Use JSONB @> operator (contains)
             # AsyncPG expects JSON as string for JSONB type
             filter_json = json.dumps(metadata_filter)
-            
+
             result = await conn.execute(
                 f"""
                 DELETE FROM {self.table_name}
                 WHERE kb_id = $1 AND chunk_metadata @> $2::jsonb
                 """,
                 self.kb_id,
-                filter_json
+                filter_json,
             )
-            
+
             deleted_count = int(result.split()[-1]) if result and result.startswith("DELETE") else 0
-            
+
         logger.info(f"Deleted {deleted_count} chunks matching metadata filter")
-        
+
         return deleted_count
 
     async def _semantic_search(
@@ -860,10 +848,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
-        ef_search: int = 40,  # HNSW query-time tuning parameter
+        _ef_search: int = 40,  # HNSW query-time tuning parameter
     ) -> list[tuple[Document, float]]:
         await self._bootstrap()
-        
+
         # Only push down kb_id and raw filters_sql. Apply metadata_filters in Python for correctness.
         params: list[Any] = []
         where_parts: list[str] = []
@@ -908,12 +896,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if local_title_alpha > 0.0 and (
             "title" in self.additional_vector_fields or "section_title" in self.additional_vector_fields
         ):
-            title_col = (
-                "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
-            )
-            select_parts.append(
-                f"COALESCE((1 - ({title_col} <=> $${{emb_title}}$$::vector)), 0) * $${{w_title}}$$"
-            )
+            title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
+            select_parts.append(f"COALESCE((1 - ({title_col} <=> $${{emb_title}}$$::vector)), 0) * $${{w_title}}$$")
             bind_vectors.append(("emb_title", query_title_embedding or query_embedding))
             bind_weights.append(("w_title", local_title_alpha))
 
@@ -1022,41 +1006,41 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     ) -> list[tuple[Document, float]]:
         """
         Perform keyword search using PostgreSQL full-text search (FTS).
-        
+
         This replaces the in-memory BM25 implementation with persistent, scalable
         PostgreSQL native full-text search using tsvector and tsquery.
-        
+
         Args:
             query: Search query string
             top_k: Number of results to return
             metadata_filters: Optional metadata filters
-            
+
         Returns:
             List of (document, score) tuples from keyword search
         """
         await self._bootstrap()
-        
+
         if not query or not query.strip():
             return []
-        
+
         # Prepare tsquery: convert multi-word queries to AND conjunction
         # "customer success" → "customer & success" (both words must appear)
         # This provides more precise matching than OR
         query_words = query.strip().split()
         tsquery_str = " & ".join(query_words)
-        
+
         # Build SQL with metadata filters
         params: list[Any] = [tsquery_str]
         where_parts: list[str] = ["content_tsvector @@ to_tsquery('english', $1)"]
-        
+
         # Add kb_id filter if present
         if self.kb_id:
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
-        
+
         # Apply metadata filters via Python-side filtering (for consistency)
         where_clause = " AND ".join(where_parts)
-        
+
         # Use ts_rank for relevance scoring
         # ts_rank considers term frequency and document length
         sql = f"""
@@ -1068,20 +1052,20 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             LIMIT ${len(params) + 1}
         """
         params.append(top_k)
-        
+
         results: list[tuple[Document, float]] = []
-        
+
         async with self._pool.acquire() as conn:
             try:
                 rows = await conn.fetch(sql, *params)
-                
+
                 for row in rows:
                     rank = float(row["rank"]) if row["rank"] is not None else 0.0
-                    
+
                     # Normalize ts_rank score to 0.0-1.0 range
                     # ts_rank typically returns 0.0-1.0 but can exceed 1.0
                     normalized_score = self._normalize_ts_rank_score(rank)
-                    
+
                     # Parse metadata
                     md_raw = row.get("chunk_metadata") or {}
                     if isinstance(md_raw, str):
@@ -1091,15 +1075,15 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                             md = {}
                     else:
                         md = md_raw or {}
-                    
+
                     # Flatten custom metadata for filtering
                     if isinstance(md, dict) and isinstance(md.get("custom"), dict):
                         md = {**md, **md["custom"]}
-                    
+
                     # Apply metadata filters (Python-side for consistency with semantic search)
                     if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                         continue
-                    
+
                     # Enrich metadata with search source and scores
                     md_out = {
                         **md,
@@ -1108,7 +1092,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         "ts_rank_score": rank,
                         "ts_rank_normalized_score": normalized_score,
                     }
-                    
+
                     # Merge critical columns back into metadata
                     try:
                         md_out["document_id"] = row.get("document_id", md_out.get("document_id"))
@@ -1116,41 +1100,41 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         md_out["source_file"] = row.get("source_file", md_out.get("source_file"))
                     except Exception:
                         pass
-                    
+
                     doc = Document(
                         id=row["id"],
                         content=row["content"],
                         metadata=md_out,
                     )
                     results.append((doc, normalized_score))
-                    
+
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
                 return []
-        
+
         return results
 
     def _normalize_ts_rank_score(self, score: float) -> float:
         """
         Normalize ts_rank score to 0.0-1.0 range for consistency with semantic search.
-        
+
         ts_rank typically returns values in 0.0-1.0 range but can exceed 1.0
         for documents with very high term frequency. We apply a gentle normalization
         using a sigmoid-like function to keep scores in the 0.0-1.0 range.
-        
+
         Args:
             score: Raw ts_rank score
-            
+
         Returns:
             Normalized score in 0.0-1.0 range
         """
         if score <= 0.0:
             return 0.0
-        
+
         # For scores <= 1.0, return as-is
         if score <= 1.0:
             return score
-        
+
         # For scores > 1.0, apply gentle compression
         # This preserves relative ordering while keeping values < 1.0
         # Formula: 1 - (1 / (1 + score))
@@ -1314,7 +1298,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             query_field_embeddings=kwargs.get("query_field_embeddings"),
         )
 
-    async def load(self, path: str):
+    async def load(self, _path: str):
         """Initialize connection pool."""
         await self._bootstrap()
 

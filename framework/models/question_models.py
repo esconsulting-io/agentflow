@@ -81,6 +81,4 @@ class QuestionPermissionError(Exception):
     def __init__(self, responder: str, request_id: str):
         self.responder = responder
         self.request_id = request_id
-        super().__init__(
-            f"User '{responder}' is not authorized to respond to question request '{request_id}'"
-        )
+        super().__init__(f"User '{responder}' is not authorized to respond to question request '{request_id}'")

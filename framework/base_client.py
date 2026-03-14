@@ -79,7 +79,7 @@ def client(name: str | None = None):
         _client_registry[client_name] = instance
 
         @functools.wraps(cls)
-        def wrapper(*args, **kwargs):
+        def wrapper(*_args, **_kwargs):
             return instance
 
         return wrapper

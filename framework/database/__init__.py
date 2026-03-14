@@ -5,7 +5,7 @@ This module provides a unified database interface with support for multiple back
 
 For multi-tenant deployments, use TenantDatabase:
     from framework.database import TenantDatabase
-    
+
     db = TenantDatabase(tenant_name)
     async with db.session() as session:
         # All queries scoped to tenant's database
@@ -25,9 +25,9 @@ from framework.database.base import (
 )
 from framework.database.connection import (
     close_database,
+    get_current_tenant,
     get_database,
     health_check_database,
-    get_current_tenant,
     set_current_tenant,
 )
 from framework.database.postgresql import PostgreSQLDatabase

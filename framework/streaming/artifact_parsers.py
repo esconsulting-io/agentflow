@@ -3,10 +3,12 @@ Artifact parsers for converting XML content to structured data.
 
 Uses generic XML-to-dict parsing for all artifact types.
 """
+
 import json
 import re
-import xmltodict
 from typing import Any
+
+import xmltodict
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -77,7 +79,8 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "sparkline",
     "calendar",
     "meetings",
-    "activity_timeline",
+    "account_activity_timeline",
+    "contact_activity_timeline",
 }
 
 # Tags that use self-closing syntax: <tag attr="..." />
@@ -90,9 +93,7 @@ SELF_CLOSING_TAGS: set[str] = {
 ALL_BUFFERED_TAGS: set[str] = ARTIFACT_TYPES | UI_COMPONENT_TAGS
 
 
-def _extract_inner_content_from_artifact_xml(
-    artifact_type: str, xml_content: str
-) -> str | None:
+def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: str) -> str | None:
     """Extract inner content from <artifact_type ...>...</artifact_type>."""
     if not isinstance(xml_content, str) or not artifact_type:
         return None
@@ -130,9 +131,7 @@ def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
     if not stripped_payload:
         return None
 
-    if not (
-        stripped_payload.startswith("{") or stripped_payload.startswith("[")
-    ):
+    if not (stripped_payload.startswith("{") or stripped_payload.startswith("[")):
         return None
 
     try:
@@ -149,11 +148,11 @@ def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
 
 def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
-    
+
     Args:
         artifact_type: The type of artifact (e.g., "draft_email")
         xml_content: The full XML content including tags
-    
+
     Returns:
         Structured artifact content as a dict
     """
@@ -172,10 +171,10 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
 
         # Parse XML to dict
         parsed = xmltodict.parse(xml_content)
-        
+
         # Extract the artifact content (removes the outer tag)
         data = parsed.get(artifact_type, {})
-        
+
         # Remove any XML attributes (prefixed with @)
         if isinstance(data, dict):
             return {k: v for k, v in data.items() if not k.startswith("@")}
@@ -203,7 +202,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
             return {}
 
         return {"value": data}
-        
+
     except Exception as e:
         logger.error(f"Failed to parse {artifact_type} artifact: {e}")
         # Return raw content on parse error
@@ -212,7 +211,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
 
 def register_artifact_type(artifact_type: str) -> None:
     """Register a new artifact type.
-    
+
     Args:
         artifact_type: The artifact type identifier (matches XML tag name)
     """

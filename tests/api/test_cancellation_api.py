@@ -397,7 +397,7 @@ class CancellationAPITests:
                 else:
                     print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
                     raise AssertionError()  # Test failed
-            except asyncio.TimeoutError as e:
+            except asyncio.TimeoutError:
                 print("   ❌ Task did not complete in time")
                 task.cancel()
                 raise AssertionError()  # Test failed

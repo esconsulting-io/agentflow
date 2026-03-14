@@ -31,23 +31,23 @@ logger = get_logger()
 class QueryProcessor:
     """
     Handles all query transformation steps before search execution.
-    
+
     Responsibilities:
     - Query rewriting (conversation-aware, standalone query generation)
     - Query expansion (synonym/related term addition via pipeline processor)
     - HyDE (Hypothetical Document Embeddings via pipeline processor)
     - Multi-query generation (creating diverse query variants for improved recall)
-    
+
     All query enhancement features are implemented as QueryPipeline processors:
     - HyDEProcessor: Generates hypothetical answer passages
     - QueryExpansionProcessor: Adds synonyms and related terms
     - MultiQueryProcessor: Generates multiple query variants
-    
+
     Does NOT handle:
     - Search execution (use SearchExecutor)
     - Result processing, ranking, or reranking (use ResultProcessor)
     - Direct embedding generation (delegated to embedder)
-    
+
     Example usage:
         processor = QueryProcessor(kb)
         processed_query, queries = await processor.process_query(request)
@@ -104,7 +104,7 @@ class QueryProcessor:
     ) -> list[str]:
         """
         Apply query processing through the pipeline with dynamically enabled processors.
-        
+
         This method builds a temporary pipeline with processors enabled based on
         the request flags (enable_hyde, enable_query_expansion, enable_query_processors).
         """
@@ -123,7 +123,7 @@ class QueryProcessor:
 
         # Check if LLM service is available (required for all processors)
         has_llm_service = ServiceRegistry.has("llm_service")
-        
+
         if not has_llm_service:
             logger.debug("LLM service not available, skipping query enhancement processors")
             return [query]
@@ -146,7 +146,9 @@ class QueryProcessor:
                     enabled=True,
                     parallel=True,
                     priority=45,
-                    config=request.query_processor_config.get("expansion", {}) if request.query_processor_config else {},
+                    config=request.query_processor_config.get("expansion", {})
+                    if request.query_processor_config
+                    else {},
                 )
                 pipeline.add_processor(QueryExpansionProcessor(config=expansion_config))
                 processors_added.append("query_expansion")
@@ -157,13 +159,15 @@ class QueryProcessor:
                 if request.enable_query_processors is not None
                 else self.kb.enable_query_processors
             )
-            
+
             if use_query_processors:
                 multi_config = QueryProcessorConfig(
                     enabled=True,
                     parallel=True,
                     priority=50,
-                    config=request.query_processor_config.get("multi_query", {}) if request.query_processor_config else {},
+                    config=request.query_processor_config.get("multi_query", {})
+                    if request.query_processor_config
+                    else {},
                 )
                 pipeline.add_processor(MultiQueryProcessor(config=multi_config))
                 processors_added.append("multi_query")
@@ -207,7 +211,7 @@ class QueryProcessor:
 class SearchExecutor:
     """
     Handles the actual search execution across vector databases.
-    
+
     Responsibilities:
     - Executing searches against the vector database (PGVector)
     - Managing search concurrency with semaphores
@@ -216,15 +220,15 @@ class SearchExecutor:
     - Applying metadata filters and SQL filters
     - Handling context window expansion for surrounding chunks
     - Multi-vector search (title embeddings, field embeddings)
-    
+
     Does NOT handle:
     - Query preprocessing/transformation (use QueryProcessor)
     - Result fusion, ranking, or reranking (use ResultProcessor)
     - Result format conversion to Document objects (use ResultProcessor)
-    
+
     The SearchExecutor can run multiple searches in parallel for multi-query
     retrieval, with configurable concurrency limits from YAML config.
-    
+
     Example usage:
         executor = SearchExecutor(kb)
         results = await executor.execute_searches(queries, request)
@@ -319,7 +323,7 @@ class SearchExecutor:
         enhanced_filters = request.get_enhanced_filters()
         filters_sql = request.additional_params.get("filters_sql")
         add = request.additional_params
-        
+
         title_alpha = add.get("title_alpha") or self.kb.default_title_alpha
         field_alphas = add.get("field_alphas") or self.kb.default_field_alphas
 
@@ -350,23 +354,23 @@ class SearchExecutor:
 class ResultProcessor:
     """
     Handles result processing: fusion, ranking, reranking, and formatting.
-    
+
     Responsibilities:
     - Result fusion (Reciprocal Rank Fusion for multi-query results)
     - Deterministic ranking by score and document ID
     - Result limiting to requested top_k
     - Document format conversion (SearchResult -> Document with enriched metadata)
     - Reranking via configured reranker model (if enabled)
-    
+
     Does NOT handle:
     - Query processing (use QueryProcessor)
     - Search execution (use SearchExecutor)
     - MMR (Maximal Marginal Relevance) - handled at KnowledgeBase level
     - Context window expansion - handled in retrieval tool post-MMR
-    
+
     The ResultProcessor uses Reciprocal Rank Fusion (RRF) to combine results
     from multiple queries, with the k parameter configurable via YAML.
-    
+
     Example usage:
         processor = ResultProcessor(kb)
         documents = await processor.process_results(results, request, processed_query)
@@ -425,6 +429,7 @@ class ResultProcessor:
             return results
 
         from collections import defaultdict
+
         from framework.knowledge.mixins.result_fusion import fuse_multi_query_results
 
         # Group by query
@@ -437,12 +442,13 @@ class ResultProcessor:
 
         # Convert back to SearchResult objects
         return [
-            SearchResult(document=doc, score=score, source_query="fused", source_type=ResultSource.FUSED) 
+            SearchResult(document=doc, score=score, source_query="fused", source_type=ResultSource.FUSED)
             for doc, score in fused_results
         ]
 
     def _rank_and_limit_results(self, results: list[SearchResult], request: SearchParams) -> list[SearchResult]:
         """Sort results by score and apply initial limiting."""
+
         # Deterministic sort: score desc, document id asc
         def _doc_id(result: SearchResult) -> str:
             try:
@@ -479,24 +485,24 @@ class ResultProcessor:
 class SearchOrchestrator:
     """
     Orchestrates the complete search workflow using smaller, focused components.
-    
+
     Components:
     - QueryProcessor: Handles all query transformation (rewriting, expansion, HyDE, multi-query)
     - SearchExecutor: Handles actual search execution against vector databases
     - ResultProcessor: Handles fusion, ranking, reranking, and document formatting
-    
+
     Workflow:
     1. Query processing: Transform/expand the user query into one or more search queries
     2. Search execution: Execute searches for all queries in parallel (with concurrency limits)
     3. Result processing: Fuse, rank, rerank, and format results into final Documents
-    
+
     Benefits over monolithic approach:
     - Each component has a single responsibility
     - Components can be tested independently
     - Easier to understand and maintain
     - Clear interfaces between processing stages
     - Configuration can be applied at each stage
-    
+
     Example usage:
         orchestrator = SearchOrchestrator(kb)
         response = await orchestrator.search(request)

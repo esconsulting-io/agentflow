@@ -3,16 +3,17 @@ SubAgent class - agents that can be called as tools by master agents.
 
 Sub-agents maintain their own state, inherit context from parent, and follow Executable protocol.
 """
+
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
-from framework.logging.enhanced_logger import get_logger
 from framework.llm.model_registry import get_supported_model_ids
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
@@ -23,10 +24,17 @@ logger = get_logger()
 
 class SubAgent(Agent):
     """Sub-agent callable as a tool by master agents."""
+
     _default_icon = "users"
 
-    def __init__(self, name: str | None = None, description: str | None = None,
-                 icon: str | None = None, master_agent_name: str | None = None, **config_overrides):
+    def __init__(
+        self,
+        name: str | None = None,
+        description: str | None = None,
+        icon: str | None = None,
+        master_agent_name: str | None = None,
+        **config_overrides,
+    ):
         """Initialize the SubAgent."""
         super().__init__(name=name, description=description, icon=icon, **config_overrides)
         self._id = str(uuid.uuid4())
@@ -56,14 +64,14 @@ class SubAgent(Agent):
                 ),
             ),
             "model": (
-                Optional[str],
+                str | None,
                 Field(
                     default=None,
                     description="Override the default LLM model for this sub-agent call.",
                 ),
             ),
             "temperature": (
-                Optional[float],
+                float | None,
                 Field(
                     default=None,
                     ge=0.0,
@@ -100,26 +108,32 @@ class SubAgent(Agent):
             },
         }
 
-    async def execute_as_tool(self, message: str, conversation_id: str | None = None,
-                              model: str | None = None, temperature: float | None = None, blocking: bool = True, reasoning_effort: str | None = None,
-                              parent_call_id: str | None = None, message_id: str | None = None,
-                              conversation_history: list[dict[str, Any]] | None = None,
-                              call_id: str | None = None, **kwargs) -> AsyncIterator[Event]:
+    async def execute_as_tool(
+        self,
+        message: str,
+        conversation_id: str | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        blocking: bool = True,
+        reasoning_effort: str | None = None,
+        parent_call_id: str | None = None,
+        message_id: str | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
+        call_id: str | None = None,
+        **kwargs,
+    ) -> AsyncIterator[Event]:
         """Execute as a tool and yield events.
-        
+
         Args:
             call_id: The call_id to use. When called from a tool wrapper, this should
                      be the wrapper's call_id so nested tool calls have correct parent.
         """
-        if 'selected_tools' not in kwargs or kwargs['selected_tools'] is None:
-            kwargs['selected_tools'] = ['all']
+        if "selected_tools" not in kwargs or kwargs["selected_tools"] is None:
+            kwargs["selected_tools"] = ["all"]
         if model is not None:
             supported_models = set(get_supported_model_ids())
             if model not in supported_models:
-                raise ValueError(
-                    f"Unsupported model override '{model}'. "
-                    f"Supported models: {sorted(supported_models)}"
-                )
+                raise ValueError(f"Unsupported model override '{model}'. Supported models: {sorted(supported_models)}")
         kwargs["blocking"] = blocking
         if call_id is None:
             call_id = build_call_id("sub_agent")

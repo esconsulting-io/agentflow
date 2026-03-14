@@ -5,59 +5,59 @@ A Python SDK for programmatically creating and managing agents, tools, and knowl
 
 Usage:
     import agentflow as af
-    
+
     # Initialize the client (sets global endpoint)
     af.Client(endpoint="http://localhost:8000")
-    
+
     # Quick chat with default agent (MainAgent)
     response = await af.chat("Hello!")
-    
+
     # Or use environment variable:
     # export AGENTFLOW_ENDPOINT=http://localhost:8000
-    
+
     # Create a new agent
     agent = await af.Agent.create(
         name="MyAgent",
         system_prompt="You are a helpful assistant...",
     )
-    
+
     # Get an existing agent
     agent = await af.Agent.get("MeetingsAgent")
-    
+
     # Register a tool from a function
     async def calculate(x: int, y: int) -> int:
         '''Add two numbers.'''
         return x + y
-    
+
     await agent.register_tool(calculate)
-    
+
     # Work with knowledge bases
     kb = await af.KnowledgeBase.get("Company Docs")
     results = await kb.search("How do I submit expenses?")
-    
+
     # Register knowledge base with agent
     await agent.register_knowledge_base(kb)
-    
+
     # List all knowledge bases
     all_kbs = await af.KnowledgeBase.list()
-    
+
     # Get typed responses
     from pydantic import BaseModel
-    
+
     class Analysis(BaseModel):
         sentiment: str
         confidence: float
-    
+
     result = await agent.chat("Analyze: Great product!", response_model=Analysis)
     print(result.sentiment)  # Typed!
 """
 
 from agentflow.agent import Agent, AgentConfig, SubAgent
-from agentflow.tool import Tool, ToolConfig
 from agentflow.client import Client
-from agentflow.system import System, HealthStatus, SystemInfo
 from agentflow.conversation import Conversation, ConversationInfo, Message
-from agentflow.knowledge_base import KnowledgeBase, KBConfig, SearchResult, KB
+from agentflow.knowledge_base import KB, KBConfig, KnowledgeBase, SearchResult
+from agentflow.system import HealthStatus, System, SystemInfo
+from agentflow.tool import Tool, ToolConfig
 
 __all__ = [
     # Client
@@ -103,9 +103,9 @@ async def chat(
 ):
     """
     Quick chat with an agent.
-    
+
     Uses the default agent (MainAgent) if no agent specified.
-    
+
     Args:
         message: User message
         agent: Agent name, ID, or Agent instance (default: MainAgent)
@@ -113,28 +113,28 @@ async def chat(
         stream: Whether to stream the response
         response_model: Optional Pydantic model for structured output
         **kwargs: Additional parameters
-        
+
     Returns:
         Agent response (string, typed model, or async generator)
-        
+
     Example:
         import agentflow as af
-        
+
         af.Client(endpoint="http://localhost:8000")
-        
+
         # Quick chat with default agent
         response = await af.chat("What's the weather like?")
-        
+
         # Chat with specific agent
         response = await af.chat("Hello", agent="MeetingsAgent")
-        
+
         # Get typed response
         from pydantic import BaseModel
-        
+
         class Weather(BaseModel):
             temperature: int
             conditions: str
-        
+
         weather = await af.chat(
             "What's the weather in NYC?",
             response_model=Weather
@@ -147,7 +147,7 @@ async def chat(
         agent_instance = await Agent.get(agent)
     else:
         agent_instance = agent
-    
+
     return await agent_instance.chat(
         message,
         conversation_id=conversation_id,
@@ -167,7 +167,7 @@ async def run(
 ):
     """
     Alias for chat(). Run a message through an agent.
-    
+
     See chat() for full documentation.
     """
     return await chat(

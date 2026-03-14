@@ -7,13 +7,13 @@ SSE responses, preventing ERR_INCOMPLETE_CHUNKED_ENCODING errors.
 
 import asyncio
 from collections.abc import AsyncGenerator
+
 import pytest
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import Event
-from framework.utils.sse import create_sse_response
 from framework.models.agent_models import RetrievalResult
-from framework.models.executable import EventType
+from framework.models.executable import Event, EventType
+from framework.utils.sse import create_sse_response
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.mock_only, pytest.mark.slow, pytest.mark.streaming]

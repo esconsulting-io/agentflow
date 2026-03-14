@@ -1,21 +1,22 @@
 import types
+from unittest.mock import AsyncMock
+
 import pytest
 from httpx import ASGITransport, AsyncClient
-from unittest.mock import AsyncMock
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
-from app.endpoints import execution as execution_endpoints
+from app.asgi import app
 from app.endpoints import capabilities as capabilities_endpoints
+from app.endpoints import execution as execution_endpoints
+from app.endpoints.shared import set_agent_registry
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
-from app.asgi import app
-from app.endpoints.shared import set_agent_registry
 
 
 class InMemoryAgentRegistry:

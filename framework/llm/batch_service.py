@@ -4,7 +4,9 @@ Centralized batch processing service for LLM operations.
 
 import asyncio
 import json
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
+
 from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
 
@@ -14,19 +16,19 @@ logger = get_logger()
 class BatchLLMService:
     """
     General-purpose batch processing service for LLM operations.
-    
+
     Simple interface: provide items and prompts, get results.
     """
-    
+
     def __init__(self, llm_service):
         """
         Initialize with LLM service.
-        
+
         Args:
             llm_service: The LiteLLM service instance
         """
         self.llm_service = llm_service
-    
+
     async def process_batch(
         self,
         items: list[Any],
@@ -41,7 +43,7 @@ class BatchLLMService:
     ) -> list[dict]:
         """
         Process a batch of items through the LLM.
-        
+
         Args:
             items: List of items to process
             build_messages: Function that takes an item and returns messages list
@@ -51,7 +53,7 @@ class BatchLLMService:
             response_format: Optional response format (e.g., JSON schema)
             max_concurrent: Max concurrent LLM calls
             tenant_id: Tenant ID for multi-tenant support
-        
+
         Returns:
             List of results with structure:
             [
@@ -64,7 +66,7 @@ class BatchLLMService:
             return []
         if cancellation_token and cancellation_token.is_set():
             raise OperationCancelled("batch")
-        
+
         # Build message sets for all items
         message_sets = []
         for item in items:
@@ -77,7 +79,7 @@ class BatchLLMService:
                 logger.error(f"Failed to build messages for item: {e}")
                 # Add empty messages to maintain index alignment
                 message_sets.append([{"role": "user", "content": "Error: Failed to build prompt"}])
-        
+
         # Process with LLM service create_batch_completion
         llm_results = await self.llm_service.create_batch_completion(
             message_sets=message_sets,
@@ -90,20 +92,16 @@ class BatchLLMService:
             tenant_id=tenant_id,
             cancellation_token=cancellation_token,
         )
-        
+
         # Format results
         results = []
-        for item, llm_result in zip(items, llm_results):
+        for _item, llm_result in zip(items, llm_results, strict=False):
             if not llm_result.get("success"):
-                results.append({
-                    "success": False,
-                    "result": None,
-                    "error": llm_result.get("error", "Unknown error")
-                })
+                results.append({"success": False, "result": None, "error": llm_result.get("error", "Unknown error")})
                 continue
-            
+
             content = llm_result.get("content")
-            
+
             # Parse JSON if response_format was used
             if response_format and content:
                 try:
@@ -117,25 +115,17 @@ class BatchLLMService:
                                 content = content[start:end]
                         elif content.startswith("```"):
                             lines = content.split("\n")
-                            content = "\n".join([l for l in lines if not l.strip().startswith("```")])
-                        
+                            content = "\n".join([line for line in lines if not line.strip().startswith("```")])
+
                         # Parse JSON
                         content = json.loads(content)
                 except json.JSONDecodeError as e:
                     logger.warning(f"Failed to parse JSON response: {e}")
-                    results.append({
-                        "success": False,
-                        "result": None,
-                        "error": f"Invalid JSON response: {e}"
-                    })
+                    results.append({"success": False, "result": None, "error": f"Invalid JSON response: {e}"})
                     continue
-            
-            results.append({
-                "success": True,
-                "result": content,
-                "error": None
-            })
-        
+
+            results.append({"success": True, "result": content, "error": None})
+
         return results
 
 

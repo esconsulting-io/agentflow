@@ -18,7 +18,7 @@ except ImportError:
 
         if not hasattr(bs4, "__spec__") or bs4.__spec__ is None:
             bs4.__spec__ = importlib.util.find_spec("bs4")
-    except:
+    except Exception:
         pass
 
 

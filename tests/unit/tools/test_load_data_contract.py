@@ -4,7 +4,6 @@ import pytest
 
 from tools.data import load_data as load_data_module
 
-
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 

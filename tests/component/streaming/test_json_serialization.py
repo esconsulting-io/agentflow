@@ -1,7 +1,7 @@
 import pytest
 
-from framework.utils.sse import safe_json_serialize
 from framework.models.executable import Event
+from framework.utils.sse import safe_json_serialize
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.core]

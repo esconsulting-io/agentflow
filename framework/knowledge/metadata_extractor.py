@@ -19,10 +19,10 @@ from framework.logging.enhanced_logger import get_logger
 
 # Optional imports for enhanced metadata extraction
 try:
-    from langchain.text_splitter import MarkdownHeaderTextSplitter
+    from langchain.text_splitter import MarkdownHeaderTextSplitter  # noqa: F401
 
     # Migrate to community loader per deprecation
-    from langchain_community.document_loaders import UnstructuredPDFLoader
+    from langchain_community.document_loaders import UnstructuredPDFLoader  # noqa: F401
 
     LANGCHAIN_AVAILABLE = True
 except ImportError:
@@ -167,7 +167,7 @@ class MetadataExtractor:
             )
 
             from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-            
+
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
@@ -177,7 +177,7 @@ class MetadataExtractor:
 
             if completion and hasattr(completion, "choices") and completion.choices:
                 output = completion.choices[0].message.content or ""
-                lines = [l.strip() for l in output.split("\n") if l.strip()]
+                lines = [line.strip() for line in output.split("\n") if line.strip()]
                 summary_text = None
                 topics_list: list[str] = []
                 if lines:
@@ -393,10 +393,10 @@ class MetadataExtractor:
             # Simple readability approximation
             score = 206.835 - (1.015 * avg_words_per_sentence) - (84.6 * avg_chars_per_word / avg_words_per_sentence)
             return max(0.0, min(100.0, score))
-        except:
+        except Exception:
             return 0.0
 
-    async def _extract_pdf_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_pdf_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""
         import fitz  # PyMuPDF
 
@@ -415,7 +415,7 @@ class MetadataExtractor:
         doc.close()
         return enhanced
 
-    async def _extract_docx_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_docx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""
         import docx
 
@@ -444,7 +444,7 @@ class MetadataExtractor:
 
         return enhanced
 
-    async def _extract_markdown_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_markdown_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract Markdown-specific metadata."""
         # Extract YAML frontmatter if present
         frontmatter = {}
@@ -455,7 +455,7 @@ class MetadataExtractor:
                 parts = content.split("---", 2)
                 if len(parts) >= 3:
                     frontmatter = yaml.safe_load(parts[1])
-            except:
+            except Exception:
                 pass
 
         # Extract structure
@@ -463,7 +463,7 @@ class MetadataExtractor:
 
         return {**frontmatter, **structure, "extraction_method": "markdown_parser"}
 
-    async def _extract_html_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_html_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract HTML-specific metadata."""
         structure = self._extract_html_structure(content)
 
@@ -479,19 +479,19 @@ class MetadataExtractor:
                 content_val = match.group(2)
                 if name in ["description", "keywords", "author"]:
                     meta_data[name] = content_val
-        except:
+        except Exception:
             pass
 
         return {**structure, **meta_data, "extraction_method": "html_parser"}
 
-    async def _extract_text_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_text_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract plain text metadata."""
         return {
             **self._extract_generic_structure(content),
             "extraction_method": "text_parser",
         }
 
-    async def _extract_json_metadata(self, file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_json_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract JSON-specific metadata."""
         import json
 

@@ -7,8 +7,9 @@ This module provides REST API endpoints for email operations:
 - POST /emails/query - Query emails using fetchEmails filters
 """
 
-import logging
+import asyncio
 import base64
+import logging
 import mimetypes
 from typing import Any
 
@@ -16,10 +17,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
+from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.s3_service import get_s3_service
 from tools.graphql.client_singleton import get_graphql_client
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
@@ -31,6 +34,7 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 # GraphQL queries & mutations
 # ---------------------------------------------------------------------------
+
 
 def _build_fetch_emails_query(*, include_snippet: bool) -> str:
     snippet_field = "\n    snippet" if include_snippet else ""
@@ -51,6 +55,7 @@ query FetchEmails($input: FetchEmailsInput) {{
   }}
 }}
 """
+
 
 FETCH_RELATED_EMAILS_QUERY = _build_fetch_emails_query(include_snippet=True)
 FETCH_RELATED_EMAILS_TIMELINE_QUERY = _build_fetch_emails_query(include_snippet=False)
@@ -75,6 +80,7 @@ mutation SendEmail($input: SendEmailInput!) {
 }
 """
 
+
 class RelatedEmailRecipient(BaseModel):
     email: str | None = None
 
@@ -88,15 +94,12 @@ def normalize_ids(values: list[str] | None) -> list[str]:
 def normalize_emails(values: list[str] | None) -> list[str]:
     if not values:
         return []
-    return [
-        value.strip().lower()
-        for value in values
-        if isinstance(value, str) and value.strip()
-    ]
+    return [value.strip().lower() for value in values if isinstance(value, str) and value.strip()]
 
 
 class CreateDraftRequest(BaseModel):
     """Request to create an email draft"""
+
     to: str = Field(..., description="Recipient email address")
     subject: str = Field(..., description="Email subject line")
     body: str = Field(..., description="Email body content (can be HTML)")
@@ -110,6 +113,7 @@ class CreateDraftRequest(BaseModel):
 
 class CreateDraftResponse(BaseModel):
     """Response after creating an email draft"""
+
     success: bool = Field(..., description="Whether draft was created successfully")
     draft_id: str | None = Field(None, description="Gmail draft ID")
     gmail_url: str | None = Field(None, description="URL to open draft in Gmail")
@@ -118,6 +122,7 @@ class CreateDraftResponse(BaseModel):
 
 class SendEmailRequest(BaseModel):
     """Request to send an email"""
+
     to: str = Field(..., description="Recipient email address")
     subject: str = Field(..., description="Email subject line")
     body: str = Field(..., description="Email body content (can be HTML)")
@@ -131,6 +136,7 @@ class SendEmailRequest(BaseModel):
 
 class SendEmailResponse(BaseModel):
     """Response after sending an email"""
+
     success: bool = Field(..., description="Whether email was sent successfully")
     message_id: str | None = Field(None, description="Provider message ID (if available)")
     message: str = Field(..., description="Status message")
@@ -143,9 +149,8 @@ async def _resolve_attachments_for_graphql(
     if not attachments:
         return []
 
-    resolved: list[dict[str, str]] = []
-    s3_service = get_s3_service(tenant_name)
-
+    # Parse attachment refs (sync) and validate file_ids
+    parsed: list[tuple[str, str]] = []  # (file_id, declared_name)
     for attachment in attachments:
         file_id = ""
         declared_name = ""
@@ -157,39 +162,39 @@ async def _resolve_attachments_for_graphql(
 
         if not file_id:
             raise HTTPException(status_code=400, detail="Attachment file_id is required")
+        parsed.append((file_id, declared_name))
 
-        metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
-        if not metadata:
-            raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
+    # Fetch metadata + download pipelined per attachment, bounded concurrency
+    s3_service = get_s3_service(tenant_name)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-        s3_key = metadata.get("s3_key")
-        if not s3_key:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Attachment {file_id} is missing storage key",
-            )
+    async def _resolve_one(file_id: str, declared_name: str) -> dict[str, str]:
+        async with sem:
+            metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
+            if not metadata:
+                raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
+            s3_key = metadata.get("s3_key")
+            if not s3_key:
+                raise HTTPException(status_code=400, detail=f"Attachment {file_id} is missing storage key")
 
-        content_bytes = await s3_service.download_file(s3_key, return_content=True)
-        if not isinstance(content_bytes, (bytes, bytearray)):
-            raise HTTPException(
-                status_code=500,
-                detail=f"Attachment {file_id} content could not be loaded",
-            )
+            content_bytes = await s3_service.download_file(s3_key, return_content=True)
+            if not isinstance(content_bytes, (bytes, bytearray)):
+                raise HTTPException(status_code=500, detail=f"Attachment {file_id} content could not be loaded")
 
-        name = declared_name or str(metadata.get("original_name") or file_id)
-        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        content_base64 = base64.b64encode(content_bytes).decode("utf-8")
+            name = declared_name or str(metadata.get("original_name") or file_id)
+            content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            content_base64 = base64.b64encode(content_bytes).decode("utf-8")
+            return {"fileId": file_id, "name": name, "contentType": content_type, "contentBase64": content_base64}
 
-        resolved.append(
-            {
-                "fileId": file_id,
-                "name": name,
-                "contentType": content_type,
-                "contentBase64": content_base64,
-            }
-        )
-
-    return resolved
+    results = await asyncio.gather(
+        *(_resolve_one(fid, dname) for fid, dname in parsed),
+        return_exceptions=True,
+    )
+    # Re-raise the first error (all coroutines have completed)
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
+    return [r for r in results if not isinstance(r, BaseException)]
 
 
 def _validate_email_request(request: CreateDraftRequest | SendEmailRequest) -> None:
@@ -329,19 +334,14 @@ async def create_email_draft(
                 success=True,
                 draft_id=draft_id,
                 gmail_url=gmail_url,
-                message=draft_result_dict.get("message", "Draft created successfully")
+                message=draft_result_dict.get("message", "Draft created successfully"),
             )
         else:
             error_msg = (
-                draft_result_dict.get("message", "Unknown error")
-                if draft_result_dict
-                else "No response from server"
+                draft_result_dict.get("message", "Unknown error") if draft_result_dict else "No response from server"
             )
             return CreateDraftResponse(
-                success=False,
-                draft_id=None,
-                gmail_url=None,
-                message=f"Failed to create draft: {error_msg}"
+                success=False, draft_id=None, gmail_url=None, message=f"Failed to create draft: {error_msg}"
             )
 
     except HTTPException:
@@ -353,7 +353,7 @@ async def create_email_draft(
             request.subject,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to create email draft")
+        raise HTTPException(status_code=500, detail="Failed to create email draft") from None
 
 
 @router.post("/send", response_model=SendEmailResponse)
@@ -379,15 +379,11 @@ async def send_email(
             return SendEmailResponse(
                 success=True,
                 message_id=send_result.get("message_id"),
-                message=send_result.get("message") or f"Email sent successfully to {request.to}"
+                message=send_result.get("message") or f"Email sent successfully to {request.to}",
             )
         message_id = send_result.get("message_id") if isinstance(send_result, dict) else None
         message = send_result.get("message") if isinstance(send_result, dict) else None
-        return SendEmailResponse(
-            success=False,
-            message_id=message_id,
-            message=message or "Failed to send email"
-        )
+        return SendEmailResponse(success=False, message_id=message_id, message=message or "Failed to send email")
 
     except HTTPException:
         raise
@@ -398,7 +394,7 @@ async def send_email(
             request.subject,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to send email")
+        raise HTTPException(status_code=500, detail="Failed to send email") from None
 
 
 @router.post("/query", response_model=list[RelatedEmail])
@@ -464,21 +460,33 @@ async def query_emails(
                 if mapped.message_id:
                     merged[mapped.message_id] = mapped
 
-        # Account-scoped emails
+        # Build all scoped inputs, then execute concurrently (bounded)
+        scoped_inputs: list[dict[str, object]] = []
+
         if account_ids:
-            await execute_and_merge(dict(base_input))
+            scoped_inputs.append(dict(base_input))
 
-        # Recipient-scoped emails
         for recipient_email in recipient_emails:
-            scoped_input = dict(base_input)
-            scoped_input["recipientEmail"] = recipient_email
-            await execute_and_merge(scoped_input)
+            scoped_inputs.append({**base_input, "recipientEmail": recipient_email})
 
-        # Sender-scoped emails
         for sender_email in sender_emails:
-            scoped_input = dict(base_input)
-            scoped_input["senderEmail"] = sender_email
-            await execute_and_merge(scoped_input)
+            scoped_inputs.append({**base_input, "senderEmail": sender_email})
+
+        query_sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+
+        async def _bounded_execute(inp: dict[str, object]) -> None:
+            async with query_sem:
+                await execute_and_merge(inp)
+
+        # Results merge into `merged` dict; last-write-wins dedup on message_id.
+        # execute_and_merge is sync on dict writes so concurrent access is safe.
+        query_results = await asyncio.gather(
+            *(_bounded_execute(inp) for inp in scoped_inputs),
+            return_exceptions=True,
+        )
+        for qr in query_results:
+            if isinstance(qr, Exception):
+                raise qr
 
         results = list(merged.values())
         results.sort(
@@ -496,5 +504,4 @@ async def query_emails(
             sender_emails,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to fetch related emails")
-
+        raise HTTPException(status_code=500, detail="Failed to fetch related emails") from None

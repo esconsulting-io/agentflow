@@ -4,6 +4,7 @@ Executable base class and event system for tools, agents, and sub-agents.
 Execution lifecycle management and event streaming.
 LLM features and retry logic handled by dedicated modules.
 """
+
 import asyncio
 import time
 import uuid
@@ -44,22 +45,25 @@ class EventType(str, Enum):
     QUESTION_TIMEOUT = "question_timeout"
 
 
-USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset({
-    EventType.APPROVAL_REQUIRED,
-    EventType.APPROVAL_APPROVED,
-    EventType.APPROVAL_DENIED,
-    EventType.APPROVAL_TIMEOUT,
-    EventType.APPROVAL_ESCALATED,
-    EventType.APPROVAL_BYPASSED,
-    EventType.QUESTION_REQUIRED,
-    EventType.QUESTION_ANSWERED,
-    EventType.QUESTION_TIMEOUT,
-})
+USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED,
+        EventType.APPROVAL_APPROVED,
+        EventType.APPROVAL_DENIED,
+        EventType.APPROVAL_TIMEOUT,
+        EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_BYPASSED,
+        EventType.QUESTION_REQUIRED,
+        EventType.QUESTION_ANSWERED,
+        EventType.QUESTION_TIMEOUT,
+    }
+)
 
 
 @dataclass(frozen=True)
 class EventMetadata:
     """Metadata for events."""
+
     icon: str | None = None
     display_name: str | None = None
     label: str | None = None
@@ -88,7 +92,7 @@ class EventMetadata:
 class ExecutionContext:
     """
     Context for execution with metrics collection.
-    
+
     Attributes:
         call_id: Unique identifier for this execution.
         parent_call_id: Parent execution ID for nested calls.
@@ -101,6 +105,7 @@ class ExecutionContext:
             - False: Nested events are suppressed; only this execution's events are emitted.
             Note: Approval/question events always emit regardless of this setting.
     """
+
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
@@ -114,6 +119,7 @@ class ExecutionContext:
     bearer_token: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+
     class LLMMetrics(TypedDict):
         total_tokens: int
         input_tokens: int
@@ -160,8 +166,15 @@ class ExecutionContext:
         self.seq_counter += 1
         return current
 
-    def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str,
-                        context_window_size: int | None = None, context_usage_percentage: float | None = None):
+    def add_llm_metrics(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cost: float,
+        model: str,
+        context_window_size: int | None = None,
+        context_usage_percentage: float | None = None,
+    ):
         """Add LLM usage metrics."""
         self.metrics_collector["input_tokens"] += input_tokens
         self.metrics_collector["output_tokens"] += output_tokens
@@ -197,6 +210,7 @@ class ExecutionContext:
 @dataclass
 class ExecutionMetrics:
     """Metrics for execution performance and LLM usage."""
+
     duration: float | None = None
     success: bool = True
     error_type: str | None = None
@@ -241,6 +255,7 @@ class ExecutionMetrics:
 @dataclass
 class Event:
     """Universal event object for streaming execution results."""
+
     type: EventType
     call_id: str
     parent_call_id: str | None = None
@@ -258,28 +273,53 @@ class Event:
             self.root_call_id = self.call_id
 
     @classmethod
-    def start(cls, call_id: str, name: str, role: ExecutionType | str, input: Any,
-              parent_call_id: str | None = None, root_call_id: str | None = None,
-              metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
+    def start(
+        cls,
+        call_id: str,
+        name: str,
+        role: ExecutionType | str,
+        input: Any,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        metadata: EventMetadata | None = None,
+        seq: int | None = None,
+    ) -> "Event":
         """Create a start event."""
         role_value = role.value if hasattr(role, "value") else str(role)
-        return cls(EventType.START, call_id, parent_call_id, root_call_id,
-                   {"name": name, "role": role_value, "input": input},
-                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
-                   seq=seq)
+        return cls(
+            EventType.START,
+            call_id,
+            parent_call_id,
+            root_call_id,
+            {"name": name, "role": role_value, "input": input},
+            (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+            seq=seq,
+        )
 
     @classmethod
-    def delta(cls, call_id: str, content: Any, parent_call_id: str | None = None,
-              root_call_id: str | None = None, metadata: EventMetadata | None = None,
-              seq: int | None = None) -> "Event":
+    def delta(
+        cls,
+        call_id: str,
+        content: Any,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        metadata: EventMetadata | None = None,
+        seq: int | None = None,
+    ) -> "Event":
         """Create a delta event."""
-        return cls(EventType.DELTA, call_id, parent_call_id, root_call_id, content, metadata,
-                   seq=seq)
+        return cls(EventType.DELTA, call_id, parent_call_id, root_call_id, content, metadata, seq=seq)
 
     @classmethod
-    def end(cls, call_id: str, result: Any = None, metrics: ExecutionMetrics | None = None,
-            parent_call_id: str | None = None, root_call_id: str | None = None,
-            metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
+    def end(
+        cls,
+        call_id: str,
+        result: Any = None,
+        metrics: ExecutionMetrics | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        metadata: EventMetadata | None = None,
+        seq: int | None = None,
+    ) -> "Event":
         """Create an end event."""
         content = {"result": result, **(metrics.to_dict() if metrics else {})}
         if metadata and metadata.content_type:
@@ -292,19 +332,29 @@ class Event:
             else:
                 inferred = "text"
             resolved_metadata = (metadata or EventMetadata()).with_content_type(inferred)
-        return cls(EventType.END, call_id, parent_call_id, root_call_id, content,
-                   resolved_metadata,
-                   seq=seq)
+        return cls(EventType.END, call_id, parent_call_id, root_call_id, content, resolved_metadata, seq=seq)
 
     @classmethod
-    def error(cls, call_id: str, error_message: str, error_type: str = "ExecutionError",
-              parent_call_id: str | None = None, root_call_id: str | None = None,
-              metadata: EventMetadata | None = None, seq: int | None = None) -> "Event":
+    def error(
+        cls,
+        call_id: str,
+        error_message: str,
+        error_type: str = "ExecutionError",
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        metadata: EventMetadata | None = None,
+        seq: int | None = None,
+    ) -> "Event":
         """Create an error event."""
-        return cls(EventType.ERROR, call_id, parent_call_id, root_call_id,
-                   {"error_message": error_message, "error_type": error_type},
-                   (metadata or EventMetadata(content_type="json")).with_content_type("json"),
-                   seq=seq)
+        return cls(
+            EventType.ERROR,
+            call_id,
+            parent_call_id,
+            root_call_id,
+            {"error_message": error_message, "error_type": error_type},
+            (metadata or EventMetadata(content_type="json")).with_content_type("json"),
+            seq=seq,
+        )
 
 
 class Executable(ABC):
@@ -451,9 +501,12 @@ class Executable(ABC):
 
         # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
         # Tools already provide an explicit content_type via Tool.run().
-        if context.metadata and not context.metadata.content_type:
-            if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
-                context.metadata = context.metadata.with_content_type("markdown")
+        if (
+            context.metadata
+            and not context.metadata.content_type
+            and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+        ):
+            context.metadata = context.metadata.with_content_type("markdown")
 
         # Emit START for the root execution regardless of verbose so clients can
         # reliably bind stream lifecycle to a call_id. Nested START events remain
@@ -526,11 +579,7 @@ class Executable(ABC):
 
             # Persist a root-level cancelled assistant segment so timeline reconstruction
             # preserves the assistant turn across page refreshes.
-            if (
-                context.conversation_id
-                and self.role == ExecutionType.AGENT
-                and parent_call_id is None
-            ):
+            if context.conversation_id and self.role == ExecutionType.AGENT and parent_call_id is None:
                 try:
                     from framework.services.execution_service import ExecutionService
 
@@ -638,12 +687,7 @@ class Executable(ABC):
 
             # Root agent executions must always persist a metric row, including cancelled/failed runs.
             # Timeline reconstruction depends on this invariant for assistant metadata.
-            if (
-                not success
-                and self.role == ExecutionType.AGENT
-                and parent_call_id is None
-                and context.conversation_id
-            ):
+            if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
                 try:
                     from framework.services.execution_service import ExecutionService
 
@@ -661,22 +705,16 @@ class Executable(ABC):
                         primary_context_window_size = llm_metrics.get("context_window_size")
                     if primary_context_window_size is None:
                         primary_context_window_size = 0
-                    primary_context_usage_percentage = custom_metrics.get(
-                        "primary_context_usage_percentage"
-                    )
+                    primary_context_usage_percentage = custom_metrics.get("primary_context_usage_percentage")
                     if primary_context_usage_percentage is None:
-                        primary_context_usage_percentage = llm_metrics.get(
-                            "context_usage_percentage"
-                        )
+                        primary_context_usage_percentage = llm_metrics.get("context_usage_percentage")
                     if primary_context_usage_percentage is None:
                         primary_context_usage_percentage = 0.0
 
                     custom_metrics["primary_model"] = primary_model
                     custom_metrics["primary_total_tokens"] = primary_total_tokens
                     custom_metrics["primary_context_window_size"] = primary_context_window_size
-                    custom_metrics["primary_context_usage_percentage"] = (
-                        primary_context_usage_percentage
-                    )
+                    custom_metrics["primary_context_usage_percentage"] = primary_context_usage_percentage
 
                     await ExecutionService.log_execution_metrics(
                         call_id=call_id,
@@ -694,9 +732,7 @@ class Executable(ABC):
                             llm_calls=llm_metrics.get("llm_calls", 0),
                             models_used=models_used,
                             context_window_size=llm_metrics.get("context_window_size"),
-                            context_usage_percentage=llm_metrics.get(
-                                "context_usage_percentage"
-                            ),
+                            context_usage_percentage=llm_metrics.get("context_usage_percentage"),
                             custom_metrics=custom_metrics,
                         ),
                     )
@@ -714,7 +750,9 @@ class Executable(ABC):
                         duration=duration,
                         success=was_successful,
                         error_type="ToolError" if has_error else None,
-                        error_message=str(final_result.get("error_message", "")) if has_error and isinstance(final_result, dict) else None,
+                        error_message=str(final_result.get("error_message", ""))
+                        if has_error and isinstance(final_result, dict)
+                        else None,
                         total_tokens=llm_metrics["total_tokens"],
                         input_tokens=llm_metrics["input_tokens"],
                         output_tokens=llm_metrics["output_tokens"],
@@ -753,10 +791,7 @@ class Executable(ABC):
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for API responses."""
         # Resolve icon metadata
-        icon_metadata = IconResolver.get_icon_metadata(
-            icon=self.icon,
-            icon_type=getattr(self, "icon_type", None)
-        )
+        icon_metadata = IconResolver.get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
 
         return {
             "name": self.name,

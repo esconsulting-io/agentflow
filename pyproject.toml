@@ -42,8 +42,16 @@ select = [
     "TID", # flake8-tidy-imports
     "ARG", # flake8-unused-arguments
 ]
-ignore = []
+ignore = [
+    "B008",  # FastAPI uses Depends() in default arguments by design
+]
 dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI endpoints use Depends() for auth injection — params are used by the
+# framework even when not referenced in the function body.
+"app/endpoints/**/*.py" = ["ARG001"]
+"app/asgi.py" = ["ARG001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config", "core"]

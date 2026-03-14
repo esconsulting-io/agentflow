@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import logging
 import os
@@ -219,7 +220,9 @@ class DatadogHandler(logging.Handler):
             entry["error"] = {
                 "kind": str(record.exc_info[0]),
                 "message": str(record.exc_info[1]),
-                "stack": self.format(record) if self.formatter else logging.Formatter().formatException(record.exc_info),
+                "stack": self.format(record)
+                if self.formatter
+                else logging.Formatter().formatException(record.exc_info),
             }
 
         return entry
@@ -244,16 +247,14 @@ class DatadogHandler(logging.Handler):
             "Content-Type": "application/json",
             "DD-API-KEY": self._api_key,
         }
-        try:
+        with contextlib.suppress(Exception):
+            # Silently drop — we don't want logging failures to crash the app
             requests.post(
                 self.INTAKE_URL,
                 headers=headers,
                 data=json.dumps(batch, default=json_serialize_default),
                 timeout=10,
             )
-        except Exception:
-            # Silently drop — we don't want logging failures to crash the app
-            pass
 
     def close(self) -> None:
         self._shutdown.set()
@@ -303,11 +304,7 @@ class EnhancedLogger:
 
     def set_verbosity(self, level: int | str):
         """Set the minimum log level for the logger."""
-        if isinstance(level, str):
-            # Use _checkLevel for str -> int conversion
-            numeric_level = logging._checkLevel(level.upper())
-        else:
-            numeric_level = level
+        numeric_level = logging._checkLevel(level.upper()) if isinstance(level, str) else level
 
         if not isinstance(numeric_level, int):
             # Use getLevelName for int -> str conversion
@@ -407,7 +404,7 @@ class EnhancedLogger:
         conversation_id: str | None = None,
         message_id: str | None = None,
         call_id: str | None = None,
-        **kwargs,
+        **kwargs,  # noqa: ARG002
     ):
         """Internal logging method with context and filtering."""
         if level < self.min_level:

@@ -12,7 +12,6 @@ from fastapi import Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from app.endpoints.knowledge_bases import logger, router
-from framework.knowledge.knowledge_base import KnowledgeBase
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
@@ -29,17 +28,13 @@ class DocumentFilterRequest(BaseModel):
             {"$and": [{"category": "Support"}, {"sentiment": "negative"}]},
         ],
     )
-    limit: int | None = Field(
-        100, ge=1, le=1000, description="Maximum number of documents to return"
-    )
+    limit: int | None = Field(100, ge=1, le=1000, description="Maximum number of documents to return")
     offset: int = Field(0, ge=0, description="Number of documents to skip (pagination)")
     sort_by: str | None = Field(
         None,
         description="Metadata field to sort by (e.g., 'last_modified', 'category', 'urgency')",
     )
-    sort_order: str = Field(
-        "asc", description="Sort order: 'asc' or 'desc'", pattern="^(asc|desc)$"
-    )
+    sort_order: str = Field("asc", description="Sort order: 'asc' or 'desc'", pattern="^(asc|desc)$")
 
 
 class DocumentFilterResponse(BaseModel):
@@ -47,9 +42,7 @@ class DocumentFilterResponse(BaseModel):
 
     documents: list[dict[str, Any]] = Field(description="Filtered documents")
     total_returned: int = Field(description="Number of documents in this response")
-    filters_applied: dict[str, Any] | None = Field(
-        description="Filters that were applied"
-    )
+    filters_applied: dict[str, Any] | None = Field(description="Filters that were applied")
     pagination: dict[str, Any] = Field(description="Pagination information")
 
 
@@ -151,9 +144,7 @@ async def filter_kb_documents(
     try:
         kb = await get_kb_from_database(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         # List documents with filters
         documents = await kb.list_documents(
@@ -179,9 +170,7 @@ async def filter_kb_documents(
             )
 
         # Determine if there are more results
-        has_more = (
-            request.limit is not None and len(documents) == request.limit
-        )  # Simplified check
+        has_more = request.limit is not None and len(documents) == request.limit  # Simplified check
 
         return DocumentFilterResponse(
             documents=docs_data,
@@ -199,9 +188,7 @@ async def filter_kb_documents(
         raise
     except Exception as e:
         logger.error(f"Error filtering documents for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error filtering documents: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail=f"Error filtering documents: {str(e)}") from e
 
 
 @router.get(
@@ -219,7 +206,7 @@ async def get_kb_metadata_schema(
 ) -> dict[str, Any]:
     """
     Analyze KB documents to discover available metadata fields and values.
-    
+
     This endpoint inspects the actual metadata from documents in the KB to build
     a dynamic schema showing what fields are available and what values they contain.
     Perfect for building dynamic filter UIs that only show relevant options.
@@ -227,134 +214,129 @@ async def get_kb_metadata_schema(
     try:
         kb = await get_kb_from_database(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
-        
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+
         # Sample documents to analyze metadata
         sample_docs = await kb.list_documents(limit=sample_size)
-        
+
         if not sample_docs:
-            return {
-                "fields": [],
-                "total_documents_analyzed": 0,
-                "enrichment_enabled": bool(kb.enrichment_schema)
-            }
-        
+            return {"fields": [], "total_documents_analyzed": 0, "enrichment_enabled": bool(kb.enrichment_schema)}
+
         # Analyze metadata to discover fields and values
         field_analysis = {}
-        
+
         for doc in sample_docs:
             # Get flattened metadata (includes both direct fields and custom)
-            if hasattr(doc.metadata, '_to_mapping'):
+            if hasattr(doc.metadata, "_to_mapping"):
                 metadata = doc.metadata._to_mapping()
             else:
                 metadata = dict(doc.metadata) if doc.metadata else {}
-            
+
             # Also include custom metadata
-            if hasattr(doc.metadata, 'custom') and doc.metadata.custom:
+            if hasattr(doc.metadata, "custom") and doc.metadata.custom:
                 metadata.update(doc.metadata.custom)
-            
+
             for field, value in metadata.items():
-                if value is None or value == '':
+                if value is None or value == "":
                     continue
-                    
+
                 if field not in field_analysis:
-                    field_analysis[field] = {
-                        'type': None,
-                        'values': set(),
-                        'count': 0
-                    }
-                
-                field_analysis[field]['count'] += 1
-                
+                    field_analysis[field] = {"type": None, "values": set(), "count": 0}
+
+                field_analysis[field]["count"] += 1
+
                 # Determine field type and collect values
                 if isinstance(value, bool):
-                    field_analysis[field]['type'] = 'boolean'
-                    field_analysis[field]['values'].add(str(value).lower())
+                    field_analysis[field]["type"] = "boolean"
+                    field_analysis[field]["values"].add(str(value).lower())
                 elif isinstance(value, (int, float)):
-                    field_analysis[field]['type'] = 'number'
+                    field_analysis[field]["type"] = "number"
                     # For numbers, don't collect all values, just note the range
-                    if 'min' not in field_analysis[field]:
-                        field_analysis[field]['min'] = value
-                        field_analysis[field]['max'] = value
+                    if "min" not in field_analysis[field]:
+                        field_analysis[field]["min"] = value
+                        field_analysis[field]["max"] = value
                     else:
-                        field_analysis[field]['min'] = min(field_analysis[field]['min'], value)
-                        field_analysis[field]['max'] = max(field_analysis[field]['max'], value)
+                        field_analysis[field]["min"] = min(field_analysis[field]["min"], value)
+                        field_analysis[field]["max"] = max(field_analysis[field]["max"], value)
                 elif isinstance(value, list):
                     # Handle array values (like http_method_type: ["GET", "POST"])
-                    field_analysis[field]['type'] = 'select'  # Arrays are always select (multi-select)
+                    field_analysis[field]["type"] = "select"  # Arrays are always select (multi-select)
                     for item in value:
-                        if item and len(field_analysis[field]['values']) < 50:
-                            field_analysis[field]['values'].add(str(item))
+                        if item and len(field_analysis[field]["values"]) < 50:
+                            field_analysis[field]["values"].add(str(item))
                 elif isinstance(value, str):
                     # First check for known enriched metadata field types
-                    if field in ['sentiment'] or field.endswith('_sentiment'):
-                        field_analysis[field]['type'] = 'select'  # sentiment is always select type
-                    elif field in ['category', 'content_category', 'urgency', 'priority', 'department'] or field.endswith('_category'):
-                        field_analysis[field]['type'] = 'select'  # categories are select types
-                    elif 'method' in field.lower() and ('http' in field.lower() or 'api' in field.lower() or field.endswith('_type')):
-                        field_analysis[field]['type'] = 'select'  # HTTP methods are select
+                    if field in ["sentiment"] or field.endswith("_sentiment"):
+                        field_analysis[field]["type"] = "select"  # sentiment is always select type
+                    elif field in [
+                        "category",
+                        "content_category",
+                        "urgency",
+                        "priority",
+                        "department",
+                    ] or field.endswith("_category"):
+                        field_analysis[field]["type"] = "select"  # categories are select types
+                    elif "method" in field.lower() and (
+                        "http" in field.lower() or "api" in field.lower() or field.endswith("_type")
+                    ):
+                        field_analysis[field]["type"] = "select"  # HTTP methods are select
                     # Try to detect date fields (only for actual date-related field names)
-                    elif any(date_indicator in field.lower() for date_indicator in ['date', 'time', 'created', 'modified', '_at']):
-                        field_analysis[field]['type'] = 'date'
+                    elif any(
+                        date_indicator in field.lower()
+                        for date_indicator in ["date", "time", "created", "modified", "_at"]
+                    ):
+                        field_analysis[field]["type"] = "date"
                     # For text fields with limited unique values, treat as select
-                    elif len(field_analysis[field]['values']) < 20:
-                        field_analysis[field]['type'] = 'select'
+                    elif len(field_analysis[field]["values"]) < 20:
+                        field_analysis[field]["type"] = "select"
                     else:
-                        field_analysis[field]['type'] = 'text'
-                    
+                        field_analysis[field]["type"] = "text"
+
                     # Collect sample values for select fields
-                    if len(field_analysis[field]['values']) < 50:  # Reasonable limit
-                        field_analysis[field]['values'].add(str(value))
-        
+                    if len(field_analysis[field]["values"]) < 50:  # Reasonable limit
+                        field_analysis[field]["values"].add(str(value))
+
         # Convert analysis to frontend format
         fields = []
         for field_name, analysis in field_analysis.items():
             # Skip internal/technical fields that aren't useful for filtering
-            if field_name in ['id', 'content', 'embeddings', 'vector', 'chunk_quality']:
+            if field_name in ["id", "content", "embeddings", "vector", "chunk_quality"]:
                 continue
-                
+
             field_info = {
-                'value': field_name,
-                'label': field_name.replace('_', ' ').title(),
-                'type': analysis['type'] or 'text',
-                'description': f"Found in {analysis['count']}/{len(sample_docs)} documents",
-                'coverage': round(analysis['count'] / len(sample_docs) * 100, 1)
+                "value": field_name,
+                "label": field_name.replace("_", " ").title(),
+                "type": analysis["type"] or "text",
+                "description": f"Found in {analysis['count']}/{len(sample_docs)} documents",
+                "coverage": round(analysis["count"] / len(sample_docs) * 100, 1),
             }
-            
+
             # Add possible values for select fields
-            if analysis['type'] in ['select', 'boolean'] and analysis['values']:
-                values_list = sorted(list(analysis['values']))
-                field_info['possibleValues'] = values_list[:20]  # Limit to reasonable number
-                field_info['sampleValues'] = values_list[:5]
-            
+            if analysis["type"] in ["select", "boolean"] and analysis["values"]:
+                values_list = sorted(analysis["values"])
+                field_info["possibleValues"] = values_list[:20]  # Limit to reasonable number
+                field_info["sampleValues"] = values_list[:5]
+
             # Add range info for numbers
-            elif analysis['type'] == 'number' and 'min' in analysis:
-                field_info['min'] = analysis['min']
-                field_info['max'] = analysis['max']
-                field_info['sampleValues'] = [str(analysis['min']), str(analysis['max'])]
-            
+            elif analysis["type"] == "number" and "min" in analysis:
+                field_info["min"] = analysis["min"]
+                field_info["max"] = analysis["max"]
+                field_info["sampleValues"] = [str(analysis["min"]), str(analysis["max"])]
+
             fields.append(field_info)
-        
+
         # Sort by coverage (most common fields first) then by name
-        fields.sort(key=lambda x: (-x['coverage'], x['label']))
-        
+        fields.sort(key=lambda x: (-x["coverage"], x["label"]))
+
         return {
             "fields": fields,
             "total_documents_analyzed": len(sample_docs),
             "enrichment_enabled": bool(kb.enrichment_schema),
-            "analysis_metadata": {
-                "timestamp": datetime.now().isoformat(),
-                "kb_id": id,
-                "kb_name": kb.name
-            }
+            "analysis_metadata": {"timestamp": datetime.now().isoformat(), "kb_id": id, "kb_name": kb.name},
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error analyzing KB metadata schema for '{id}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error analyzing metadata schema: {str(e)}"
-        ) from e
+        raise HTTPException(status_code=500, detail=f"Error analyzing metadata schema: {str(e)}") from e

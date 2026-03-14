@@ -219,4 +219,3 @@ class ToolErrorData(BaseModel):
         description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', 'ToolNotFoundError')"
     )
     message: str = Field(description="Detailed error message")
-

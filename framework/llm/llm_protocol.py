@@ -108,11 +108,8 @@ class LLMService(Protocol):
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.
-        
+
         Maintains parity with create_chat_completion() - same async pattern, batch version.
         Returns list of result dicts with success, content, usage, cost, error fields.
         """
         pass
-
-
-

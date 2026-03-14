@@ -6,7 +6,6 @@ Provides comprehensive approval management with better error handling.
 """
 
 from datetime import datetime, timezone
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field

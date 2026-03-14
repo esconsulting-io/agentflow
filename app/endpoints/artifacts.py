@@ -6,18 +6,18 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Path, Body, Depends
+from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
+from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
-from framework.services.artifact_service import ArtifactService
 from framework.services.access_control_service import require_conversation_access
-from framework.database.base import ArtifactData
+from framework.services.artifact_service import ArtifactService
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -117,16 +117,19 @@ mutation DeleteAgentScheduledTask($uuid: ID!) {
 
 class ArtifactStateUpdate(BaseModel):
     """Request body for updating artifact state."""
+
     state: dict[str, Any]
 
 
 class ArtifactContentUpdate(BaseModel):
     """Request body for updating artifact content."""
+
     content: dict[str, Any]
 
 
 class ScheduleMeetingRequest(BaseModel):
     """Request body for scheduling a meeting from a draft_meeting_invite artifact."""
+
     name: str
     startDateTime: str
     endDateTime: str
@@ -137,6 +140,7 @@ class ScheduleMeetingRequest(BaseModel):
 
 class ScheduleMeetingResponse(BaseModel):
     """Response for scheduling a meeting."""
+
     success: bool
     message: str | None = None
     error: str | None = None
@@ -146,12 +150,14 @@ class ScheduleMeetingResponse(BaseModel):
 
 class TaskAssigneeInput(BaseModel):
     """Task assignee payload."""
+
     userId: str
     email: str | None = None
 
 
 class TaskRecordInput(BaseModel):
     """Related CRM record for a task."""
+
     id: str
     name: str | None = None
     type: str | None = None
@@ -159,6 +165,7 @@ class TaskRecordInput(BaseModel):
 
 class CreateTaskFromArtifactRequest(BaseModel):
     """Request body for creating a task from a draft_task artifact."""
+
     name: str
     description: str | None = None
     dueAt: str | None = None
@@ -168,6 +175,7 @@ class CreateTaskFromArtifactRequest(BaseModel):
 
 class CreateTaskFromArtifactResponse(BaseModel):
     """Response for creating a task from artifact content."""
+
     success: bool
     message: str | None = None
     error: str | None = None
@@ -176,6 +184,7 @@ class CreateTaskFromArtifactResponse(BaseModel):
 
 class UpsertScheduledTaskFromArtifactRequest(BaseModel):
     """Request body for creating or updating a scheduled task artifact."""
+
     name: str
     instructions: str
     scheduleKind: str
@@ -187,11 +196,13 @@ class UpsertScheduledTaskFromArtifactRequest(BaseModel):
 
 class ToggleScheduledTaskActiveRequest(BaseModel):
     """Request body for toggling scheduled task active state."""
+
     active: bool
 
 
 class ScheduledTaskFromArtifactResponse(BaseModel):
     """Response for scheduled task artifact actions."""
+
     success: bool
     message: str | None = None
     error: str | None = None
@@ -204,6 +215,7 @@ class ScheduledTaskFromArtifactResponse(BaseModel):
 
 class ArtifactResponse(BaseModel):
     """Response model for artifact data."""
+
     artifact_id: str
     conversation_id: str
     artifact_type: str
@@ -213,6 +225,7 @@ class ArtifactResponse(BaseModel):
     updated_by_part_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+
 
 def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     """Convert ArtifactData to API response."""
@@ -320,8 +333,12 @@ def _scheduled_task_response(
         error=error,
         scheduled_task_uuid=str(task.get("uuid")) if isinstance(task, dict) and task.get("uuid") else None,
         active=bool(task.get("active")) if isinstance(task, dict) and task.get("active") is not None else None,
-        last_run_at=str(task.get("lastRunAt")) if isinstance(task, dict) and task.get("lastRunAt") is not None else None,
-        next_run_at=str(task.get("nextRunAt")) if isinstance(task, dict) and task.get("nextRunAt") is not None else None,
+        last_run_at=str(task.get("lastRunAt"))
+        if isinstance(task, dict) and task.get("lastRunAt") is not None
+        else None,
+        next_run_at=str(task.get("nextRunAt"))
+        if isinstance(task, dict) and task.get("nextRunAt") is not None
+        else None,
         last_error=str(task.get("lastError")) if isinstance(task, dict) and task.get("lastError") is not None else None,
     )
 
@@ -367,7 +384,7 @@ async def get_artifact(
     current_user: Auth0User = Depends(get_current_user),
 ) -> ArtifactResponse:
     """Get an artifact by ID.
-    
+
     Returns the artifact data including content and current state.
     """
     artifact = await ArtifactService.get_artifact(artifact_id)
@@ -380,7 +397,7 @@ async def get_artifact(
         artifact.conversation_id,
         current_user.auth0_user_id,
     )
-    
+
     return _artifact_to_response(artifact)
 
 
@@ -391,10 +408,10 @@ async def update_artifact_state(
     current_user: Auth0User = Depends(get_current_user),
 ) -> ArtifactResponse:
     """Update an artifact's state.
-    
+
     This endpoint is called when users interact with artifacts (e.g., clicking "Send"
     on an email draft, confirming a meeting, etc.). The state is merged with existing state.
-    
+
     Example state updates:
     - Email sent: {"sent": true, "sent_at": "2026-01-24T10:30:00Z"}
     - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z", "selected_time": "2026-01-25T10:00:00Z"}
@@ -405,10 +422,10 @@ async def update_artifact_state(
         state=body.state,
         user_id=current_user.auth0_user_id,
     )
-    
+
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    
+
     return _artifact_to_response(artifact)
 
 
@@ -439,7 +456,7 @@ async def get_conversation_artifacts(
     current_user: Auth0User = Depends(get_current_user),
 ) -> list[ArtifactResponse]:
     """Get all artifacts for a conversation.
-    
+
     Returns artifacts ordered by creation time.
     """
     await require_conversation_access(
@@ -448,7 +465,7 @@ async def get_conversation_artifacts(
     )
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     artifacts = [artifact for artifact in artifacts if not _is_internal_artifact(artifact)]
-    
+
     return [_artifact_to_response(a) for a in artifacts]
 
 
@@ -585,12 +602,16 @@ async def create_task_from_artifact(
                 task = new_task_payload.get("task") if isinstance(new_task_payload, dict) else None
                 if not isinstance(task, dict):
                     await _clear_creating_flag()
-                    return CreateTaskFromArtifactResponse(success=False, error="Task creation failed: invalid backend response")
+                    return CreateTaskFromArtifactResponse(
+                        success=False, error="Task creation failed: invalid backend response"
+                    )
 
                 task_uuid = task.get("uuid")
                 if not isinstance(task_uuid, str) or not task_uuid.strip():
                     await _clear_creating_flag()
-                    return CreateTaskFromArtifactResponse(success=False, error="Task creation failed: missing task UUID")
+                    return CreateTaskFromArtifactResponse(
+                        success=False, error="Task creation failed: missing task UUID"
+                    )
                 created_task_uuid = task_uuid.strip()
 
                 created_state = await ArtifactService.update_artifact_state(
@@ -623,7 +644,7 @@ async def create_task_from_artifact(
                     current_user.auth0_user_id,
                     exc_info=True,
                 )
-                raise HTTPException(status_code=500, detail="Failed to create task from artifact")
+                raise HTTPException(status_code=500, detail="Failed to create task from artifact") from None
     finally:
         # Cleanup stale lock entries after all code paths; only remove if this
         # exact lock is currently stored and not held by another waiter/owner.
@@ -695,7 +716,7 @@ async def upsert_scheduled_task_from_artifact(
             current_user.auth0_user_id,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to save scheduled task")
+        raise HTTPException(status_code=500, detail="Failed to save scheduled task") from None
 
 
 @router.post(
@@ -738,11 +759,7 @@ async def toggle_scheduled_task_from_artifact(
             {"uuid": scheduled_task_uuid, "active": body.active},
             tool_name="toggle_scheduled_task_from_artifact",
         )
-        task = (
-            result.get("toggleAgentScheduledTaskActive")
-            if isinstance(result, dict)
-            else None
-        )
+        task = result.get("toggleAgentScheduledTaskActive") if isinstance(result, dict) else None
         if not isinstance(task, dict):
             return _scheduled_task_response(
                 success=False,
@@ -767,7 +784,7 @@ async def toggle_scheduled_task_from_artifact(
             current_user.auth0_user_id,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to toggle scheduled task")
+        raise HTTPException(status_code=500, detail="Failed to toggle scheduled task") from None
 
 
 @router.delete(
@@ -852,7 +869,7 @@ async def delete_scheduled_task_from_artifact(
             current_user.auth0_user_id,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to delete scheduled task")
+        raise HTTPException(status_code=500, detail="Failed to delete scheduled task") from None
 
 
 @router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingResponse)
@@ -863,7 +880,7 @@ async def schedule_meeting_from_artifact(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ScheduleMeetingResponse:
     """Schedule a meeting from a draft_meeting_invite artifact.
-    
+
     Creates the meeting in Google Calendar via GraphQL and updates the artifact state.
     """
     # Get the artifact
@@ -875,13 +892,10 @@ async def schedule_meeting_from_artifact(
         artifact.conversation_id,
         current_user.auth0_user_id,
     )
-    
+
     if artifact.artifact_type != "draft_meeting_invite":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Artifact {artifact_id} is not a draft_meeting_invite artifact"
-        )
-    
+        raise HTTPException(status_code=400, detail=f"Artifact {artifact_id} is not a draft_meeting_invite artifact")
+
     # Check if already scheduled
     artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
     if artifact_state.get("scheduled"):
@@ -891,7 +905,7 @@ async def schedule_meeting_from_artifact(
             meeting_uuid=artifact_state.get("meeting_uuid"),
             meeting_link=artifact_state.get("meeting_link"),
         )
-    
+
     try:
         _set_request_tool_context(
             current_user=current_user,
@@ -908,7 +922,7 @@ async def schedule_meeting_from_artifact(
             meeting_payload["timezone"] = body.timezone
         if body.description:
             meeting_payload["description"] = body.description
-        
+
         input_payload: dict[str, Any] = {
             "createMeetLink": True,
             "overwriteExisting": False,
@@ -916,7 +930,7 @@ async def schedule_meeting_from_artifact(
         }
         if body.attendeeEmails:
             input_payload["attendeeEmails"] = body.attendeeEmails
-        
+
         # Execute the GraphQL mutation
         result = await execute_graphql(
             "CreateMeetingInGoogleCalendar",
@@ -924,27 +938,30 @@ async def schedule_meeting_from_artifact(
             {"input": input_payload},
             tool_name="schedule_meeting_from_artifact",
         )
-        
+
         mutation_result = result.get("createMeetingInGoogleCalendar", {})
         if not isinstance(mutation_result, dict):
             raise HTTPException(
                 status_code=502,
                 detail="Invalid response from meeting scheduler",
             )
-        
+
         if mutation_result.get("success"):
             meeting = mutation_result.get("meeting", {})
             meeting_uuid = meeting.get("uuid")
             meeting_link = meeting.get("meetingLink")
-            
+
             # Update artifact state
-            await ArtifactService.update_artifact_state(artifact_id, {
-                "scheduled": True,
-                "scheduled_at": datetime.now(timezone.utc).isoformat(),
-                "meeting_uuid": meeting_uuid,
-                "meeting_link": meeting_link,
-            })
-            
+            await ArtifactService.update_artifact_state(
+                artifact_id,
+                {
+                    "scheduled": True,
+                    "scheduled_at": datetime.now(timezone.utc).isoformat(),
+                    "meeting_uuid": meeting_uuid,
+                    "meeting_link": meeting_link,
+                },
+            )
+
             return ScheduleMeetingResponse(
                 success=True,
                 message="Meeting scheduled successfully",
@@ -958,7 +975,7 @@ async def schedule_meeting_from_artifact(
                 success=False,
                 error=error_msg,
             )
-    
+
     except HTTPException:
         raise
     except Exception:
@@ -968,4 +985,4 @@ async def schedule_meeting_from_artifact(
             current_user.auth0_user_id,
             exc_info=True,
         )
-        raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact")
+        raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact") from None

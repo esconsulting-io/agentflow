@@ -5,12 +5,12 @@ GraphQL-based tools for interacting with Slack via the Syncly API.
 These tools interact with the Slack endpoints defined in the API's GraphQL schema.
 """
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
-import logging
 
-from framework.decorators import tool
 from framework.base_client import depends_on_client
+from framework.decorators import tool
 from framework.exceptions import ToolError
 from tools.internal.graphql_helper import execute_graphql
 
@@ -306,7 +306,7 @@ async def list_slack_channels(
         raise ToolError(
             f"Failed to list Slack channels: {str(e)}",
             tool_name="list_slack_channels",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -372,12 +372,12 @@ async def find_slack_users(
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
                 tool_name="find_slack_users",
-            )
+            ) from e
         logger.error(f"Failed to find Slack users: {e}")
         raise ToolError(
             f"Failed to find Slack users: {error_msg}",
             tool_name="find_slack_users",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -446,17 +446,17 @@ async def get_slack_channel_history(
             raise ToolError(
                 "Slack conversation not found. Use list_slack_channels and pass the conversation id (for example C123...) or a valid channel name.",
                 tool_name="get_slack_channel_history",
-            )
+            ) from e
         if "not connected" in error_msg.lower():
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
                 tool_name="get_slack_channel_history",
-            )
+            ) from e
         logger.error(f"Failed to fetch Slack channel history: {e}")
         raise ToolError(
             f"Failed to fetch Slack channel history: {error_msg}",
             tool_name="get_slack_channel_history",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -532,17 +532,17 @@ async def get_slack_thread_replies(
             raise ToolError(
                 "Slack conversation not found. Use list_slack_channels and pass the conversation id (for example C123...) or a valid channel name.",
                 tool_name="get_slack_thread_replies",
-            )
+            ) from e
         if "not connected" in error_msg.lower():
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
                 tool_name="get_slack_thread_replies",
-            )
+            ) from e
         logger.error(f"Failed to fetch Slack thread replies: {e}")
         raise ToolError(
             f"Failed to fetch Slack thread replies: {error_msg}",
             tool_name="get_slack_thread_replies",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -614,17 +614,17 @@ async def post_meeting_notes_to_slack(
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
                 tool_name="post_meeting_notes_to_slack",
-            )
+            ) from e
         if "already posted" in error_msg:
             raise ToolError(
                 "This note has already been posted to Slack.",
                 tool_name="post_meeting_notes_to_slack",
-            )
+            ) from e
         logger.error(f"Failed to post notes to Slack: {e}")
         raise ToolError(
             f"Failed to post notes to Slack: {error_msg}",
             tool_name="post_meeting_notes_to_slack",
-        )
+        ) from e
 
 
 async def _send_slack_message_via_graphql(
@@ -680,12 +680,12 @@ async def _send_slack_message_via_graphql(
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
                 tool_name=tool_name,
-            )
+            ) from e
         logger.error(f"Failed to send Slack message via {tool_name}: {e}")
         raise ToolError(
             f"Failed to send Slack message: {error_msg}",
             tool_name=tool_name,
-        )
+        ) from e
 
 
 @depends_on_client("graphql")

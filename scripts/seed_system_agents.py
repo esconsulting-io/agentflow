@@ -12,13 +12,12 @@ Usage:
 This should be run during deployment, after database migrations.
 """
 
-import asyncio
 import argparse
+import asyncio
 import importlib
 import os
 import pkgutil
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +25,7 @@ from typing import Any
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -67,7 +67,7 @@ DEFAULT_ICONS = {
 # These are seeded into the knowledge_bases table and assigned to MainAgent via agent_kbs.
 _DEFAULT_KB_CONFIG = {
     "source_type": "file",
-    "chunk_size": 1200,
+    "chunk_size": DEFAULT_CHUNK_SIZE,
     "overlap_percentage": 0.15,
     "chunking_strategy": None,
     "vector_db_type": "pgvector",
@@ -130,28 +130,28 @@ SYSTEM_KB_AGENT_ASSIGNMENTS = {
 def discover_agent_classes() -> list[tuple[str, type, dict[str, Any]]]:
     """
     Auto-discover all @sub_agent decorated classes in the agents/ directory.
-    
+
     Returns:
         List of tuples: (module_name, class, config_dict)
     """
     discovered = []
-    
+
     # Import the agents package
     import agents
-    
+
     # Scan all modules in agents/
     for _, module_name, _ in pkgutil.iter_modules(agents.__path__):
         if module_name.startswith("_"):
             continue
-            
+
         try:
             module = importlib.import_module(f"agents.{module_name}")
-            
+
             # Find classes with _agent_config (decorated with @sub_agent)
             for name, obj in vars(module).items():
                 if not isinstance(obj, type):
                     continue
-                    
+
                 # Check for _agent_config attribute (set by @agent/@sub_agent decorator)
                 config = getattr(obj, "_agent_config", None)
                 if config is None:
@@ -162,21 +162,21 @@ def discover_agent_classes() -> list[tuple[str, type, dict[str, Any]]]:
                 elif isinstance(config, dict):
                     discovered.append((module_name, obj, config))
                     logger.info(f"Discovered agent: {name} from {module_name}")
-                    
+
         except Exception as e:
             logger.warning(f"Failed to import agents.{module_name}: {e}")
-            
+
     return discovered
 
 
 def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     """
     Build agent data dictionary from class and config.
-    
+
     Args:
         cls: The agent class
         config: The _agent_config dictionary from the decorator
-        
+
     Returns:
         Dictionary ready for database upsert
     """
@@ -185,7 +185,7 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
 
     # Prefer stable IDs when known. Otherwise rely on name-based upsert.
     agent_id = AGENT_IDS.get(agent_name)
-    
+
     # Get icon with fallback
     icon = config.get("icon") or DEFAULT_ICONS.get(agent_name, "cog")
 
@@ -193,7 +193,7 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     icon_type = config.get("icon_type", "heroicon")
     if agent_name == "EmailsAgent" and icon == "gmail" and icon_type == "heroicon":
         icon_type = "custom"
-    
+
     agent_data: dict[str, Any] = {
         "name": agent_name,
         "description": config.get("description", f"System agent: {agent_name}"),
@@ -311,7 +311,7 @@ async def _sync_mainagent_relationships(
 def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
     """Build LLM config from decorator config."""
     llm_config = config.get("llm_config") or {}
-    
+
     # Add individual LLM params if specified
     if config.get("reasoning_effort"):
         llm_config["reasoning_effort"] = config["reasoning_effort"]
@@ -323,7 +323,7 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
         llm_config["frequency_penalty"] = config["frequency_penalty"]
     if config.get("presence_penalty") is not None:
         llm_config["presence_penalty"] = config["presence_penalty"]
-        
+
     return llm_config
 
 
@@ -332,10 +332,10 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
 async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
     """
     Compute and update tool_count and sub_agent_count for all system agents.
-    
+
     Queries the agent_tools and agent_subagents tables to get accurate counts,
     then updates the agents table.
-    
+
     Returns:
         Summary with counts_updated
     """
@@ -345,58 +345,58 @@ async def _sync_agent_counts(*, db: Any, dry_run: bool) -> dict[str, int]:
     from sqlalchemy import text
 
     updated = 0
-    
+
     async with db.async_session_factory() as session:
         # Get tool counts per agent from agent_tools junction table
         tool_count_rows = await session.execute(
             text("""
-                SELECT agent_id, COUNT(*) as count 
-                FROM agent_tools 
-                WHERE is_active = true 
+                SELECT agent_id, COUNT(*) as count
+                FROM agent_tools
+                WHERE is_active = true
                 GROUP BY agent_id
             """)
         )
         tool_counts = {str(row.agent_id): row.count for row in tool_count_rows}
-        
+
         # Get sub_agent counts (children of each parent)
         sub_agent_count_rows = await session.execute(
             text("""
-                SELECT parent_id, COUNT(*) as count 
-                FROM agent_subagents 
+                SELECT parent_id, COUNT(*) as count
+                FROM agent_subagents
                 GROUP BY parent_id
             """)
         )
         sub_agent_counts = {str(row.parent_id): row.count for row in sub_agent_count_rows}
-        
+
         # Get all system agents
         agents_result = await session.execute(
             text("SELECT agent_id FROM agents WHERE implementation_type = 'system'")
         )
         agent_ids = [str(row.agent_id) for row in agents_result]
-        
+
         # Update each agent's counts
         for agent_id in agent_ids:
             tool_count = tool_counts.get(agent_id, 0)
             sub_agent_count = sub_agent_counts.get(agent_id, 0)
-            
+
             if dry_run:
                 logger.debug(f"[dry-run] Would set counts for {agent_id}: tools={tool_count}, sub_agents={sub_agent_count}")
                 continue
-            
+
             await session.execute(
                 text("""
-                    UPDATE agents 
-                    SET tool_count = :tool_count, sub_agent_count = :sub_agent_count 
+                    UPDATE agents
+                    SET tool_count = :tool_count, sub_agent_count = :sub_agent_count
                     WHERE agent_id = :agent_id
                 """),
                 {"tool_count": tool_count, "sub_agent_count": sub_agent_count, "agent_id": agent_id}
             )
             updated += 1
-        
+
         if not dry_run:
             await session.commit()
             logger.info(f"✓ Updated counts for {updated} agents")
-    
+
     return {"counts_updated": updated}
 
 
@@ -528,40 +528,40 @@ async def seed_agents(
 ) -> dict[str, Any]:
     """
     Main function to discover and seed all system agents.
-    
+
     Returns:
         Summary of seeding results
     """
     from framework.database.connection import get_database
-    
+
     logger.info("Starting system agent seeding...")
-    
+
     # Discover all decorated agent classes
     discovered = discover_agent_classes()
     logger.info(f"Discovered {len(discovered)} agent classes")
-    
+
     if not discovered:
         logger.warning("No agent classes found with @sub_agent decorator")
         return {"discovered": 0, "seeded": 0, "errors": []}
-    
+
     # Connect to database
     db = await get_database()
     if not db:
         raise RuntimeError("Database connection not available. Set DATABASE_URL environment variable.")
-    
+
     results = {
         "discovered": len(discovered),
         "seeded": 0,
         "updated": 0,
         "errors": [],
     }
-    
+
     # Seed each agent
-    for module_name, cls, config in discovered:
+    for _module_name, cls, config in discovered:
         try:
             agent_data = build_agent_data(cls, config)
             agent_name = agent_data["name"]
-            
+
             # Safety: never overwrite user-created agents via name collision.
             existing_by_name = await db.get_agent_by_name(agent_name)
             if existing_by_name and getattr(existing_by_name, "implementation_type", "user") != "system":
@@ -583,14 +583,14 @@ async def seed_agents(
                 result = None
             else:
                 result = await db.upsert_agent(agent_data)
-            
+
             if existing:
                 results["updated"] += 1
                 logger.info(f"✓ Updated agent: {agent_name}")
             else:
                 results["seeded"] += 1
                 logger.info(f"✓ Created agent: {agent_name}")
-                
+
         except Exception as e:
             error_msg = f"Failed to seed {cls.__name__}: {e}"
             results["errors"].append(error_msg)
@@ -621,7 +621,7 @@ async def seed_agents(
             error_msg = f"Failed to sync agent relationships: {e}"
             results["errors"].append(error_msg)
             logger.error(f"✗ {error_msg}")
-    
+
     # Seed system knowledge bases and agent_kbs assignments
     if sync_relationships:
         try:
@@ -640,9 +640,9 @@ async def seed_agents(
         error_msg = f"Failed to sync agent counts: {e}"
         results["errors"].append(error_msg)
         logger.error(f"✗ {error_msg}")
-    
+
     # Summary
-    logger.info(f"\n=== Seeding Complete ===")
+    logger.info("\n=== Seeding Complete ===")
     logger.info(f"Discovered: {results['discovered']}")
     logger.info(f"Created: {results['seeded']}")
     logger.info(f"Updated: {results['updated']}")
@@ -650,7 +650,7 @@ async def seed_agents(
         logger.error(f"Errors: {len(results['errors'])}")
         for err in results["errors"]:
             logger.error(f"  - {err}")
-    
+
     return results
 
 
@@ -679,14 +679,14 @@ async def main():
         help="When syncing relationships, prune MainAgent's system/code sub_agent relationships first.",
     )
     args = parser.parse_args()
-    
+
     # Check for DATABASE_URL
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         logger.error("DATABASE_URL environment variable not set")
         logger.info("Set DATABASE_URL to your PostgreSQL connection string")
         sys.exit(1)
-    
+
     try:
         if args.rebuild_relationships and not args.sync_relationships:
             logger.error("--rebuild-relationships requires --sync-relationships")
@@ -697,11 +697,11 @@ async def main():
             sync_relationships=args.sync_relationships,
             rebuild_relationships=args.rebuild_relationships,
         )
-        
+
         # Exit with error code if there were failures
         if results["errors"]:
             sys.exit(1)
-            
+
     except Exception as e:
         logger.error(f"Seeding failed: {e}")
         sys.exit(1)

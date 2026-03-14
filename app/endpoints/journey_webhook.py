@@ -108,10 +108,7 @@ def _is_duplicate_part_error(exc: Exception) -> bool:
     cursor: Exception | None = exc
     while cursor is not None:
         message = str(cursor).lower()
-        if (
-            "duplicate key value violates unique constraint" in message
-            and "conversation_parts" in message
-        ):
+        if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
             return True
         if "unique constraint failed: conversation_parts.part_id" in message:
             return True
@@ -243,23 +240,22 @@ async def execute_journey_agentflow_chat(
         if not assistant_parts:
             assistant_parts = [part for part in sorted(parts, key=lambda p: p.seq) if part.part_type == "agent"]
 
-        assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
+        assistant_message = "\n\n".join(
+            (part.content or "").strip() for part in assistant_parts if part.content
+        ).strip()
         assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
 
         primary_object = payload.context.get("primary_object") if isinstance(payload.context, dict) else None
         primary_properties = (
             primary_object.get("properties")
-            if isinstance(primary_object, dict)
-            and isinstance(primary_object.get("properties"), dict)
+            if isinstance(primary_object, dict) and isinstance(primary_object.get("properties"), dict)
             else {}
         )
         owner_user_id = user_id.strip()
         account_id = str(primary_properties.get("account_id") or "").strip()
         raw_account_name = primary_properties.get("account_name")
         account_name = (
-            raw_account_name.strip()
-            if isinstance(raw_account_name, str) and raw_account_name.strip()
-            else None
+            raw_account_name.strip() if isinstance(raw_account_name, str) and raw_account_name.strip() else None
         )
 
         result_payload: dict[str, Any] = {
@@ -274,13 +270,7 @@ async def execute_journey_agentflow_chat(
             result_payload["account_name"] = account_name
 
         store_key = str(config.get("store_as") or "agentflow_chat")
-        updated_context = {
-            "related_objects": {
-                store_key: [
-                    result_payload
-                ]
-            }
-        }
+        updated_context = {"related_objects": {store_key: [result_payload]}}
 
         return NodeExecutionResponse(
             success=True,

@@ -1,11 +1,12 @@
 import asyncio
-from fastapi import APIRouter, Depends
 import os
 
+from fastapi import APIRouter, Depends
+
 from app.endpoints.shared import get_agent_registry
-from framework.middleware.auth0_middleware import get_current_user
-from framework.logging.enhanced_logger import get_logger
 from framework.database.connection import health_check_database, set_current_tenant
+from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import get_current_user
 
 router = APIRouter(tags=["system"])
 
@@ -32,7 +33,7 @@ async def list_agents():
         *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,
     )
-    for cfg, agent in zip(agent_configs, loaded_agents):
+    for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
         if isinstance(agent, Exception) or agent is None:
             continue
         try:
@@ -73,7 +74,7 @@ async def list_all_tools():
                 icon_type=getattr(tool, "icon_type", None),
                 icon_color=getattr(tool, "icon_color", None),
                 icon_variant=getattr(tool, "icon_variant", None),
-                animation_type=getattr(tool, "animation_type", None)
+                animation_type=getattr(tool, "animation_type", None),
             )
 
             tool_entry = {
@@ -102,7 +103,7 @@ async def list_all_tools():
         logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
         # Fallback to per-agent enumeration
         from framework.utils.icon_resolver import IconResolver
-        
+
         all_tools = []
         registry = get_agent_registry()
         agent_configs = await registry.list_active_agents()
@@ -110,7 +111,7 @@ async def list_all_tools():
             *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
             return_exceptions=True,
         )
-        for cfg, agent in zip(agent_configs, loaded_agents):
+        for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
             if isinstance(agent, Exception) or agent is None:
                 continue
             try:
@@ -122,9 +123,9 @@ async def list_all_tools():
                         icon_type=tool_dict.get("icon_type"),
                         icon_color=tool_dict.get("icon_color"),
                         icon_variant=tool_dict.get("icon_variant"),
-                        animation_type=tool_dict.get("animation_type")
+                        animation_type=tool_dict.get("animation_type"),
                     )
-                    
+
                     tool_with_agent = {
                         "id": tool_dict.get("id", tool_dict.get("name", "")),
                         "name": tool_dict.get("name", ""),
@@ -161,7 +162,7 @@ async def get_system_info():
             *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
             return_exceptions=True,
         )
-        for cfg, agent in zip(agent_configs, loaded_agents):
+        for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
             if isinstance(agent, Exception) or agent is None:
                 continue
             try:

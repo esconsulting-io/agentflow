@@ -83,13 +83,14 @@ include it verbatim in your response where the artifact should appear. Do not re
 # Composed UI block (used by Main Agent via the "ui" block key)
 # ---------------------------------------------------------------------------
 
-UI = """<ui>
+UI = (
+    """<ui>
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 **When to use:**
 - Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
-  `<cite type="account" id="001..." name="Adams Group">Adams Group</cite> — Account snapshot`
+  `<cite type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group">Adams Group</cite> — Account snapshot`
   `- **Owner:** Andy Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`
@@ -104,7 +105,8 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
   `sql`, `bash`, `html`, `css`, `scss`, `yaml`, `xml`, `vue`, `tsx`, `jsx`, `markdown`, `diff`.
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
-- Activity timeline UI → Use `<activity_timeline>` for unified activity timelines (email, meeting, and future event types)
+- Account activity timeline → Use `<account_activity_timeline>` for account-scoped activity (email, meeting, or both)
+- Contact activity timeline → Use `<contact_activity_timeline>` for individual contact-scoped activity
 
 **Syntax:**
 
@@ -113,18 +115,41 @@ Never use raw HTML `<table>...</table>` or markdown pipe tables in chat response
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
-Activity Timeline:
-- Query mode (backend fetch): `<activity_timeline>{"account_ids":["..."],"recipient_emails":["..."],"types":["email","meeting"],"days":60,"limit":12}</activity_timeline>`
-- Items mode (preloaded rows): `<activity_timeline>{"types":["email","meeting"],"items":[{"type":"email","id":"...","timestamp":"ISO","title":"..."}]}</activity_timeline>`
-- Keep `type` explicit per item. Use `types` to control which event kinds render (extensible for future kinds like `support_ticket` or `renewal`).
+Account Activity Timeline:
+- `<account_activity_timeline>{"account_id":"...","types":["email","meeting"],"days":60,"limit":12}</account_activity_timeline>`
+- Required: `account_id` (singular string from tool output, using the Syncly account id/UUID). Optional: `types`, `days`, `limit`.
+Contact Activity Timeline:
+- `<contact_activity_timeline>{"contact_id":"...","types":["email","meeting"],"days":60,"limit":12}</contact_activity_timeline>`
+- Required: `contact_id` (singular string from tool output, using the Syncly contact id/UUID). Optional: `types`, `days`, `limit`.
+- `types` controls whether the UI shows `email`, `meeting`, or both.
 Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
-""" + ARTIFACT_DRAFT_EMAIL + "\n\n" + ARTIFACT_DRAFT_MEETING_INVITE + "\n\n" + ARTIFACT_DRAFT_SLACK_MESSAGE + "\n\n" + ARTIFACT_SLACK_CHANNEL_HISTORY + "\n\n" + ARTIFACT_SLACK_THREAD_HISTORY + "\n\n" + ARTIFACT_DRAFT_ACCOUNT_SUMMARY + "\n\n" + ARTIFACT_COMPANY_NEWS + "\n\n" + ARTIFACT_DRAFT_SCHEDULED_TASK + "\n\n" + ARTIFACT_DRAFT_TASK + "\n\n" + ARTIFACT_PASSTHROUGH + """
+"""
+    + ARTIFACT_DRAFT_EMAIL
+    + "\n\n"
+    + ARTIFACT_DRAFT_MEETING_INVITE
+    + "\n\n"
+    + ARTIFACT_DRAFT_SLACK_MESSAGE
+    + "\n\n"
+    + ARTIFACT_SLACK_CHANNEL_HISTORY
+    + "\n\n"
+    + ARTIFACT_SLACK_THREAD_HISTORY
+    + "\n\n"
+    + ARTIFACT_DRAFT_ACCOUNT_SUMMARY
+    + "\n\n"
+    + ARTIFACT_COMPANY_NEWS
+    + "\n\n"
+    + ARTIFACT_DRAFT_SCHEDULED_TASK
+    + "\n\n"
+    + ARTIFACT_DRAFT_TASK
+    + "\n\n"
+    + ARTIFACT_PASSTHROUGH
+    + """
 
 **Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`
-ID must come from tool output. Cite facts referenced in prose.
+ID must come from tool output. For CRM citations and timeline payloads, use the Syncly record id from tool output. Cite facts referenced in prose.
 Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
 - `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
@@ -138,3 +163,4 @@ Wrap attribute values in double quotes. UI components are self-contained — do 
 
 Never wrap XML in code fences.
 </ui>"""
+)

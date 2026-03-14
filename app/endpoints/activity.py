@@ -6,6 +6,8 @@ This module provides activity timeline data aggregated across domains:
 """
 
 import asyncio
+import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -13,17 +15,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
+from app.endpoints.emails import RelatedEmailRecipient
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from tools.graphql.client_singleton import get_graphql_client
-from app.endpoints.emails import (
-    FETCH_RELATED_EMAILS_TIMELINE_QUERY,
-    RelatedEmailRecipient,
-    normalize_emails,
-    normalize_ids,
-)
-import logging
 
 logger = logging.getLogger(__name__)
+
+SYNCLY_UUID_PATTERN = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+SALESFORCE_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?$")
 
 router = APIRouter(
     prefix="/api/activity",
@@ -40,6 +42,16 @@ query SearchSynclyMeetings($input: SynclyMeetingSearchInput!) {
       startDateTime
       endDateTime
       timezone
+      source
+      isRecurring
+      isFullDay
+      accounts {
+        accountId
+        accountName
+      }
+    }
+    pagination {
+      total
     }
   }
 }
@@ -68,16 +80,54 @@ query MeetingTimelineDetail($uuid: ID!) {
 }
 """
 
+CONTACT_LOOKUP_QUERY = """
+query GetSynclyContact($contactId: String!) {
+  synclyContact(contactId: $contactId) {
+    email
+    accountId
+  }
+}
+"""
+
+ACCOUNT_ID_LOOKUP_QUERY = """
+query ResolveSynclyAccountId($input: SynclyAccountSearchInput!) {
+  searchSynclyAccounts(input: $input) {
+    data {
+      accountId
+    }
+  }
+}
+"""
+
+SEARCH_EMAILS_TIMELINE_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      emailId
+      subject
+      direction
+      messageTimestamp
+      preview
+      from { email }
+      to { email }
+    }
+    pagination { total }
+  }
+}
+"""
+
 
 class ActivityTimelineItem(BaseModel):
     type: str
     id: str
     timestamp: str | None = None
     title: str | None = None
+    snippet: str | None = None
 
     # Email fields
     message_id: str | None = None
     direction: str | None = None
+    body_s3_key: str | None = None
     from_recipients: list[RelatedEmailRecipient] = Field(default_factory=list)
     to_recipients: list[RelatedEmailRecipient] = Field(default_factory=list)
 
@@ -90,14 +140,9 @@ class ActivityTimelineItem(BaseModel):
 
 class ActivityQueryRequest(BaseModel):
     account_id: str | None = None
-    account_ids: list[str] | None = None
-    sender_email: str | None = None
-    sender_emails: list[str] | None = None
-    recipient_email: str | None = None
-    recipient_emails: list[str] | None = None
+    contact_id: str | None = None
     days: int = Field(default=60, ge=1, le=365)
     limit: int = Field(default=20, ge=1, le=100)
-    direction: str | None = None
     offset: int = Field(default=0, ge=0)
     types: list[str] | None = None
 
@@ -106,10 +151,21 @@ def _parse_dt(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        # Handles both Z and offset timestamps.
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except Exception:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
         return None
+
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+
+    return parsed.astimezone(timezone.utc)
+
+
+def _timeline_sort_key(item: ActivityTimelineItem) -> datetime:
+    parsed = _parse_dt(item.timestamp)
+    if parsed is not None:
+        return parsed
+    return datetime.min.replace(tzinfo=timezone.utc)
 
 
 async def _fetch_meeting_attendees_batch(
@@ -205,7 +261,7 @@ async def _fetch_meeting_attendees_with_fallback(
             bearer_token=bearer_token,
         )
     except Exception as exc:
-        logger.debug("Batch meeting attendee lookup failed: %s", exc)
+        logger.warning("Batch meeting attendee lookup failed, falling back to per-meeting queries: %s", exc)
 
     fallback_results = await asyncio.gather(
         *(
@@ -220,7 +276,7 @@ async def _fetch_meeting_attendees_with_fallback(
     )
 
     out: dict[str, set[str]] = {}
-    for meeting_uuid, result in zip(meeting_uuids, fallback_results):
+    for meeting_uuid, result in zip(meeting_uuids, fallback_results, strict=False):
         if isinstance(result, Exception):
             logger.debug(
                 "Meeting detail fallback lookup failed for uuid=%s: %s",
@@ -232,40 +288,305 @@ async def _fetch_meeting_attendees_with_fallback(
     return out
 
 
+def _email_row_to_item(row: dict[str, Any]) -> ActivityTimelineItem:
+    email_id = str(row.get("emailId") or row.get("messageId") or "").strip()
+    return ActivityTimelineItem(
+        type="email",
+        id=email_id or str(row.get("id") or ""),
+        timestamp=row.get("messageTimestamp"),
+        title=row.get("subject"),
+        snippet=row.get("preview") or row.get("snippet"),
+        message_id=email_id or None,
+        direction=row.get("direction"),
+        body_s3_key=row.get("bodyS3Key"),
+        from_recipients=[
+            RelatedEmailRecipient(email=r.get("email")) for r in (row.get("from") or []) if isinstance(r, dict)
+        ],
+        to_recipients=[
+            RelatedEmailRecipient(email=r.get("email")) for r in (row.get("to") or []) if isinstance(r, dict)
+        ],
+    )
+
+
+def _meeting_row_to_item(
+    row: dict[str, Any],
+    meeting_uuid: str,
+    attendee_emails: list[str],
+) -> ActivityTimelineItem:
+    start_date_time = row.get("startDateTime")
+    return ActivityTimelineItem(
+        type="meeting",
+        id=meeting_uuid,
+        timestamp=start_date_time,
+        title=row.get("name"),
+        meeting_uuid=meeting_uuid or None,
+        start_date_time=start_date_time,
+        end_date_time=row.get("endDateTime"),
+        attendee_emails=attendee_emails,
+    )
+
+
+def _build_email_date_filters(days: int) -> list[dict[str, Any]]:
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days)
+    return [
+        {"range": {"messageTimestamp": {"gte": start.isoformat()}}},
+        {"range": {"messageTimestamp": {"lte": now.isoformat()}}},
+    ]
+
+
+def _parse_search_email_rows(result: dict[str, Any]) -> list[ActivityTimelineItem]:
+    payload = (result.get("searchSynclyEmails") or {}) if isinstance(result, dict) else {}
+    rows = payload.get("data") or []
+    items: list[ActivityTimelineItem] = []
+    for row in rows:
+        if isinstance(row, dict):
+            items.append(_email_row_to_item(row))
+    return items
+
+
+async def _fetch_emails_for_account(
+    *,
+    client: Any,
+    account_id: str,
+    days: int,
+    limit: int,
+    bearer_token: str | None,
+) -> list[ActivityTimelineItem]:
+    result = await client.execute(
+        "SearchSynclyEmails",
+        SEARCH_EMAILS_TIMELINE_QUERY,
+        variables={
+            "input": {
+                "accountId": account_id,
+                "filters": _build_email_date_filters(days),
+                "sorting": {"field": "messageTimestamp", "order": "desc"},
+                "limit": limit * 5,
+                "offset": 0,
+            }
+        },
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    return _parse_search_email_rows(result)
+
+
+async def _fetch_emails_for_contact(
+    *,
+    client: Any,
+    contact_email: str,
+    days: int,
+    limit: int,
+    bearer_token: str | None,
+) -> list[ActivityTimelineItem]:
+    """Fetch emails where the contact appears as sender or recipient."""
+    contact_lower = contact_email.lower()
+    result = await client.execute(
+        "SearchSynclyEmails",
+        SEARCH_EMAILS_TIMELINE_QUERY,
+        variables={
+            "input": {
+                "filters": [
+                    *_build_email_date_filters(days),
+                    {
+                        "bool": {
+                            "should": [
+                                {"term": {"from.email": contact_lower}},
+                                {"term": {"to.email": contact_lower}},
+                                {"term": {"cc.email": contact_lower}},
+                            ],
+                            "minimum_should_match": 1,
+                        }
+                    },
+                ],
+                "sorting": {"field": "messageTimestamp", "order": "desc"},
+                "limit": limit * 5,
+                "offset": 0,
+            }
+        },
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    return _parse_search_email_rows(result)
+
+
+async def _fetch_meetings_for_account(
+    *,
+    client: Any,
+    account_id: str,
+    days: int,
+    limit: int,
+    bearer_token: str | None,
+) -> list[ActivityTimelineItem]:
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days)
+    result = await client.execute(
+        "SearchSynclyMeetings",
+        FETCH_RELATED_MEETINGS_QUERY,
+        variables={
+            "input": {
+                "accountId": account_id,
+                "filters": [
+                    {"range": {"startDateTime": {"gte": start.isoformat()}}},
+                    {"range": {"startDateTime": {"lte": now.isoformat()}}},
+                    {"term": {"isFullDay": False}},
+                ],
+                "sorting": {"field": "startDateTime", "order": "desc"},
+                "limit": limit,
+            }
+        },
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    search_payload = (result.get("searchSynclyMeetings") or {}) if isinstance(result, dict) else {}
+    meeting_rows = search_payload.get("data") or []
+    meeting_rows_by_uuid: dict[str, dict[str, Any]] = {}
+    for row in meeting_rows:
+        if not isinstance(row, dict):
+            continue
+        meeting_uuid = str(row.get("uuid") or row.get("meetingId") or "").strip()
+        if not meeting_uuid or meeting_uuid in meeting_rows_by_uuid:
+            continue
+        meeting_rows_by_uuid[meeting_uuid] = row
+
+    meeting_attendees_by_uuid = await _fetch_meeting_attendees_with_fallback(
+        client=client,
+        meeting_uuids=list(meeting_rows_by_uuid.keys()),
+        bearer_token=bearer_token,
+    )
+
+    items: list[ActivityTimelineItem] = []
+    for meeting_uuid, row in meeting_rows_by_uuid.items():
+        attendee_emails = sorted(meeting_attendees_by_uuid.get(meeting_uuid, set()))
+        items.append(_meeting_row_to_item(row, meeting_uuid, attendee_emails))
+    return items
+
+
+async def _fetch_meetings_for_contact(
+    *,
+    client: Any,
+    account_id: str,
+    contact_email: str,
+    days: int,
+    limit: int,
+    bearer_token: str | None,
+) -> list[ActivityTimelineItem]:
+    """Fetch account meetings, then keep only those where the contact is an attendee."""
+    all_meetings = await _fetch_meetings_for_account(
+        client=client,
+        account_id=account_id,
+        days=days,
+        limit=limit * 3,
+        bearer_token=bearer_token,
+    )
+    contact_lower = contact_email.lower()
+    return [m for m in all_meetings if contact_lower in {e.lower() for e in m.attendee_emails}]
+
+
+async def _resolve_contact(
+    *,
+    client: Any,
+    contact_id: str,
+    bearer_token: str | None,
+) -> tuple[str, str]:
+    """Return (contact_email, account_id) for a contact, or raise 400."""
+    result = await client.execute(
+        "GetSynclyContact",
+        CONTACT_LOOKUP_QUERY,
+        variables={"contactId": contact_id},
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    payload = result.get("synclyContact")
+    if payload is None and isinstance(result.get("data"), dict):
+        payload = result["data"].get("synclyContact")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail=f"Contact '{contact_id}' not found")
+    email = str(payload.get("email") or "").strip().lower()
+    account_id = str(payload.get("accountId") or "").strip()
+    if not email:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Contact '{contact_id}' has no email address",
+        )
+    return email, account_id
+
+
+async def _resolve_account_id(
+    *,
+    client: Any,
+    account_id: str,
+    bearer_token: str | None,
+) -> str:
+    normalized_account_id = account_id.strip()
+    if not normalized_account_id:
+        raise HTTPException(status_code=400, detail="Account ID is required")
+
+    if SYNCLY_UUID_PATTERN.fullmatch(normalized_account_id):
+        return normalized_account_id
+
+    if not SALESFORCE_ID_PATTERN.fullmatch(normalized_account_id):
+        return normalized_account_id
+
+    result = await client.execute(
+        "ResolveSynclyAccountId",
+        ACCOUNT_ID_LOOKUP_QUERY,
+        variables={
+            "input": {
+                "filters": {
+                    "bool": {
+                        "should": [
+                            {"term": {"externalIds.salesforce": normalized_account_id}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                },
+                "limit": 1,
+            }
+        },
+        profile="default",
+        bearer_token_override=bearer_token,
+    )
+    payload = result.get("searchSynclyAccounts")
+    if payload is None and isinstance(result.get("data"), dict):
+        payload = result["data"].get("searchSynclyAccounts")
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Account '{normalized_account_id}' could not be resolved",
+        )
+
+    rows = payload.get("data") or []
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail=f"Account '{normalized_account_id}' not found")
+
+    resolved_account_id = str(rows[0].get("accountId") or "").strip()
+    if not resolved_account_id:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Account '{normalized_account_id}' could not be resolved",
+        )
+
+    return resolved_account_id
+
+
 @router.post("/timeline", response_model=list[ActivityTimelineItem])
 async def query_activity_timeline(
     request: ActivityQueryRequest,
     _current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """Fetch interleaved email + meeting activity timeline items."""
-    logger.debug(
-        "Activity timeline request: account_ids=%s recipient_emails=%s sender_emails=%s types=%s days=%s",
-        request.account_ids, request.recipient_emails, request.sender_emails, request.types, request.days,
-    )
-    account_ids = normalize_ids(request.account_ids)
-    if request.account_id and request.account_id.strip():
-        account_ids.append(request.account_id.strip())
-    account_ids = list(dict.fromkeys(account_ids))
+    """Fetch interleaved email + meeting activity timeline items.
 
-    recipient_emails = normalize_emails(request.recipient_emails)
-    if request.recipient_email and request.recipient_email.strip():
-        recipient_emails.append(request.recipient_email.strip().lower())
-    recipient_emails = list(dict.fromkeys(recipient_emails))
+    Exactly one of account_id or contact_id must be provided.
+    """
+    account_id = str(request.account_id or "").strip()
+    contact_id = str(request.contact_id or "").strip()
 
-    sender_emails = normalize_emails(request.sender_emails)
-    if request.sender_email and request.sender_email.strip():
-        sender_emails.append(request.sender_email.strip().lower())
-    sender_emails = list(dict.fromkeys(sender_emails))
-
-    current_user_email = (_current_user.email or "").strip().lower()
-    if not account_ids and not recipient_emails and not sender_emails and current_user_email:
-        sender_emails = [current_user_email]
-
-    if not account_ids and not recipient_emails and not sender_emails:
+    if bool(account_id) == bool(contact_id):
         raise HTTPException(
             status_code=400,
-            detail="At least one of account_id(s), recipient_email(s), or sender_email(s) is required",
+            detail="Provide exactly one of account_id or contact_id",
         )
 
     requested_types = {str(t).strip().lower() for t in (request.types or []) if str(t).strip()}
@@ -277,174 +598,93 @@ async def query_activity_timeline(
     client = await get_graphql_client()
     if client is None:
         raise HTTPException(status_code=503, detail="Activity service not available")
+    bearer_token = credentials.credentials if credentials else None
+
+    contact_email: str | None = None
+    try:
+        if contact_id:
+            contact_email, resolved_account_id = await _resolve_contact(
+                client=client,
+                contact_id=contact_id,
+                bearer_token=bearer_token,
+            )
+            account_id = resolved_account_id
+        else:
+            account_id = await _resolve_account_id(
+                client=client,
+                account_id=account_id,
+                bearer_token=bearer_token,
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Activity timeline scope resolution failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="Failed to load activity timeline data") from exc
 
     try:
         timeline: list[ActivityTimelineItem] = []
         domain_errors: dict[str, str] = {}
 
+        fetch_coros: dict[str, Any] = {}
         if include_emails:
-            try:
-                counterpart_emails = set(recipient_emails + sender_emails)
-
-                fetch_input: dict[str, object] = {
-                    "days": request.days,
-                    "limit": request.limit * 5,
-                    "offset": 0,
-                }
-                if account_ids:
-                    fetch_input["accountIds"] = account_ids
-                if request.direction and request.direction.strip():
-                    fetch_input["direction"] = request.direction.strip().upper()
-
-                logger.debug("Activity email query input: %s", fetch_input)
-                result = await client.execute(
-                    "FetchEmails",
-                    FETCH_RELATED_EMAILS_TIMELINE_QUERY,
-                    variables={"input": fetch_input},
-                    profile="default",
-                    bearer_token_override=credentials.credentials if credentials else None,
-                )
-                payload = result.get("fetchEmails")
-                if payload is None and isinstance(result.get("data"), dict):
-                    payload = result["data"].get("fetchEmails")
-                logger.debug("Activity email query payload type=%s count=%s",
-                               type(payload).__name__, len(payload) if isinstance(payload, list) else "N/A")
-
-                if isinstance(payload, list):
-                    for row in payload:
-                        if not isinstance(row, dict):
-                            continue
-
-                        row_emails: set[str] = set()
-                        for recipient in (row.get("from") or []):
-                            if isinstance(recipient, dict):
-                                email = (recipient.get("email") or "").strip().lower()
-                                if email:
-                                    row_emails.add(email)
-                        for recipient in (row.get("to") or []):
-                            if isinstance(recipient, dict):
-                                email = (recipient.get("email") or "").strip().lower()
-                                if email:
-                                    row_emails.add(email)
-
-                        if counterpart_emails and not row_emails.intersection(counterpart_emails):
-                            continue
-
-                        message_id = str(row.get("messageId") or "").strip()
-                        timeline.append(
-                            ActivityTimelineItem(
-                                type="email",
-                                id=message_id or str(row.get("id") or ""),
-                                timestamp=row.get("messageTimestamp"),
-                                title=row.get("subject"),
-                                message_id=message_id or None,
-                                direction=row.get("direction"),
-                                from_recipients=[
-                                    RelatedEmailRecipient(email=r.get("email"))
-                                    for r in (row.get("from") or [])
-                                    if isinstance(r, dict)
-                                ],
-                                to_recipients=[
-                                    RelatedEmailRecipient(email=r.get("email"))
-                                    for r in (row.get("to") or [])
-                                    if isinstance(r, dict)
-                                ],
-                            )
-                        )
-            except Exception as exc:
-                domain_errors["email"] = str(exc)
-                logger.error("Activity timeline email query failed", exc_info=True)
-
-        if include_meetings:
-            try:
-                attendee_filters = {
-                    email.lower().strip()
-                    for email in (recipient_emails + sender_emails)
-                    if isinstance(email, str) and email.strip()
-                }
-                if not attendee_filters:
-                    logger.debug("Activity meeting query skipped due to empty attendee filters")
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Meeting timeline requires recipient_email(s) or sender_email(s)",
-                    )
-
-                now = datetime.now(timezone.utc)
-                start = now - timedelta(days=request.days)
-                search_input: dict[str, object] = {
-                    "filters": [
-                        {"range": {"startDateTime": {"gte": start.isoformat()}}},
-                        {"range": {"startDateTime": {"lte": now.isoformat()}}},
-                        {"term": {"isFullDay": False}},
-                    ],
-                    "sorting": {"field": "startDateTime", "order": "desc"},
-                    "limit": request.limit,
-                }
-
-                result = await client.execute(
-                    "SearchSynclyMeetings",
-                    FETCH_RELATED_MEETINGS_QUERY,
-                    variables={"input": search_input},
-                    profile="default",
-                    bearer_token_override=credentials.credentials if credentials else None,
-                )
-                search_payload = (result.get("searchSynclyMeetings") or {}) if isinstance(result, dict) else {}
-                meeting_rows = search_payload.get("data") or []
-
-                meeting_uuids = [
-                    str(row.get("uuid") or row.get("meetingId") or "").strip()
-                    for row in meeting_rows
-                    if isinstance(row, dict)
-                ]
-                meeting_uuids = [uuid for uuid in meeting_uuids if uuid]
-                bearer_token = credentials.credentials if credentials else None
-                meeting_attendees_by_uuid = await _fetch_meeting_attendees_with_fallback(
+            fetch_coros["email"] = (
+                _fetch_emails_for_contact(
                     client=client,
-                    meeting_uuids=meeting_uuids,
+                    contact_email=contact_email,
+                    days=request.days,
+                    limit=request.limit,
                     bearer_token=bearer_token,
                 )
+                if contact_email
+                else _fetch_emails_for_account(
+                    client=client,
+                    account_id=account_id,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
+                )
+            )
+        if include_meetings and account_id:
+            fetch_coros["meeting"] = (
+                _fetch_meetings_for_contact(
+                    client=client,
+                    account_id=account_id,
+                    contact_email=contact_email,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
+                )
+                if contact_email
+                else _fetch_meetings_for_account(
+                    client=client,
+                    account_id=account_id,
+                    days=request.days,
+                    limit=request.limit,
+                    bearer_token=bearer_token,
+                )
+            )
 
-                for row in meeting_rows:
-                    if not isinstance(row, dict):
-                        continue
-                    meeting_uuid = str(row.get("uuid") or row.get("meetingId") or "").strip()
-                    if not meeting_uuid:
-                        continue
-                    attendee_emails = sorted(meeting_attendees_by_uuid.get(meeting_uuid, set()))
-                    if attendee_filters and not set(attendee_emails).intersection(attendee_filters):
-                        continue
-                    start_date_time = row.get("startDateTime")
-                    timeline.append(
-                        ActivityTimelineItem(
-                            type="meeting",
-                            id=meeting_uuid,
-                            timestamp=start_date_time,
-                            title=row.get("name"),
-                            meeting_uuid=meeting_uuid or None,
-                            start_date_time=start_date_time,
-                            end_date_time=row.get("endDateTime"),
-                            attendee_emails=attendee_emails,
-                        )
-                    )
-            except HTTPException:
-                raise
-            except Exception as exc:
-                domain_errors["meeting"] = str(exc)
-                logger.error("Activity timeline meeting query failed", exc_info=True)
+        if fetch_coros:
+            results = await asyncio.gather(*fetch_coros.values(), return_exceptions=True)
+            for domain, result in zip(fetch_coros.keys(), results, strict=True):
+                if isinstance(result, Exception):
+                    domain_errors[domain] = str(result)
+                    logger.error("Activity timeline %s query failed", domain, exc_info=result)
+                else:
+                    timeline.extend(result)
 
         if domain_errors:
             logger.warning("Activity timeline partial failure", extra={"domain_errors": domain_errors})
+            if not timeline:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Failed to load activity timeline data",
+                )
 
-        logger.debug("Activity timeline total items before sort: emails=%d meetings=%d",
-                    sum(1 for i in timeline if i.type == "email"),
-                    sum(1 for i in timeline if i.type == "meeting"))
-        timeline.sort(
-            key=lambda item: _parse_dt(item.timestamp) or datetime.min.replace(tzinfo=timezone.utc),
-            reverse=True,
-        )
+        timeline.sort(key=_timeline_sort_key, reverse=True)
         return timeline[request.offset : request.offset + request.limit]
     except HTTPException:
         raise
     except Exception as exc:
         logger.error("Activity timeline failed unexpectedly", exc_info=True)
-        return []
+        raise HTTPException(status_code=500, detail="Failed to load activity timeline data") from exc

@@ -8,8 +8,8 @@ import pytest
 from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolValidationError
 from framework.models.executable import Event, EventType
-from framework.tools.tool import Tool
 from framework.tools.clean_validation import _inline_local_refs, parse_tool_input_to_args
+from framework.tools.tool import Tool
 
 
 @pytest.mark.asyncio

@@ -1,23 +1,18 @@
 """
 File management endpoints
 """
+
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 
+from app.endpoints.completions import CompletionRequest, OperationItemModel, submit_async_operation
+from framework.batch.models import OperationJobResponse
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.batch.models import OperationJobResponse
 from framework.utils.file_parsers import parse_upload_file
-
-from .completions import (
-    CompletionRequest,
-    OperationItemModel,
-    submit_async_operation,
-)
 
 router = APIRouter(
     prefix="/api/files",
@@ -46,14 +41,13 @@ async def upload_file(
 ) -> OperationJobResponse:
     """Upload a file for batch processing."""
     content_bytes = await file.read()
-    
+
     # Check file size
     if len(content_bytes) > MAX_FILE_SIZE:
         raise HTTPException(
-            status_code=413,
-            detail=f"File too large. Maximum size: {MAX_FILE_SIZE / 1024 / 1024:.0f}MB"
+            status_code=413, detail=f"File too large. Maximum size: {MAX_FILE_SIZE / 1024 / 1024:.0f}MB"
         )
-    
+
     try:
         items_raw = parse_upload_file(content_bytes.decode("utf-8"))
     except ValueError as exc:
@@ -63,13 +57,10 @@ async def upload_file(
 
     if not items_raw:
         raise HTTPException(status_code=400, detail="No items detected in uploaded file")
-    
+
     # Check item count
     if len(items_raw) > MAX_ITEMS_PER_FILE:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Too many items. Maximum: {MAX_ITEMS_PER_FILE:,}"
-        )
+        raise HTTPException(status_code=413, detail=f"Too many items. Maximum: {MAX_ITEMS_PER_FILE:,}")
 
     # Convert to item models
     items = [OperationItemModel.model_validate(item) for item in items_raw]
@@ -94,4 +85,3 @@ async def upload_file(
     )
 
     return await submit_async_operation(request, background_tasks, current_user)
-

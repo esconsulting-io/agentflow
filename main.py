@@ -1,7 +1,4 @@
-import os
 
-
-from app.asgi import app
 
 if __name__ == "__main__":
     from framework.logging.enhanced_logger import LogEventType, get_logger

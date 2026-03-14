@@ -11,22 +11,19 @@ The fix: all sub_agent.run() call sites pass initial_seq=context.seq_counter
 so the sub-agent's context continues from the parent's counter.
 """
 
-import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
 from framework.database.base import ConversationPartData
-from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.executable import Event, ExecutionContext
 from framework.services import ServiceRegistry
-from framework.utils.kwargs_utils import build_call_id
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = [
     pytest.mark.core,

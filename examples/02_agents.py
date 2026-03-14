@@ -57,15 +57,15 @@ async def main():
         return match["id"]
 
     parent_agent_id = await _resolve_agent_id("MainAgent")
-    
+
     # =========================================================================
     # CREATE
     # =========================================================================
-    
+
     print("=" * 60)
     print("CREATING AGENTS")
     print("=" * 60)
-    
+
     # NOTE: This server does not expose POST /agents (top-level agent create).
     # Instead, create dynamic agents via POST /agent/{agent_id}/subagents.
     created = await api_post(
@@ -90,33 +90,33 @@ async def main():
     )
     smart_agent_id = created2["id"]
     print(f"Created: SmartAnalyst (ID: {smart_agent_id}) with planning enabled")
-    
+
     # =========================================================================
     # READ
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("READING AGENTS")
     print("=" * 60)
-    
+
     # Get by ID
     fetched = await api_get(f"/agent/{agent_id}")
     print(f"Fetched by ID: {fetched.get('name')} ({fetched.get('id')})")
-    
+
     # List all agents
     all_agents = await api_get("/agents")
     print(f"Total agents: {len(all_agents)}")
     for a in all_agents[:3]:
         print(f"  - {a.get('name')} ({a.get('id')})")
-    
+
     # =========================================================================
     # UPDATE
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("UPDATING AGENTS")
     print("=" * 60)
-    
+
     await api_patch(
         f"/agent/{agent_id}/config",
         {
@@ -135,15 +135,15 @@ async def main():
         "Updated via PATCH /agent/{id}/config: "
         f"retrieval={updated.get('enable_retrieval')}, reflection={updated.get('enable_reflection')}"
     )
-    
+
     # =========================================================================
     # RUN / CHAT
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("RUNNING AGENTS")
     print("=" * 60)
-    
+
     conversation_id = str(uuid.uuid4())
     r1 = await api_post(
         f"/agent/{agent_id}/chat",
@@ -166,15 +166,15 @@ async def main():
         },
     )
     print(f"Summary: {_extract_content(r2.get('events', []))[:120]}...")
-    
+
     # =========================================================================
     # DELETE
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("CLEANUP")
     print("=" * 60)
-    
+
     await api_delete(f"/agent/{agent_id}")
     print("Deleted: ResearchAssistant")
 

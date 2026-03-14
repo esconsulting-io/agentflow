@@ -1,6 +1,7 @@
 """
 Execution service for managing tool calls, agent executions, and metrics.
 """
+
 import uuid
 from typing import Any
 
@@ -133,20 +134,22 @@ class ExecutionService:
         if part_type not in EXECUTION_REQUEST_PART_TYPES:
             raise ValueError(f"Unsupported execution request part_type: {part_type}")
         db = await get_database()
-        return await db.create_conversation_part(ConversationPartData(
-            part_id=call_id,
-            conversation_id=conversation_id,
-            part_type=part_type,
-            seq=seq,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id or call_id,
-            tool_name=tool_name,
-            input_data=input_data,
-            status=status,
-            display_metadata=display_metadata,
-            started_at=utc_now_naive(),
-        ))
+        return await db.create_conversation_part(
+            ConversationPartData(
+                part_id=call_id,
+                conversation_id=conversation_id,
+                part_type=part_type,
+                seq=seq,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id or call_id,
+                tool_name=tool_name,
+                input_data=input_data,
+                status=status,
+                display_metadata=display_metadata,
+                started_at=utc_now_naive(),
+            )
+        )
 
     @staticmethod
     async def update_execution_part_status(
@@ -175,9 +178,7 @@ class ExecutionService:
         if original is None:
             return None
         if not is_execution_request_part_type(original.part_type):
-            raise ValueError(
-                f"Execution completion requires a request row, got part_type={original.part_type!r}"
-            )
+            raise ValueError(f"Execution completion requires a request row, got part_type={original.part_type!r}")
 
         duration_ms = None
         if original.started_at:
@@ -242,19 +243,21 @@ class ExecutionService:
         """Write an agent text segment as a conversation_part."""
         db = await get_database()
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
-        return await db.create_conversation_part(ConversationPartData(
-            part_id=generated_part_id,
-            conversation_id=conversation_id,
-            part_type="agent",
-            seq=seq,
-            content=content,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            started_at=utc_now_naive(),
-            extra_metadata=extra_metadata,
-            status=status,
-        ))
+        return await db.create_conversation_part(
+            ConversationPartData(
+                part_id=generated_part_id,
+                conversation_id=conversation_id,
+                part_type="agent",
+                seq=seq,
+                content=content,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                started_at=utc_now_naive(),
+                extra_metadata=extra_metadata,
+                status=status,
+            )
+        )
 
     @staticmethod
     async def record_delegated_query(
@@ -267,13 +270,15 @@ class ExecutionService:
         """Write the delegated query as a user part inside a sub-agent scope."""
         db = await get_database()
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
-        return await db.create_conversation_part(ConversationPartData(
-            part_id=part_id,
-            conversation_id=conversation_id,
-            part_type="user",
-            seq=seq,
-            content=content,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            started_at=utc_now_naive(),
-        ))
+        return await db.create_conversation_part(
+            ConversationPartData(
+                part_id=part_id,
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=seq,
+                content=content,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                started_at=utc_now_naive(),
+            )
+        )

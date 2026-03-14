@@ -25,13 +25,13 @@ class PDFParser:
 
             doc = fitz.open(file_path)
             text_parts = []
-            
+
             for page_num in range(doc.page_count):
                 page = doc.load_page(page_num)
                 page_text = page.get_text()
                 if page_text.strip():
                     text_parts.append(page_text)
-            
+
             text = "\n".join(text_parts)
             page_count = doc.page_count
             doc.close()
@@ -46,7 +46,9 @@ class PDFParser:
             }
         except ImportError:
             filename = os.path.basename(file_path)
-            message = f"PDF file '{filename}' detected, but PyMuPDF is not installed. Install it with: pip install PyMuPDF"
+            message = (
+                f"PDF file '{filename}' detected, but PyMuPDF is not installed. Install it with: pip install PyMuPDF"
+            )
             return {
                 "text": message,
                 "structured": {"filename": filename},

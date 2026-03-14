@@ -9,9 +9,8 @@ dimension), which prevents pgvector from building HNSW/IVFFlat indexes.
 This migration pins the column to 384 dimensions (all-MiniLM-L6-v2
 default) and creates an HNSW index for cosine similarity.
 """
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0002_kb_embedding_dimension"
 down_revision = "0001_baseline_schema"

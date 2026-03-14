@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from alembic import op
 
-
 revision = "0010_exec_request_response"
 down_revision = "0009_bg_model_default"
 branch_labels = None

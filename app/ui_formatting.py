@@ -65,5 +65,3 @@ def format_model_display_name(model_name: str, provider: str) -> str:
     else:
         # Default formatting
         return model_name.replace("-", " ").title()
-
-

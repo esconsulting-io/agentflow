@@ -13,11 +13,11 @@ Typical usage:
 import argparse
 import asyncio
 import os
-from urllib.parse import urlparse
 
 # Add project root to path for imports (match other scripts).
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))

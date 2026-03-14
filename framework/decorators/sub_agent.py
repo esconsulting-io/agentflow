@@ -5,9 +5,10 @@ Sub-agent decorator for configuring SubAgent classes with tool capabilities.
 Note: With DB-first architecture, master_agents parameter is used by seed scripts
 to populate agent_subagents table. No in-memory registration occurs at decoration time.
 """
+
 import inspect
 from collections.abc import Callable
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import _process_approval_config
@@ -15,7 +16,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, PlanningConfig, ReflectionConfig
 
 if TYPE_CHECKING:
-    from framework.agents.sub_agent import SubAgent
+    pass
 
 logger = get_logger()
 
@@ -100,7 +101,7 @@ def sub_agent(
     def decorator(cls: type) -> type:
         # Import here to avoid circular imports at module load time
         from framework.agents.sub_agent import SubAgent
-        
+
         agent_name = name or cls.__name__
         agent_description = description
         if agent_description is None:
@@ -111,13 +112,19 @@ def sub_agent(
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
         master_agents_list = (
-            [master_agents] if isinstance(master_agents, str) else
-            master_agents if isinstance(master_agents, list) else
-            []
-        ) if master_agents else []
+            (
+                [master_agents]
+                if isinstance(master_agents, str)
+                else master_agents
+                if isinstance(master_agents, list)
+                else []
+            )
+            if master_agents
+            else []
+        )
 
         approval_config = _process_approval_config(require_approval, agent_name)
-        
+
         # Build capability configs if parameters provided
         planning_config_obj = None
         if planning_llm_config or planning_prompt_template:
@@ -125,7 +132,7 @@ def sub_agent(
                 llm_config=planning_llm_config or {},
                 prompt_template=planning_prompt_template,
             )
-        
+
         reflection_config_obj = None
         if reflection_llm_config or reflection_prompt_template or max_reflection_attempts:
             reflection_config_obj = ReflectionConfig(
@@ -147,7 +154,7 @@ def sub_agent(
             "custom_instructions": custom_instructions,
             "additional_context": additional_context_for_prompt,
         }
-        
+
         # Add optional fields only if provided
         if llm_config is not None:
             config_kwargs["llm_config"] = llm_config
@@ -173,7 +180,8 @@ def sub_agent(
             # Convert list of dicts to list of names if needed
             config_kwargs["knowledge_bases"] = (
                 [kb if isinstance(kb, str) else kb.get("name", "") for kb in knowledge_bases]
-                if knowledge_bases else None
+                if knowledge_bases
+                else None
             )
 
         # Create AgentConfig instance (validates at decoration time)
@@ -194,7 +202,7 @@ def sub_agent(
         # Stored on the class since it's not part of AgentConfig/PlanningConfig.
         if planning_max_thought_steps is not None:
             cls._planning_max_thought_steps = planning_max_thought_steps
-        
+
         # Store approval config separately (not part of AgentConfig)
         if approval_config is not None:
             cls._approval_config = approval_config
@@ -229,6 +237,6 @@ def is_sub_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @sub_agent."""
     # Import here to avoid circular imports at module load time
     from framework.agents.sub_agent import SubAgent
-    
+
     config = get_sub_agent_config(cls)
     return config is not None and issubclass(cls, SubAgent)

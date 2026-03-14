@@ -19,28 +19,28 @@ logger = get_logger()
 class Client:
     """
     HTTP client for AgentFlow API.
-    
+
     Initialize once to set the global endpoint, then use Agent/Tool classes directly.
-    
+
     Example:
         import agentflow as af
-        
+
         # Initialize the client (sets global state)
         af.Client(endpoint="http://localhost:8000")
-        
+
         # Or use environment variable AGENTFLOW_ENDPOINT
         # export AGENTFLOW_ENDPOINT=http://localhost:8000
-        
+
         # Then use classes directly
         agent = await af.Agent.get("MyAgent")
         tools = await af.Tool.list_all()
     """
-    
-    _instance: "Client | None" = None
+
+    _instance: Client | None = None
     _endpoint: str = "http://localhost:8000"
     _token: str | None = None
     _timeout: float = 30.0
-    
+
     def __init__(
         self,
         endpoint: str | None = None,
@@ -49,20 +49,20 @@ class Client:
     ):
         """
         Initialize and configure the global AgentFlow client.
-        
+
         Args:
             endpoint: API endpoint URL (default: http://localhost:8000)
                       Can also be set via AGENTFLOW_ENDPOINT env var
             token: Authentication token (optional, for future use)
                    Can also be set via AGENTFLOW_TOKEN env var
             timeout: Request timeout in seconds (default: 30)
-        
+
         Example:
             import agentflow as af
-            
+
             # Local development
             af.Client(endpoint="http://localhost:8000")
-            
+
             # Production
             af.Client(endpoint="https://your-agentflow-domain.com")
         """
@@ -73,25 +73,25 @@ class Client:
             Client._token = token
         if timeout != 30.0:
             Client._timeout = timeout
-        
+
         # Create instance with resolved values
         self.endpoint = endpoint or os.environ.get("AGENTFLOW_ENDPOINT", Client._endpoint)
         self.token = token or os.environ.get("AGENTFLOW_TOKEN")
         self.timeout = timeout
         self._http_client: httpx.AsyncClient | None = None
-        
+
         # Set as global instance
         Client._instance = self
-        
+
         logger.debug(f"AgentFlow client configured: {self.endpoint}")
-    
+
     @classmethod
-    def get_instance(cls) -> "Client":
+    def get_instance(cls) -> Client:
         """Get or create the singleton client instance."""
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
-    
+
     @property
     def headers(self) -> dict[str, str]:
         """Get request headers including auth if configured."""
@@ -102,7 +102,7 @@ class Client:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
-    
+
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create the async HTTP client."""
         if self._http_client is None or self._http_client.is_closed:
@@ -112,48 +112,48 @@ class Client:
                 timeout=self.timeout,
             )
         return self._http_client
-    
+
     async def close(self) -> None:
         """Close the HTTP client."""
         if self._http_client and not self._http_client.is_closed:
             await self._http_client.aclose()
             self._http_client = None
-    
+
     async def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Make a GET request."""
         client = await self._get_client()
         response = await client.get(path, params=params)
         response.raise_for_status()
         return response.json()
-    
+
     async def post(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """Make a POST request."""
         client = await self._get_client()
         response = await client.post(path, json=data)
         response.raise_for_status()
         return response.json()
-    
+
     async def put(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """Make a PUT request."""
         client = await self._get_client()
         response = await client.put(path, json=data)
         response.raise_for_status()
         return response.json()
-    
+
     async def patch(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """Make a PATCH request."""
         client = await self._get_client()
         response = await client.patch(path, json=data)
         response.raise_for_status()
         return response.json()
-    
+
     async def delete(self, path: str) -> dict[str, Any]:
         """Make a DELETE request."""
         client = await self._get_client()
         response = await client.delete(path)
         response.raise_for_status()
         return response.json()
-    
+
     async def stream_post(self, path: str, data: dict[str, Any] | None = None):
         """Make a streaming POST request for SSE responses."""
         client = await self._get_client()
@@ -162,7 +162,7 @@ class Client:
             async for line in response.aiter_lines():
                 if line.startswith("data: "):
                     yield line[6:]  # Strip "data: " prefix
-    
+
     def __repr__(self) -> str:
         return f"Client(endpoint='{self.endpoint}')"
 

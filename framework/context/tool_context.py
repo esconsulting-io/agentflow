@@ -8,16 +8,14 @@ Uses Python's contextvars for thread-safe, async-safe context propagation.
 """
 
 from contextvars import ContextVar
-from typing import Any, Tuple
+from typing import Any
 
 # Context vars for request-scoped data (thread-safe and async-safe)
-current_bearer_token: ContextVar[str | None] = ContextVar('current_bearer_token', default=None)
-current_tenant_id: ContextVar[str | None] = ContextVar('current_tenant_id', default=None)
-current_user_id: ContextVar[str | None] = ContextVar('current_user_id', default=None)
-current_agent_id: ContextVar[str | None] = ContextVar('current_agent_id', default=None)
-current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar(
-    'current_request_cache', default=None
-)
+current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
+current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)
+current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
+current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
+current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 
 
 def _normalize_optional_context_value(value: str | None, field_name: str) -> str | None:
@@ -46,7 +44,7 @@ def _normalize_required_context_value(value: str | None, field_name: str) -> str
 def set_bearer_token(token: str | None) -> None:
     """
     Set bearer token for current execution context.
-    
+
     Args:
         token: Auth0 access token to use for tool authentication
     """
@@ -56,13 +54,13 @@ def set_bearer_token(token: str | None) -> None:
 def get_bearer_token() -> str | None:
     """
     Get bearer token from current execution context.
-    
+
     Returns:
         Bearer token if set, None otherwise
-        
+
     Usage in tools:
         from framework.context.tool_context import get_bearer_token
-        
+
         bearer_token = get_bearer_token()
         if bearer_token:
             # Use for authenticated API calls
@@ -74,7 +72,7 @@ def get_bearer_token() -> str | None:
 def set_tenant_context(tenant_id: str, user_id: str | None) -> None:
     """
     Set tenant and user IDs for current execution context.
-    
+
     Args:
         tenant_id: Tenant UUID
         user_id: User UUID or None
@@ -89,16 +87,16 @@ def set_tenant_context(tenant_id: str, user_id: str | None) -> None:
     current_user_id.set(_normalize_optional_context_value(user_id, "user_id"))
 
 
-def get_tenant_context() -> Tuple[str | None, str | None]:
+def get_tenant_context() -> tuple[str | None, str | None]:
     """
     Get tenant and user IDs from current execution context.
-    
+
     Returns:
         Tuple of (tenant_id, user_id) - either or both may be None
-        
+
     Usage in tools:
         from framework.context.tool_context import get_tenant_context
-        
+
         tenant_id, user_id = get_tenant_context()
         # Use for tenant-scoped operations
     """
@@ -118,7 +116,7 @@ def get_user_id() -> str | None:
 def set_agent_id(agent_id: str | None) -> None:
     """
     Set agent ID for current execution context.
-    
+
     Args:
         agent_id: Agent UUID for KB access filtering
     """
@@ -128,13 +126,13 @@ def set_agent_id(agent_id: str | None) -> None:
 def get_agent_id() -> str | None:
     """
     Get agent ID from current execution context.
-    
+
     Returns:
         Agent ID if set, None otherwise
-        
+
     Usage in tools:
         from framework.context.tool_context import get_agent_id
-        
+
         agent_id = get_agent_id()
         if agent_id:
             # Use for agent-scoped KB filtering
@@ -160,7 +158,7 @@ def ensure_request_cache() -> dict[str, Any]:
 def clear_context() -> None:
     """
     Clear all context variables (useful for testing).
-    
+
     This resets bearer token, tenant ID, user ID, and agent ID to None.
     """
     current_bearer_token.set(None)
@@ -178,7 +176,7 @@ def set_full_context(
 ) -> None:
     """
     Set all context variables at once (convenience method).
-    
+
     Args:
         bearer_token: Auth0 access token
         tenant_id: Tenant UUID

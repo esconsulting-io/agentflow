@@ -97,10 +97,7 @@ class ToolManager:
                 for tool in self._tools_by_id.values()
             ]
         elif format == "api":
-            return [
-                self._tool_to_api_dict(tool, include_role=True)
-                for tool in self._tools_by_id.values()
-            ]
+            return [self._tool_to_api_dict(tool, include_role=True) for tool in self._tools_by_id.values()]
         elif format == "names":
             return list(self._tools_by_name.keys())
         elif format == "objects":
@@ -121,10 +118,7 @@ class ToolManager:
             try:
                 agent_configs = await agent_registry.list_active_agents()
                 loaded_agents = await asyncio.gather(
-                    *(
-                        agent_registry.get_agent_by_id(cfg.agent_id, use_cache=True)
-                        for cfg in agent_configs
-                    ),
+                    *(agent_registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
                     return_exceptions=True,
                 )
                 sub_agents = [
@@ -135,7 +129,7 @@ class ToolManager:
                     and getattr(agent, "name", None) != self.agent_name
                 ]
             except Exception as e:
-                logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e)
+                logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e, exc_info=True)
                 sub_agents = []
 
         if format == "internal":
@@ -172,13 +166,8 @@ class ToolManager:
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API."""
-        logger.debug(
-            f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available"
-        )
-        return [
-            tool.get_tool_definition()
-            for tool in self._sorted_tool_list(list(self._tools_by_id.values()))
-        ]
+        logger.debug(f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available")
+        return [tool.get_tool_definition() for tool in self._sorted_tool_list(list(self._tools_by_id.values()))]
 
     def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
         """
@@ -216,10 +205,7 @@ class ToolManager:
 
         # Format the filtered results
         if format == "openai":
-            return [
-                tool.get_tool_definition()
-                for tool in self._sorted_tool_list(filtered_tools)
-            ]
+            return [tool.get_tool_definition() for tool in self._sorted_tool_list(filtered_tools)]
         elif format == "internal":
             return [
                 {
@@ -237,10 +223,7 @@ class ToolManager:
             ]
         elif format == "api":
             # Preserve existing external behavior: this path historically omitted `role`.
-            return [
-                self._tool_to_api_dict(tool, include_role=False)
-                for tool in filtered_tools
-            ]
+            return [self._tool_to_api_dict(tool, include_role=False) for tool in filtered_tools]
         elif format == "names":
             return [tool.name for tool in filtered_tools]
         elif format == "objects":
@@ -299,7 +282,7 @@ class ToolManager:
                 message=f"Failed to remove tool '{tool_name}': {str(e)}",
                 error_type="EXECUTION_ERROR",
                 inputs={"tool_name": tool_name, "agent_name": self.agent_name},
-            )
+            ) from e
 
     @property
     def tools(self) -> dict[str, Tool]:

@@ -3,14 +3,13 @@ Test script for LLM endpoints.
 
 Tests all completion, batch, and file endpoints with sample data.
 """
-import asyncio
 import json
-import time
 from pathlib import Path
+
+from framework.batch.models import JobResultsResponse, JobStatusResponse, OperationJobResponse
 
 # Mock test without actual HTTP calls - just validate the data structures
 from framework.utils.file_parsers import parse_upload_file
-from framework.batch.models import JobStatusResponse, JobResultsResponse, OperationJobResponse
 
 
 def test_file_parsers():
@@ -18,7 +17,7 @@ def test_file_parsers():
     print("\n" + "="*60)
     print("Testing File Parsers")
     print("="*60)
-    
+
     # Test JSONL
     print("\n1. Testing JSONL parsing...")
     jsonl_path = Path("test_data/emails.jsonl")
@@ -29,7 +28,7 @@ def test_file_parsers():
         print(f"   First item: {items[0]['id']} - {items[0]['content'][:50]}...")
     else:
         print("⚠️  test_data/emails.jsonl not found")
-    
+
     # Test JSON
     print("\n2. Testing JSON array parsing...")
     json_path = Path("test_data/emails.json")
@@ -40,7 +39,7 @@ def test_file_parsers():
         print(f"   First item: {items[0]['id']} - {items[0]['content'][:50]}...")
     else:
         print("⚠️  test_data/emails.json not found")
-    
+
     # Test CSV
     print("\n3. Testing CSV parsing...")
     csv_path = Path("test_data/emails.csv")
@@ -58,7 +57,7 @@ def test_request_models():
     print("\n" + "="*60)
     print("Testing Request/Response Models")
     print("="*60)
-    
+
     # Test OperationJobResponse
     print("\n1. Testing OperationJobResponse...")
     job_response = OperationJobResponse(
@@ -67,7 +66,7 @@ def test_request_models():
         total_items=100
     )
     print(f"✅ Created job response: {job_response.model_dump_json()}")
-    
+
     # Test JobStatusResponse
     print("\n2. Testing JobStatusResponse...")
     status_response = JobStatusResponse(
@@ -81,10 +80,10 @@ def test_request_models():
         error=None,
         metadata={"operation": "label"}
     )
-    print(f"✅ Created status response")
+    print("✅ Created status response")
     print(f"   Status: {status_response.status}")
     print(f"   Progress: {status_response.progress['percent']}%")
-    
+
     # Test JobResultsResponse
     print("\n3. Testing JobResultsResponse...")
     results_response = JobResultsResponse(
@@ -97,7 +96,7 @@ def test_request_models():
             {"index": 1, "success": True, "result": {"category": "Sales"}, "error": None}
         ]
     )
-    print(f"✅ Created results response")
+    print("✅ Created results response")
     print(f"   Results count: {len(results_response.results)}")
 
 
@@ -106,7 +105,7 @@ def test_sample_requests():
     print("\n" + "="*60)
     print("Sample Request Payloads")
     print("="*60)
-    
+
     print("\n1. Chat Request:")
     chat_request = {
         "prompt": "What is the capital of France?",
@@ -115,7 +114,7 @@ def test_sample_requests():
         "stream": False
     }
     print(json.dumps(chat_request, indent=2))
-    
+
     print("\n2. Sync Batch Request:")
     batch_request = {
         "items": [
@@ -128,7 +127,7 @@ def test_sample_requests():
         "response_format": {"type": "json_object"}
     }
     print(json.dumps(batch_request, indent=2))
-    
+
     print("\n3. Label Request:")
     label_request = {
         "items": [
@@ -137,7 +136,7 @@ def test_sample_requests():
         "template": "email_category"
     }
     print(json.dumps(label_request, indent=2))
-    
+
     print("\n4. Extract Request:")
     extract_request = {
         "items": [
@@ -154,12 +153,12 @@ def main():
     print("\n" + "="*60)
     print("LLM API Testing Suite")
     print("="*60)
-    
+
     try:
         test_file_parsers()
         test_request_models()
         test_sample_requests()
-        
+
         print("\n" + "="*60)
         print("✅ All validation tests passed!")
         print("="*60)
@@ -168,7 +167,7 @@ def main():
         print("2. Get an Auth0 token")
         print("3. Use curl or httpx to call endpoints")
         print("4. See docs/API_TESTING_GUIDE.md for examples")
-        
+
     except Exception as e:
         print(f"\n❌ Test failed: {e}")
         raise

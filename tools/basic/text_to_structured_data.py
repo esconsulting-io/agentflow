@@ -25,8 +25,8 @@ class StructuredDataInput(BaseModel):
     group="Data Processing",
 )
 async def convert_text_to_structured_data(
-    llm_service: Any, 
-    input_text: str, 
+    llm_service: Any,
+    input_text: str,
     description_of_fields_and_attributes: str,
     **kwargs  # Hidden parameters for framework use (model, temperature, etc.)
 ) -> dict[str, Any]:

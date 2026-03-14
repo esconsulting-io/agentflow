@@ -101,7 +101,7 @@ async def search_company_reddit(
         posts = []
         for child in data.get("data", {}).get("children", []):
             post_data = child.get("data", {})
-            
+
             posts.append({
                 "title": post_data.get("title"),
                 "selftext": post_data.get("selftext"),

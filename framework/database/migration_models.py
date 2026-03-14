@@ -38,7 +38,7 @@ class VECTOR(sa.types.UserDefinedType):
 
     cache_ok = True
 
-    def get_col_spec(self, **kw):  # type: ignore[override]
+    def get_col_spec(self, **_kw):  # type: ignore[override]
         return "VECTOR"
 
 
@@ -47,7 +47,7 @@ class TSVECTOR(sa.types.UserDefinedType):
 
     cache_ok = True
 
-    def get_col_spec(self, **kw):  # type: ignore[override]
+    def get_col_spec(self, **_kw):  # type: ignore[override]
         return "TSVECTOR"
 
 
@@ -60,10 +60,10 @@ class Agent(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text)
     icon = Column(String(100))
-    icon_type = Column(String(50), nullable=False, server_default='heroicon')
+    icon_type = Column(String(50), nullable=False, server_default="heroicon")
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     # implementation_type: 'system' (code-defined) or 'user' (UI-created)
-    implementation_type = Column(String(50), default='system', nullable=False)
+    implementation_type = Column(String(50), default="system", nullable=False)
     tool_count = Column(Integer, default=0, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
     llm_config = Column(JSON)
@@ -129,7 +129,6 @@ class Conversation(Base):
         Index("idx_conversations_user_id", "user_id"),
         Index("idx_conversations_user_updated", "user_id", "updated_at"),
     )
-
 
 
 class ExecutionMetric(Base):
@@ -202,7 +201,9 @@ class ConversationPart(Base):
         ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
         nullable=False,
     )
-    part_type = Column(String(50), nullable=False)  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response
+    part_type = Column(
+        String(50), nullable=False
+    )  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response
     seq = Column(Integer, nullable=False)
 
     content = Column(Text)  # Transcript text only (user/system/agent)
@@ -344,14 +345,14 @@ class KBDocumentModel(Base):
         TSVECTOR,
         sa.Computed("to_tsvector('english', content)", persisted=True),
     )
-    
+
     # File tracking for incremental updates
     source_file = Column(String(500), nullable=False)
     s3_key = Column(String(1000))
     file_hash = Column(String(64))
     file_modified_at = Column(DateTime(timezone=True))
     s3_etag = Column(String(255))
-    
+
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -360,7 +361,7 @@ class KBDocumentModel(Base):
 
     # Constraints and indexes
     __table_args__ = (
-        sa.UniqueConstraint('kb_id', 'document_id', 'chunk_index', name='uq_kb_document_chunk'),
+        sa.UniqueConstraint("kb_id", "document_id", "chunk_index", name="uq_kb_document_chunk"),
         Index("idx_kb_documents_kb_id", "kb_id"),
         Index("idx_kb_documents_document_id", "document_id"),
         Index("idx_kb_documents_kb_chunk", "kb_id", "chunk_index"),
@@ -369,74 +370,68 @@ class KBDocumentModel(Base):
         Index("idx_kb_documents_fts", "content_tsvector", postgresql_using="gin"),
         Index("idx_kb_documents_meta", "chunk_metadata", postgresql_using="gin"),
     )
-    
+
     # Note: Vector column embedding VECTOR(1536) will be added dynamically by PGVectorDB
     # when it knows the embedding dimension from the embedder model
 
 
-
-
-
-
 class UserSettings(Base):
     """User-level settings. FOR MIGRATIONS ONLY.
-    
+
     In database-per-tenant architecture, user_id is the Auth0 user ID string.
     """
-    
+
     __tablename__ = "user_settings"
-    
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()'))
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     user_id = Column(String(255), nullable=False, unique=True)  # Auth0 user ID string
     settings = Column(postgresql.JSONB, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    
+
     # Indexes
-    __table_args__ = (
-        Index("idx_user_settings_user_id", "user_id", unique=True),
-    )
+    __table_args__ = (Index("idx_user_settings_user_id", "user_id", unique=True),)
 
 
 class ToolModel(Base):
     """Tool table for persistent tool storage. FOR MIGRATIONS ONLY.
-    
+
     Tools can be:
     - System tools: Code-based tools from tools/ directory (is_system_tool=True)
     - User tools: Created via UI/API (is_system_tool=False)
-    
+
     Tool-agent assignments are managed via the agent_tools junction table.
     """
-    
+
     __tablename__ = "tools"
-    
+
     tool_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
-    
+
     # Tool identification
     name = Column(String(255), nullable=False, unique=True)
     description = Column(Text, nullable=True)
-    
+
     # Tool implementation
     function_code = Column(Text, nullable=True)  # For dynamic tools; None for code-based tools
-    
+
     # Tool configuration (JSON)
     configuration = Column(JSONB, nullable=True)
     # configuration includes: tags, group, icon, icon_color, icon_variant, animation_type,
     # args_schema, param_descriptions, examples, secure_execution, execution_timeout,
     # llm_usage, credentials, approval_config
-    
+
     # Classification
     is_system_tool = Column(Boolean, default=False, nullable=False)
-    tool_type = Column(String(50), default='custom', nullable=False)
+    tool_type = Column(String(50), default="custom", nullable=False)
     # tool_type: 'custom', 'integration', 'utility', 'research', 'internal', etc.
-    
+
     # Metadata
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     extra_metadata = Column(JSONB, nullable=True)
-    
+
     # Indexes
     __table_args__ = (
         Index("idx_tools_name_unique", "name", unique=True),
@@ -449,17 +444,17 @@ class ToolModel(Base):
 
 class AgentSubagents(Base):
     """Agent sub-agent relationships (parent-child). FOR MIGRATIONS ONLY.
-    
+
     Maps which sub-agents belong to which parent agents.
     """
-    
+
     __tablename__ = "agent_subagents"
-    
+
     parent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
     child_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
-    config = Column(JSONB, server_default='{}')
+    config = Column(JSONB, server_default="{}")
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    
+
     __table_args__ = (
         CheckConstraint("parent_id != child_id", name="no_self_reference"),
         Index("idx_agent_subagents_parent", "parent_id"),
@@ -469,19 +464,19 @@ class AgentSubagents(Base):
 
 class AgentTools(Base):
     """Agent tool assignments (many-to-many). FOR MIGRATIONS ONLY.
-    
+
     Maps which tools are available to which agents.
     """
-    
+
     __tablename__ = "agent_tools"
-    
+
     agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
     tool_name = Column(String(255), primary_key=True)
-    config = Column(JSONB, server_default='{}')
-    is_active = Column(Boolean, server_default=sa.text('true'), nullable=False)
+    config = Column(JSONB, server_default="{}")
+    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
-    
+
     __table_args__ = (
         Index("idx_agent_tools_agent", "agent_id"),
         Index("idx_agent_tools_active", "is_active"),
@@ -490,19 +485,21 @@ class AgentTools(Base):
 
 class AgentKBs(Base):
     """Agent knowledge base assignments (many-to-many). FOR MIGRATIONS ONLY.
-    
+
     Maps which knowledge bases are available to which agents.
     """
-    
+
     __tablename__ = "agent_kbs"
-    
+
     agent_id = Column(String(255), ForeignKey("agents.agent_id", ondelete="CASCADE"), primary_key=True)
-    kb_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True)
-    config = Column(JSONB, server_default='{}')
-    is_active = Column(Boolean, server_default=sa.text('true'), nullable=False)
+    kb_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
+    )
+    config = Column(JSONB, server_default="{}")
+    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
-    
+
     __table_args__ = (
         Index("idx_agent_kbs_agent", "agent_id"),
         Index("idx_agent_kbs_kb", "kb_id"),
@@ -512,14 +509,14 @@ class AgentKBs(Base):
 
 class Artifact(Base):
     """Artifact table storing interactive UI component data. FOR MIGRATIONS ONLY.
-    
+
     Artifacts are first-class, backend-managed entities that represent interactive
     UI components (email drafts, meeting schedulers, etc.) with structured content
     and user interaction state.
     """
-    
+
     __tablename__ = "artifacts"
-    
+
     artifact_id = Column(String(36), primary_key=True)
     conversation_id = Column(
         String(255),
@@ -528,15 +525,17 @@ class Artifact(Base):
     )
     artifact_type = Column(String(50), nullable=False)  # e.g., "draft_email", "draft_meeting_invite"
     content = Column(JSONB, nullable=False)  # Structured artifact data
-    state = Column(JSONB, nullable=False, server_default='{}')  # User interaction state
-    created_by_part_id = Column(String(255))  # Soft reference (no FK — artifact is created mid-stream before part row exists)
+    state = Column(JSONB, nullable=False, server_default="{}")  # User interaction state
+    created_by_part_id = Column(
+        String(255)
+    )  # Soft reference (no FK — artifact is created mid-stream before part row exists)
     updated_by_part_id = Column(String(255))  # Soft reference
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
-    
+
     # Relationships
     conversation = relationship("Conversation")
-    
+
     # Indexes
     __table_args__ = (
         Index("idx_artifacts_conversation", "conversation_id"),
@@ -546,30 +545,25 @@ class Artifact(Base):
 
 
 class LLMConfigurationModel(Base):
-    """LLM configuration for API key management. FOR MIGRATIONS ONLY.
-    """
-    
+    """LLM configuration for API key management. FOR MIGRATIONS ONLY."""
+
     __tablename__ = "llm_configurations"
-    
+
     id = Column(Integer, primary_key=True, autoincrement=True)
     uuid = Column(String(36), unique=True, nullable=False, index=True)
     provider = Column(String(50), nullable=False)  # Enum handled by migration
     encrypted_api_key = Column(Text, nullable=True)
-    key_source = Column(String(50), nullable=False, server_default='syncly')  # Enum handled by migration
+    key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
-    is_active = Column(Boolean, nullable=False, server_default=sa.text('true'), index=True)
+    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"), index=True)
     created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     updated_at = Column(DateTime, nullable=False, server_default=func.now())
     deleted_at = Column(DateTime, nullable=True)
-    
+
     # Indexes
     __table_args__ = (
-        Index('ix_llm_configs_provider', 'provider'),
-        Index('ix_llm_configs_deleted', 'deleted_at'),
+        Index("ix_llm_configs_provider", "provider"),
+        Index("ix_llm_configs_deleted", "deleted_at"),
     )
-
-
-
-

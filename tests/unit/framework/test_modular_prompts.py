@@ -2,15 +2,19 @@
 Tests for the modular prompt system.
 """
 
-from unittest.mock import Mock
 
 import pytest
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
 from framework.prompts import build_prompt, get_agent_blocks
-from framework.prompts.builder import build_prompt_preview, list_prompt_blocks, validate_prompt_configuration
-from framework.prompts.builder import Prompt, PromptBuilder
+from framework.prompts.builder import (
+    Prompt,
+    PromptBuilder,
+    build_prompt_preview,
+    list_prompt_blocks,
+    validate_prompt_configuration,
+)
 from framework.prompts.models import PromptResult, UserContext
 
 
@@ -20,7 +24,7 @@ class TestBuildPrompt:
     def test_build_with_defaults(self):
         """Test building with default blocks."""
         result = build_prompt(agent_name="MainAgent")
-        
+
         assert isinstance(result, PromptResult)
         assert result.prompt
         assert len(result.blocks_used) > 0
@@ -29,7 +33,7 @@ class TestBuildPrompt:
     def test_build_with_specific_blocks(self):
         """Test building with specific blocks."""
         result = build_prompt(blocks=["role", "communication"])
-        
+
         assert "role" in result.blocks_used
         assert "communication" in result.blocks_used
 
@@ -39,7 +43,7 @@ class TestBuildPrompt:
             blocks=["role"],
             custom_instructions="Be helpful and concise.",
         )
-        
+
         assert "custom_instructions" in result.blocks_used
         assert "Be helpful and concise" in result.prompt
 
@@ -68,7 +72,7 @@ class TestPromptBuilder:
     def test_initialization(self):
         """Test builder initialization."""
         builder = PromptBuilder("test_agent")
-        
+
         assert builder.agent_name == "test_agent"
         assert len(builder.blocks) > 0
         assert builder.include_datetime is True
@@ -88,7 +92,7 @@ class TestPromptBuilder:
         """Test adding context data."""
         builder = PromptBuilder("test_agent")
         user_context = UserContext(name="John", title="CSM", use_case="Testing")
-        
+
         builder.add_context("user", user_context)
         assert "user" in builder.context_data
 
@@ -96,7 +100,7 @@ class TestPromptBuilder:
         """Test building a prompt."""
         builder = PromptBuilder("test_agent")
         result = builder.build()
-        
+
         assert isinstance(result, PromptResult)
         assert result.prompt
         assert result.token_count > 0
@@ -104,11 +108,11 @@ class TestPromptBuilder:
     def test_block_enable_disable(self):
         """Test enabling and disabling blocks."""
         builder = PromptBuilder("test_agent")
-        
+
         if "role" in builder.blocks:
             builder.blocks["role"].enabled = False
         result = builder.build()
-        
+
         assert "role" not in result.blocks_used
 
 
@@ -118,7 +122,7 @@ class TestRegistry:
     def test_get_agent_blocks(self):
         """Test getting agent blocks."""
         blocks = get_agent_blocks("MainAgent")
-        
+
         assert isinstance(blocks, list)
         assert len(blocks) > 0
         assert "role" in blocks
@@ -127,7 +131,7 @@ class TestRegistry:
         """Test fallback for unknown agent."""
         blocks = get_agent_blocks("UnknownAgent")
         default_blocks = get_agent_blocks("default")
-        
+
         assert blocks == default_blocks
 
 
@@ -137,7 +141,7 @@ class TestAPIFunctions:
     def test_list_prompt_blocks(self):
         """Test listing prompt blocks."""
         blocks = list_prompt_blocks("MainAgent")
-        
+
         assert isinstance(blocks, list)
         assert len(blocks) > 0
         assert hasattr(blocks[0], "id")
@@ -151,7 +155,7 @@ class TestAPIFunctions:
             include_datetime=True,
             custom_instructions="Test",
         )
-        
+
         assert "preview" in preview
         assert "blocks_used" in preview
         assert "estimated_tokens" in preview
@@ -159,7 +163,7 @@ class TestAPIFunctions:
     def test_validate_configuration(self):
         """Test prompt configuration validation."""
         result = validate_prompt_configuration("test_agent", {"selected_blocks": ["role"]})
-        
+
         assert "valid" in result
         assert "errors" in result
         assert "warnings" in result
@@ -167,7 +171,7 @@ class TestAPIFunctions:
     def test_validate_empty_blocks(self):
         """Test validation with empty blocks."""
         result = validate_prompt_configuration("test_agent", {"selected_blocks": []})
-        
+
         assert result["valid"] is False
         assert len(result["errors"]) > 0
 

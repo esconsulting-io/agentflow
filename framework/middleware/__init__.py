@@ -1,11 +1,11 @@
 """Middleware components for AgentFlow."""
 
 from framework.middleware.auth0_middleware import (
+    Auth0User,
     get_current_user,
+    get_optional_tenant_database,
     get_optional_user,
     get_tenant_database,
-    get_optional_tenant_database,
-    Auth0User,
 )
 
 __all__ = [
@@ -17,4 +17,3 @@ __all__ = [
     "get_tenant_database",
     "get_optional_tenant_database",
 ]
-

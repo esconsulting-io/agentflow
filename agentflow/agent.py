@@ -12,12 +12,12 @@ from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
 
-from framework.logging.enhanced_logger import get_logger
 from agentflow.client import Client
+from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
+
     from agentflow.tool import Tool
-    from pydantic import BaseModel
 
 T = TypeVar("T")
 logger = get_logger()
@@ -26,7 +26,7 @@ logger = get_logger()
 @dataclass
 class AgentConfig:
     """Agent configuration data."""
-    
+
     id: str
     name: str
     description: str | None = None
@@ -41,9 +41,9 @@ class AgentConfig:
     llm_config: dict[str, Any] = field(default_factory=dict)
     knowledge_bases: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
-    
+
     @classmethod
-    def from_api_response(cls, data: dict[str, Any]) -> "AgentConfig":
+    def from_api_response(cls, data: dict[str, Any]) -> AgentConfig:
         """Create AgentConfig from API response."""
         impl_type = data.get("implementation_type", "user")
         return cls(
@@ -67,65 +67,65 @@ class AgentConfig:
 class Agent:
     """
     SDK interface for AgentFlow agents.
-    
+
     Provides class methods for creating and retrieving agents,
     and instance methods for updating and running agents.
-    
+
     Example:
         # Create a new agent
         agent = await Agent.create(
             name="MyAgent",
             system_prompt="You are a helpful assistant...",
         )
-        
+
         # Get an existing agent
         agent = await Agent.get("MeetingsAgent")
-        
+
         # Update the agent
         await agent.update(system_prompt="New prompt...")
-        
+
         # Run the agent
         response = await agent.run("Hello!")
     """
-    
+
     def __init__(self, config: AgentConfig, client: Client | None = None):
         """
         Initialize an Agent instance.
-        
+
         Args:
             config: Agent configuration
             client: HTTP client (uses global client if not provided)
         """
         self.config = config
         self._client = client or Client.get_instance()
-    
+
     @property
     def id(self) -> str:
         """Agent ID."""
         return self.config.id
-    
+
     @property
     def name(self) -> str:
         """Agent name."""
         return self.config.name
-    
+
     @property
     def system_prompt(self) -> str | None:
         """Agent system prompt."""
         return self.config.system_prompt
-    
+
     @system_prompt.setter
     def system_prompt(self, value: str) -> None:
         """Set system prompt (local only - call update() to persist)."""
         self.config.system_prompt = value
-    
+
     @property
     def description(self) -> str | None:
         """Agent description."""
         return self.config.description
-    
+
     # === Class Methods for Agent Management ===
-    
+
     @classmethod
     async def create(
         cls,
@@ -140,10 +140,10 @@ class Agent:
         llm_config: dict[str, Any] | None = None,
         knowledge_bases: list[dict[str, Any]] | None = None,
         client: Client | None = None,
-    ) -> "Agent":
+    ) -> Agent:
         """
         Create a new agent.
-        
+
         Args:
             name: Agent name
             system_prompt: System prompt for the agent
@@ -156,12 +156,12 @@ class Agent:
             llm_config: LLM configuration
             knowledge_bases: Knowledge base configurations
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             Created Agent instance
         """
         client = client or Client.get_instance()
-        
+
         # Build request payload
         payload = {
             "name": name,
@@ -172,42 +172,42 @@ class Agent:
             "enable_reflection": enable_reflection,
             "enable_retrieval": enable_retrieval,
         }
-        
+
         if llm_config:
             payload["llm_config"] = llm_config
         if knowledge_bases:
             payload["knowledge_bases"] = knowledge_bases
-        
+
         # Use sub-agent endpoint if parent specified, otherwise create top-level agent
         if parent_agent_id:
             path = f"/agent/{parent_agent_id}/subagents"
         else:
             path = "/agents"
-        
+
         response = await client.post(path, payload)
         config = AgentConfig.from_api_response(response)
-        
+
         logger.info(f"Created agent '{name}' (ID: {config.id})")
         return cls(config, client)
-    
+
     @classmethod
     async def get(
         cls,
         agent_id_or_name: str,
         client: Client | None = None,
-    ) -> "Agent":
+    ) -> Agent:
         """
         Get an existing agent by ID or name.
-        
+
         Args:
             agent_id_or_name: Agent ID or name
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             Agent instance
         """
         client = client or Client.get_instance()
-        
+
         # Try to get by ID first
         try:
             response = await client.get(f"/agent/{agent_id_or_name}")
@@ -215,45 +215,45 @@ class Agent:
             return cls(config, client)
         except Exception:
             pass
-        
+
         # Try to find by name in agent list
         agents_response = await client.get("/agents")
         agents = agents_response.get("agents", [])
-        
+
         for agent_data in agents:
             if agent_data.get("name") == agent_id_or_name:
                 config = AgentConfig.from_api_response(agent_data)
                 return cls(config, client)
-        
+
         raise ValueError(f"Agent not found: {agent_id_or_name}")
-    
+
     @classmethod
     async def list(
         cls,
         limit: int = 50,
         offset: int = 0,
         client: Client | None = None,
-    ) -> list["Agent"]:
+    ) -> list[Agent]:
         """
         List all agents.
-        
+
         Args:
             limit: Maximum number of agents to return
             offset: Offset for pagination
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             List of Agent instances
         """
         client = client or Client.get_instance()
-        
+
         response = await client.get("/agents", params={"limit": limit, "offset": offset})
         agents = response.get("agents", [])
-        
+
         return [cls(AgentConfig.from_api_response(a), client) for a in agents]
-    
+
     # === Instance Methods ===
-    
+
     async def update(
         self,
         name: str | None = None,
@@ -265,10 +265,10 @@ class Agent:
         enable_retrieval: bool | None = None,
         llm_config: dict[str, Any] | None = None,
         knowledge_bases: list[dict[str, Any]] | None = None,
-    ) -> "Agent":
+    ) -> Agent:
         """
         Update the agent configuration.
-        
+
         Args:
             name: New agent name
             system_prompt: New system prompt
@@ -279,13 +279,13 @@ class Agent:
             enable_retrieval: Enable/disable retrieval
             llm_config: New LLM configuration
             knowledge_bases: New knowledge base configurations
-            
+
         Returns:
             Updated Agent instance (self)
         """
         # Build update payload with only provided fields
         payload: dict[str, Any] = {}
-        
+
         if name is not None:
             payload["name"] = name
         if system_prompt is not None:
@@ -304,23 +304,23 @@ class Agent:
             payload["llm_config"] = llm_config
         if knowledge_bases is not None:
             payload["knowledge_bases"] = knowledge_bases
-        
+
         if not payload:
             logger.warning("No fields provided for update")
             return self
-        
+
         response = await self._client.patch(f"/agents/{self.id}/config", payload)
         self.config = AgentConfig.from_api_response(response)
-        
+
         logger.info(f"Updated agent '{self.name}' (ID: {self.id})")
         return self
-    
-    async def save(self) -> "Agent":
+
+    async def save(self) -> Agent:
         """
         Save the current agent configuration to the database.
-        
+
         This persists any local changes made to the agent's properties.
-        
+
         Returns:
             Updated Agent instance (self)
         """
@@ -335,20 +335,20 @@ class Agent:
             llm_config=self.config.llm_config,
             knowledge_bases=self.config.knowledge_bases,
         )
-    
+
     async def delete(self) -> bool:
         """
         Delete the agent.
-        
+
         Returns:
             True if deleted successfully
         """
         await self._client.delete(f"/agent/{self.id}")
         logger.info(f"Deleted agent '{self.name}' (ID: {self.id})")
         return True
-    
+
     # === Tool Management ===
-    
+
     async def register_tool(
         self,
         func_or_name: Callable | str,
@@ -360,12 +360,12 @@ class Agent:
         icon_color: str | None = None,
         require_approval: bool = False,
         **kwargs,
-    ) -> "Tool":
+    ) -> Tool:
         """
         Register a new tool with this agent.
-        
+
         Can accept either a function directly or explicit parameters.
-        
+
         Args:
             func_or_name: Either a callable function or the tool name (str)
             description: Tool description (inferred from docstring if function provided)
@@ -376,18 +376,18 @@ class Agent:
             icon_color: Icon color
             require_approval: Whether tool requires approval
             **kwargs: Additional tool parameters
-            
+
         Returns:
             Created Tool instance
-            
+
         Example:
             # Option 1: Pass a function directly (recommended)
             async def calculate(x: int, y: int) -> int:
                 '''Add two numbers together.'''
                 return x + y
-            
+
             tool = await agent.register_tool(calculate)
-            
+
             # Option 2: Pass explicit parameters
             tool = await agent.register_tool(
                 name="calculate",
@@ -396,16 +396,16 @@ class Agent:
             )
         """
         from agentflow.tool import Tool
-        
+
         # If a function is passed, extract metadata from it
         if callable(func_or_name):
             func = func_or_name
             name = func.__name__
-            
+
             # Get description from docstring
             if description is None and func.__doc__:
                 description = func.__doc__.strip()
-            
+
             # Get function source code
             if function_code is None:
                 try:
@@ -418,7 +418,7 @@ class Agent:
                     function_code = f"async def {name}({params}): pass  # Source unavailable"
         else:
             name = func_or_name
-        
+
         return await Tool.create(
             agent_id=self.id,
             name=name,
@@ -432,48 +432,48 @@ class Agent:
             client=self._client,
             **kwargs,
         )
-    
-    async def get_tool(self, tool_identifier: str) -> "Tool":
+
+    async def get_tool(self, tool_identifier: str) -> Tool:
         """
         Get a tool registered with this agent.
-        
+
         Args:
             tool_identifier: Tool ID or name
-            
+
         Returns:
             Tool instance
         """
         from agentflow.tool import Tool
-        
+
         return await Tool.get(self.id, tool_identifier, client=self._client)
-    
-    async def list_tools(self) -> list["Tool"]:
+
+    async def list_tools(self) -> list[Tool]:
         """
         List all tools registered with this agent.
-        
+
         Returns:
             List of Tool instances
         """
         from agentflow.tool import Tool
-        
+
         return await Tool.list(self.id, client=self._client)
-    
+
     async def unregister_tool(self, tool_identifier: str) -> bool:
         """
         Unregister a tool from this agent.
-        
+
         Args:
             tool_identifier: Tool ID or name
-            
+
         Returns:
             True if unregistered successfully
         """
         await self._client.delete(f"/agent/{self.id}/tools/{tool_identifier}")
         logger.info(f"Unregistered tool '{tool_identifier}' from agent '{self.name}'")
         return True
-    
+
     # === Sub-Agent Management ===
-    
+
     async def create_sub_agent(
         self,
         name: str,
@@ -485,10 +485,10 @@ class Agent:
         enable_retrieval: bool = False,
         llm_config: dict[str, Any] | None = None,
         knowledge_bases: list[dict[str, Any]] | None = None,
-    ) -> "Agent":
+    ) -> Agent:
         """
         Create a sub-agent under this agent.
-        
+
         Args:
             name: Sub-agent name
             system_prompt: System prompt
@@ -499,7 +499,7 @@ class Agent:
             enable_retrieval: Enable retrieval capability
             llm_config: LLM configuration
             knowledge_bases: Knowledge base configurations
-            
+
         Returns:
             Created Agent instance (the sub-agent)
         """
@@ -516,42 +516,42 @@ class Agent:
             knowledge_bases=knowledge_bases,
             client=self._client,
         )
-    
-    async def list_sub_agents(self) -> list["Agent"]:
+
+    async def list_sub_agents(self) -> list[Agent]:
         """
         List all sub-agents under this agent.
-        
+
         Returns:
             List of Agent instances (sub-agents)
         """
         response = await self._client.get(f"/agent/{self.id}/subagents")
-        
+
         sub_agents = []
         for data in response:
             config = AgentConfig.from_api_response(data)
             sub_agents.append(Agent(config, self._client))
-        
+
         return sub_agents
-    
+
     # === Knowledge Base Management ===
-    
+
     async def register_knowledge_base(
         self,
         kb_or_name: Any,  # KnowledgeBase | str
-    ) -> "Agent":
+    ) -> Agent:
         """
         Register a knowledge base with this agent.
-        
+
         Args:
             kb_or_name: KnowledgeBase instance or knowledge base name/ID
-            
+
         Returns:
             Updated Agent instance (self)
-            
+
         Example:
             # Register by name
             await agent.register_knowledge_base("Company Docs")
-            
+
             # Register a KnowledgeBase instance
             kb = await af.KnowledgeBase.get("Company Docs")
             await agent.register_knowledge_base(kb)
@@ -561,35 +561,35 @@ class Agent:
             kb_name = kb_or_name.name
         else:
             kb_name = str(kb_or_name)
-        
+
         # Get current knowledge bases and add the new one
         current_kbs = list(self.config.knowledge_bases)
-        
+
         # Check if already registered
         existing_names = [kb.get("name") if isinstance(kb, dict) else kb for kb in current_kbs]
         if kb_name in existing_names:
             logger.info(f"Knowledge base '{kb_name}' already registered with agent '{self.name}'")
             return self
-        
+
         # Add the new KB
         current_kbs.append({"name": kb_name})
-        
+
         # Update the agent
         await self.update(knowledge_bases=current_kbs, enable_retrieval=True)
-        
+
         logger.info(f"Registered knowledge base '{kb_name}' with agent '{self.name}'")
         return self
-    
+
     async def unregister_knowledge_base(
         self,
         kb_or_name: Any,  # KnowledgeBase | str
-    ) -> "Agent":
+    ) -> Agent:
         """
         Unregister a knowledge base from this agent.
-        
+
         Args:
             kb_or_name: KnowledgeBase instance or knowledge base name/ID
-            
+
         Returns:
             Updated Agent instance (self)
         """
@@ -598,42 +598,42 @@ class Agent:
             kb_name = kb_or_name.name
         else:
             kb_name = str(kb_or_name)
-        
+
         # Remove from current knowledge bases
         current_kbs = list(self.config.knowledge_bases)
         updated_kbs = [
             kb for kb in current_kbs
             if (kb.get("name") if isinstance(kb, dict) else kb) != kb_name
         ]
-        
+
         if len(updated_kbs) == len(current_kbs):
             logger.warning(f"Knowledge base '{kb_name}' not found on agent '{self.name}'")
             return self
-        
+
         # Update the agent
         await self.update(knowledge_bases=updated_kbs)
-        
+
         # Disable retrieval if no KBs left
         if not updated_kbs:
             await self.update(enable_retrieval=False)
-        
+
         logger.info(f"Unregistered knowledge base '{kb_name}' from agent '{self.name}'")
         return self
-    
+
     async def list_knowledge_bases(self) -> list[Any]:  # list[KnowledgeBase]
         """
         List all knowledge bases registered with this agent.
-        
+
         Returns:
             List of KnowledgeBase instances
         """
-        from agentflow.knowledge_base import KnowledgeBase, KBConfig
-        
+        from agentflow.knowledge_base import KBConfig, KnowledgeBase
+
         response = await self._client.get(f"/agent/{self.id}/kb")
-        
+
         kbs = response.get("knowledge_bases", [])
         return [KnowledgeBase(KBConfig.from_api_response(kb), self._client) for kb in kbs]
-    
+
     async def search_knowledge_base(
         self,
         kb_name: str,
@@ -643,13 +643,13 @@ class Agent:
     ) -> list[dict[str, Any]]:
         """
         Search a specific knowledge base registered with this agent.
-        
+
         Args:
             kb_name: Name of the knowledge base to search
             query: Search query
             limit: Maximum number of results
             threshold: Similarity threshold
-            
+
         Returns:
             List of search results
         """
@@ -662,9 +662,9 @@ class Agent:
             }
         )
         return response.get("documents", [])
-    
+
     # === Execution ===
-    
+
     async def run(
         self,
         message: str,
@@ -675,28 +675,28 @@ class Agent:
     ) -> str | T | AsyncGenerator[str, None]:
         """
         Run the agent with a message.
-        
+
         Args:
             message: User message
             conversation_id: Optional conversation ID for context
             stream: Whether to stream the response
             response_model: Optional Pydantic model for structured output
             **kwargs: Additional parameters for the agent
-            
+
         Returns:
             Agent response (string, typed model, or async generator if streaming)
-            
+
         Example:
             # Simple string response
             response = await agent.run("Hello")
-            
+
             # Typed response with Pydantic
             from pydantic import BaseModel
-            
+
             class Analysis(BaseModel):
                 sentiment: str
                 confidence: float
-                
+
             result = await agent.run(
                 "Analyze: I love this product!",
                 response_model=Analysis
@@ -708,10 +708,10 @@ class Agent:
             "stream": stream,
             **kwargs,
         }
-        
+
         if conversation_id:
             payload["conversation_id"] = conversation_id
-        
+
         # Add response format instructions if model provided
         if response_model is not None:
             schema = self._get_json_schema(response_model)
@@ -720,19 +720,19 @@ class Agent:
                 f"Respond with valid JSON matching this schema:\n"
                 f"```json\n{json.dumps(schema, indent=2)}\n```"
             )
-        
+
         if stream:
             return self._stream_run(payload)
         else:
             response = await self._client.post(f"/agent/{self.id}/chat", payload)
             response_text = response.get("response", "")
-            
+
             # Parse into model if provided
             if response_model is not None:
                 return self._parse_response(response_text, response_model)
-            
+
             return response_text
-    
+
     def _get_json_schema(self, model: type) -> dict[str, Any]:
         """Get JSON schema from a Pydantic model."""
         try:
@@ -749,12 +749,12 @@ class Agent:
                     "type": "object",
                     "properties": {k: {"type": "string"} for k in hints},
                 }
-    
+
     def _parse_response(self, text: str, model: type[T]) -> T:
         """Parse response text into a Pydantic model."""
         # Try to extract JSON from the response
         json_str = text
-        
+
         # Handle markdown code blocks
         if "```json" in text:
             start = text.find("```json") + 7
@@ -766,7 +766,7 @@ class Agent:
             end = text.find("```", start)
             if end > start:
                 json_str = text[start:end].strip()
-        
+
         try:
             data = json.loads(json_str)
         except json.JSONDecodeError:
@@ -777,14 +777,14 @@ class Agent:
                 data = json.loads(match.group())
             else:
                 raise ValueError(f"Could not parse JSON from response: {text[:200]}")
-        
+
         try:
             # Pydantic v2
             return model.model_validate(data)
         except AttributeError:
             # Pydantic v1
             return model.parse_obj(data)
-    
+
     async def _stream_run(self, payload: dict[str, Any]) -> AsyncGenerator[str, None]:
         """Stream agent response."""
         async for chunk in self._client.stream_post(f"/agent/{self.id}/chat", payload):
@@ -794,7 +794,7 @@ class Agent:
                     yield data.get("content", "")
             except json.JSONDecodeError:
                 continue
-    
+
     async def chat(
         self,
         message: str,
@@ -805,21 +805,21 @@ class Agent:
     ) -> str | T | AsyncGenerator[str, None]:
         """
         Alias for run(). Chat with the agent.
-        
+
         Args:
             message: User message
             conversation_id: Optional conversation ID for context
             stream: Whether to stream the response
             response_model: Optional Pydantic model for structured output
             **kwargs: Additional parameters
-            
+
         Returns:
             Agent response (string, typed model, or async generator)
         """
         return await self.run(message, conversation_id, stream, response_model, **kwargs)
-    
+
     # === Conversation Management ===
-    
+
     async def get_conversations(
         self,
         limit: int = 50,
@@ -827,11 +827,11 @@ class Agent:
     ) -> list[dict[str, Any]]:
         """
         Get conversations for this agent.
-        
+
         Args:
             limit: Maximum number of conversations
             offset: Offset for pagination
-            
+
         Returns:
             List of conversation data
         """
@@ -840,35 +840,35 @@ class Agent:
             params={"agent_id": self.id, "limit": limit, "offset": offset}
         )
         return response.get("conversations", [])
-    
+
     async def get_conversation(self, conversation_id: str) -> dict[str, Any]:
         """
         Get a specific conversation with full message history.
-        
+
         Args:
             conversation_id: Conversation ID
-            
+
         Returns:
             Conversation data with messages
         """
         return await self._client.get(f"/conversations/{conversation_id}/full")
-    
+
     async def delete_conversation(self, conversation_id: str) -> bool:
         """
         Delete a conversation.
-        
+
         Args:
             conversation_id: Conversation ID
-            
+
         Returns:
             True if deleted
         """
         await self._client.delete(f"/conversations/{conversation_id}")
         return True
-    
+
     def __repr__(self) -> str:
         return f"Agent(id='{self.id}', name='{self.name}')"
-    
+
     def __str__(self) -> str:
         return f"Agent: {self.name} ({self.id})"
 

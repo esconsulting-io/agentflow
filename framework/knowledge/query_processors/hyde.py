@@ -21,7 +21,6 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorResult,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services.service_registry import ServiceRegistry
 from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
@@ -35,6 +34,7 @@ def _get_hyde_prompt() -> str:
     global _HYDE_PROMPT
     if _HYDE_PROMPT is None:
         from framework.prompts.kb_prompts import HYDE_PROMPT
+
         _HYDE_PROMPT = HYDE_PROMPT
     return _HYDE_PROMPT
 
@@ -42,11 +42,11 @@ def _get_hyde_prompt() -> str:
 class HyDEProcessor(BaseQueryProcessor):
     """
     HyDE (Hypothetical Document Embeddings) processor.
-    
+
     Generates a hypothetical document passage that would answer the query,
     then uses both the original query and the hypothetical passage for search.
     This improves semantic matching by bridging the query-document vocabulary gap.
-    
+
     Example:
         Input: "What causes climate change?"
         Output: [
@@ -64,7 +64,7 @@ class HyDEProcessor(BaseQueryProcessor):
         Initialize the HyDE processor.
 
         Args:
-            llm_service: LLM service for generating hypothetical documents. 
+            llm_service: LLM service for generating hypothetical documents.
                          If None, will get from ServiceRegistry on first use.
             config: Configuration for the processor
         """
@@ -111,6 +111,7 @@ class HyDEProcessor(BaseQueryProcessor):
             # Get configuration
             include_original = kwargs.get("include_original", self.get_config("include_original", True))
             from config.settings import DEFAULT_TOOL_LLM_MODEL
+
             model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
             temperature = kwargs.get("temperature", self.get_config("temperature", 0.7))
             max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 300))
@@ -146,7 +147,7 @@ class HyDEProcessor(BaseQueryProcessor):
             result_queries = []
             if include_original:
                 result_queries.append(query)
-            
+
             if hyde_passage:
                 result_queries.append(hyde_passage)
 

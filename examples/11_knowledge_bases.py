@@ -44,25 +44,25 @@ async def main():
     # =========================================================================
     # LIST KNOWLEDGE BASES
     # =========================================================================
-    
+
     print("=" * 70)
     print("LISTING KNOWLEDGE BASES")
     print("=" * 70)
-    
+
     # List all available knowledge bases
     all_kbs = await api_get("/api/knowledge-bases")
     print(f"Found {len(all_kbs)} knowledge bases:")
     for kb in all_kbs:
         print(f"  - {kb.get('name')} (ID: {kb.get('id')})")
-    
+
     # =========================================================================
     # GET A KNOWLEDGE BASE
     # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("GETTING A KNOWLEDGE BASE")
     print("=" * 70)
-    
+
     kb = None
     if all_kbs:
         kb_id = all_kbs[0].get("id")
@@ -74,15 +74,15 @@ async def main():
             print(f"  Chunk count: {kb.get('chunk_count')}")
     else:
         print("No knowledge bases found. Create one first!")
-    
+
     # =========================================================================
     # SEARCH A KNOWLEDGE BASE
     # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("SEARCHING A KNOWLEDGE BASE")
     print("=" * 70)
-    
+
     if kb and kb.get("id"):
         kb_id = kb["id"]
         results = await api_post(
@@ -97,15 +97,15 @@ async def main():
             score = doc.get("score", 0.0)
             print(f"\n  Result {i} (score: {score}):")
             print(f"    Content: {content[:150]}...")
-    
+
     # =========================================================================
     # REGISTER KB WITH AGENT
     # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("REGISTERING KB WITH AGENT")
     print("=" * 70)
-    
+
     # This server does not expose POST /agents. Create a demo agent as a sub-agent.
     agents = await api_get("/agents")
     master = next((a for a in agents if a.get("name") == "MainAgent"), None) or next(
@@ -146,15 +146,15 @@ async def main():
             if e.get("type") == "content" and isinstance(e.get("content"), str)
         )
         print(f"\nKB-backed chat response (preview): {content[:300]}...")
-    
+
     # =========================================================================
     # UPDATE KNOWLEDGE BASE
     # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("UPDATING KNOWLEDGE BASE")
     print("=" * 70)
-    
+
     if kb and kb.get("id"):
         kb_id = kb["id"]
         try:
@@ -174,26 +174,26 @@ async def main():
         docs = await api_get(f"/api/knowledge-bases/{kb_id}/documents")
         documents = docs.get("documents", []) if isinstance(docs, dict) else []
         print(f"KB contains {len(documents)} documents")
-    
+
     # =========================================================================
     # CREATE KB FROM URL (if supported)
     # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("CREATE KB FROM URL")
     print("=" * 70)
-    
+
     print("URL-based KB creation is available via the REST endpoint:")
     print("  POST /api/knowledge-bases/create-from-url")
-    
+
     # =========================================================================
     # CLEANUP
     # =========================================================================
-    
+
     print("\n" + "=" * 70)
     print("CLEANUP")
     print("=" * 70)
-    
+
     await api_delete(f"/agent/{agent_id}")
     print("Deleted demo agent")
 

@@ -7,10 +7,8 @@ registries are properly scoped per-tenant and never leak across tenants.
 No database required — all dependencies are mocked.
 """
 
-import asyncio
 import time
-from collections import defaultdict
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 

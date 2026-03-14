@@ -299,9 +299,7 @@ class ApprovalPermissionError(ApprovalError):
     def __init__(self, approver_id: str, request_id: str):
         self.approver_id = approver_id
         self.request_id = request_id
-        super().__init__(
-            f"User '{approver_id}' is not authorized to respond to approval request '{request_id}'"
-        )
+        super().__init__(f"User '{approver_id}' is not authorized to respond to approval request '{request_id}'")
 
 
 # Event types for approval workflow

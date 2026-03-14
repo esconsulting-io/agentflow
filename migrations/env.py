@@ -1,21 +1,20 @@
 """Alembic environment configuration for AgentFlow database migrations."""
 
 import asyncio
-import os
-from logging.config import fileConfig
-
-from dotenv import load_dotenv
-from sqlalchemy import pool
-from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
-
-from alembic import context
 
 # Import models for migrations without importing the full framework package.
 # Importing `framework` triggers runtime settings initialization (and additional deps)
 # which aren't required for schema migrations.
 import importlib.util
+import os
+from logging.config import fileConfig
 from pathlib import Path
+
+from alembic import context
+from dotenv import load_dotenv
+from sqlalchemy import pool
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import async_engine_from_config
 
 project_root = Path(__file__).resolve().parents[1]
 load_dotenv(dotenv_path=project_root / ".env")
@@ -61,12 +60,12 @@ def get_database_url():
         if url.startswith("postgresql://"):
             url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
         return url
-    
+
     # Fall back to alembic.ini
     url = config.get_main_option("sqlalchemy.url")
     if url and url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    
+
     return url
 
 

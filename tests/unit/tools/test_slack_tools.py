@@ -3,7 +3,6 @@ import pytest
 from framework.exceptions import ToolError
 from tools.slack import slack_tools
 
-
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
 

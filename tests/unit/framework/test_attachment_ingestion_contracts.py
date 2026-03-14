@@ -4,7 +4,6 @@ import pytest
 
 from framework.attachments import ingestion as ingestion_module
 
-
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 

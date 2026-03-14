@@ -1,8 +1,9 @@
 import threading
 
 import pytest
-from main import app
 from fastapi.testclient import TestClient  # type: ignore
+
+from main import app
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.core, pytest.mark.slow]

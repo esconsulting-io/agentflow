@@ -25,7 +25,7 @@ class PromptResult(BaseModel):
 class PromptBlock(BaseModel):
     """
     Unified prompt block model for both configuration and metadata.
-    
+
     Used for:
     - Block configuration in PromptBuilder (with enabled, priority)
     - Block metadata listing (with generator_function, is_dynamic)
@@ -38,11 +38,11 @@ class PromptBlock(BaseModel):
     content: str = Field("", description="Block content (empty for dynamic blocks)")
     block_type: str = Field("static", description="Block type: static or dynamic")
     tags: list[str] = Field(default_factory=list, description="Tags for filtering")
-    
+
     # Generator info (for dynamic blocks)
     generator: str | None = Field(None, description="Generator function name")
     generator_function: str | None = Field(None, description="Generator function name")
-    
+
     # Builder configuration fields
     priority: int = Field(0, description="Priority for ordering")
     enabled: bool = Field(True, description="Whether enabled in builder")

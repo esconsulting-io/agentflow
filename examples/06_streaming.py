@@ -56,18 +56,18 @@ async def main():
     )
     agent_id = created["id"]
     print(f"Created: StreamingAgent (ID: {agent_id})\n")
-    
+
     # =========================================================================
     # BASIC STREAMING
     # =========================================================================
-    
+
     print("=" * 60)
     print("STREAMING RESPONSE")
     print("=" * 60)
-    
+
     print("Question: Explain how photosynthesis works.\n")
     print("Response: ", end="", flush=True)
-    
+
     payload = {
         "message": "Explain how photosynthesis works in 3-4 sentences.",
         "conversation_id": str(uuid.uuid4()),
@@ -82,22 +82,22 @@ async def main():
             continue
         if event.get("type") == "content" and isinstance(event.get("content"), str):
             print(event["content"], end="", flush=True)
-    
+
     print("\n")  # Newline after streaming completes
-    
+
     # =========================================================================
     # STREAMING WITH PROCESSING
     # =========================================================================
-    
+
     print("=" * 60)
     print("STREAMING WITH PROCESSING")
     print("=" * 60)
-    
+
     print("Counting characters as they stream...\n")
-    
+
     char_count = 0
     word_count = 0
-    
+
     payload = {
         "message": "List 5 interesting facts about the ocean.",
         "conversation_id": str(uuid.uuid4()),
@@ -115,19 +115,19 @@ async def main():
             char_count += len(chunk)
             word_count += len(chunk.split())
             print(chunk, end="", flush=True)
-    
+
     print(f"\n\nStats: {char_count} characters, ~{word_count} words")
-    
+
     # =========================================================================
     # STREAMING TO BUFFER
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("STREAMING TO BUFFER")
     print("=" * 60)
-    
+
     print("Collecting full response while streaming...\n")
-    
+
     buffer: list[str] = []
     payload = {
         "message": "What are 3 benefits of exercise?",
@@ -144,21 +144,21 @@ async def main():
         if event.get("type") == "content" and isinstance(event.get("content"), str):
             buffer.append(event["content"])
             print(".", end="", flush=True)  # Progress indicator
-    
+
     full_response = "".join(buffer)
     print(f"\n\nCollected {len(full_response)} characters")
     print(f"Preview: {full_response[:100]}...")
-    
+
     # =========================================================================
     # NON-STREAMING COMPARISON
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("NON-STREAMING (FOR COMPARISON)")
     print("=" * 60)
-    
+
     print("Waiting for complete response...\n")
-    
+
     # Without streaming, you wait for the full response
     result = await api_post(
         f"/agent/{agent_id}/chat",
@@ -176,15 +176,15 @@ async def main():
         if e.get("type") == "content" and isinstance(e.get("content"), str)
     )
     print(f"Response: {content}")
-    
+
     # =========================================================================
     # CLEANUP
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("CLEANUP")
     print("=" * 60)
-    
+
     await client.delete(f"/agent/{agent_id}")
     print("Deleted agent")
 

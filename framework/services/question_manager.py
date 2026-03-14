@@ -153,8 +153,7 @@ class QuestionManager:
                 normalized[question_id] = value
                 continue
             raise ValueError(
-                f"Question '{question_id}' has invalid selection '{value}'. "
-                f"Allowed options: {sorted(option_ids)}"
+                f"Question '{question_id}' has invalid selection '{value}'. Allowed options: {sorted(option_ids)}"
             )
 
         return normalized

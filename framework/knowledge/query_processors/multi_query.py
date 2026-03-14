@@ -14,7 +14,6 @@ from framework.knowledge.query_processors.base import (
 
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
-from framework.services.service_registry import ServiceRegistry
 from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
@@ -28,6 +27,7 @@ def _get_multi_query_prompt() -> str:
     global _MULTI_QUERY_PROMPT
     if _MULTI_QUERY_PROMPT is None:
         from framework.prompts.kb_prompts import MULTI_QUERY_EXPANSION_PROMPT
+
         _MULTI_QUERY_PROMPT = MULTI_QUERY_EXPANSION_PROMPT
     return _MULTI_QUERY_PROMPT
 
@@ -110,6 +110,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
             num_queries = kwargs.get("num_queries", self.get_config("num_queries", 3))
             include_original = kwargs.get("include_original", self.get_config("include_original", True))
             from config.settings import DEFAULT_TOOL_LLM_MODEL
+
             model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
             temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
             max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 200))

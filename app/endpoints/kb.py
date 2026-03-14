@@ -14,6 +14,7 @@ from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.knowledge_bases.models import KBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.shared import get_agent_by_id, logger
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 # Router with authentication required for all routes
@@ -29,8 +30,7 @@ router = APIRouter(
 
 @router.get("/{agent_id}/kb")
 async def list_agent_knowledge_bases(
-    agent_id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user)
+    agent_id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
 ):
     """List all knowledge bases available to an agent."""
     # Verify agent exists
@@ -38,52 +38,43 @@ async def list_agent_knowledge_bases(
 
     # Get KB IDs from agent_kbs junction table
     from framework.database.connection import get_database
-    
+
     db = await get_database()
     kb_ids = await db.get_agent_kb_ids(agent_id)
     logger.debug(f"Agent {agent_id} has {len(kb_ids)} knowledge bases from junction table")
 
     async def _load_kb(kb_id: str) -> dict:
-        try:
-            kb = await get_kb_from_database(kb_id)
-            if not kb:
-                logger.warning(f"Knowledge base '{kb_id}' not found in database")
-                return {"id": kb_id, "name": kb_id, "description": None, "document_count": 0,
-                        "status": "unknown", "search_type": "semantic", "file_count": 0,
-                        "chunk_count": 0, "tags": [], "group": "Knowledge Bases",
-                        "icon": "circle-stack", "icon_variant": "outline", "icon_color": "blue",
-                        "top_k": 5, "similarity_threshold": 0.3,
-                        "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z"}
-            kb_stats = await kb.get_stats()
-            return {
-                "id": kb.id,
-                "name": kb.name,
-                "description": getattr(kb, "description", None),
-                "document_count": getattr(kb, "document_count", 0),
-                "status": getattr(kb, "status", "active"),
-                "search_type": getattr(kb, "search_type", "semantic"),
-                "file_count": (len(kb.source_paths) if kb.source_paths else 0),
-                "chunk_count": kb_stats.get("total_chunks", 0),
-                "tags": getattr(kb, "tags", []),
-                "group": getattr(kb, "group", "Knowledge Bases"),
-                "icon": getattr(kb, "icon", "circle-stack"),
-                "icon_variant": getattr(kb, "icon_variant", "outline"),
-                "icon_color": getattr(kb, "icon_color", "blue"),
-                "top_k": getattr(kb, "top_k", 5),
-                "similarity_threshold": getattr(kb, "similarity_threshold", 0.3),
-                "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
-                "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-            }
-        except Exception as e:
-            logger.warning(f"Error getting KB '{kb_id}': {e}")
-            return {"id": kb_id, "name": kb_id, "description": None, "document_count": 0,
-                    "status": "unknown", "search_type": "semantic", "file_count": 0,
-                    "chunk_count": 0, "tags": [], "group": "Knowledge Bases",
-                    "icon": "circle-stack", "icon_variant": "outline", "icon_color": "blue",
-                    "top_k": 5, "similarity_threshold": 0.3,
-                    "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z"}
+        kb = await get_kb_from_database(kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+        kb_stats = await kb.get_stats()
+        return {
+            "id": kb.id,
+            "name": kb.name,
+            "description": getattr(kb, "description", None),
+            "document_count": getattr(kb, "document_count", 0),
+            "status": getattr(kb, "status", "active"),
+            "search_type": getattr(kb, "search_type", "semantic"),
+            "file_count": (len(kb.source_paths) if kb.source_paths else 0),
+            "chunk_count": kb_stats.get("total_chunks", 0),
+            "tags": getattr(kb, "tags", []),
+            "group": getattr(kb, "group", "Knowledge Bases"),
+            "icon": getattr(kb, "icon", "circle-stack"),
+            "icon_variant": getattr(kb, "icon_variant", "outline"),
+            "icon_color": getattr(kb, "icon_color", "blue"),
+            "top_k": getattr(kb, "top_k", 5),
+            "similarity_threshold": getattr(kb, "similarity_threshold", 0.3),
+            "created_at": kb_stats.get("created_at", ""),
+            "updated_at": kb_stats.get("updated_at", ""),
+        }
 
-    knowledge_bases = list(await asyncio.gather(*(_load_kb(kb_id) for kb_id in kb_ids)))
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+
+    async def _bounded_load_kb(kb_id: str) -> dict:
+        async with sem:
+            return await _load_kb(kb_id)
+
+    knowledge_bases = list(await asyncio.gather(*(_bounded_load_kb(kb_id) for kb_id in kb_ids)))
 
     return {
         "agent_id": agent_id,
@@ -97,7 +88,7 @@ async def search_agent_knowledge_base(
     request: KBSearchRequest,
     agent_id: str = Path(..., description="The agent ID"),
     kb_id: str = Path(..., description="The knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user)
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """Search a specific knowledge base available to an agent."""
     # Verify agent exists
@@ -105,10 +96,10 @@ async def search_agent_knowledge_base(
 
     # Check if agent has access to this KB via junction table
     from framework.database.connection import get_database
-    
+
     db = await get_database()
     agent_kb_ids = await db.get_agent_kb_ids(agent_id)
-    
+
     if not agent_kb_ids:
         raise HTTPException(status_code=404, detail="Agent has no knowledge bases configured")
 
@@ -117,12 +108,12 @@ async def search_agent_knowledge_base(
             status_code=403,
             detail=f"Agent does not have access to knowledge base '{kb_id}'",
         )
-    
+
     kb = await get_kb_from_database(kb_id)
 
     # Build SearchParams and perform search
     from framework.knowledge.search_models import SearchParams
-    
+
     params = SearchParams(
         limit=request.limit,
         search_type=request.search_type,
@@ -145,8 +136,7 @@ async def search_agent_knowledge_base(
         rerank=request.rerank,
         reranker_model=request.reranker_model,
     )
-    docs = await kb.search(query=request.query, params=params
-    )
+    docs = await kb.search(query=request.query, params=params)
 
     documents = search_documents_payload(docs)
     return {

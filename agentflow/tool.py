@@ -9,8 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
 from agentflow.client import Client
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -18,7 +18,7 @@ logger = get_logger()
 @dataclass
 class ToolConfig:
     """Tool configuration data."""
-    
+
     id: str
     name: str
     agent_id: str
@@ -35,12 +35,12 @@ class ToolConfig:
     is_active: bool = True
     configuration: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
-    
+
     @classmethod
-    def from_api_response(cls, data: dict[str, Any]) -> "ToolConfig":
+    def from_api_response(cls, data: dict[str, Any]) -> ToolConfig:
         """Create ToolConfig from API response."""
         config = data.get("configuration") or {}
-        
+
         return cls(
             id=data.get("id") or data.get("tool_id", ""),
             name=data.get("name", ""),
@@ -64,10 +64,10 @@ class ToolConfig:
 class Tool:
     """
     SDK interface for AgentFlow tools.
-    
+
     Provides class methods for creating and retrieving tools,
     and instance methods for updating and executing tools.
-    
+
     Example:
         # Create a new tool
         tool = await Tool.create(
@@ -76,58 +76,58 @@ class Tool:
             description="Performs calculations",
             function_code="async def calc(x, y): return x + y",
         )
-        
+
         # Get an existing tool
         tool = await Tool.get(agent_id, "calculator")
-        
+
         # Update the tool
         await tool.update(description="Updated description")
-        
+
         # Execute the tool (dry run)
         result = await tool.execute({"x": 5, "y": 3})
-        
+
         # Delete the tool
         await tool.delete()
     """
-    
+
     def __init__(self, config: ToolConfig, client: Client | None = None):
         """
         Initialize a Tool instance.
-        
+
         Args:
             config: Tool configuration
             client: HTTP client (uses global client if not provided)
         """
         self.config = config
         self._client = client or Client.get_instance()
-    
+
     @property
     def id(self) -> str:
         """Tool ID."""
         return self.config.id
-    
+
     @property
     def name(self) -> str:
         """Tool name."""
         return self.config.name
-    
+
     @property
     def agent_id(self) -> str:
         """Agent ID this tool belongs to."""
         return self.config.agent_id
-    
+
     @property
     def description(self) -> str | None:
         """Tool description."""
         return self.config.description
-    
+
     @property
     def function_code(self) -> str | None:
         """Tool function code."""
         return self.config.function_code
-    
+
     # === Class Methods for Tool Management ===
-    
+
     @classmethod
     async def create(
         cls,
@@ -146,10 +146,10 @@ class Tool:
         secure_execution: bool = True,
         execution_timeout: float | None = None,
         client: Client | None = None,
-    ) -> "Tool":
+    ) -> Tool:
         """
         Create a new tool.
-        
+
         Args:
             agent_id: ID of the agent to register the tool with
             name: Tool name
@@ -166,12 +166,12 @@ class Tool:
             secure_execution: Whether to run in sandbox
             execution_timeout: Timeout in seconds
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             Created Tool instance
         """
         client = client or Client.get_instance()
-        
+
         payload = {
             "name": name,
             "description": description or f"Tool: {name}",
@@ -187,12 +187,12 @@ class Tool:
             "secure_execution": secure_execution,
             "execution_timeout": execution_timeout,
         }
-        
+
         # Remove None values
         payload = {k: v for k, v in payload.items() if v is not None}
-        
+
         response = await client.post(f"/agent/{agent_id}/tools", payload)
-        
+
         # Build config from response
         config = ToolConfig(
             id=response.get("tool_id", ""),
@@ -207,84 +207,84 @@ class Tool:
             icon_color=icon_color,
             require_approval=require_approval,
         )
-        
+
         logger.info(f"Created tool '{name}' for agent {agent_id}")
         return cls(config, client)
-    
+
     @classmethod
     async def get(
         cls,
         agent_id: str,
         tool_identifier: str,
         client: Client | None = None,
-    ) -> "Tool":
+    ) -> Tool:
         """
         Get an existing tool by ID or name.
-        
+
         Args:
             agent_id: Agent ID
             tool_identifier: Tool ID or name
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             Tool instance
         """
         client = client or Client.get_instance()
-        
+
         response = await client.get(f"/agent/{agent_id}/tools/{tool_identifier}")
         config = ToolConfig.from_api_response(response)
         config.agent_id = agent_id  # Ensure agent_id is set
-        
+
         return cls(config, client)
-    
+
     @classmethod
     async def list(
         cls,
         agent_id: str,
         client: Client | None = None,
-    ) -> list["Tool"]:
+    ) -> list[Tool]:
         """
         List all tools for a specific agent.
-        
+
         Args:
             agent_id: Agent ID
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             List of Tool instances
         """
         client = client or Client.get_instance()
-        
+
         response = await client.get(f"/agent/{agent_id}/tools")
-        
+
         tools = []
         for tool_data in response:
             config = ToolConfig.from_api_response(tool_data)
             config.agent_id = agent_id
             tools.append(cls(config, client))
-        
+
         return tools
-    
+
     @classmethod
     async def list_all(
         cls,
         client: Client | None = None,
-    ) -> list["Tool"]:
+    ) -> list[Tool]:
         """
         List ALL tools across all agents.
-        
+
         This returns tools from the global registry, including system tools.
-        
+
         Args:
             client: HTTP client (uses global client if not provided)
-            
+
         Returns:
             List of Tool instances
         """
         client = client or Client.get_instance()
-        
+
         response = await client.get("/tools")
-        
+
         tools = []
         for tool_data in response:
             config = ToolConfig(
@@ -300,11 +300,11 @@ class Tool:
                 is_system_tool=True,  # Global tools are system tools
             )
             tools.append(cls(config, client))
-        
+
         return tools
-    
+
     # === Instance Methods ===
-    
+
     async def update(
         self,
         description: str | None = None,
@@ -314,20 +314,20 @@ class Tool:
         icon: str | None = None,
         icon_color: str | None = None,
         require_approval: bool | None = None,
-    ) -> "Tool":
+    ) -> Tool:
         """
         Update the tool configuration.
-        
+
         Note: Tool updates are limited to certain fields.
         For approval settings, use set_approval().
-        
+
         Returns:
             Updated Tool instance (self)
         """
         # Update approval if specified
         if require_approval is not None:
             await self.set_approval(require_approval)
-        
+
         # For other updates, we'd need a PATCH endpoint
         # Currently the API only supports approval updates
         if description:
@@ -342,18 +342,18 @@ class Tool:
             self.config.icon = icon
         if icon_color:
             self.config.icon_color = icon_color
-        
+
         logger.info(f"Updated tool '{self.name}'")
         return self
-    
-    async def set_approval(self, enabled: bool, timeout: int = 300) -> "Tool":
+
+    async def set_approval(self, enabled: bool, timeout: int = 300) -> Tool:
         """
         Enable or disable approval requirement for this tool.
-        
+
         Args:
             enabled: Whether approval is required
             timeout: Approval timeout in seconds
-            
+
         Returns:
             Updated Tool instance (self)
         """
@@ -361,24 +361,24 @@ class Tool:
             f"/agent/{self.agent_id}/tools/{self.name}/approval",
             {"enabled": enabled, "timeout": timeout}
         )
-        
+
         self.config.require_approval = enabled
         logger.info(f"Set approval={enabled} for tool '{self.name}'")
         return self
-    
+
     async def execute(self, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         Execute the tool in dry-run mode (sandbox).
-        
+
         Args:
             arguments: Arguments to pass to the tool function
-            
+
         Returns:
             Execution result
         """
         if not self.function_code:
             raise ValueError(f"Tool '{self.name}' has no function code to execute")
-        
+
         response = await self._client.post(
             f"/agent/{self.agent_id}/tools/dry-run",
             {
@@ -386,23 +386,23 @@ class Tool:
                 "arguments": arguments or {},
             }
         )
-        
+
         return response
-    
+
     async def delete(self) -> bool:
         """
         Delete the tool.
-        
+
         Returns:
             True if deleted successfully
         """
         await self._client.delete(f"/agent/{self.agent_id}/tools/{self.name}")
         logger.info(f"Deleted tool '{self.name}'")
         return True
-    
+
     def __repr__(self) -> str:
         return f"Tool(id='{self.id}', name='{self.name}', agent_id='{self.agent_id}')"
-    
+
     def __str__(self) -> str:
         return f"Tool: {self.name} ({self.agent_id})"
 
