@@ -9,10 +9,21 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+import warnings
 from types import SimpleNamespace
 from typing import Any, cast
 
 import litellm
+
+# LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
+# When serializing non-streaming responses, Pydantic warns that Choices doesn't match
+# StreamingChoices. This is a benign upstream type-definition issue in LiteLLM.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Pydantic serializer warnings",
+    category=UserWarning,
+    module=r"pydantic\.main",
+)
 
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
