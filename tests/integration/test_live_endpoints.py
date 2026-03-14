@@ -15,9 +15,10 @@ Requirements:
 Run with: pytest tests/integration/test_live_endpoints.py -v
 """
 
+from typing import Any
+
 import pytest
 import requests
-from typing import Any
 
 # Base URL for the running server
 BASE_URL = "http://localhost:8000"

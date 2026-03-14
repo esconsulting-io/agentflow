@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
-from framework.models.executable import ExecutionContext
 
 
 class FakePreviousResponseNotFoundError(Exception):

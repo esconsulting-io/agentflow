@@ -11,8 +11,8 @@ Usage:
 This should be run during deployment, after database migrations and agent seeding.
 """
 
-import asyncio
 import argparse
+import asyncio
 import importlib
 import json
 import os
@@ -60,22 +60,22 @@ def _ensure_jsonable(value: Any) -> Any:
 def discover_tool_modules() -> list[str]:
     """
     Discover all tool modules in the tools/ directory.
-    
+
     Returns:
         List of module paths (e.g., 'tools.meetings.meetings_tools')
     """
     discovered = []
-    
+
     import tools
-    
+
     def scan_package(package, prefix: str = "tools"):
         """Recursively scan package for modules."""
         for _, module_name, is_pkg in pkgutil.iter_modules(package.__path__):
             if module_name.startswith("_"):
                 continue
-                
+
             full_name = f"{prefix}.{module_name}"
-            
+
             if is_pkg:
                 try:
                     subpkg = importlib.import_module(full_name)
@@ -84,7 +84,7 @@ def discover_tool_modules() -> list[str]:
                     logger.warning(f"Failed to import package {full_name}: {e}")
             else:
                 discovered.append(full_name)
-    
+
     scan_package(tools)
     return discovered
 
@@ -94,7 +94,7 @@ def import_tool_modules(modules: list[str]) -> dict[str, Any]:
     Import tool modules to trigger @tool decorator registration.
     """
     results = {}
-    
+
     for module_path in modules:
         try:
             module = importlib.import_module(module_path)
@@ -103,7 +103,7 @@ def import_tool_modules(modules: list[str]) -> dict[str, Any]:
         except Exception as e:
             results[module_path] = {"status": "error", "error": str(e)}
             logger.warning(f"Failed to import {module_path}: {e}")
-    
+
     return results
 
 
@@ -112,18 +112,18 @@ def get_registered_tools() -> list[dict[str, Any]]:
     Get all tools from the global tool registry with their configurations.
     """
     from framework.registry import global_tool_registry
-    
+
     tools = global_tool_registry.list_all_tools()
     tool_data = []
-    
+
     # Get the tool-to-agent mapping from the registry
     tool_target_agents = global_tool_registry._tool_target_agents
-    
+
     for tool in tools:
         # Get target agent from registry's _tool_target_agents mapping
         target_agents = tool_target_agents.get(tool.name, set())
         target_agent_names = sorted(target_agents) if target_agents else []
-        
+
         # Build configuration dict
         config = {
             "tags": getattr(tool, "tags", []),
@@ -137,7 +137,7 @@ def get_registered_tools() -> list[dict[str, Any]]:
             # Persist targeting in DB so a UI can explain availability, even though runtime
             # routing still comes from the in-memory registry.
             config["target_agents"] = target_agent_names
-        
+
         # Get approval config if present
         approval_config = getattr(tool, "approval_config", None)
         if approval_config:
@@ -145,9 +145,9 @@ def get_registered_tools() -> list[dict[str, Any]]:
                 "enabled": getattr(approval_config, "enabled", False),
                 "timeout": getattr(approval_config, "timeout_seconds", 300),
             }
-        
+
         config = _ensure_jsonable(config)
-        
+
         tool_data.append({
             "name": tool.name,
             "description": tool.description or f"Tool: {tool.name}",
@@ -157,7 +157,7 @@ def get_registered_tools() -> list[dict[str, Any]]:
             "is_system_tool": True,
             "tool_type": _infer_tool_type(tool),
         })
-    
+
     return tool_data
 
 
@@ -166,7 +166,7 @@ def _infer_tool_type(tool) -> str:
     tags = getattr(tool, "tags", [])
     group = getattr(tool, "group", "")
     name = tool.name.lower()
-    
+
     # Check tags first
     if "internal" in tags:
         return "internal"
@@ -174,7 +174,7 @@ def _infer_tool_type(tool) -> str:
         return "research"
     if "integration" in tags:
         return "integration"
-    
+
     # Check group
     group_lower = (group or "").lower()
     if "salesforce" in group_lower:
@@ -185,13 +185,13 @@ def _infer_tool_type(tool) -> str:
         return "integration"
     if "research" in group_lower:
         return "research"
-    
+
     # Check name patterns
     if any(x in name for x in ["search", "query", "fetch", "get"]):
         return "utility"
     if any(x in name for x in ["create", "update", "delete", "send"]):
         return "action"
-    
+
     return "custom"
 
 
@@ -260,17 +260,17 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
     Main function to discover and seed all system tools.
     """
     from framework.database.connection import get_database
-    
+
     logger.info("Starting system tool seeding...")
-    
+
     # Discover and import tool modules
     modules = discover_tool_modules()
     logger.info(f"Discovered {len(modules)} tool modules")
-    
+
     import_results = import_tool_modules(modules)
     successful_imports = sum(1 for r in import_results.values() if r["status"] == "success")
     failed_imports = sum(1 for r in import_results.values() if r["status"] == "error")
-    
+
     logger.info(f"Successfully imported {successful_imports} modules, {failed_imports} failed")
 
     if prune_missing and failed_imports > 0:
@@ -278,11 +278,11 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             "Refusing to prune tools because one or more tool modules failed to import. "
             "Fix import errors and rerun."
         )
-    
+
     # Get all registered tools
     tools = get_registered_tools()
     logger.info(f"Found {len(tools)} tools in registry")
-    
+
     if not tools:
         logger.warning("No tools found in registry")
         return {
@@ -292,12 +292,12 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             "tools_seeded": 0,
             "errors": [],
         }
-    
+
     # Connect to database
     db = await get_database()
     if not db:
         raise RuntimeError("Database connection not available. Set DATABASE_URL environment variable.")
-    
+
     results = {
         "modules_discovered": len(modules),
         "modules_imported": successful_imports,
@@ -308,7 +308,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
         "assignments_pruned": 0,
         "errors": [],
     }
-    
+
     # Seed each tool
     for tool_data in tools:
         try:
@@ -322,17 +322,17 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
                     f"existing tool with same name is not a system tool."
                 )
                 continue
-            
+
             # Upsert tool to database (no agent_id needed)
             result = await db.upsert_tool(tool_data)
-            
+
             if existing:
                 results["tools_updated"] += 1
                 logger.debug(f"✓ Updated tool: {tool_data['name']}")
             else:
                 results["tools_seeded"] += 1
                 logger.debug(f"✓ Created tool: {tool_data['name']}")
-            
+
             # Assign tool to target agents via agent_tools junction table
             for agent_name in target_agent_names:
                 agent = await db.get_agent_by_name(agent_name)
@@ -340,7 +340,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
                     await db.assign_tool_to_agent(agent.agent_id, tool_data["name"])
                 else:
                     logger.warning(f"Agent '{agent_name}' not found for tool '{tool_data['name']}'")
-                
+
         except Exception as e:
             error_msg = f"Failed to seed {tool_data['name']}: {e}"
             results["errors"].append(error_msg)
@@ -355,9 +355,9 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             "Pruned missing system tools: "
             f"{results['tools_pruned']} tools, {results['assignments_pruned']} agent assignments"
         )
-    
+
     # Summary
-    logger.info(f"\n=== Tool Seeding Complete ===")
+    logger.info("\n=== Tool Seeding Complete ===")
     logger.info(f"Modules discovered: {results['modules_discovered']}")
     logger.info(f"Modules imported: {results['modules_imported']}")
     logger.info(f"Tools found: {results['tools_found']}")
@@ -370,7 +370,7 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
         logger.error(f"Errors: {len(results['errors'])}")
         for err in results["errors"]:
             logger.error(f"  - {err}")
-    
+
     return results
 
 
@@ -386,19 +386,19 @@ async def main():
         help="Deactivate system tools (and agent assignments) that no longer exist in code.",
     )
     args = parser.parse_args()
-    
+
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         logger.error("DATABASE_URL environment variable not set")
         logger.info("Set DATABASE_URL to your PostgreSQL connection string")
         sys.exit(1)
-    
+
     try:
         results = await seed_tools(prune_missing=args.prune_missing)
-        
+
         if results["errors"]:
             sys.exit(1)
-            
+
     except Exception as e:
         logger.error(f"Tool seeding failed: {e}")
         sys.exit(1)

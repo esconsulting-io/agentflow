@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
 import os
 import sys
 import time
 import types
+from datetime import datetime, timezone
 
 import pytest
 

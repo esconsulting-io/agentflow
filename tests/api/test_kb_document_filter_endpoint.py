@@ -35,7 +35,7 @@ def setup_services():
         load_dotenv()
     except ImportError:
         pass
-    
+
     if not os.getenv("OPENAI_API_KEY"):
         pytest.skip("OPENAI_API_KEY not set - skipping real integration tests")
 
@@ -49,7 +49,7 @@ def setup_services():
 
     # Cleanup
     ServiceRegistry.clear()
-    
+
     # Clear KBs
     try:
         from framework.knowledge import KnowledgeBase
@@ -99,22 +99,23 @@ class TestKBDocumentFilterEndpoint:
     def test_filter_endpoint_with_category_filter(self, client):
         """Test filtering documents by category via HTTP endpoint."""
         import uuid
+
         from framework.knowledge import KnowledgeBase
-        
+
         temp_dir = tempfile.mkdtemp()
-        
+
         try:
             # Create test KB with enrichment
             files = create_test_docx_files(temp_dir)
             zip_path = os.path.join(temp_dir, "test.zip")
-            
+
             with zipfile.ZipFile(zip_path, 'w') as zf:
-                for name, path in files.items():
+                for _name, path in files.items():
                     zf.write(path, os.path.basename(path))
 
             enrichment_schema = {
                 "fields": [
-                    {"name": "category", "type": "category", 
+                    {"name": "category", "type": "category",
                      "categories": ["Sales", "Support", "Billing"]},
                     {"name": "sentiment", "type": "sentiment"}
                 ]
@@ -129,14 +130,14 @@ class TestKBDocumentFilterEndpoint:
                 vector_db_type="faiss",
                 enrichment_schema=enrichment_schema,
             )
-            
+
             # Register KB so endpoint can find it
             import asyncio
             asyncio.run(KnowledgeBase.register(kb, auto_initialize=True))
-            
+
             # Test the endpoint
             print(f"\n🌐 Testing HTTP POST /api/knowledge-bases/{kb.id}/documents/filter")
-            
+
             # Test 1: Filter by category
             response = client.post(
                 f"/api/knowledge-bases/{kb.id}/documents/filter",
@@ -145,23 +146,23 @@ class TestKBDocumentFilterEndpoint:
                     "limit": 10
                 }
             )
-            
+
             assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-            
+
             data = response.json()
             print(f"   ✓ Response received: {data.keys()}")
             print(f"   ✓ Documents returned: {data['total_returned']}")
-            
+
             assert "documents" in data
             assert "total_returned" in data
             assert "pagination" in data
             assert data["total_returned"] == 1, f"Should find 1 Support document, found {data['total_returned']}"
-            
+
             # Debug: print actual metadata structure
             doc_metadata = data["documents"][0]["metadata"]
             print(f"   Metadata type: {type(doc_metadata)}")
             print(f"   Metadata keys: {list(doc_metadata.keys())[:10] if isinstance(doc_metadata, dict) else 'Not a dict'}")
-            
+
             # Check if category is in metadata or custom
             if "category" in doc_metadata:
                 assert doc_metadata["category"] == "Support"
@@ -169,8 +170,8 @@ class TestKBDocumentFilterEndpoint:
                 assert doc_metadata["custom"]["category"] == "Support"
             else:
                 raise AssertionError(f"Category not found in metadata: {list(doc_metadata.keys())}")
-            
-            print(f"   ✓ Filter worked: Found Support document")
+
+            print("   ✓ Filter worked: Found Support document")
 
             # Test 2: Filter with IN operator
             response2 = client.post(
@@ -180,7 +181,7 @@ class TestKBDocumentFilterEndpoint:
                     "limit": 10
                 }
             )
-            
+
             assert response2.status_code == 200
             data2 = response2.json()
             assert data2["total_returned"] == 2, "Should find Sales + Billing"
@@ -198,7 +199,7 @@ class TestKBDocumentFilterEndpoint:
                     }
                 }
             )
-            
+
             assert response3.status_code == 200
             data3 = response3.json()
             print(f"   ✓ Combined filter worked: Found {data3['total_returned']} documents")
@@ -208,13 +209,13 @@ class TestKBDocumentFilterEndpoint:
                 f"/api/knowledge-bases/{kb.id}/documents/filter",
                 json={"limit": 2, "offset": 0}
             )
-            
+
             assert response4.status_code == 200
             data4 = response4.json()
             assert data4["total_returned"] == 2
             assert data4["pagination"]["offset"] == 0
             assert data4["pagination"]["limit"] == 2
-            print(f"   ✓ Pagination worked")
+            print("   ✓ Pagination worked")
 
             print("\n✅ HTTP ENDPOINT TEST PASSED!")
             print("   All filter types work via HTTP API")
@@ -235,6 +236,6 @@ class TestKBDocumentFilterEndpoint:
             "/api/knowledge-bases/nonexistent-kb-id/documents/filter",
             json={"metadata_filters": {"category": "Test"}}
         )
-        
+
         assert response.status_code == 404
         print("\n✅ Error handling works: Returns 404 for invalid KB")

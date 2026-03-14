@@ -8,7 +8,6 @@ queries and text segments to conversation_parts, and on subsequent
 invocations of the same sub-agent it retrieves scoped history.
 """
 
-import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -27,8 +26,8 @@ from framework.database.base import ConversationPartData
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
-from framework.utils.kwargs_utils import build_call_id
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.kwargs_utils import build_call_id
 
 
 class FakeWordAgent(SubAgent):

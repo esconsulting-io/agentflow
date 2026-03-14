@@ -5,13 +5,14 @@ Tests the core tool filtering logic in isolation without dependencies on
 external services or databases.
 """
 
-import pytest
-from unittest.mock import MagicMock, patch, Mock
+from unittest.mock import Mock
 
-from framework.tools.tool_manager import ToolManager
-from framework.tools.tool import Tool
-from framework.utils.kwargs_utils import build_execution_kwargs
+import pytest
+
 from app.endpoints.shared import BaseAgentRequest
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
+from framework.utils.kwargs_utils import build_execution_kwargs
 
 
 @pytest.mark.unit

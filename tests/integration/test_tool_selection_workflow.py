@@ -4,16 +4,14 @@ Integration tests for tool selection workflow.
 Tests the complete flow from API request to agent execution with tool filtering.
 """
 
-import asyncio
+from unittest.mock import AsyncMock, Mock, patch
+
 import pytest
-from unittest.mock import Mock, patch, AsyncMock
-from typing import AsyncIterator
 
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.agent import Agent
-from framework.tools.tool_manager import ToolManager
+from framework.models.executable import Event, ExecutionContext
 from framework.tools.tool import Tool
-from framework.models.executable import Event, EventType, ExecutionContext
 from tests.utils.real_data_factory import RealTestDataFactory
 
 

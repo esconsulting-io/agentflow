@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,
+    MessageResponse,
     ToolDryRunRequest,
     ToolGenerationRequest,
     ToolInfo,
@@ -789,7 +790,7 @@ async def persist_tool(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.delete("/{agent_id}/tools/{tool_identifier}")
+@router.delete("/{agent_id}/tools/{tool_identifier}", response_model=MessageResponse)
 async def unregister_tool(
     agent_id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
@@ -809,7 +810,9 @@ async def unregister_tool(
         if success:
             # Invalidate tenant tool state so next agent creation picks up the removal
             global_tool_registry.invalidate_tenant_state()
-            return {"message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"}
+            return MessageResponse(
+                message=f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"
+            )
         else:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     except HTTPException:

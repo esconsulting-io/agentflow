@@ -2,12 +2,13 @@ from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.shared import MessageResponse
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.file_utils import cleanup_kb_data
 
 
-@router.delete("/{id}")
+@router.delete("/{id}", response_model=MessageResponse)
 async def delete_knowledge_base(
     id: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
@@ -43,4 +44,4 @@ async def delete_knowledge_base(
     # Cleanup local files
     await cleanup_kb_data(kb.name)
     logger.info(f"Deleted knowledge base '{id}'")
-    return {"message": f"Knowledge base '{id}' deleted successfully"}
+    return MessageResponse(message=f"Knowledge base '{id}' deleted successfully")

@@ -20,11 +20,7 @@ Test Architecture:
 - Comprehensive coverage of all prompt configuration scenarios
 """
 
-import json
-import os
-import sys
 import time
-from typing import Any, Dict
 
 import pytest
 import requests
@@ -254,7 +250,7 @@ class TestPromptConfigurationAPI:
 
     def test_prompt_config_error_handling(self, test_agent_id: str):
         """Test error handling for prompt configuration endpoints."""
-        print(f"\n🧪 Testing prompt configuration error handling...")
+        print("\n🧪 Testing prompt configuration error handling...")
 
         # Test with invalid agent ID
         invalid_agent_id = "invalid-agent-id"
@@ -303,7 +299,7 @@ class TestPromptConfigurationAPI:
     @pytest.mark.slow
     def test_prompt_configuration_persistence(self, test_agent_id: str):
         """Test that prompt configuration changes persist across requests."""
-        print(f"\n🧪 Testing prompt configuration persistence...")
+        print("\n🧪 Testing prompt configuration persistence...")
 
         # Save a configuration
         config_data = {"system_prompt": "Persistent test prompt", "temperature": 0.9, "max_tokens": 100}
@@ -384,7 +380,7 @@ class TestSubAgentPromptConfiguration:
         if not agent_id or not subagent_id:
             pytest.skip("No test sub-agent available")
 
-        print(f"\n🧪 Testing sub-agent prompt configuration CRUD...")
+        print("\n🧪 Testing sub-agent prompt configuration CRUD...")
 
         # Test GET
         get_response = requests.get(

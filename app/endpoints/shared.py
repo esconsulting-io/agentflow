@@ -22,6 +22,31 @@ logger = get_logger()
 # =============================================================================
 
 
+# -- Common response models --------------------------------------------------
+
+
+class MessageResponse(BaseModel):
+    """Response containing a simple message string."""
+
+    message: str
+
+
+class SuccessResponse(BaseModel):
+    """Response confirming a boolean success status."""
+
+    success: bool
+
+
+class DeleteResponse(BaseModel):
+    """Response confirming deletion of a resource by id."""
+
+    deleted: bool
+    id: str
+
+
+# -- Domain models -----------------------------------------------------------
+
+
 class ToolInfo(BaseModel):
     """Tool information response model."""
 

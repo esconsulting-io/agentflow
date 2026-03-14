@@ -276,7 +276,7 @@ class TestRealLLMServiceIntegration:
 
         cost_results = []
 
-        for i, scenario in enumerate(cost_scenarios[:2]):  # Test first 2 to limit API costs
+        for _i, scenario in enumerate(cost_scenarios[:2]):  # Test first 2 to limit API costs
             test_metadata = scenario.pop("_test_metadata")
             cost_category = test_metadata["cost_category"]
             expected_prompt_tokens = test_metadata["expected_prompt_tokens"]

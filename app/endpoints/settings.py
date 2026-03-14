@@ -36,11 +36,6 @@ class SettingsUpdateRequest(BaseModel):
     settings: dict[str, Any]
 
 
-class MessageResponse(BaseModel):
-    """Simple message response."""
-
-    message: str
-
 
 @router.get("", response_model=SettingsResponse)
 async def get_settings(

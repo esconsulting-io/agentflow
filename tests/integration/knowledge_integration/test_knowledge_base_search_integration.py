@@ -443,10 +443,11 @@ class TestKnowledgeBaseSearchIntegration:
         """Test that KB configuration is loaded from database correctly."""
 
         # Check that KBs are loaded from database (migration 017)
+        import sqlalchemy as sa
+
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
-        import sqlalchemy as sa
-        
+
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
@@ -458,16 +459,16 @@ class TestKnowledgeBaseSearchIntegration:
                 ).limit(1)  # Just get one record
             )
             playbook_record = result.scalar_one_or_none()
-        
+
         assert playbook_record is not None, "Customer Success Playbook not found in database"
         assert playbook_record.config["vector_db_type"] == "pgvector"
-        
+
         # Load KB from database
         kb = await KnowledgeBase.load_from_database(str(playbook_record.id))
         assert kb is not None, "KB should load from database"
         assert kb.name in ["Customer Success Playbook", "playbook"]
         assert kb.vector_db_type == "pgvector"
-        
+
         # Verify KB has proper multi-tenancy fields
         assert kb.tenant_id is not None, "KB should have tenant_id"
         assert isinstance(kb.is_public, bool), "KB should have is_public field"

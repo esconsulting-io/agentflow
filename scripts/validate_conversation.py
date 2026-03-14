@@ -23,26 +23,26 @@ from framework.services.conversation_service import ConversationService
 
 async def validate_conversation(conversation_id: str):
     """Validate a conversation's data integrity."""
-    
+
     print(f"\n{'='*80}")
-    print(f"CONVERSATION VALIDATION REPORT")
+    print("CONVERSATION VALIDATION REPORT")
     print(f"{'='*80}")
     print(f"Conversation ID: {conversation_id}")
     print(f"Timestamp: {datetime.now(timezone.utc).isoformat()}")
     print(f"{'='*80}\n")
-    
+
     # Get conversation
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         print(f"❌ FATAL: Conversation {conversation_id} not found in database")
         return False
-    
+
     print(f"✅ Conversation found: {conversation.title or 'Untitled'}")
     print(f"   Agent ID: {conversation.agent_id}")
     print(f"   Created: {conversation.created_at}")
     print(f"   Updated: {conversation.updated_at}")
     print(f"   Active: {conversation.is_active}")
-    
+
     # Get conversation parts (single source of truth)
     parts = await ConversationService.get_conversation_parts(conversation_id, limit=10000)
 
@@ -85,23 +85,23 @@ async def validate_conversation(conversation_id: str):
             f"call_id={p.call_id or '—'} parent={p.parent_call_id or '—'} "
             f"tool={p.tool_name or '—'} status={p.status or '—'} content={content}"
         )
-    
+
     # Get execution metrics
     db = await get_database()
     metrics = await db.get_conversation_metrics(conversation_id)
-    
+
     print(f"\n📊 EXECUTION METRICS ({len(metrics)} records)")
     print(f"{'-'*80}")
-    
+
     total_tokens = 0
     total_cost = 0.0
     total_llm_calls = 0
-    
+
     for metric in metrics:
         total_tokens += metric.total_tokens
         total_cost += metric.total_cost
         total_llm_calls += metric.llm_calls
-    
+
     if metrics:
         print(f"Total tokens: {total_tokens:,}")
         print(f"Total cost: ${total_cost:.4f}")
@@ -109,23 +109,23 @@ async def validate_conversation(conversation_id: str):
         print(f"Average tokens per call: {total_tokens // total_llm_calls if total_llm_calls > 0 else 0:,}")
     else:
         print("⚠️  WARNING: No execution metrics found")
-    
+
     # Summary
     print(f"\n{'='*80}")
-    print(f"VALIDATION SUMMARY")
+    print("VALIDATION SUMMARY")
     print(f"{'='*80}")
-    
+
     if issues:
         print(f"\n❌ FOUND {len(issues)} ISSUE(S):")
         for issue in issues:
             print(f"   - {issue}")
-        print(f"\n⚠️  Conversation has data integrity issues")
+        print("\n⚠️  Conversation has data integrity issues")
         return False
     else:
-        print(f"\n✅ ALL CHECKS PASSED")
+        print("\n✅ ALL CHECKS PASSED")
         print(f"   - {len(parts)} conversation parts properly structured")
         print(f"   - {len(metrics)} execution metrics recorded")
-        print(f"\n✅ Conversation data is valid and complete")
+        print("\n✅ Conversation data is valid and complete")
         return True
 
 
@@ -144,16 +144,16 @@ async def main():
         print("  python scripts/validate_conversation.py <conversation_id>")
         print("  python scripts/validate_conversation.py --latest")
         sys.exit(1)
-    
+
     conversation_id = sys.argv[1]
-    
+
     if conversation_id == "--latest":
         conversation_id = await get_latest_conversation()
         if not conversation_id:
             print("❌ No conversations found in database")
             sys.exit(1)
         print(f"Using latest conversation: {conversation_id}")
-    
+
     valid = await validate_conversation(conversation_id)
     sys.exit(0 if valid else 1)
 

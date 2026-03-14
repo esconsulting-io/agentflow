@@ -15,7 +15,6 @@ from collections import defaultdict
 
 import asyncpg
 
-
 DB_URL = "postgresql://postgres:postgres@localhost:5432/agentflow"
 # Also check the tenant DB
 TENANT_DB = "postgresql://postgres:postgres@localhost:5432/syncly"
@@ -133,7 +132,7 @@ async def run(conversation_id: str | None = None) -> None:
                 print(f"\n--- Turn {turn_idx}: User = {(user_part['content'] or '')[:60]}...")
 
             if not agent_parts:
-                print(f"  (no agent parts in this turn)")
+                print("  (no agent parts in this turn)")
                 continue
 
             root_call_id = agent_parts[0]["call_id"]
@@ -229,7 +228,7 @@ async def run(conversation_id: str | None = None) -> None:
                 print(f"         → {ev['label']}")
 
             # Simulate processTimelineEvents
-            print(f"\n  --- Frontend processTimelineEvents ---")
+            print("\n  --- Frontend processTimelineEvents ---")
             containers = {}
             root_containers = []
             for ev in unified_events:
@@ -281,7 +280,7 @@ async def run(conversation_id: str | None = None) -> None:
                     base = same_name_child
                     print(f"  Using same-name child as base: ...{base['call_id'][-12:]}")
                 else:
-                    print(f"  Using container itself as base")
+                    print("  Using container itself as base")
 
                 # Collect all scoped events
                 all_scoped = list(base["chunks"])
@@ -339,9 +338,9 @@ async def run(conversation_id: str | None = None) -> None:
                 has_text = any(it["type"] == "text" for it in items)
                 print(f"\n  hasSubAgentDeltaResults = {has_text}")
                 if not has_text:
-                    print(f"  *** WARNING: No text items! Fallback result will be shown (all text concatenated at end) ***")
+                    print("  *** WARNING: No text items! Fallback result will be shown (all text concatenated at end) ***")
                 else:
-                    print(f"  ✓ Text items found - interleaved rendering will be used")
+                    print("  ✓ Text items found - interleaved rendering will be used")
 
     finally:
         await conn.close()

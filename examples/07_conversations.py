@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import uuid
+
 import httpx
 
 
@@ -68,18 +69,18 @@ Remember details from earlier in the conversation and reference them when releva
     )
     agent_id = created["id"]
     print(f"Created: ConversationAgent (ID: {agent_id})\n")
-    
+
     # =========================================================================
     # BASIC CONVERSATION
     # =========================================================================
-    
+
     print("=" * 60)
     print("MULTI-TURN CONVERSATION")
     print("=" * 60)
-    
+
     # Start a conversation - the API returns a conversation_id
     # that maintains context across turns
-    
+
     print("\nTurn 1:")
     print("User: My name is Alice and I'm learning Python.")
     conversation_id = str(uuid.uuid4())
@@ -93,7 +94,7 @@ Remember details from earlier in the conversation and reference them when releva
         },
     )
     print(f"Agent: {_extract_content(response1.get('events', []))}\n")
-    
+
     print("Turn 2:")
     print("User: What's a good first project for me?")
     response2 = await api_post(
@@ -106,7 +107,7 @@ Remember details from earlier in the conversation and reference them when releva
         },
     )
     print(f"Agent: {_extract_content(response2.get('events', []))}\n")
-    
+
     print("Turn 3:")
     print("User: What's my name again?")
     response3 = await api_post(
@@ -119,24 +120,24 @@ Remember details from earlier in the conversation and reference them when releva
         },
     )
     print(f"Agent: {_extract_content(response3.get('events', []))}\n")
-    
+
     # =========================================================================
     # EXPLICIT CONVERSATION ID
     # =========================================================================
-    
+
     print("=" * 60)
     print("EXPLICIT CONVERSATION TRACKING")
     print("=" * 60)
-    
+
     # You can explicitly pass a conversation_id to maintain context
     # This is useful for:
     # - Resuming conversations later
     # - Managing multiple parallel conversations
     # - Integrating with your own conversation storage
-    
+
     conversation_id = str(uuid.uuid4())
     print(f"Starting conversation: {conversation_id[:8]}...\n")
-    
+
     print("Turn 1:")
     r1 = await api_post(
         f"/agent/{agent_id}/chat",
@@ -148,7 +149,7 @@ Remember details from earlier in the conversation and reference them when releva
         },
     )
     print(f"Agent: {_extract_content(r1.get('events', []))}\n")
-    
+
     print("Turn 2:")
     r2 = await api_post(
         f"/agent/{agent_id}/chat",
@@ -160,7 +161,7 @@ Remember details from earlier in the conversation and reference them when releva
         },
     )
     print(f"Agent: {_extract_content(r2.get('events', []))}\n")
-    
+
     print("Turn 3:")
     r3 = await api_post(
         f"/agent/{agent_id}/chat",
@@ -172,22 +173,22 @@ Remember details from earlier in the conversation and reference them when releva
         },
     )
     print(f"Agent: {_extract_content(r3.get('events', []))}\n")
-    
+
     # =========================================================================
     # PARALLEL CONVERSATIONS
     # =========================================================================
-    
+
     print("=" * 60)
     print("PARALLEL CONVERSATIONS")
     print("=" * 60)
-    
+
     # Same agent can handle multiple independent conversations
     conv_a = str(uuid.uuid4())
     conv_b = str(uuid.uuid4())
-    
+
     print(f"Conversation A: {conv_a[:8]}...")
     print(f"Conversation B: {conv_b[:8]}...\n")
-    
+
     # Start both conversations
     await api_post(
         f"/agent/{agent_id}/chat",
@@ -207,7 +208,7 @@ Remember details from earlier in the conversation and reference them when releva
             "stream": False,
         },
     )
-    
+
     # Continue them independently
     response_a = await api_post(
         f"/agent/{agent_id}/chat",
@@ -227,20 +228,20 @@ Remember details from earlier in the conversation and reference them when releva
             "stream": False,
         },
     )
-    
+
     print(f"Conv A (cooking): {_extract_content(response_a.get('events', []))[:100]}...")
     print(f"Conv B (gardening): {_extract_content(response_b.get('events', []))[:100]}...")
-    
+
     # =========================================================================
     # STREAMING CONVERSATION
     # =========================================================================
-    
+
     print("\n" + "=" * 60)
     print("STREAMING CONVERSATION")
     print("=" * 60)
-    
+
     conv_stream = str(uuid.uuid4())
-    
+
     print("User: Tell me a short story about a robot.\n")
     print("Agent: ", end="", flush=True)
 
@@ -257,10 +258,10 @@ Remember details from earlier in the conversation and reference them when releva
             continue
         if event.get("type") == "content" and isinstance(event.get("content"), str):
             print(event["content"], end="", flush=True)
-    
+
     print("\n\nUser: What was the robot's name?\n")
     print("Agent: ", end="", flush=True)
-    
+
     payload = {
         "message": "What was the robot's name?",
         "conversation_id": conv_stream,
@@ -274,17 +275,17 @@ Remember details from earlier in the conversation and reference them when releva
             continue
         if event.get("type") == "content" and isinstance(event.get("content"), str):
             print(event["content"], end="", flush=True)
-    
+
     print("\n")
-    
+
     # =========================================================================
     # CLEANUP
     # =========================================================================
-    
+
     print("=" * 60)
     print("CLEANUP")
     print("=" * 60)
-    
+
     # List conversations via canonical route: GET /api/conversations
     conversations = await api_get("/api/conversations", params={"limit": 10, "offset": 0})
     convs = conversations.get("conversations", [])

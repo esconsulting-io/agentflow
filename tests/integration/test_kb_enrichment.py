@@ -40,14 +40,14 @@ class TestKBEnrichment:
             f.write("""
             From: customer@example.com
             Subject: Urgent: Payment Issue
-            
+
             Hi Support,
-            
+
             My payment keeps failing when trying to upgrade to Pro.
             This is urgent - I need Pro features for a client demo tomorrow.
-            
+
             Please help ASAP!
-            
+
             Thanks,
             Sarah
             """)
@@ -106,7 +106,7 @@ class TestKBEnrichment:
             assert "file_size" in first_doc.metadata
             assert "chunk_index" in first_doc.metadata
 
-            print(f"\n✅ KB Enrichment Test Passed!")
+            print("\n✅ KB Enrichment Test Passed!")
             print(f"   Category: {first_doc.metadata['category']}")
             print(f"   Urgency: {first_doc.metadata['urgency']}")
             print(f"   Sentiment: {first_doc.metadata['sentiment']}")
@@ -143,19 +143,19 @@ class TestKBEnrichment:
             from framework.knowledge.search_models import SearchParams
 
             results = await kb.search("login", params=SearchParams(limit=5))
-            
+
             assert len(results) > 0
             doc = results[0]
-            
+
             # Verify enriched metadata present
             assert doc.metadata.get("category") == "Support"
             assert doc.metadata.get("urgency") == "High"
-            
+
             # Verify file metadata also present
             assert "source_file" in doc.metadata
             assert "file_size" in doc.metadata
 
-            print(f"\n✅ Enriched Metadata Preserved!")
+            print("\n✅ Enriched Metadata Preserved!")
             print(f"   Category: {doc.metadata['category']}")
             print(f"   Urgency: {doc.metadata['urgency']}")
 

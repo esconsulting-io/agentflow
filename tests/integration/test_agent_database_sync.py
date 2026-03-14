@@ -5,9 +5,9 @@ Verifies that agents are correctly synchronized between the application
 and the database, with stable IDs from migration 002_seed_default_agents.
 """
 
-import pytest
-
 import os
+
+import pytest
 
 from framework.database.connection import get_database
 

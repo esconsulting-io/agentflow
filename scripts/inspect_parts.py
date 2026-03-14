@@ -1,7 +1,8 @@
 """Inspect conversation_parts for the latest conversation to debug timeline issues."""
 import asyncio
-from sqlalchemy.ext.asyncio import create_async_engine
+
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 
 async def inspect():
@@ -9,9 +10,9 @@ async def inspect():
     async with engine.connect() as conn:
         # Find the latest conversation
         r = await conn.execute(text("""
-            SELECT conversation_id, title, created_at 
-            FROM conversations 
-            ORDER BY created_at DESC 
+            SELECT conversation_id, title, created_at
+            FROM conversations
+            ORDER BY created_at DESC
             LIMIT 3
         """))
         convos = r.all()
@@ -30,10 +31,10 @@ async def inspect():
         print("-" * len(header))
 
         r = await conn.execute(text("""
-            SELECT seq, part_type, call_id, parent_call_id, root_call_id, 
+            SELECT seq, part_type, call_id, parent_call_id, root_call_id,
                    tool_name, status, content
-            FROM conversation_parts 
-            WHERE conversation_id = :cid 
+            FROM conversation_parts
+            WHERE conversation_id = :cid
             ORDER BY seq
         """), {"cid": conv_id})
         parts = r.all()
@@ -48,12 +49,12 @@ async def inspect():
             print(f"{seq:>4} | {ptype:<10} | {cid_s:<24} | {pcid_s:<24} | {tname_s:<20} | {status_s:<10} | {content_s}")
 
         # Group by parent
-        print(f"\n=== Parts grouped by parent_call_id ===")
+        print("\n=== Parts grouped by parent_call_id ===")
         r = await conn.execute(text("""
-            SELECT parent_call_id, part_type, COUNT(*) 
-            FROM conversation_parts 
-            WHERE conversation_id = :cid 
-            GROUP BY parent_call_id, part_type 
+            SELECT parent_call_id, part_type, COUNT(*)
+            FROM conversation_parts
+            WHERE conversation_id = :cid
+            GROUP BY parent_call_id, part_type
             ORDER BY parent_call_id NULLS FIRST, part_type
         """), {"cid": conv_id})
         for row in r.all():

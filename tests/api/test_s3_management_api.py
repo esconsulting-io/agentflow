@@ -22,12 +22,8 @@ Test Architecture:
 - Validates S3 integration workflows
 """
 
-import json
-import os
-import sys
-import time
-from typing import Any, Dict
 import io
+import time
 
 import pytest
 import requests
@@ -355,13 +351,13 @@ class TestS3ManagementAPI:
             pytest.skip("S3 endpoints not implemented")
 
         # Should handle invalid file key gracefully
-        assert response.status_code in [400, 404, 503], f"Expected error status for invalid file key"
+        assert response.status_code in [400, 404, 503], "Expected error status for invalid file key"
 
         # Test upload without file
         response = requests.post(f"{BASE_URL}/api/s3/upload", timeout=TIMEOUT)
 
         if response.status_code != 404:  # If endpoint exists
-            assert response.status_code in [400, 422], f"Expected 400/422 for missing file"
+            assert response.status_code in [400, 422], "Expected 400/422 for missing file"
 
         # Test migration with invalid parameters
         invalid_migration_data = {"batch_size": -1, "file_types": "invalid"}  # Invalid batch size  # Should be array
@@ -369,7 +365,7 @@ class TestS3ManagementAPI:
         response = requests.post(f"{BASE_URL}/api/s3/migrate-attachments", json=invalid_migration_data, timeout=TIMEOUT)
 
         if response.status_code not in [404, 503]:  # If endpoint exists and S3 available
-            assert response.status_code in [400, 422], f"Expected 400/422 for invalid migration data"
+            assert response.status_code in [400, 422], "Expected 400/422 for invalid migration data"
 
         print("✅ Error handling tests completed")
 
@@ -421,7 +417,7 @@ class TestS3ManagementAPI:
         start_time = time.time()
 
         responses = []
-        for i in range(3):
+        for _i in range(3):
             response = requests.get(f"{BASE_URL}/api/s3/files", timeout=TIMEOUT)
             responses.append(response)
 

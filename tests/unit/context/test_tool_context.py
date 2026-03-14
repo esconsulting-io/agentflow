@@ -15,7 +15,6 @@ from framework.context.tool_context import (
     set_tenant_context,
 )
 
-
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 

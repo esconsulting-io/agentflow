@@ -9,7 +9,7 @@ import os
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
 from pydantic import BaseModel
 
-from app.endpoints.shared import get_agent_by_id
+from app.endpoints.shared import MessageResponse, get_agent_by_id
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
@@ -340,7 +340,7 @@ async def update_attachment_metadata_endpoint(
     )
 
 
-@router.delete("/{agent_id}/attachments/{file_id}")
+@router.delete("/{agent_id}/attachments/{file_id}", response_model=MessageResponse)
 async def delete_attachment_endpoint(
     current_user: Auth0User = Depends(get_current_user),
     agent_id: str = Path(..., description="The agent ID"),
@@ -377,7 +377,7 @@ async def delete_attachment_endpoint(
 
         logger.info(f"Deleted attachment {file_id} for agent {agent_id}")
 
-        return {"message": f"Attachment {file_id} deleted successfully"}
+        return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
     except HTTPException:
         raise  # Re-raise HTTP exceptions as-is
@@ -742,7 +742,7 @@ async def get_universal_attachment_content(
 
 
 # Universal attachment deletion (no agent requirement)
-@universal_router.delete("/{file_id}")
+@universal_router.delete("/{file_id}", response_model=MessageResponse)
 async def delete_universal_attachment(
     current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
@@ -764,7 +764,7 @@ async def delete_universal_attachment(
 
         logger.info(f"Deleted universal attachment {file_id}")
 
-        return {"message": f"Attachment {file_id} deleted successfully"}
+        return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
     except HTTPException:
         raise  # Re-raise HTTP exceptions as-is

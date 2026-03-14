@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.endpoints.shared import SuccessResponse
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -736,7 +737,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         return {"valid": False, "error": str(e)}
 
 
-@router.delete("/config/{config_uuid}")
+@router.delete("/config/{config_uuid}", response_model=SuccessResponse)
 async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = Depends(get_current_user)):
     """
     Delete (soft delete) a tenant LLM configuration.
@@ -758,7 +759,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
         if not success:
             raise HTTPException(status_code=404, detail="Configuration not found")
 
-        return {"success": True}
+        return SuccessResponse(success=True)
     except Exception as e:
         logger.error(f"Failed to delete LLM configuration: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to delete configuration: {e}") from e

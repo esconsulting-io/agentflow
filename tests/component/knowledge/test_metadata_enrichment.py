@@ -1,4 +1,5 @@
 from typing import Any
+
 import pytest
 
 from framework.knowledge.base.document import Document, DocumentMetadata
@@ -211,7 +212,7 @@ def validate_metadata_enrichment_effectiveness(
                     richness_score += 0.25
 
             # Check field quality
-            for field, value in custom.items():
+            for _field, value in custom.items():
                 if isinstance(value, (str, int, float, bool)) and value != "":
                     richness_score += 0.1
 

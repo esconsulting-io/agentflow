@@ -141,7 +141,7 @@ async def main():
         # Test loading agents directly from database
         agents = await db.list_agents(active_only=True, limit=10)
         print(f"  ✅ Loaded {len(agents)} agents from database")
-        
+
         if agents:
             first_agent = agents[0]
             print(f"  ✅ Sample agent: {first_agent.name} (ID: {first_agent.agent_id})")

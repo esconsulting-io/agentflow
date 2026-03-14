@@ -31,8 +31,7 @@ sys.path.append(str(agentflow_root))
 
 # Import knowledge base components
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.search_models import SearchType
+from framework.knowledge.search_models import SearchParams, SearchType
 
 # Mark all tests in this module
 pytestmark = [

@@ -108,8 +108,9 @@ class RealEndToEndTester:
             llm_service = ServiceRegistry.get("llm_service")
 
             # Check for any mock service types
-            from tests.utils.mock_services import MockLLMService
             from tests.utils.test_utils import MockLLMService as MockLLMService2
+
+            from tests.utils.mock_services import MockLLMService
 
             if isinstance(llm_service, (MockLLMService, MockLLMService2)):
                 raise RuntimeError("CRITICAL: Mock LLM service detected! Real testing compromised!")

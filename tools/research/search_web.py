@@ -99,7 +99,7 @@ async def search_web(
 
             # SECOND: Add individual search results that Perplexity found
             if search_results:
-                for i, result in enumerate(search_results[: num_results - 1 if ai_synthesis else num_results]):
+                for _i, result in enumerate(search_results[: num_results - 1 if ai_synthesis else num_results]):
                     # Extract key information from each search result
                     title = result.get("title", "")
                     url = result.get("url", "")

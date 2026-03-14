@@ -361,7 +361,7 @@ class TestFileKnowledgeSourceIntegration:
 
 class TestOverlapStrategies:
     """Tests for different overlap strategies.
-    
+
     The overlap field uses auto-detection:
     - If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
     - If overlap >= 1.0: Treat as absolute character/token count

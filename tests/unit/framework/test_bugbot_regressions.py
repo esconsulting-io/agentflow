@@ -6,8 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, Executable
-from framework.models.executable import EventType, USER_INTERACTION_EVENT_TYPES
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.registry import get_agent_blocks
 from framework.services import question_manager as question_manager_module
 
@@ -83,8 +82,8 @@ def test_approval_escalated_event_type_is_backward_compatible():
 
 
 def test_salesforce_available_skills_is_registered_for_runtime_injection():
-    from agents import salesforce_agent as salesforce_agent_module
     from agents import research_agent as research_agent_module
+    from agents import salesforce_agent as salesforce_agent_module
 
     assert "available_skills" in get_agent_blocks("SalesforceAgent")
     assert "available_skills" not in salesforce_agent_module._salesforce_base_blocks
@@ -147,8 +146,8 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     import types
     from pathlib import Path
 
-    from framework.services.tool_service import ToolService
     import framework.tools.tool as tool_module
+    from framework.services.tool_service import ToolService
 
     endpoints_package = types.ModuleType("app.endpoints")
     endpoints_package.__path__ = [

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi import Path as FastAPIPath
 from pydantic import BaseModel
 
+from app.endpoints.shared import MessageResponse
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
@@ -230,7 +231,7 @@ async def upload_file_to_s3(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.delete("/file/{file_key:path}")
+@router.delete("/file/{file_key:path}", response_model=MessageResponse)
 async def delete_s3_file(
     current_user: Auth0User = Depends(get_current_user),
     file_key: str = FastAPIPath(..., description="S3 file key to delete"),
@@ -249,7 +250,7 @@ async def delete_s3_file(
 
         if success:
             logger.info(f"Deleted S3 file: {file_key}")
-            return {"message": f"File deleted successfully: {file_key}"}
+            return MessageResponse(message=f"File deleted successfully: {file_key}")
         else:
             raise HTTPException(status_code=500, detail="Failed to delete file")
 

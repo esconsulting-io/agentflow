@@ -1,6 +1,4 @@
 import contextlib
-import sys
-import types
 
 import pytest
 
@@ -241,7 +239,6 @@ async def test_kb_only_context_injected(monkeypatch):
     import tempfile
 
     from app.endpoints import execution as exec_mod
-
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     fake_agent = FakeAgent()
@@ -311,7 +308,6 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     import tempfile
 
     from app.endpoints import execution as exec_mod
-
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     fake_agent = FakeAgent()

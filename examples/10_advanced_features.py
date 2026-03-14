@@ -15,7 +15,6 @@ import uuid
 
 import httpx
 
-
 # =============================================================================
 # FEATURE 1: FUNCTION-BASED TOOL REGISTRATION
 # =============================================================================
@@ -26,12 +25,12 @@ import httpx
 async def calculate(operation: str, x: float, y: float) -> float:
     """
     Perform a mathematical calculation.
-    
+
     Args:
         operation: One of 'add', 'subtract', 'multiply', 'divide'
         x: First number
         y: Second number
-        
+
     Returns:
         Result of the calculation
     """
@@ -50,10 +49,10 @@ async def calculate(operation: str, x: float, y: float) -> float:
 async def get_weather(city: str) -> dict:
     """
     Get the current weather for a city.
-    
+
     Args:
         city: Name of the city
-        
+
     Returns:
         Weather data including temperature and conditions
     """
@@ -69,11 +68,11 @@ async def get_weather(city: str) -> dict:
 async def search_documents(query: str, limit: int = 5) -> list[dict]:
     """
     Search internal documents for relevant information.
-    
+
     Args:
         query: Search query
         limit: Maximum number of results
-        
+
     Returns:
         List of matching documents
     """

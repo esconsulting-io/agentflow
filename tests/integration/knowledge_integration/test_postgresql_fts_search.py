@@ -6,7 +6,7 @@ These tests validate that PostgreSQL FTS-based keyword search works correctly
 after migrating from the in-memory BM25 implementation.
 
 Tests cover:
-- Basic keyword search functionality  
+- Basic keyword search functionality
 - Case-insensitive search
 - Stemming (e.g., "run" matches "running")
 - Multi-word queries
@@ -42,27 +42,27 @@ class TestPostgreSQLFTSSearch:
 
     async def test_keyword_search_basic(self):
         """Test basic keyword search returns results."""
-        
+
         # Create a simple in-memory knowledge base for testing
         kb = KnowledgeBase(
             name="Test KB",
             description="Test knowledge base for FTS search",
             vector_db_type="pgvector",
         )
-        
+
         # Note: This requires database to be running and migration 016 to be applied
         # Skip if database not available
         try:
             await kb.initialize()
         except Exception as e:
             pytest.skip(f"Database not available: {e}")
-        
+
         # Test keyword search with a simple query
         results = await kb.search(query="test", params=SearchParams(search_type="keyword", limit=5))
-        
+
         # Verify results structure
         assert isinstance(results, list), "Search should return a list"
-        
+
         # Each result should be a Document object with proper metadata
         for doc in results:
             assert hasattr(doc, "content"), "Result should have content"
@@ -73,23 +73,23 @@ class TestPostgreSQLFTSSearch:
 
     async def test_keyword_search_case_insensitive(self):
         """Test that keyword search is case-insensitive."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Case",
             description="Test case insensitivity",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         # Search with different cases should return same results
         results_lower = await kb.search(query="onboarding", params=SearchParams(search_type="keyword", limit=5))
         results_upper = await kb.search(query="ONBOARDING", params=SearchParams(search_type="keyword", limit=5))
         results_mixed = await kb.search(query="Onboarding", params=SearchParams(search_type="keyword", limit=5))
-        
+
         # All three searches should return results (assuming data exists)
         # The number of results may vary slightly due to scoring, but they should all find matches
         assert len(results_lower) == len(results_upper) == len(results_mixed) or \
@@ -98,23 +98,23 @@ class TestPostgreSQLFTSSearch:
 
     async def test_keyword_search_multi_word(self):
         """Test multi-word keyword queries."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Multi",
             description="Test multi-word queries",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         # Multi-word query: both words should be present (AND logic)
         results = await kb.search(query="customer success", params=SearchParams(search_type="keyword", limit=5))
-        
+
         assert isinstance(results, list), "Search should return a list"
-        
+
         # Verify results contain both words (case-insensitive)
         for doc in results:
             content_lower = doc.content.lower()
@@ -125,29 +125,29 @@ class TestPostgreSQLFTSSearch:
 
     async def test_hybrid_search_combines_results(self):
         """Test that hybrid search combines semantic and keyword results."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Hybrid",
             description="Test hybrid search",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         # Hybrid search should combine both semantic and keyword
         results = await kb.search(query="testing search", params=SearchParams(search_type="hybrid", limit=10))
-        
+
         assert isinstance(results, list), "Hybrid search should return a list"
-        
+
         # Check if we have results from both sources
         sources = set()
         for doc in results:
             source = doc.metadata.get("source", "unknown")
             sources.add(source)
-        
+
         # Hybrid search should ideally have results from both semantic and keyword
         # But this depends on the data, so we just verify the structure
         assert len(sources) > 0, "Hybrid search should have results with source metadata"
@@ -156,40 +156,40 @@ class TestPostgreSQLFTSSearch:
 
     async def test_keyword_search_empty_query(self):
         """Test that empty query is rejected."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Empty",
             description="Test empty query handling",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         with pytest.raises(ValueError):
             await kb.search(query="", params=SearchParams(search_type="keyword", limit=5))
 
     async def test_keyword_search_score_normalization(self):
         """Test that ts_rank scores are properly normalized."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Scores",
             description="Test score normalization",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         results = await kb.search(query="test query", params=SearchParams(search_type="keyword", limit=10))
-        
+
         if not results:
             pytest.skip("No results to test score normalization")
-        
+
         # Check that all normalized scores are in 0.0-1.0 range
         for doc in results:
             normalized_score = doc.metadata.get("ts_rank_normalized_score")
@@ -199,23 +199,23 @@ class TestPostgreSQLFTSSearch:
 
     async def test_keyword_only_search_mode(self):
         """Test keyword-only search mode (no semantic search)."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Keyword Only",
             description="Test keyword-only mode",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         # Keyword-only search
         results = await kb.search(query="test", params=SearchParams(search_type="keyword", limit=5))
-        
+
         assert isinstance(results, list), "Keyword search should return a list"
-        
+
         # All results should be from keyword search
         for doc in results:
             source = doc.metadata.get("source", "unknown")
@@ -223,18 +223,18 @@ class TestPostgreSQLFTSSearch:
 
     async def test_keyword_search_with_metadata_filters(self):
         """Test keyword search with metadata filters."""
-        
+
         kb = KnowledgeBase(
             name="Test KB Filters",
             description="Test metadata filtering",
             vector_db_type="pgvector",
         )
-        
+
         try:
             await kb.initialize()
         except Exception:
             pytest.skip("Database not available")
-        
+
         # Search with metadata filters
         results = await kb.search(
             query="test",
@@ -244,9 +244,9 @@ class TestPostgreSQLFTSSearch:
                 metadata_filters={"source_file": "test.txt"},  # Example filter
             ),
         )
-        
+
         assert isinstance(results, list), "Filtered search should return a list"
-        
+
         # If results exist, they should respect the filter
         for doc in results:
             source_file = doc.metadata.get("source_file")

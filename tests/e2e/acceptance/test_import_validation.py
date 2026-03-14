@@ -120,8 +120,8 @@ class TestImportValidation:
     def test_retrieval_tool_imports_without_errors(self):
         """Test that retrieval tool can be imported without triggering import errors."""
         # This should not raise any exceptions
+        from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids, search_multiple_kbs
         from tools.internal.retrieval import retrieval
-        from framework.knowledge.multi_kb_search import search_multiple_kbs, search_knowledge_bases_by_ids
 
         # Verify the functions exist
         assert callable(retrieval)
