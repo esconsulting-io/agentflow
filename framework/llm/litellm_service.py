@@ -419,16 +419,17 @@ class LiteLLMService:
             )
 
             # Add primary metrics for frontend/persistence with strict invariants.
-            if context_window_size is None or context_usage_percentage is None:
-                raise RuntimeError(f"Missing context metrics for model '{model}' in streaming completion")
-            context.add_custom_metric("primary_input_tokens", input_tokens)
-            context.add_custom_metric("primary_output_tokens", output_tokens)
-            context.add_custom_metric("primary_total_tokens", total_tokens_used)
-            context.add_custom_metric("primary_model", model)
-            context.add_custom_metric("primary_context_window_size", context_window_size)
-            context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
-            if reasoning_effort is not None:
-                context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
+            self._record_primary_metrics(
+                context,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=total_tokens_used,
+                model=model,
+                context_window_size=context_window_size,
+                context_usage_percentage=context_usage_percentage,
+                reasoning_effort=reasoning_effort,
+                label="streaming",
+            )
 
     async def create_chat_completion(
         self,
@@ -634,22 +635,17 @@ class LiteLLMService:
                     )
 
                     # Add primary metrics for frontend/persistence with strict invariants.
-                    if context_window_size is None or context_usage_percentage is None:
-                        raise RuntimeError(
-                            f"Missing context metrics for model '{target_model}' in non-stream completion"
-                        )
-                    context.add_custom_metric("primary_input_tokens", metrics["input_tokens"])
-                    context.add_custom_metric("primary_output_tokens", metrics["output_tokens"])
-                    context.add_custom_metric("primary_total_tokens", metrics["total_tokens"])
-                    context.add_custom_metric("primary_model", target_model)
-                    context.add_custom_metric("primary_context_window_size", context_window_size)
-                    context.add_custom_metric(
-                        "primary_context_usage_percentage",
-                        context_usage_percentage,
+                    self._record_primary_metrics(
+                        context,
+                        input_tokens=metrics["input_tokens"],
+                        output_tokens=metrics["output_tokens"],
+                        total_tokens=metrics["total_tokens"],
+                        model=target_model,
+                        context_window_size=context_window_size,
+                        context_usage_percentage=context_usage_percentage,
+                        reasoning_effort=litellm_params.get("reasoning_effort"),
+                        label="non-stream",
                     )
-                    reasoning = litellm_params.get("reasoning_effort")
-                    if reasoning is not None:
-                        context.add_custom_metric("primary_reasoning_effort", reasoning)
 
             # Monitor LiteLLM overhead from headers (conditionally)
             if self.enable_overhead_monitoring:
@@ -660,6 +656,35 @@ class LiteLLMService:
         except Exception as e:
             logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+
+    def _record_primary_metrics(
+        self,
+        context: Any,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        total_tokens: int,
+        model: str,
+        context_window_size: int | None,
+        context_usage_percentage: float | None,
+        reasoning_effort: str | None,
+        label: str,
+    ) -> None:
+        """Record primary token/context metrics on *context* for frontend and persistence.
+
+        Raises ``RuntimeError`` if context-window metrics are missing, since
+        downstream consumers treat them as mandatory.
+        """
+        if context_window_size is None or context_usage_percentage is None:
+            raise RuntimeError(f"Missing context metrics for model '{model}' in {label} completion")
+        context.add_custom_metric("primary_input_tokens", input_tokens)
+        context.add_custom_metric("primary_output_tokens", output_tokens)
+        context.add_custom_metric("primary_total_tokens", total_tokens)
+        context.add_custom_metric("primary_model", model)
+        context.add_custom_metric("primary_context_window_size", context_window_size)
+        context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
+        if reasoning_effort is not None:
+            context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
 
     def _monitor_overhead_header(self, result: Any):
         """Monitor and log LiteLLM overhead duration from response headers."""

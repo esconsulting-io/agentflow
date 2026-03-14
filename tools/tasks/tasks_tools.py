@@ -7,9 +7,9 @@ from pydantic import BaseModel, Field
 # Type alias for due date operator enum - generates proper OpenAI schema enum
 DueAtOperator = Literal["before", "after", "on", "between"]
 
-from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
 
@@ -258,7 +258,7 @@ async def create_task(
 ) -> dict[str, Any]:
     """
     Create a new task in Syncly.
-    
+
     Args:
         name: Task name (required)
         order: Position/order for the task
@@ -342,7 +342,7 @@ async def update_task(
 ) -> dict[str, Any]:
     """
     Update task fields. Calls the appropriate specific mutation(s) based on which fields are provided.
-    
+
     Args:
         uuid: Task UUID (required)
         name: New task name
@@ -351,7 +351,7 @@ async def update_task(
         assignee_user_ids: New array of assignee user IDs (replaces existing assignees)
     """
     results = []
-    
+
     # Call specific mutations based on which fields are provided
     if name is not None:
         data = await execute_graphql(
@@ -361,7 +361,7 @@ async def update_task(
             tool_name="update_task",
         )
         results.append(data)
-    
+
     if description is not None:
         data = await execute_graphql(
             "ChangeTaskDescription",
@@ -370,7 +370,7 @@ async def update_task(
             tool_name="update_task",
         )
         results.append(data)
-    
+
     if dueAt is not None:
         data = await execute_graphql(
             "SetDueDateTask",
@@ -379,7 +379,7 @@ async def update_task(
             tool_name="update_task",
         )
         results.append(data)
-    
+
     if assignee_user_ids is not None:
         data = await execute_graphql(
             "ChangeAssignees",
@@ -388,7 +388,7 @@ async def update_task(
             tool_name="update_task",
         )
         results.append(data)
-    
+
     if not results:
         raise ToolError(
             message="No fields provided to update",
@@ -397,7 +397,7 @@ async def update_task(
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-    
+
     # Return the last result (or combine them if needed)
     return results[-1] if len(results) == 1 else {"updates": results}
 
@@ -480,7 +480,7 @@ async def list_tasks(
 ) -> dict[str, Any]:
     """
     Query tasks with flexible filtering options.
-    
+
     Args:
         completed: Filter by completion status (false=incomplete/outstanding, true=completed, None=all)
         assignee_user_ids: Filter by assignee user IDs (array of strings)
@@ -493,13 +493,13 @@ async def list_tasks(
         due_at_upper_bound: Filter tasks due at or before this ISO datetime
         due_at_operator: Operator for due date filtering ("before", "after", "on", "between")
         offset: Number of tasks to skip (for pagination)
-    
+
     Returns:
         dict containing tasks data with pagination info
     """
     # Build query payload with explicit filters matching GraphQL schema
     query_payload: dict[str, Any] = {"offset": offset}
-    
+
     if completed is not None:
         query_payload["completed"] = completed
     if assignee_user_ids is not None:

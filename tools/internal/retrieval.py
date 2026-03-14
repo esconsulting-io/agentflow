@@ -6,19 +6,19 @@ Uses @tool decorator for clean tool integration.
 
 import asyncio
 import time
+import uuid
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
-import uuid
 
 from framework import tool
 
 # Type alias for search type enum - generates proper OpenAI schema enum
 SearchType = Literal["semantic", "keyword", "hybrid"]
+from framework.exceptions import ToolError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
-from framework.exceptions import ToolError
 
 logger = get_logger()
 
@@ -29,32 +29,32 @@ async def _get_available_kbs(
 ) -> list[KnowledgeBase]:
     """
     Get available knowledge bases, filtered by agent access and optional ID/name filter.
-    
+
     Args:
         kb_filter: Optional list of KB IDs or names to search (from tool parameter)
         agent_id: Optional agent ID to filter by agent's assigned KBs
-    
+
     Tries in-memory registry first, falls back to database if empty.
     If agent_id is provided, only returns KBs assigned to that agent.
     """
     # Try in-memory registry first (fast path)
     all_kbs = KnowledgeBase.list()
-    
+
     # If registry is empty, load from database
     if not all_kbs:
         logger.info("KB registry empty, loading from database...")
         from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
         all_kbs = await list_kbs_from_database(limit=100)
-    
+
     if not all_kbs:
         return []
-    
+
     # Filter by agent's assigned KBs if agent_id is provided
     if agent_id:
         from framework.database.connection import get_database
         db = await get_database()
         assigned_kb_ids = await db.get_agent_kb_ids(agent_id)
-        
+
         if assigned_kb_ids:
             # Filter to only KBs assigned to this agent
             all_kbs = [kb for kb in all_kbs if kb.id in assigned_kb_ids]
@@ -69,14 +69,14 @@ async def _get_available_kbs(
             else:
                 logger.warning(f"Agent {agent_id} has no KB assignments and no public KBs available")
                 return []
-    
+
     # Further filter if specific KBs requested
     if kb_filter:
         all_kbs = [
-            kb for kb in all_kbs 
+            kb for kb in all_kbs
             if kb.id in kb_filter or kb.name in kb_filter
         ]
-    
+
     return all_kbs
 
 
@@ -85,9 +85,10 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     if not kb_ids:
         return {}
 
+    import sqlalchemy as sa
+
     from framework.database.connection import get_database
     from framework.database.migration_models import KBDocumentModel
-    import sqlalchemy as sa
 
     kb_uuid_ids: list[uuid.UUID] = []
     for kb_id in kb_ids:
@@ -178,7 +179,7 @@ async def retrieval(
     # Get agent_id from context for KB access filtering
     from framework.context.tool_context import get_agent_id
     agent_id = get_agent_id()
-    
+
     logger.info(
         f"[Retrieval] Starting: query='{query}', limit={limit}, "
         f"search_type='{search_type}', kb_filter={knowledge_bases}, agent_id={agent_id}"
@@ -188,7 +189,7 @@ async def retrieval(
     try:
         # Get available knowledge bases (filtered by agent's assigned KBs)
         available_kbs = await _get_available_kbs(knowledge_bases, agent_id=agent_id)
-        
+
         if not available_kbs:
             logger.warning("[Retrieval] No knowledge bases available")
             yield RetrievalResult(
@@ -315,7 +316,7 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
     # Get agent_id from context for KB access filtering
     from framework.context.tool_context import get_agent_id
     agent_id = get_agent_id()
-    
+
     try:
         all_kbs = await _get_available_kbs(agent_id=agent_id)
         kb_counts = await _get_kb_counts_from_database([kb.id for kb in all_kbs])
@@ -324,7 +325,7 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
         for kb in all_kbs:
             try:
                 counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
-                
+
                 kb_list.append({
                     "id": kb.id,
                     "name": kb.name,

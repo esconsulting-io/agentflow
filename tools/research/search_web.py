@@ -195,7 +195,7 @@ async def search_web(
 
         except httpx.HTTPError as e:
             logger.error(f"HTTP error occurred: {str(e)}")
-            raise Exception(f"HTTP error occurred: {str(e)}")
+            raise Exception(f"HTTP error occurred: {str(e)}") from e
         except Exception as e:
             logger.error(f"Error searching web: {str(e)}")
             raise Exception(f"Error searching web: {str(e)}") from e

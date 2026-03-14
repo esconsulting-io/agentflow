@@ -199,8 +199,8 @@ async def _fallback_research(
     Gather news via NewsAPI + Google Search, then summarise with a plain
     LLM call (no grounding needed since we supply the articles).
     """
-    from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
     from tools.research.account_research.sources.google_search import fetch_company_web_results_google
+    from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
 
     articles: list[dict[str, Any]] = []
 

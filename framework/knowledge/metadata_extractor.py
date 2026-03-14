@@ -177,7 +177,7 @@ class MetadataExtractor:
 
             if completion and hasattr(completion, "choices") and completion.choices:
                 output = completion.choices[0].message.content or ""
-                lines = [l.strip() for l in output.split("\n") if l.strip()]
+                lines = [line.strip() for line in output.split("\n") if line.strip()]
                 summary_text = None
                 topics_list: list[str] = []
                 if lines:

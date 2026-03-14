@@ -18,7 +18,7 @@ class ServiceRegistry:
         cls._services[name] = service
 
     @classmethod
-    def get(cls, name: str, service_type: type[T] | None = None) -> T:
+    def get(cls, name: str, _service_type: type[T] | None = None) -> T:
         """
         Get a service instance by name.
 

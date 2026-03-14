@@ -121,7 +121,8 @@ async def create_kb_from_files(
                                         continue
 
                                     mime, _ = mimetypes.guess_type(full)
-                                    f = StarletteUploadFile(filename=Path(full).name, file=open(full, "rb"))
+                                    fh = open(full, "rb")  # noqa: SIM115
+                                    f = StarletteUploadFile(filename=Path(full).name, file=fh)
                                     with contextlib.suppress(Exception):
                                         f.content_type = mime or "application/octet-stream"
                                     all_files.append(f)
@@ -173,7 +174,8 @@ async def create_kb_from_files(
                                 continue
 
                             mime, _ = mimetypes.guess_type(full)
-                            f = StarletteUploadFile(filename=Path(full).name, file=open(full, "rb"))
+                            fh = open(full, "rb")  # noqa: SIM115
+                            f = StarletteUploadFile(filename=Path(full).name, file=fh)
                             with contextlib.suppress(Exception):
                                 f.content_type = mime or "application/octet-stream"
                             all_files.append(f)

@@ -197,7 +197,7 @@ class EnhancedDocument(Document):
     document_metadata: DocumentMetadata | None = None
 
 
-class BaseChunker(ABC):
+class BaseChunker(ABC):  # noqa: B024
     """Base class for all chunking strategies."""
 
     def __init__(self, config: ChunkingConfig | None = None, **kwargs):
@@ -256,7 +256,7 @@ class BaseChunker(ABC):
         avg = sum(lengths) / len(lengths)
         if avg == 0:
             return 0.0
-        variance = sum((l - avg) ** 2 for l in lengths) / len(lengths)
+        variance = sum((length - avg) ** 2 for length in lengths) / len(lengths)
         score = 1.0 / (1.0 + (variance / (avg + 1e-6)))
         return max(0.0, min(1.0, score))
 

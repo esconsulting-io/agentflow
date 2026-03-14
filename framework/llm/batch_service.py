@@ -115,7 +115,7 @@ class BatchLLMService:
                                 content = content[start:end]
                         elif content.startswith("```"):
                             lines = content.split("\n")
-                            content = "\n".join([l for l in lines if not l.strip().startswith("```")])
+                            content = "\n".join([line for line in lines if not line.strip().startswith("```")])
 
                         # Parse JSON
                         content = json.loads(content)

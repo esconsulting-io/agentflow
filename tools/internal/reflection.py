@@ -51,7 +51,7 @@ async def reflection(
     """
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LLMService)
-    
+
     # Use default reflection LLM config
     llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy()
 

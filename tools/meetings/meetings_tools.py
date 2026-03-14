@@ -4,9 +4,9 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from framework.exceptions import ToolError
 from framework.base_client import depends_on_client
 from framework.decorators import tool
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
 
@@ -136,15 +136,12 @@ def _apply_client_side_filters(
             emails = {(a.get("email") or "").lower() for a in attendees}
             if attendee_email.lower() not in emails:
                 continue
-        if external_only:
-            if not attendees or all(a.get("isInternal") for a in attendees):
-                continue
-        if internal_only:
-            if not attendees or any(not a.get("isInternal") for a in attendees):
-                continue
-        if response_status:
-            if not any(a.get("responseStatus") == response_status for a in attendees):
-                continue
+        if external_only and (not attendees or all(a.get("isInternal") for a in attendees)):
+            continue
+        if internal_only and (not attendees or any(not a.get("isInternal") for a in attendees)):
+            continue
+        if response_status and not any(a.get("responseStatus") == response_status for a in attendees):
+            continue
 
         out.append(m)
     return out

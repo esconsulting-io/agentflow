@@ -16,19 +16,19 @@ from config.settings import (
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_RESEARCH_MAX_ITERATIONS,
-    DEFAULT_RESEARCH_QUALITY_THRESHOLD,
-    DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
     DEFAULT_RESEARCH_PLANNING_LLM_CONFIG,
+    DEFAULT_RESEARCH_QUALITY_THRESHOLD,
     DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+    DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
     DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG,
 )
 from framework import tool
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import DeepResearchOutcome
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
-from framework.exceptions import ToolError
 from tools.research.search_web import search_web
 
 logger = get_logger()
@@ -57,7 +57,7 @@ async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[s
     try:
         model = config["model"]  # No fallback - config must provide model
         temperature = config.get("temperature", 0.3)
-        
+
         logger.debug(
             f"Making LLM call with model: {model}, temperature: {temperature}"
         )
@@ -229,7 +229,7 @@ async def deep_research(
         Exception: For other research execution errors
     """
     # Extract framework-injected context from kwargs
-    conversation_id = kwargs.get("conversation_id")
+    kwargs.get("conversation_id")
 
     logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 

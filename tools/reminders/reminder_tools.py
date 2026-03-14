@@ -4,8 +4,8 @@ Reminder Tools
 GraphQL-based tools for managing user reminders via the Syncly API.
 """
 
-from typing import Any, Literal
 import logging
+from typing import Any, Literal
 
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
@@ -126,7 +126,7 @@ async def list_reminders(
         raise ToolError(
             f"Failed to list reminders: {str(e)}",
             tool_name="list_reminders",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -171,7 +171,7 @@ async def get_reminder(uuid: str) -> dict[str, Any]:
         raise ToolError(
             f"Failed to get reminder: {str(e)}",
             tool_name="get_reminder",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -247,7 +247,7 @@ async def create_reminder(
         raise ToolError(
             f"Failed to create reminder: {str(e)}",
             tool_name="create_reminder",
-        )
+        ) from e
 
 
 @depends_on_client("graphql")
@@ -289,14 +289,14 @@ async def cancel_reminder(uuid: str) -> dict[str, Any]:
     except Exception as e:
         error_msg = str(e)
         if "not found" in error_msg.lower():
-            raise ToolError(f"Reminder not found: {uuid}", tool_name="cancel_reminder")
+            raise ToolError(f"Reminder not found: {uuid}", tool_name="cancel_reminder") from e
         if "only cancel pending" in error_msg.lower():
             raise ToolError(
                 "Can only cancel pending reminders",
                 tool_name="cancel_reminder",
-            )
+            ) from e
         logger.error(f"Failed to cancel reminder: {e}")
         raise ToolError(
             f"Failed to cancel reminder: {error_msg}",
             tool_name="cancel_reminder",
-        )
+        ) from e

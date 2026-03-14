@@ -89,7 +89,7 @@ class TenantWorker(ABC):
         """
         pass
 
-    async def setup(self) -> None:
+    async def setup(self) -> None:  # noqa: B027
         """
         Optional setup hook called before run().
 
@@ -98,7 +98,7 @@ class TenantWorker(ABC):
         """
         pass
 
-    async def teardown(self) -> None:
+    async def teardown(self) -> None:  # noqa: B027
         """
         Optional teardown hook called after run() completes.
 

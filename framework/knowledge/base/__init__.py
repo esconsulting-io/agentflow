@@ -162,7 +162,7 @@ class BaseVectorDB(ABC):
         """Get document metadata (file_hash, chunk_count, etc.). Optional."""
         return None
 
-    async def load(self, path: str):
+    async def load(self, path: str):  # noqa: B027
         """Optional: Initialize/bootstrap the vector database."""
         pass
 
