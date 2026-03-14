@@ -57,8 +57,8 @@ RECORDS_PROMPT = _prompt_result.prompt
     master_agents=["MainAgent"],
     description="Handles warehouse-backed account, opportunity, and contact lookup plus supported record mutations.",
     system_prompt=RECORDS_PROMPT,
-    icon="table_cells",
-    icon_type="heroicon",
+    icon="salesforce",
+    icon_type="custom",
     label="Records",
 )
 class RecordsAgent(SubAgent):

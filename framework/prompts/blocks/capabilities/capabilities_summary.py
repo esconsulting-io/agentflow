@@ -30,6 +30,9 @@ CAPABILITIES = """**Your Capabilities:**
 - Google Drive operations
 - Weather information
 - Calculations
+
+**Voice**:
+- Outbound phone calls (make_call) — a voice agent conducts the conversation based on a provided objective and returns transcript + outcome
 """
 
 __all__ = ["CAPABILITIES"]

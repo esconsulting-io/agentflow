@@ -1465,6 +1465,28 @@ class Agent(Executable):
                     history.append({"role": "assistant", "content": part.content})
         return history
 
+    @staticmethod
+    def _history_contains_interrupted_tool_turn(messages: list[dict[str, Any]]) -> bool:
+        def _role(msg: dict[str, Any]) -> str:
+            r = msg.get("role")
+            return r.value if hasattr(r, "value") else str(r)
+
+        awaiting_follow_up = False
+        for message in messages:
+            role = _role(message)
+            if role == "assistant":
+                has_tool_calls = isinstance(message.get("tool_calls"), list) and message["tool_calls"]
+                if has_tool_calls:
+                    awaiting_follow_up = True
+                elif awaiting_follow_up:
+                    awaiting_follow_up = False
+                continue
+            if role == "tool":
+                continue
+            if role == "user" and awaiting_follow_up:
+                return True
+        return awaiting_follow_up
+
     def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
         """
         Normalize and resolve tool definitions based on selected tool filters.
@@ -1949,9 +1971,29 @@ class Agent(Executable):
                             "last_response_provider",
                             current_response_provider,
                         )
+                        has_matching_context_response = True
                 except Exception as e:
                     logger.warning(
                         "Failed to load last_response_id for conversation '%s': %s",
+                        context.conversation_id,
+                        e,
+                    )
+            if (
+                has_matching_context_response
+                and self._history_contains_interrupted_tool_turn(context.conversation_history)
+            ):
+                logger.info(
+                    "Clearing previous_response_id for conversation '%s' before starting a new user turn "
+                    "because the rebuilt history still contains an interrupted tool turn",
+                    context.conversation_id,
+                )
+                context.custom_metrics.pop("last_response_id", None)
+                context.custom_metrics.pop("last_response_provider", None)
+                try:
+                    await ConversationService.clear_last_response_id(context.conversation_id)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to clear interrupted last_response_id for conversation '%s': %s",
                         context.conversation_id,
                         e,
                     )

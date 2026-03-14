@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from framework import tool
-from framework.batch.job_store import get_results, get_status
+from framework.batch.job_store import get_results, get_status, validate_async_job_access
 from framework.context.tool_context import get_user_id
 from framework.exceptions import ToolError
 
@@ -16,26 +16,6 @@ def _public_background_status(value: Any) -> str:
     if status == "processing":
         return "running"
     return status
-
-
-def _validate_background_job(job: dict[str, Any], current_user_id: str | None) -> dict[str, Any]:
-    metadata = job.get("metadata")
-    if isinstance(metadata, str):
-        import json
-
-        metadata = json.loads(metadata)
-    if not isinstance(metadata, dict):
-        raise ToolError("Job metadata is missing or invalid.")
-
-    operation = metadata.get("operation")
-    if operation not in {"sub_agent_async", "tool_async"}:
-        raise ToolError(f"Job is not a supported background async run (operation={operation!r}).")
-
-    owner_id = job.get("created_by_user_id")
-    if current_user_id and owner_id and owner_id != current_user_id:
-        raise ToolError("Background task does not belong to the current user.")
-    return metadata
-
 
 @tool(
     agent="MainAgent",
@@ -69,7 +49,10 @@ async def get_background_sub_agent_result(
     if not job:
         raise ToolError(f"Background task not found: {task_id}")
 
-    metadata = _validate_background_job(job, get_user_id())
+    try:
+        metadata = validate_async_job_access(job, get_user_id())
+    except (PermissionError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
     raw_status = str(job.get("status") or "unknown")
     status = _public_background_status(raw_status)

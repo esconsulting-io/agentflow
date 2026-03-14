@@ -685,9 +685,22 @@ class Executable(ABC):
             self.request_count += 1
             self.total_duration += duration
 
-            # Root agent executions must always persist a metric row, including cancelled/failed runs.
-            # Timeline reconstruction depends on this invariant for assistant metadata.
+            # Failed/cancelled root agent runs: clear stale response chain and persist metrics.
             if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
+                context.custom_metrics.pop("last_response_id", None)
+                context.custom_metrics.pop("last_response_provider", None)
+                try:
+                    from framework.services.conversation_service import ConversationService
+
+                    await ConversationService.clear_last_response_id(context.conversation_id)
+                except Exception as e:
+                    from framework.logging.enhanced_logger import get_logger as _get_logger
+
+                    _get_logger().warning(
+                        "Failed to clear last_response_id after failed root execution for conversation '%s': %s",
+                        context.conversation_id,
+                        e,
+                    )
                 try:
                     from framework.services.execution_service import ExecutionService
 

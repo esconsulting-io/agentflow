@@ -717,6 +717,54 @@ async def _consume_background_runner_events(
     return background_result
 
 
+async def _await_background_runner_result(
+    *,
+    runner: Any,
+    conversation_id: str | None,
+    root_call_id: str | None,
+    job_id: str,
+    role: str,
+    tool_call_id: str,
+    cancellation_token: asyncio.Event,
+    timeout_seconds: float,
+) -> Any:
+    runner_task = asyncio.create_task(
+        _consume_background_runner_events(
+            runner=runner,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            job_id=job_id,
+            role=role,
+        )
+    )
+    cancel_task = asyncio.create_task(cancellation_token.wait())
+    try:
+        done, _pending = await asyncio.wait(
+            {runner_task, cancel_task},
+            timeout=timeout_seconds,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if runner_task in done:
+            return await runner_task
+        if cancel_task in done:
+            runner_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await runner_task
+            raise OperationCancelled(tool_call_id)
+        runner_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await runner_task
+        raise asyncio.TimeoutError
+    finally:
+        cancel_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cancel_task
+        if not runner_task.done():
+            runner_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await runner_task
+
+
 async def _finalize_background_job(
     *,
     job_id: str,
@@ -774,6 +822,16 @@ async def _finalize_background_job(
 
     if conversation_id:
         try:
+            await ConversationService.clear_last_response_id(conversation_id)
+        except Exception as exc:
+            logger.warning(
+                "Failed to clear stale last_response_id after background %s completion",
+                role,
+                extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+            )
+
+    if conversation_id:
+        try:
             normalized_role = role.replace("-", "_")
             await _trigger_agent_background_followup(
                 job_id=job_id,
@@ -820,8 +878,10 @@ async def process_sub_agent_job(
     """Execute a queued background sub-agent job and persist terminal state."""
     background_result: Any = None
     success = False
+    cancellation_token = await register_call(tool_call_id)
     started = await mark_processing(job_id)
     if not started:
+        await deregister_call(tool_call_id)
         logger.info(
             "Skipping background sub-agent job because job is not queued",
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
@@ -851,19 +911,29 @@ async def process_sub_agent_job(
             presence_penalty_override=presence_penalty_override,
             reasoning_effort=reasoning_effort,
             request_context=request_context,
+            cancellation_token=cancellation_token,
         )
-        background_result = await asyncio.wait_for(
-            _consume_background_runner_events(
-                runner=runner,
-                conversation_id=conversation_id,
-                root_call_id=root_call_id,
-                job_id=job_id,
-                role="sub-agent",
-            ),
-            timeout=timeout_seconds,
+        background_result = await _await_background_runner_result(
+            runner=runner,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            job_id=job_id,
+            role="sub-agent",
+            tool_call_id=tool_call_id,
+            cancellation_token=cancellation_token,
+            timeout_seconds=timeout_seconds,
         )
         success = not (isinstance(background_result, dict) and "error_message" in background_result)
         await save_results(job_id, _single_result(success, background_result))
+    except OperationCancelled:
+        background_result = {
+            "error_message": "Operation cancelled by user request",
+            "error_type": "OperationCancelled",
+        }
+        try:
+            await save_results(job_id, _single_result(False, background_result))
+        except Exception as e:
+            logger.warning("Failed to save cancellation result for sub-agent job %s: %s", job_id, e)
     except asyncio.TimeoutError:
         background_result = {
             "error_message": f"Background sub-agent job timed out after {int(timeout_seconds)} seconds",
@@ -884,15 +954,18 @@ async def process_sub_agent_job(
         except Exception as e:
             logger.warning("Failed to save error result for sub-agent job %s: %s", job_id, e)
     finally:
-        await _finalize_background_job(
-            job_id=job_id,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            conversation_id=conversation_id,
-            role="sub-agent",
-            success=success,
-            background_result=background_result,
-        )
+        try:
+            await _finalize_background_job(
+                job_id=job_id,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                role="sub-agent",
+                success=success,
+                background_result=background_result,
+            )
+        finally:
+            await deregister_call(tool_call_id)
 
 
 async def process_tool_job(
@@ -919,8 +992,10 @@ async def process_tool_job(
     """Execute a queued background tool job and persist terminal state."""
     background_result: Any = None
     success = False
+    cancellation_token = await register_call(tool_call_id)
     started = await mark_processing(job_id)
     if not started:
+        await deregister_call(tool_call_id)
         logger.info(
             "Skipping background tool job because job is not queued",
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
@@ -948,19 +1023,29 @@ async def process_tool_job(
             presence_penalty_override=presence_penalty_override,
             reasoning_effort=reasoning_effort,
             request_context=request_context,
+            cancellation_token=cancellation_token,
         )
-        background_result = await asyncio.wait_for(
-            _consume_background_runner_events(
-                runner=runner,
-                conversation_id=conversation_id,
-                root_call_id=root_call_id,
-                job_id=job_id,
-                role="tool",
-            ),
-            timeout=timeout_seconds,
+        background_result = await _await_background_runner_result(
+            runner=runner,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            job_id=job_id,
+            role="tool",
+            tool_call_id=tool_call_id,
+            cancellation_token=cancellation_token,
+            timeout_seconds=timeout_seconds,
         )
         success = not (isinstance(background_result, dict) and "error_message" in background_result)
         await save_results(job_id, _single_result(success, background_result))
+    except OperationCancelled:
+        background_result = {
+            "error_message": "Operation cancelled by user request",
+            "error_type": "OperationCancelled",
+        }
+        try:
+            await save_results(job_id, _single_result(False, background_result))
+        except Exception as e:
+            logger.warning("Failed to save cancellation result for tool job %s: %s", job_id, e)
     except asyncio.TimeoutError:
         background_result = {
             "error_message": f"Background tool job timed out after {int(timeout_seconds)} seconds",
@@ -981,15 +1066,18 @@ async def process_tool_job(
         except Exception as e:
             logger.warning("Failed to save error result for tool job %s: %s", job_id, e)
     finally:
-        await _finalize_background_job(
-            job_id=job_id,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            conversation_id=conversation_id,
-            role="tool",
-            success=success,
-            background_result=background_result,
-        )
+        try:
+            await _finalize_background_job(
+                job_id=job_id,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                role="tool",
+                success=success,
+                background_result=background_result,
+            )
+        finally:
+            await deregister_call(tool_call_id)
 
 
 __all__ = [

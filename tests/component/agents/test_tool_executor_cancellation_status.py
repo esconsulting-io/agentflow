@@ -9,7 +9,7 @@ import pytest
 sys.modules.setdefault("xmltodict", types.SimpleNamespace())
 
 from framework.agents.tool_executor import ToolExecutor
-from framework.models.executable import EventType, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 
 
 class _FakeMemoryManager:
@@ -27,12 +27,26 @@ class _FakeTool:
     description = None
     source_type = None
 
+    def get_display_metadata(self):
+        return {}
+
+    async def run(self, **kwargs):
+        yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
 
 class _FakeToolManager:
     def get_tool(self, name):
         if name == "search_web":
             return _FakeTool()
         return None
+
+
+class _FakeDb:
+    def __init__(self, status: str):
+        self.status = status
+
+    async def get_parts_by_call_id(self, call_id):
+        return [type("Part", (), {"part_id": call_id, "status": self.status})()]
 
 
 @pytest.mark.asyncio
@@ -147,3 +161,52 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     start_event = next(event for event in events if event.type == EventType.START and event.call_id == "tool_call_2")
     assert start_event.metadata is not None
     assert start_event.metadata.additional_data["execution_status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_blocking_tool_preserves_cancelled_persisted_status():
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager(),
+        sub_agents={},
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    token = asyncio.Event()
+    token.set()
+    context = ExecutionContext(
+        call_id="agent_root_3",
+        root_call_id="agent_root_3",
+        conversation_id="conv_3",
+        message_id="msg_3",
+        cancellation_token=token,
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_3",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":true}',
+            },
+        }
+    ]
+
+    with (
+        patch(
+            "framework.services.execution_service.ExecutionService.start_execution_part",
+            new=AsyncMock(),
+        ),
+        patch(
+            "framework.services.execution_service.ExecutionService.complete_execution_part",
+            new=AsyncMock(),
+        ) as complete_part,
+        patch("framework.agents.tool_executor.get_database", new=AsyncMock(return_value=_FakeDb("cancelled"))),
+    ):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+            pass
+
+    complete_kwargs = complete_part.await_args.kwargs
+    assert complete_kwargs["part_id"] == "tool_call_3"
+    assert complete_kwargs["status"] == "cancelled"
+    assert complete_kwargs["output_data"] == {"cancelled": True}
