@@ -5,8 +5,10 @@ Loads uploaded files into DuckDB tables for analysis.
 Integrates with the existing file attachment system.
 """
 
+import asyncio
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +33,6 @@ def _sanitize_identifier(name: str) -> str:
     return sanitized or "table"
 
 # Global DuckDB connection (in-memory) with thread safety
-import threading
-
 _duckdb_connection = None
 _connection_lock = threading.Lock()
 
@@ -106,12 +106,21 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
         table_info = {}
         safe_prefix = _sanitize_identifier(table_prefix)
 
-        for i, file_id in enumerate(normalized_file_ids):
-            # Get file content and metadata
-            attachment = await get_attachment_content(file_id)
-            if not attachment:
+        # Fetch all attachments concurrently
+        attachment_results = await asyncio.gather(
+            *(get_attachment_content(fid) for fid in normalized_file_ids),
+            return_exceptions=True,
+        )
+        attachments: list[dict[str, Any]] = []
+        for file_id, result in zip(normalized_file_ids, attachment_results, strict=True):
+            if isinstance(result, Exception):
+                raise result
+            if not result:
                 raise ValueError(f"Attachment not found: {file_id}")
+            attachments.append(result)
 
+        # Load into DuckDB sequentially (single-connection DB)
+        for i, (file_id, attachment) in enumerate(zip(normalized_file_ids, attachments, strict=True)):
             metadata = attachment["metadata"]
             file_name = metadata.get("original_name")
             file_type = metadata.get("file_type")

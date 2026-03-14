@@ -491,19 +491,21 @@ async def register_tool(
         # Optionally register with additional targets
         if request.target_agent_ids:
             registry = get_agent_registry()
+            # Load all target agents concurrently
+            agent_results = await asyncio.gather(
+                *(registry.get_agent_by_id(tid) for tid in request.target_agent_ids),
+                return_exceptions=True,
+            )
             target_agents = []
-            for target_id in request.target_agent_ids:
-                try:
-                    target_agent = await registry.get_agent_by_id(target_id)
-                    if target_agent and target_agent is not agent:
-                        target_agents.append((target_id, target_agent))
-                except Exception as e:
+            for target_id, result in zip(request.target_agent_ids, agent_results, strict=True):
+                if isinstance(result, Exception):
                     logger.warning(
                         "Failed to load target agent '%s' during tool registration: %s",
                         target_id,
-                        e,
+                        result,
                     )
-                    continue
+                elif result and result is not agent:
+                    target_agents.append((target_id, result))
             for target_id, target_agent in target_agents:
                 try:
                     await db.assign_tool_to_agent(target_id, request.name)

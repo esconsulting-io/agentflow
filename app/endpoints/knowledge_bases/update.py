@@ -37,22 +37,22 @@ async def update_knowledge_base(
             try:
                 kb.animation_type = animation_type
                 updated_fields.append("animation_type")
-            except Exception:
-                pass
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Invalid animation_type for KB '{id}': {e}")
         # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
         # They are passed to kb.search() method, not stored on the KB instance
         if (cs := request.get("chunk_size")) is not None:
             try:
                 kb.chunk_size = int(cs)
                 updated_fields.append("chunk_size")
-            except Exception:
-                pass
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Invalid chunk_size for KB '{id}': {e}")
         if (op := request.get("overlap_percentage")) is not None:
             try:
                 kb.overlap_percentage = float(op)
                 updated_fields.append("overlap_percentage")
-            except Exception:
-                pass
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Invalid overlap_percentage for KB '{id}': {e}")
 
         kb.updated_at = utc_now_naive()
 

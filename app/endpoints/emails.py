@@ -7,6 +7,7 @@ This module provides REST API endpoints for email operations:
 - POST /emails/query - Query emails using fetchEmails filters
 """
 
+import asyncio
 import base64
 import logging
 import mimetypes
@@ -147,9 +148,8 @@ async def _resolve_attachments_for_graphql(
     if not attachments:
         return []
 
-    resolved: list[dict[str, str]] = []
-    s3_service = get_s3_service(tenant_name)
-
+    # Parse attachment refs (sync) and validate file_ids
+    parsed: list[tuple[str, str]] = []  # (file_id, declared_name)
     for attachment in attachments:
         file_id = ""
         declared_name = ""
@@ -161,39 +161,39 @@ async def _resolve_attachments_for_graphql(
 
         if not file_id:
             raise HTTPException(status_code=400, detail="Attachment file_id is required")
+        parsed.append((file_id, declared_name))
 
-        metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
-        if not metadata:
-            raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
+    # Fetch metadata + download pipelined per attachment, bounded concurrency
+    s3_service = get_s3_service(tenant_name)
+    sem = asyncio.Semaphore(10)
 
-        s3_key = metadata.get("s3_key")
-        if not s3_key:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Attachment {file_id} is missing storage key",
-            )
+    async def _resolve_one(file_id: str, declared_name: str) -> dict[str, str]:
+        async with sem:
+            metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
+            if not metadata:
+                raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
+            s3_key = metadata.get("s3_key")
+            if not s3_key:
+                raise HTTPException(status_code=400, detail=f"Attachment {file_id} is missing storage key")
 
-        content_bytes = await s3_service.download_file(s3_key, return_content=True)
-        if not isinstance(content_bytes, (bytes, bytearray)):
-            raise HTTPException(
-                status_code=500,
-                detail=f"Attachment {file_id} content could not be loaded",
-            )
+            content_bytes = await s3_service.download_file(s3_key, return_content=True)
+            if not isinstance(content_bytes, (bytes, bytearray)):
+                raise HTTPException(status_code=500, detail=f"Attachment {file_id} content could not be loaded")
 
-        name = declared_name or str(metadata.get("original_name") or file_id)
-        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        content_base64 = base64.b64encode(content_bytes).decode("utf-8")
+            name = declared_name or str(metadata.get("original_name") or file_id)
+            content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            content_base64 = base64.b64encode(content_bytes).decode("utf-8")
+            return {"fileId": file_id, "name": name, "contentType": content_type, "contentBase64": content_base64}
 
-        resolved.append(
-            {
-                "fileId": file_id,
-                "name": name,
-                "contentType": content_type,
-                "contentBase64": content_base64,
-            }
-        )
-
-    return resolved
+    results = await asyncio.gather(
+        *(_resolve_one(fid, dname) for fid, dname in parsed),
+        return_exceptions=True,
+    )
+    # Re-raise the first error (all coroutines have completed)
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
+    return [r for r in results if not isinstance(r, BaseException)]
 
 
 def _validate_email_request(request: CreateDraftRequest | SendEmailRequest) -> None:
@@ -459,21 +459,33 @@ async def query_emails(
                 if mapped.message_id:
                     merged[mapped.message_id] = mapped
 
-        # Account-scoped emails
+        # Build all scoped inputs, then execute concurrently (bounded)
+        scoped_inputs: list[dict[str, object]] = []
+
         if account_ids:
-            await execute_and_merge(dict(base_input))
+            scoped_inputs.append(dict(base_input))
 
-        # Recipient-scoped emails
         for recipient_email in recipient_emails:
-            scoped_input = dict(base_input)
-            scoped_input["recipientEmail"] = recipient_email
-            await execute_and_merge(scoped_input)
+            scoped_inputs.append({**base_input, "recipientEmail": recipient_email})
 
-        # Sender-scoped emails
         for sender_email in sender_emails:
-            scoped_input = dict(base_input)
-            scoped_input["senderEmail"] = sender_email
-            await execute_and_merge(scoped_input)
+            scoped_inputs.append({**base_input, "senderEmail": sender_email})
+
+        query_sem = asyncio.Semaphore(10)
+
+        async def _bounded_execute(inp: dict[str, object]) -> None:
+            async with query_sem:
+                await execute_and_merge(inp)
+
+        # Results merge into `merged` dict; last-write-wins dedup on message_id.
+        # execute_and_merge is sync on dict writes so concurrent access is safe.
+        query_results = await asyncio.gather(
+            *(_bounded_execute(inp) for inp in scoped_inputs),
+            return_exceptions=True,
+        )
+        for qr in query_results:
+            if isinstance(qr, Exception):
+                raise qr
 
         results = list(merged.values())
         results.sort(

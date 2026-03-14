@@ -84,17 +84,13 @@ class SecureExecutor:
             return
 
         # Respect environment flag to disable WASM
-        try:
-            if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in (
-                "1",
-                "true",
-                "yes",
-            ):
-                logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
-                return
-        except Exception:
-            # If anything goes wrong reading env, proceed to try WASM
-            pass
+        if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in (
+            "1",
+            "true",
+            "yes",
+        ):
+            logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
+            return
         # Try WASM first
         try:
             self._executor = WasmExecutor()

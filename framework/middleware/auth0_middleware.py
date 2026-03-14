@@ -327,7 +327,8 @@ def _get_dev_user() -> Auth0User:
             parsed = urlparse(db_url)
             db_name = (parsed.path or "").lstrip("/")
             tenant_name = db_name or "seed"
-        except Exception:
+        except Exception as e:
+            logger.warning("Failed to parse tenant from DATABASE_URL, defaulting to 'seed': %s", e)
             tenant_name = "seed"
     return Auth0User(
         auth0_user_id="dev|local-dev-user",
@@ -371,8 +372,8 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             from framework.database.connection import set_current_tenant
 
             set_current_tenant(dev_user.tenant_name)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to set dev tenant context: %s", e)
         return dev_user
 
     if not credentials:
@@ -462,8 +463,8 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         from framework.database.connection import set_current_tenant
 
         set_current_tenant(tenant_name)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Failed to set tenant context for user %s: %s", user.email, e)
 
     return user
 
@@ -488,8 +489,8 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
             from framework.database.connection import set_current_tenant
 
             set_current_tenant(dev_user.tenant_name)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to set dev tenant context (optional auth): %s", e)
         return dev_user
 
     if not credentials:

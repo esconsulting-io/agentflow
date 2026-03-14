@@ -261,7 +261,7 @@ async def _fetch_meeting_attendees_with_fallback(
             bearer_token=bearer_token,
         )
     except Exception as exc:
-        logger.debug("Batch meeting attendee lookup failed: %s", exc)
+        logger.warning("Batch meeting attendee lookup failed, falling back to per-meeting queries: %s", exc)
 
     fallback_results = await asyncio.gather(
         *(
@@ -617,9 +617,9 @@ async def query_activity_timeline(
             )
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         logger.error("Activity timeline scope resolution failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="Failed to load activity timeline data") from None
+        raise HTTPException(status_code=502, detail="Failed to load activity timeline data") from exc
 
     try:
         timeline: list[ActivityTimelineItem] = []
@@ -685,6 +685,6 @@ async def query_activity_timeline(
         return timeline[request.offset : request.offset + request.limit]
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         logger.error("Activity timeline failed unexpectedly", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to load activity timeline data") from None
+        raise HTTPException(status_code=500, detail="Failed to load activity timeline data") from exc

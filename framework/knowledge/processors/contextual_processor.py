@@ -139,7 +139,13 @@ class ContxtProcessor:
             async with semaphore:
                 try:
                     return await self._generate_context_for_chunk(document_content, chunk, document_id)
-                except Exception:
+                except Exception as e:
+                    logger.warning(
+                        "Context generation failed for chunk %s of document %s: %s",
+                        getattr(chunk, "chunk_index", "?"),
+                        document_id,
+                        e,
+                    )
                     return chunk
 
         tasks = [process_with_semaphore(chunk) for chunk in chunks]

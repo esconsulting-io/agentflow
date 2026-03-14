@@ -254,7 +254,7 @@ class Agent(Executable):
             self._register_tools(list(capability_tools.values()))
         except Exception as e:
             # Surface unexpected registry/tool issues without preventing agent startup.
-            logger.warning(f"Failed to register capability tools for '{self.name}': {e}")
+            logger.warning(f"Failed to register capability tools for '{self.name}': {e}", exc_info=True)
         self._register_agent_specific_tools()
 
     def _register_tools(self, tools: list[Tool]) -> int:
@@ -857,7 +857,7 @@ class Agent(Executable):
             return None
 
         except Exception as e:
-            logger.error(f"Failed to load sub-agent {agent_id}: {e}")
+            logger.error(f"Failed to load sub-agent {agent_id}: {e}", exc_info=True)
             return None
 
     def list_sub_agent_ids(self) -> list[str]:

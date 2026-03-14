@@ -129,7 +129,7 @@ class ToolManager:
                     and getattr(agent, "name", None) != self.agent_name
                 ]
             except Exception as e:
-                logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e)
+                logger.warning("Failed to load sub-agent list for '%s': %s", self.agent_name, e, exc_info=True)
                 sub_agents = []
 
         if format == "internal":

@@ -5,6 +5,7 @@ This module provides REST-style endpoints that forward authenticated requests
 to the Syncly GraphQL API, automatically filtering tasks by the logged-in user.
 """
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -342,54 +343,56 @@ async def update_task(
         # Extract Auth0 token from request
         bearer_token = extract_bearer_token(request)
 
-        results = []
+        # Build mutation tasks for all provided fields, then execute concurrently
+        mutations: list[tuple[str, str, dict]] = []
 
-        # Call specific mutations based on which fields are provided
         if updates.name is not None:
-            response = await client.execute(
+            mutations.append((
                 "ChangeTaskName",
                 CHANGE_TASK_NAME_MUTATION,
                 {"input": {"uuid": task_uuid, "name": updates.name}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
         if updates.description is not None:
-            response = await client.execute(
+            mutations.append((
                 "ChangeTaskDescription",
                 CHANGE_TASK_DESCRIPTION_MUTATION,
                 {"input": {"uuid": task_uuid, "description": updates.description}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
         if updates.dueAt is not None:
-            response = await client.execute(
+            mutations.append((
                 "SetDueDateTask",
                 SET_DUE_DATE_TASK_MUTATION,
                 {"input": {"uuid": task_uuid, "dueAt": updates.dueAt}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
         if updates.assignee_user_ids is not None:
-            response = await client.execute(
+            mutations.append((
                 "ChangeAssignees",
                 CHANGE_ASSIGNEES_MUTATION,
                 {"input": {"uuid": task_uuid, "assignees": updates.assignee_user_ids}},
-                profile="default",
-                bearer_token_override=bearer_token,
-            )
-            results.append(response)
+            ))
 
-        if not results:
+        if not mutations:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No fields provided to update",
             )
+
+        results = await asyncio.gather(
+            *(
+                client.execute(op_name, query, variables, profile="default", bearer_token_override=bearer_token)
+                for op_name, query, variables in mutations
+            ),
+            return_exceptions=True,
+        )
+        # Log all mutation errors, then re-raise the first
+        errors = [(mutations[i][0], result) for i, result in enumerate(results) if isinstance(result, Exception)]
+        if errors:
+            for op_name, err in errors:
+                logger.error(f"Task mutation '{op_name}' failed for task {task_uuid}: {err}")
+            raise errors[0][1]
 
         # Return the last result (or combined if multiple)
         if len(results) == 1:

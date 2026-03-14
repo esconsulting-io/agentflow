@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from framework.attachments import get_attachment_content
@@ -16,27 +17,37 @@ async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[d
     if not tenant_id:
         raise ValueError("Tenant context is required to resolve attachments")
 
-    file_contents: list[dict[str, Any]] = []
+    # Validate IDs synchronously first
+    validated_ids: list[str] = []
     for raw_file_id in attachment_ids:
         if not isinstance(raw_file_id, str):
             raise ValueError("Attachment IDs must be strings")
-
         file_id = raw_file_id.strip()
         if not file_id:
             raise ValueError("Attachment IDs cannot be empty")
+        validated_ids.append(file_id)
 
-        content = await get_attachment_content(file_id, tenant=tenant_id)
-        if content is None:
-            raise ValueError(f"Attachment not found or unavailable: {file_id}")
-        if not isinstance(content, dict):
-            raise ValueError(f"Attachment payload must be an object: {file_id}")
-        if not isinstance(content.get("metadata"), dict):
-            raise ValueError(f"Attachment payload missing metadata: {file_id}")
-        if "content" not in content:
-            raise ValueError(f"Attachment payload missing content: {file_id}")
+    # Fetch all attachments concurrently with bounded concurrency
+    sem = asyncio.Semaphore(10)
 
-        file_contents.append(content)
-    return file_contents
+    async def _fetch(file_id: str) -> dict[str, Any]:
+        async with sem:
+            content = await get_attachment_content(file_id, tenant=tenant_id)
+            if content is None:
+                raise ValueError(f"Attachment not found or unavailable: {file_id}")
+            if not isinstance(content, dict):
+                raise ValueError(f"Attachment payload must be an object: {file_id}")
+            if not isinstance(content.get("metadata"), dict):
+                raise ValueError(f"Attachment payload missing metadata: {file_id}")
+            if "content" not in content:
+                raise ValueError(f"Attachment payload missing content: {file_id}")
+            return content
+
+    results = await asyncio.gather(*(_fetch(fid) for fid in validated_ids), return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
+    return [r for r in results if not isinstance(r, BaseException)]
 
 
 def format_message_with_attachments(

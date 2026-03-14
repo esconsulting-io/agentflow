@@ -119,7 +119,7 @@ def _extract_chunk_content(chunk: Any) -> str | None:
             if delta is not None:
                 return getattr(delta, "content", None)
         return None
-    except Exception:
+    except (AttributeError, KeyError, IndexError, TypeError):
         return None
 
 
@@ -132,7 +132,7 @@ def _extract_finish_reason(obj: Any) -> str | None:
         elif hasattr(obj, "choices") and obj.choices:
             return getattr(obj.choices[0], "finish_reason", None)
         return None
-    except Exception:
+    except (AttributeError, KeyError, IndexError, TypeError):
         return None
 
 
@@ -194,7 +194,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     if choices:
                         msg = choices[0].get("message") or {}
                         content = msg.get("content") or choices[0].get("text")
-            except Exception:
+            except (AttributeError, KeyError, IndexError, TypeError):
                 content = None
 
             try:
@@ -206,7 +206,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     }
                 elif isinstance(result, dict) and result.get("usage"):
                     usage = result.get("usage")
-            except Exception:
+            except (AttributeError, KeyError, IndexError, TypeError):
                 usage = None
 
             total_ms = (time.perf_counter() - handler_start) * 1000.0

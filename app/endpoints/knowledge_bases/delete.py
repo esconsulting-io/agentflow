@@ -30,13 +30,9 @@ async def delete_knowledge_base(
 
         db = await get_database()
 
-        # Delete chunks first (FK constraint)
+        # Delete chunks and KB record in a single transaction
         async with db.async_session_factory() as session:
             await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb.id})
-            await session.commit()
-
-        # Delete KB record
-        async with db.async_session_factory() as session:
             await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id))
             await session.commit()
 

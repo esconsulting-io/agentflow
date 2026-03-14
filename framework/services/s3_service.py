@@ -122,7 +122,7 @@ class S3Service:
             try:
                 value.encode("ascii")
                 return value
-            except Exception:
+            except UnicodeEncodeError:
                 import unicodedata
 
                 return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
@@ -215,7 +215,7 @@ class S3Service:
             await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
             return True
         except ClientError as e:
-            if e.response["Error"]["Code"] == "404":
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
                 return False
             raise
 
@@ -262,6 +262,7 @@ class S3Service:
         try:
             etag = (await self.get_file_metadata(s3_key)).get("etag", "")
         except Exception:
+            logger.warning(f"Could not get etag for KB file '{s3_key}'", exc_info=True)
             etag = ""
         return (s3_key, etag)
 

@@ -119,11 +119,12 @@ async def get_tenant_status(tenant: str):
             try:
                 db = await get_database()
                 async with db.async_session_factory() as session:
-                    agents = await session.execute(text("SELECT COUNT(*) FROM agents"))
-                    response.agent_count = agents.scalar()
-
-                    tools = await session.execute(text("SELECT COUNT(*) FROM tools"))
-                    response.tool_count = tools.scalar()
+                    counts = await session.execute(
+                        text("SELECT (SELECT COUNT(*) FROM agents), (SELECT COUNT(*) FROM tools)")
+                    )
+                    row = counts.one()
+                    response.agent_count = row[0]
+                    response.tool_count = row[1]
             finally:
                 _restore_tenant_context(original_env_tenant, original_context_tenant)
 

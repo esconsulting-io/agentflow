@@ -67,7 +67,13 @@ async def list_agent_knowledge_bases(
             "updated_at": kb_stats.get("updated_at", ""),
         }
 
-    knowledge_bases = list(await asyncio.gather(*(_load_kb(kb_id) for kb_id in kb_ids)))
+    sem = asyncio.Semaphore(10)
+
+    async def _bounded_load_kb(kb_id: str) -> dict:
+        async with sem:
+            return await _load_kb(kb_id)
+
+    knowledge_bases = list(await asyncio.gather(*(_bounded_load_kb(kb_id) for kb_id in kb_ids)))
 
     return {
         "agent_id": agent_id,
