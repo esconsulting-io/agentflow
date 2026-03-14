@@ -90,10 +90,14 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
             elapsed += POLL_INTERVAL_SECONDS
 
-            response = await client.get(
-                f"{VAPI_BASE_URL}/call/{call_id}",
-                headers=_vapi_headers(),
-            )
+            try:
+                response = await client.get(
+                    f"{VAPI_BASE_URL}/call/{call_id}",
+                    headers=_vapi_headers(),
+                )
+            except httpx.HTTPError as exc:
+                logger.warning("Vapi poll request failed for call %s: %s", call_id, exc)
+                continue
             if response.status_code != 200:
                 logger.warning(f"Vapi poll returned {response.status_code} for call {call_id}")
                 continue
