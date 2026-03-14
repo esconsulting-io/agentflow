@@ -4,9 +4,11 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 import os
-from typing import Any, Annotated
+from typing import Annotated, Any
+
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict, NoDecode
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
 from framework.logging.enhanced_logger import get_logger
 
 # Set this as early as possible in the application lifecycle
@@ -18,6 +20,9 @@ DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5.2"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
 DEFAULT_AGENT_MAX_TOKENS = 4096
 
+
+# ============ CONCURRENCY DEFAULTS ============
+DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_EXECUTABLE_TIMEOUT = 300  # 5 minutes — base Executable class default
@@ -271,6 +276,8 @@ except Exception as e:
 
 # Export what's needed
 __all__ = [
+    # Concurrency defaults
+    "DEFAULT_CONCURRENCY_LIMIT",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",

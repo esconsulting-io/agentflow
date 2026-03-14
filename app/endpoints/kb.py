@@ -14,6 +14,7 @@ from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.knowledge_bases.models import KBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.shared import get_agent_by_id, logger
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 
 # Router with authentication required for all routes
@@ -67,7 +68,7 @@ async def list_agent_knowledge_bases(
             "updated_at": kb_stats.get("updated_at", ""),
         }
 
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _bounded_load_kb(kb_id: str) -> dict:
         async with sem:

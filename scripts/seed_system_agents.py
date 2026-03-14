@@ -12,8 +12,8 @@ Usage:
 This should be run during deployment, after database migrations.
 """
 
-import asyncio
 import argparse
+import asyncio
 import importlib
 import os
 import pkgutil
@@ -26,6 +26,7 @@ from typing import Any
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -67,7 +68,7 @@ DEFAULT_ICONS = {
 # These are seeded into the knowledge_bases table and assigned to MainAgent via agent_kbs.
 _DEFAULT_KB_CONFIG = {
     "source_type": "file",
-    "chunk_size": 1200,
+    "chunk_size": DEFAULT_CHUNK_SIZE,
     "overlap_percentage": 0.15,
     "chunking_strategy": None,
     "vector_db_type": "pgvector",

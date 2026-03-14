@@ -4,6 +4,7 @@ import asyncio
 
 from fastapi import HTTPException
 
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 
@@ -77,7 +78,7 @@ async def list_kbs_from_database(limit: int = 100) -> list[KnowledgeBase]:
         kb_records = result.scalars().all()
 
     # Load KBs concurrently (bounded to avoid exhausting the DB pool)
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _load(record_id: str) -> KnowledgeBase | None:
         async with sem:

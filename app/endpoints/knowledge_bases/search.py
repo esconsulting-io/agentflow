@@ -7,6 +7,7 @@ from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_kb_from_database
 from app.endpoints.knowledge_bases.models import KBSearchRequest, MultiKBSearchRequest
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_config import get_search_defaults
 from framework.middleware.auth0_middleware import Auth0User, get_optional_user
@@ -141,7 +142,7 @@ async def search_multiple_knowledge_bases(
     into a single, consistently ranked result set.
     """
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _load(kb_id: str):
         async with sem:

@@ -28,6 +28,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
 )
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.file_utils import (
     SUPPORTED_FILE_TYPES,
@@ -52,7 +53,7 @@ async def create_kb_from_files(
     icon_color: str | None = Form(None),
     animation_type: str | None = Form(None),
     # Chunking configuration
-    chunk_size: int = Form(1200),
+    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
     overlap_percentage: float = Form(0.15),
     chunking_strategy: str | None = Form(None),
     # Vector DB configuration

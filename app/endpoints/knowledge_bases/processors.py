@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.endpoints.knowledge_bases import logger
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service
@@ -74,7 +75,7 @@ async def validate_kb_config(
 def apply_adaptive_chunking_defaults(
     source_type: str,
     file_paths: list[str] | None = None,
-    chunk_size: int = 1200,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap_percentage: float = 0.15,
     chunking_strategy: str | None = None,
 ) -> tuple[int, float, str]:
@@ -95,7 +96,7 @@ def apply_adaptive_chunking_defaults(
         Tuple of (chunk_size, overlap_percentage, chunking_strategy)
     """
     # Only override if using defaults
-    using_defaults = chunk_size == 1200 and not chunking_strategy
+    using_defaults = chunk_size == DEFAULT_CHUNK_SIZE and not chunking_strategy
 
     if not using_defaults:
         # User has customized - don't override
@@ -128,7 +129,7 @@ def apply_adaptive_chunking_defaults(
         if predominant_ext in ("md", "markdown"):
             return 1000, overlap_percentage, "markdown"
         elif predominant_ext in ("html", "htm"):
-            return 1200, overlap_percentage, "html"
+            return DEFAULT_CHUNK_SIZE, overlap_percentage, "html"
         elif predominant_ext in ("json",):
             return 800, overlap_percentage, "json"
         elif predominant_ext in ("csv",):
@@ -147,10 +148,10 @@ def apply_adaptive_chunking_defaults(
 
     # Website defaults
     if source_type == "website":
-        return 1200, overlap_percentage, "html"
+        return DEFAULT_CHUNK_SIZE, overlap_percentage, "html"
 
     # Default for generic files
-    return 1200, overlap_percentage, "recursive"
+    return DEFAULT_CHUNK_SIZE, overlap_percentage, "recursive"
 
 
 def create_kb_instance(

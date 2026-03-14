@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_content
 from framework.context.tool_context import get_tenant_id
 from framework.vision import create_vision_message, supports_vision_model
@@ -28,7 +29,7 @@ async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[d
         validated_ids.append(file_id)
 
     # Fetch all attachments concurrently with bounded concurrency
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _fetch(file_id: str) -> dict[str, Any]:
         async with sem:

@@ -8,6 +8,8 @@ into an immutable dataclass for better organization and type safety.
 from dataclasses import dataclass, field
 from typing import Any
 
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+
 
 @dataclass
 class KBConfig:
@@ -54,7 +56,7 @@ class KBConfig:
     animation_type: str = "none"
 
     # Chunking configuration
-    chunk_size: int = 1200
+    chunk_size: int = DEFAULT_CHUNK_SIZE
     overlap_percentage: float = 0.15
     chunking_strategy: str | None = None
 

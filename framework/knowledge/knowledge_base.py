@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from framework.knowledge.kb_config import KBConfig
 
 # Import knowledge base components
-from framework.knowledge.base import BaseKnowledgeSource, BaseVectorDB
+from framework.knowledge.base import BaseEmbedder, BaseKnowledgeSource, BaseReranker, BaseVectorDB
 from framework.knowledge.base import Document as BaseDocument
 
 # Import constants
@@ -469,7 +469,7 @@ class KnowledgeBase:
             )
 
     @property
-    def embedder(self):
+    def embedder(self) -> BaseEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
             import os
@@ -503,21 +503,21 @@ class KnowledgeBase:
         return self._embedder
 
     @property
-    def source(self):
+    def source(self) -> BaseKnowledgeSource:
         """Get the knowledge source, creating if needed."""
         if self._source is None:
             self._source = self._create_source()
         return self._source
 
     @property
-    def vector_db(self):
+    def vector_db(self) -> BaseVectorDB:
         """Get the vector database, creating if needed."""
         if self._vector_db is None:
             self._vector_db = self._create_vector_db()
         return self._vector_db
 
     @property
-    def reranker(self):
+    def reranker(self) -> BaseReranker | None:
         """Get the reranker, creating if needed."""
         if not self.reranker_model:
             return None
@@ -547,7 +547,7 @@ class KnowledgeBase:
         return self._reranker
 
     @property
-    def query_rewriter(self):
+    def query_rewriter(self) -> LLMQueryRewriter:
         """Get query rewriter for conversation-aware query enhancement."""
         if self._query_rewriter is None:
             llm_service = ServiceRegistry.get("llm_service")
@@ -555,7 +555,7 @@ class KnowledgeBase:
         return self._query_rewriter
 
     @property
-    def query_pipeline(self):
+    def query_pipeline(self) -> QueryPipeline | None:
         """Get the query processing pipeline, creating if needed."""
         if self._query_pipeline is None and self.enable_query_processors:
             from framework.knowledge.query_processors.base import QueryProcessorConfig
@@ -580,7 +580,7 @@ class KnowledgeBase:
         return self._query_pipeline
 
     @property
-    def contextual_processor(self):
+    def contextual_processor(self) -> ContxtProcessor | None:
         """Get the contextual processor, creating if needed."""
         if self._contextual_processor is None and self.contextual_model:
             try:

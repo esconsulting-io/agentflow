@@ -9,6 +9,7 @@ from starlette.responses import StreamingResponse  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.llm.llm_protocol import LLMService
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services import ServiceRegistry
@@ -97,7 +98,7 @@ def _source_type_from_ext(path: str) -> str:
 @router.post("/preview")
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
-    chunk_size: int = Form(1200),
+    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
     overlap_percentage: float = Form(0.15),
     chunking_strategy: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),

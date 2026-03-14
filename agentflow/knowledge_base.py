@@ -9,8 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from framework.logging.enhanced_logger import get_logger
 from agentflow.client import Client
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -28,7 +29,7 @@ class KBConfig:
     icon_color: str = "blue"
     
     # Chunking configuration
-    chunk_size: int = 1200
+    chunk_size: int = DEFAULT_CHUNK_SIZE
     overlap_percentage: float = 0.15
     chunking_strategy: str | None = None
     
@@ -66,7 +67,7 @@ class KBConfig:
             group=data.get("group", "Knowledge Bases"),
             icon=data.get("icon", "circle-stack"),
             icon_color=data.get("icon_color", "blue"),
-            chunk_size=data.get("chunk_size", 1200),
+            chunk_size=data.get("chunk_size", DEFAULT_CHUNK_SIZE),
             overlap_percentage=data.get("overlap_percentage", 0.15),
             chunking_strategy=data.get("chunking_strategy"),
             vector_db_type=data.get("vector_db_type", "pgvector"),
@@ -191,7 +192,7 @@ class KnowledgeBase:
         group: str = "Knowledge Bases",
         icon: str | None = None,
         icon_color: str | None = None,
-        chunk_size: int = 1200,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
         overlap_percentage: float = 0.15,
         chunking_strategy: str | None = None,
         vector_db_type: str = "pgvector",
@@ -283,7 +284,7 @@ class KnowledgeBase:
         description: str = "",
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
-        chunk_size: int = 1200,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
         overlap_percentage: float = 0.15,
         client: Client | None = None,
     ) -> "KnowledgeBase":

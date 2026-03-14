@@ -12,6 +12,7 @@ import mimetypes
 import re
 from typing import Any, Literal
 
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_tenant_id
@@ -325,7 +326,7 @@ async def _resolve_tool_attachments(
         return []
 
     s3_service = get_s3_service(tenant_id)
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _resolve_one(file_id: str) -> dict[str, str]:
         async with sem:

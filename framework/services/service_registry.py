@@ -13,7 +13,7 @@ class ServiceRegistry:
     _services: dict[str, Any] = {}
 
     @classmethod
-    def register(cls, name: str, service: Any):
+    def register(cls, name: str, service: Any) -> None:
         """Register a service instance."""
         cls._services[name] = service
 
@@ -51,6 +51,6 @@ class ServiceRegistry:
         return cls._services
 
     @classmethod
-    def clear(cls):
+    def clear(cls) -> None:
         """Clear all services - useful for testing."""
         cls._services.clear()

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.s3_service import get_s3_service
@@ -165,7 +166,7 @@ async def _resolve_attachments_for_graphql(
 
     # Fetch metadata + download pipelined per attachment, bounded concurrency
     s3_service = get_s3_service(tenant_name)
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _resolve_one(file_id: str, declared_name: str) -> dict[str, str]:
         async with sem:
@@ -471,7 +472,7 @@ async def query_emails(
         for sender_email in sender_emails:
             scoped_inputs.append({**base_input, "senderEmail": sender_email})
 
-        query_sem = asyncio.Semaphore(10)
+        query_sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
         async def _bounded_execute(inp: dict[str, object]) -> None:
             async with query_sem:

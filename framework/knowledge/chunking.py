@@ -7,6 +7,8 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+
 # LiteLLM is required for token counting
 try:
     import litellm
@@ -142,7 +144,7 @@ class ChunkingConfig(BaseModel):
     length_function: LengthFunction = LengthFunction.TOKEN
 
     # Size configuration
-    chunk_size: int = Field(default=1200, ge=100, le=8000)  # Updated from 1000
+    chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE, ge=100, le=8000)
     min_chunk_size: int = Field(default=100, ge=50)
     max_chunk_size: int = Field(default=2000, ge=500)
 
