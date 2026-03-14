@@ -1,4 +1,4 @@
-
+from app.asgi import app  # noqa: F401 — uvicorn resolves "main:app" from this module
 
 if __name__ == "__main__":
     from framework.logging.enhanced_logger import LogEventType, get_logger
