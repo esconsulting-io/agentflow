@@ -1551,8 +1551,6 @@ class Agent(Executable):
                                     ),
                                     None,
                                 )
-                        else:
-                            content_buffer = final_response
                     tool_calls = event.content.get("tool_calls", []) or []
                     turn_reasoning = event.content.get("reasoning_summary") or ""
                     break

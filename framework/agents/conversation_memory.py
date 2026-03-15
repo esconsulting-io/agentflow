@@ -80,6 +80,7 @@ class ConversationMemoryManager:
         self._conversation_locks: dict[str, asyncio.Lock] = {}
         self._conversation_lock_refcounts: dict[str, int] = {}
         self._conversation_locks_guard = asyncio.Lock()
+        self._background_tasks: set[asyncio.Task] = set()
 
     async def manage_conversation_history(
         self,
@@ -312,7 +313,9 @@ class ConversationMemoryManager:
                     e,
                 )
 
-        asyncio.create_task(_background_summarize())
+        task = asyncio.create_task(_background_summarize())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     async def _resolve_summary_text(
         self,
