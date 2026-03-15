@@ -90,6 +90,9 @@ class BaseAgentRequest(BaseModel):
     # Salesforce context integration
     sfdc_context_ids: list[dict[str, str]] | None = None  # [{"type": "account", "id": "001xxx"}]
 
+    # Slack context integration
+    slack_context_ids: list[dict[str, str]] | None = None  # [{"type": "public_channel", "id": "C0123..."}]
+
     # Execution control
     stream: bool = True
     verbose: bool = False
