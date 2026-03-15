@@ -1,10 +1,17 @@
 """
 UI prompt block - UI components and artifacts.
 
-Artifact sub-blocks (ARTIFACT_DRAFT_EMAIL, ARTIFACT_DRAFT_MEETING_INVITE) are
-exported individually so sub-agents can include only their domain-specific
-artifact instructions via build_prompt(blocks=[...]).
+UI_CORE contains the universally needed rendering instructions (tables, charts,
+meetings, activity timelines, code formatting, citations).  Individual artifact
+constants are exported separately so sub-agents can include only their
+domain-specific blocks.
+
+The legacy ``UI`` constant concatenates everything for backward compatibility
+but should not be used in new block registrations — prefer ``ui_core`` plus
+only the artifact blocks the agent actually needs.
 """
+
+from framework.prompts.blocks.capabilities.citations import CITATIONS
 
 # ---------------------------------------------------------------------------
 # Artifact sub-blocks (importable by sub-agents)
@@ -80,10 +87,12 @@ When a sub-agent tool result contains an artifact marker like
 include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it."""
 
 # ---------------------------------------------------------------------------
-# Composed UI block (used by Main Agent via the "ui" block key)
+# UI_CORE — universally needed rendering instructions (tables, charts,
+# meetings, activity timelines, code formatting, citations).
+# Does NOT include domain-specific artifact blocks.
 # ---------------------------------------------------------------------------
 
-UI = (
+UI_CORE = (
     """<ui>
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
@@ -126,41 +135,19 @@ Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
 """
-    + ARTIFACT_DRAFT_EMAIL
-    + "\n\n"
-    + ARTIFACT_DRAFT_MEETING_INVITE
-    + "\n\n"
-    + ARTIFACT_DRAFT_SLACK_MESSAGE
-    + "\n\n"
-    + ARTIFACT_SLACK_CHANNEL_HISTORY
-    + "\n\n"
-    + ARTIFACT_SLACK_THREAD_HISTORY
-    + "\n\n"
-    + ARTIFACT_DRAFT_ACCOUNT_SUMMARY
-    + "\n\n"
-    + ARTIFACT_COMPANY_NEWS
-    + "\n\n"
     + ARTIFACT_DRAFT_SCHEDULED_TASK
     + "\n\n"
     + ARTIFACT_DRAFT_TASK
     + "\n\n"
     + ARTIFACT_PASSTHROUGH
+    + "\n\n"
+    + CITATIONS
     + """
-
-**Citations:**
-`<cite type="TYPE" id="ID" ...attrs></cite>`
-ID must come from tool output. For CRM citations and timeline payloads, use the Syncly record id from tool output. Cite facts referenced in prose.
-Inner cite text is optional; UI should render from attributes.
-Include type-specific attributes from tool output so the UI can render rich hover previews:
-- `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
-- `email`: required `id` (`email_id` from tool output), `subject`; optional `message_id`, `from`, `snippet`
-- `meeting`: required `id`, `name`, `start_time`; do not include `summary`/`description`
-- `kb`: required `id`, `file` (KB/source label); optional `chunk_index`
-- `file`: required `id`, `file` (source_file path), `chunk_index`
-- `account`|`opportunity`|`contact`: required `id`, `name`
-- `conversation`: required `id` (conversation_id from tool output), `title`; optional `created_at`, `updated_at`. Use when referencing prior conversations from `search_past_conversations`.
-Wrap attribute values in double quotes. UI components are self-contained — do not restate their content as text or citations.
 
 Never wrap XML in code fences.
 </ui>"""
 )
+
+# Legacy alias — UI_CORE is the canonical block. All new registrations should
+# use "ui_core". This alias exists only so old imports don't break at runtime.
+UI = UI_CORE

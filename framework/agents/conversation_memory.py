@@ -27,6 +27,7 @@ class MemoryConfig(BaseModel):
     preserve_recent_turns: int = 5
     enable_summarization: bool = True
     summary_max_tokens: int = 10_000
+    summary_timeout_seconds: float = 30.0
 
     @classmethod
     def from_agent(cls, agent: Any) -> "MemoryConfig":
@@ -189,6 +190,43 @@ class ConversationMemoryManager:
 
         existing_checkpoint = await self._load_checkpoint(conversation_id) if can_persist else None
 
+        # Background summarization path: if a stale checkpoint exists, return
+        # immediately with the stale summary + recent messages and schedule
+        # an async update. Only block when there's NO existing checkpoint.
+        if (
+            existing_checkpoint
+            and self._is_checkpoint_compatible(existing_checkpoint)
+            and existing_checkpoint.summary_text.strip()
+            and not force_refresh_summary
+        ):
+            # Check if checkpoint is stale (doesn't cover all old messages)
+            covered_count = self._count_messages_covered_by_seq(
+                conversation_seqs, existing_checkpoint.covered_until_seq
+            )
+            if covered_count < target_covered_count:
+                # Stale but usable — return immediately, update in background
+                summary_msg = {
+                    "role": MessageRole.SYSTEM,
+                    "content": f"<conversation_summary>\n{existing_checkpoint.summary_text}\n</conversation_summary>",
+                }
+                if can_persist:
+                    self._schedule_background_summarization(
+                        old_msgs=old_msgs,
+                        conversation_seqs=conversation_seqs,
+                        target_covered_count=target_covered_count,
+                        target_covered_seq=target_covered_seq,
+                        existing_checkpoint=existing_checkpoint,
+                        conversation_id=conversation_id,
+                    )
+                return system_msgs + [summary_msg] + recent_msgs
+            elif covered_count >= target_covered_count:
+                # Checkpoint is current — use it directly
+                summary_msg = {
+                    "role": MessageRole.SYSTEM,
+                    "content": f"<conversation_summary>\n{existing_checkpoint.summary_text}\n</conversation_summary>",
+                }
+                return system_msgs + [summary_msg] + recent_msgs
+
         try:
             summary_text = await self._resolve_summary_text(
                 old_msgs=old_msgs,
@@ -230,6 +268,51 @@ class ConversationMemoryManager:
             )
 
         return pruned_history
+
+    def _schedule_background_summarization(
+        self,
+        *,
+        old_msgs: list[dict[str, Any]],
+        conversation_seqs: list[int],
+        target_covered_count: int,
+        target_covered_seq: int,
+        existing_checkpoint: MemoryCheckpoint,
+        conversation_id: str,
+    ) -> None:
+        """Fire-and-forget background task to update a stale summary checkpoint."""
+
+        async def _background_summarize():
+            try:
+                summary_text = await self._resolve_summary_text(
+                    old_msgs=old_msgs,
+                    conversation_seqs=conversation_seqs,
+                    target_covered_count=target_covered_count,
+                    target_covered_seq=target_covered_seq,
+                    existing_checkpoint=existing_checkpoint,
+                    force_refresh_summary=False,
+                )
+                if summary_text.strip():
+                    checkpoint = self._build_checkpoint(
+                        summary_text=summary_text,
+                        covered_until_seq=target_covered_seq,
+                    )
+                    await self._persist_checkpoint(
+                        conversation_id=conversation_id,
+                        checkpoint=checkpoint,
+                        previous=existing_checkpoint,
+                    )
+                    logger.info(
+                        "Background summarization completed for conversation '%s'",
+                        conversation_id,
+                    )
+            except Exception as e:
+                logger.warning(
+                    "Background summarization failed for conversation '%s': %s",
+                    conversation_id,
+                    e,
+                )
+
+        asyncio.create_task(_background_summarize())
 
     async def _resolve_summary_text(
         self,
@@ -404,12 +487,15 @@ class ConversationMemoryManager:
             prior_summary=prior_summary,
         )
 
-        response = await self.llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=DEFAULT_AGENT_LLM_MODEL,
-            temperature=0.0,
-            stream=False,
-            max_tokens=self.config.summary_max_tokens,
+        response = await asyncio.wait_for(
+            self.llm_service.create_chat_completion(
+                messages=[{"role": "user", "content": prompt}],
+                model=DEFAULT_AGENT_LLM_MODEL,
+                temperature=0.0,
+                stream=False,
+                max_tokens=self.config.summary_max_tokens,
+            ),
+            timeout=self.config.summary_timeout_seconds,
         )
         return self._extract_summary_text(response)
 
@@ -427,12 +513,15 @@ Summary to condense:
 
 Condensed summary:"""
 
-        response = await self.llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=DEFAULT_AGENT_LLM_MODEL,
-            temperature=0.0,
-            stream=False,
-            max_tokens=min(self.config.summary_max_tokens, 2_000),
+        response = await asyncio.wait_for(
+            self.llm_service.create_chat_completion(
+                messages=[{"role": "user", "content": prompt}],
+                model=DEFAULT_AGENT_LLM_MODEL,
+                temperature=0.0,
+                stream=False,
+                max_tokens=min(self.config.summary_max_tokens, 2_000),
+            ),
+            timeout=self.config.summary_timeout_seconds,
         )
         compacted = self._extract_summary_text(response)
         return compacted if compacted.strip() else summary_text

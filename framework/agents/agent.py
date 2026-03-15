@@ -5,6 +5,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 """
 
 import asyncio
+import dataclasses
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -27,11 +28,8 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
+from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
-from framework.database.base import (
-    is_execution_request_part_type,
-    is_execution_response_part_type,
-)
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
@@ -42,10 +40,6 @@ from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
 from framework.prompts import PromptBuilder, build_prompt
-from framework.prompts.context_aggregation import (
-    TURN_INPUT_ENRICHMENT_KEY,
-    extract_turn_input_content,
-)
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.registry import global_tool_registry
 from framework.services import ServiceRegistry
@@ -63,6 +57,17 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 RuntimePromptBlockBuilder = Callable[[], Awaitable[str]]
+
+
+@dataclasses.dataclass
+class ChatTurnResult:
+    """Result from a single chat turn (LLM call + streaming)."""
+
+    content: str
+    tool_calls: list[dict[str, Any]]
+    reasoning: str
+    content_start_seq: int
+    reasoning_start_seq: int | None
 
 
 class Agent(Executable):
@@ -1059,347 +1064,12 @@ class Agent(Executable):
     ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
-        Fetches ALL parts for the conversation, then filters to the relevant
-        scope. For root-level (parent_call_id=None), includes user/agent parts
-        at root AND their direct children (tool/sub-agent results).
+        Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
+        breaks the reconstruction into independently testable stages.
         """
-        # Fetch all parts and build a parent lookup so we can include
-        # tool results that are children of root-level agent call_ids.
-        all_parts = await ConversationService.get_conversation_parts(
-            conversation_id,
-            limit=None,
-        )
-        if not all_parts:
-            return ([], []) if include_seq_map else []
+        from framework.agents.history_rebuilder import rebuild
 
-        # Separate root parts and build children index
-        root_parts: list = []
-        children_by_parent: dict[str, list] = {}
-        for p in all_parts:
-            if p.parent_call_id is None:
-                root_parts.append(p)
-            else:
-                children_by_parent.setdefault(p.parent_call_id, []).append(p)
-
-        # Determine which parts to process based on requested scope
-        if parent_call_id is None:
-            # Root scope: root parts + direct tool/sub-agent children of root agents
-            root_agent_call_ids = {p.call_id for p in root_parts if p.part_type == "agent" and p.call_id}
-            scoped_parts = list(root_parts)
-            for call_id in root_agent_call_ids:
-                for child in children_by_parent.get(call_id, []):
-                    if is_execution_request_part_type(child.part_type) or is_execution_response_part_type(
-                        child.part_type
-                    ):
-                        scoped_parts.append(child)
-            scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
-        else:
-            # Sub-agent scope: only parts under the given parent
-            scoped_parts = children_by_parent.get(parent_call_id, [])
-            scoped_parts.sort(key=lambda p: p.seq if p.seq is not None else 0)
-
-        if not scoped_parts:
-            return ([], []) if include_seq_map else []
-
-        from framework.utils.serialization import serialize_tool_result
-
-        history: list[dict[str, Any]] = []
-        history_seq_map: list[int | None] = []
-        i = 0
-        n = len(scoped_parts)
-        request_parts_by_call_id: dict[str, Any] = {}
-        response_parts_by_call_id: dict[str, Any] = {}
-
-        for scoped_part in scoped_parts:
-            call_id = scoped_part.call_id
-            if not isinstance(call_id, str) or not call_id.strip():
-                continue
-            if is_execution_request_part_type(scoped_part.part_type):
-                existing_request = request_parts_by_call_id.get(call_id)
-                if existing_request is not None and existing_request.part_id != scoped_part.part_id:
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: duplicate execution request rows "
-                        f"for call_id='{call_id}' (conversation_id={conversation_id}, "
-                        f"parent_call_id={parent_call_id})"
-                    )
-                request_parts_by_call_id[call_id] = scoped_part
-            elif is_execution_response_part_type(scoped_part.part_type):
-                existing_response = response_parts_by_call_id.get(call_id)
-                if existing_response is not None and existing_response.part_id != scoped_part.part_id:
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: duplicate execution response rows "
-                        f"for call_id='{call_id}' (conversation_id={conversation_id}, "
-                        f"parent_call_id={parent_call_id})"
-                    )
-                response_parts_by_call_id[call_id] = scoped_part
-
-        for response_call_id in response_parts_by_call_id:
-            if response_call_id not in request_parts_by_call_id:
-                raise ValueError(
-                    "Invariant violation while rebuilding history: orphan execution response "
-                    f"'{response_call_id}' without matching request "
-                    f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                )
-
-        def _append_history_message(message: dict[str, Any], seq: int | None) -> None:
-            history.append(message)
-            history_seq_map.append(seq)
-
-        def _max_seq(values: list[int | None]) -> int | None:
-            ints = [v for v in values if isinstance(v, int)]
-            return max(ints) if ints else None
-
-        def _min_seq(values: list[int | None]) -> int | None:
-            ints = [v for v in values if isinstance(v, int)]
-            return min(ints) if ints else None
-
-        def _build_tool_calls(tool_parts: list[Any]) -> list[dict[str, Any]]:
-            tool_calls: list[dict[str, Any]] = []
-            for tp in tool_parts:
-                tool_call_id = tp.call_id
-                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: "
-                        f"tool/sub-agent part missing call_id "
-                        f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                    )
-                tool_calls.append(
-                    {
-                        "id": tool_call_id,
-                        "type": "function",
-                        "function": {
-                            "name": tp.tool_name or "",
-                            "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
-                        },
-                    }
-                )
-            return tool_calls
-
-        def _response_part_for_request(tp: Any) -> Any | None:
-            tool_call_id = tp.call_id
-            if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                return None
-            return response_parts_by_call_id.get(tool_call_id)
-
-        def _build_tool_result(tp: Any) -> str:
-            response_part = _response_part_for_request(tp)
-            source_part = response_part or tp
-
-            if source_part.output_data:
-                return serialize_tool_result(source_part.output_data, source_part.tool_name)
-            if source_part.error_info:
-                return (
-                    json.dumps(source_part.error_info)
-                    if isinstance(source_part.error_info, dict)
-                    else str(source_part.error_info)
-                )
-            if tp.status in {"running", "queued", "processing"} and response_part is None:
-                return json.dumps(
-                    {
-                        "status": tp.status,
-                        "mode": "non_blocking",
-                        "tool_call_id": tp.call_id,
-                    }
-                )
-            if source_part.status == "cancelled":
-                return json.dumps(
-                    {
-                        "status": "cancelled",
-                        "tool_call_id": tp.call_id,
-                    }
-                )
-            if source_part.status == "failed":
-                return "Tool call failed"
-            return ""
-
-        def _append_tool_results(tool_parts: list[Any]) -> None:
-            def _tool_result_seq(tp: Any) -> int | None:
-                response_part = _response_part_for_request(tp)
-                seq_source = response_part if response_part is not None else tp
-                return seq_source.seq if isinstance(seq_source.seq, int) else None
-
-            seq_cache: dict[str, int | None] = {}
-            for tp in tool_parts:
-                call_id = tp.call_id
-                if isinstance(call_id, str) and call_id.strip():
-                    seq_cache[call_id] = _tool_result_seq(tp)
-
-            for tp in sorted(
-                tool_parts,
-                key=lambda part: (
-                    seq_cache.get(part.call_id, 0) or 0,
-                    str(part.call_id or ""),
-                ),
-            ):
-                tool_call_id = tp.call_id
-                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: "
-                        f"tool/sub-agent part missing call_id "
-                        f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                    )
-                result_content = _build_tool_result(tp)
-                _append_history_message(
-                    {
-                        "role": MessageRole.TOOL,
-                        "tool_call_id": tool_call_id,
-                        "name": tp.tool_name,
-                        "content": result_content or "No output",
-                    },
-                    seq_cache.get(tool_call_id),
-                )
-
-        def _collect_tool_request_parts(start_index: int) -> tuple[list[Any], int]:
-            tool_parts: list[Any] = []
-            idx = start_index
-            while idx < n and is_execution_request_part_type(scoped_parts[idx].part_type):
-                tool_parts.append(scoped_parts[idx])
-                idx += 1
-            return tool_parts, idx
-
-        def _append_assistant_tool_turn(
-            tool_parts: list[Any],
-            content: str | None = None,
-            *,
-            force_empty_content: bool = False,
-            seq_hint: int | None = None,
-        ) -> None:
-            msg: dict[str, Any] = {
-                "role": MessageRole.ASSISTANT,
-                "tool_calls": _build_tool_calls(tool_parts),
-            }
-            if content:
-                msg["content"] = content
-            elif force_empty_content:
-                msg["content"] = ""
-            _append_history_message(msg, seq_hint)
-            _append_tool_results(tool_parts)
-
-        def _normalize_role(role: Any) -> str:
-            if hasattr(role, "value"):
-                role = role.value
-            return str(role)
-
-        def _validate_tool_turn_integrity() -> None:
-            declared_tool_call_ids: list[str] = []
-            declared_tool_call_id_set: set[str] = set()
-            seen_tool_result_ids: set[str] = set()
-
-            for msg in history:
-                role = _normalize_role(msg.get("role"))
-                if role == "assistant":
-                    tool_calls = msg.get("tool_calls")
-                    if not tool_calls:
-                        continue
-                    for tool_call in tool_calls:
-                        tool_call_id = tool_call.get("id")
-                        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                            raise ValueError(
-                                "Invariant violation while rebuilding history: assistant tool call missing id "
-                                f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                            )
-                        if tool_call_id in declared_tool_call_id_set:
-                            raise ValueError(
-                                "Invariant violation while rebuilding history: duplicate assistant tool call id "
-                                f"'{tool_call_id}' (conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                            )
-                        declared_tool_call_id_set.add(tool_call_id)
-                        declared_tool_call_ids.append(tool_call_id)
-                    continue
-
-                if role == "tool":
-                    tool_call_id = msg.get("tool_call_id")
-                    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                        raise ValueError(
-                            "Invariant violation while rebuilding history: tool message missing tool_call_id "
-                            f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                        )
-                    if tool_call_id not in declared_tool_call_id_set:
-                        raise ValueError(
-                            "Invariant violation while rebuilding history: orphan tool result "
-                            f"'{tool_call_id}' without matching assistant tool_call "
-                            f"(conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                        )
-                    seen_tool_result_ids.add(tool_call_id)
-
-            missing_results = [
-                tool_call_id for tool_call_id in declared_tool_call_ids if tool_call_id not in seen_tool_result_ids
-            ]
-            if missing_results:
-                raise ValueError(
-                    "Invariant violation while rebuilding history: assistant tool calls missing tool results "
-                    f"{missing_results} (conversation_id={conversation_id}, parent_call_id={parent_call_id})"
-                )
-
-        while i < n:
-            part = scoped_parts[i]
-
-            if part.part_type == "user":
-                try:
-                    enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
-                    replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
-                except ValueError as exc:
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: invalid persisted user turn input "
-                        f"(conversation_id={conversation_id}, part_id={part.part_id})"
-                    ) from exc
-                user_content = replay_content if replay_content is not None else (part.content or "")
-                _append_history_message(
-                    {"role": MessageRole.USER, "content": user_content},
-                    part.seq if isinstance(part.seq, int) else None,
-                )
-                i += 1
-
-            elif part.part_type == "system":
-                _append_history_message(
-                    {"role": MessageRole.SYSTEM, "content": part.content or ""},
-                    part.seq if isinstance(part.seq, int) else None,
-                )
-                i += 1
-
-            elif part.part_type == "agent":
-                # Collect consecutive agent text segments
-                agent_texts: list[str] = []
-                agent_seqs: list[int | None] = []
-                while i < n and scoped_parts[i].part_type == "agent":
-                    if scoped_parts[i].content:
-                        agent_texts.append(scoped_parts[i].content)
-                    agent_seqs.append(scoped_parts[i].seq if isinstance(scoped_parts[i].seq, int) else None)
-                    i += 1
-
-                tool_parts, i = _collect_tool_request_parts(i)
-
-                content = "\n\n".join(agent_texts) if agent_texts else None
-
-                if tool_parts:
-                    tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
-                    # Assistant tool-call message must stay ordered before tool results.
-                    seq_hint = _max_seq(agent_seqs)
-                    if seq_hint is None:
-                        seq_hint = _min_seq(tool_seqs)
-                    _append_assistant_tool_turn(tool_parts, content, seq_hint=seq_hint)
-                else:
-                    if content:
-                        _append_history_message(
-                            {"role": MessageRole.ASSISTANT, "content": content},
-                            _max_seq(agent_seqs),
-                        )
-
-            elif is_execution_request_part_type(part.part_type):
-                tool_parts, i = _collect_tool_request_parts(i)
-                tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
-                # Tool-only legacy turns still need assistant tool-call before tool results.
-                seq_hint = _min_seq(tool_seqs)
-                _append_assistant_tool_turn(tool_parts, force_empty_content=True, seq_hint=seq_hint)
-            elif is_execution_response_part_type(part.part_type):
-                i += 1
-            else:
-                i += 1
-
-        _validate_tool_turn_integrity()
-        if include_seq_map:
-            return history, history_seq_map
-        return history
+        return await rebuild(conversation_id, parent_call_id, include_seq_map)
 
     async def call_sub_agent(
         self,
@@ -1603,21 +1273,10 @@ class Agent(Executable):
             llm_config["temperature"] = temperature_override
         self._validate_llm_config(llm_config)
         target_model = llm_config["model"]
-        current_response_provider = target_model.split("/")[0] if "/" in target_model else "openai"
-        if current_response_provider not in ("openai", "xai"):
-            current_response_provider = None
 
         tool_choice = "auto" if tools else "none"
-        response_metadata: ResponseMetadata = {}
-        last_response_id = context.custom_metrics.get("last_response_id")
-        last_response_provider = context.custom_metrics.get("last_response_provider")
-        if (
-            current_response_provider
-            and last_response_provider == current_response_provider
-            and isinstance(last_response_id, str)
-            and last_response_id.strip()
-        ):
-            response_metadata["previous_response_id"] = last_response_id.strip()
+        chain = ResponseChainManager(context=context, provider=_resolve_provider(target_model))
+        response_metadata: ResponseMetadata = chain.prepare_metadata()
         create_response_kwargs = {
             "messages": working_messages,
             "model": target_model,
@@ -1639,24 +1298,7 @@ class Agent(Executable):
                 timeout=self._llm_timeout,
             )
         except InvalidPreviousResponseIdError as e:
-            logger.warning(
-                "Clearing stale previous_response_id '%s' for conversation '%s' before "
-                "retrying model '%s' with full history",
-                e.previous_response_id,
-                context.conversation_id,
-                e.model,
-            )
-            context.custom_metrics.pop("last_response_id", None)
-            context.custom_metrics.pop("last_response_provider", None)
-            if context.conversation_id and not context.parent_call_id:
-                try:
-                    await ConversationService.clear_last_response_id(context.conversation_id)
-                except Exception as clear_error:
-                    logger.warning(
-                        "Failed to clear stale last_response_id for conversation '%s': %s",
-                        context.conversation_id,
-                        clear_error,
-                    )
+            await chain.handle_stale_id_error(e)
             response_metadata.clear()
             stream_generator = await asyncio.wait_for(
                 self.llm_service.create_response(**create_response_kwargs),
@@ -1778,37 +1420,8 @@ class Agent(Executable):
 
         reasoning_summary = completed_summary or reasoning_content_buffer or None
 
-        # Store response_id for cross-turn chaining on native Responses API models.
-        # Non-native providers (Anthropic, Gemini) are invisible to chaining.
-        resp_id = response_metadata.get("response_id")
-        if current_response_provider and resp_id:
-            context.add_custom_metric("last_response_id", resp_id)
-            context.add_custom_metric("last_response_provider", current_response_provider)
-            if context.conversation_id and not context.parent_call_id:
-                try:
-                    await ConversationService.set_last_response_id(
-                        context.conversation_id,
-                        resp_id,
-                        current_response_provider,
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "Failed to persist last_response_id for conversation '%s': %s",
-                        context.conversation_id,
-                        e,
-                    )
-        elif current_response_provider:
-            context.custom_metrics.pop("last_response_id", None)
-            context.custom_metrics.pop("last_response_provider", None)
-            if context.conversation_id and not context.parent_call_id:
-                try:
-                    await ConversationService.clear_last_response_id(context.conversation_id)
-                except Exception as e:
-                    logger.warning(
-                        "Failed to clear last_response_id for conversation '%s': %s",
-                        context.conversation_id,
-                        e,
-                    )
+        # Store or clear response_id for cross-turn chaining.
+        await chain.record(response_metadata)
 
         # Use processed_buffer (with artifact markers) as the final response
         # This ensures database storage and client see consistent content
@@ -1863,6 +1476,113 @@ class Agent(Executable):
             except Exception as e:
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
+
+    async def _process_chat_turn(
+        self,
+        context: ExecutionContext,
+        *,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
+        selected_tools: list[str] | None = None,
+        request_context: dict[str, Any] | None = None,
+    ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
+        """Run one LLM chat turn and yield (event, None) for streaming deltas.
+
+        The final yield is (None, ChatTurnResult) containing the accumulated
+        buffers.  Callers should forward non-None events to the outer stream
+        and consume the ChatTurnResult to decide what to do next.
+        """
+        content_buffer = ""
+        content_segment_start_seq: int = 0
+        reasoning_segment_start_seq: int | None = None
+        tool_calls: list[dict[str, Any]] = []
+        turn_reasoning = ""
+
+        async for event in self.chat(
+            messages=context.conversation_history.copy(),
+            context=context,
+            model_override=model_override,
+            temperature_override=temperature_override,
+            max_tokens_override=max_tokens_override,
+            top_p_override=top_p_override,
+            frequency_penalty_override=frequency_penalty_override,
+            presence_penalty_override=presence_penalty_override,
+            reasoning_effort=reasoning_effort,
+            selected_tools=selected_tools,
+            request_context=request_context,
+        ):
+            if event.type == EventType.DELTA:
+                if isinstance(event.content, dict) and "tool_calls" in event.content:
+                    final_response = event.content.get("final_response", "")
+                    if isinstance(final_response, str) and final_response:
+                        if not content_buffer:
+                            synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
+                            content_buffer = final_response
+                            content_segment_start_seq = synthetic_seq
+                            yield (
+                                Event.delta(
+                                    call_id=context.call_id,
+                                    content=final_response,
+                                    parent_call_id=context.parent_call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                    seq=synthetic_seq,
+                                ),
+                                None,
+                            )
+                        elif final_response.startswith(content_buffer):
+                            missing_suffix = final_response[len(content_buffer) :]
+                            if missing_suffix:
+                                synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
+                                content_buffer = final_response
+                                yield (
+                                    Event.delta(
+                                        call_id=context.call_id,
+                                        content=missing_suffix,
+                                        parent_call_id=context.parent_call_id,
+                                        root_call_id=context.root_call_id,
+                                        metadata=context.metadata,
+                                        seq=synthetic_seq,
+                                    ),
+                                    None,
+                                )
+                        else:
+                            content_buffer = final_response
+                    tool_calls = event.content.get("tool_calls", []) or []
+                    turn_reasoning = event.content.get("reasoning_summary") or ""
+                    break
+                elif isinstance(event.content, str):
+                    if getattr(event.metadata, "content_type", None) == "reasoning":
+                        if reasoning_segment_start_seq is None:
+                            reasoning_segment_start_seq = (
+                                event.seq if isinstance(event.seq, int) else context.next_seq()
+                            )
+                        yield event, None
+                        continue
+                    if not content_buffer:
+                        content_segment_start_seq = event.seq
+                    content_buffer += event.content
+                    yield event, None
+            elif event.type == EventType.ERROR:
+                error_message = (event.content or {}).get("error_message", "Unknown error")
+                error_type = (event.content or {}).get("error_type", "ChatError")
+                raise RuntimeError(f"{error_type}: {error_message}")
+
+        yield (
+            None,
+            ChatTurnResult(
+                content=content_buffer,
+                tool_calls=tool_calls,
+                reasoning=turn_reasoning,
+                content_start_seq=content_segment_start_seq,
+                reasoning_start_seq=reasoning_segment_start_seq,
+            ),
+        )
 
     async def _do(
         self,
@@ -1945,58 +1665,16 @@ class Agent(Executable):
                 f"conversation_history length (seq_map={len(history_seq_map)}, "
                 f"history={len(context.conversation_history)})"
             )
+        # Response-chain manager handles response_id lifecycle across turns.
         current_model = model_override or self.config.llm_config.get("model")
-        current_response_provider = (
-            current_model.split("/")[0] if isinstance(current_model, str) and "/" in current_model else "openai"
+        response_chain = ResponseChainManager(
+            context=context,
+            provider=_resolve_provider(current_model),
         )
-        if current_response_provider not in ("openai", "xai"):
-            current_response_provider = None
-        if current_response_provider and context.conversation_id and not context.parent_call_id:
-            existing_response_id = context.custom_metrics.get("last_response_id")
-            existing_response_provider = context.custom_metrics.get("last_response_provider")
-            has_matching_context_response = (
-                isinstance(existing_response_id, str)
-                and existing_response_id.strip()
-                and existing_response_provider == current_response_provider
-            )
-            if not has_matching_context_response:
-                try:
-                    persisted_response_id = await ConversationService.get_last_response_id(
-                        context.conversation_id,
-                        provider=current_response_provider,
-                    )
-                    if persisted_response_id:
-                        context.add_custom_metric("last_response_id", persisted_response_id)
-                        context.add_custom_metric(
-                            "last_response_provider",
-                            current_response_provider,
-                        )
-                        has_matching_context_response = True
-                except Exception as e:
-                    logger.warning(
-                        "Failed to load last_response_id for conversation '%s': %s",
-                        context.conversation_id,
-                        e,
-                    )
-            if (
-                has_matching_context_response
-                and self._history_contains_interrupted_tool_turn(context.conversation_history)
-            ):
-                logger.info(
-                    "Clearing previous_response_id for conversation '%s' before starting a new user turn "
-                    "because the rebuilt history still contains an interrupted tool turn",
-                    context.conversation_id,
-                )
-                context.custom_metrics.pop("last_response_id", None)
-                context.custom_metrics.pop("last_response_provider", None)
-                try:
-                    await ConversationService.clear_last_response_id(context.conversation_id)
-                except Exception as e:
-                    logger.warning(
-                        "Failed to clear interrupted last_response_id for conversation '%s': %s",
-                        context.conversation_id,
-                        e,
-                    )
+        await response_chain.load(
+            history_has_interrupted_turn=self._history_contains_interrupted_tool_turn(context.conversation_history),
+        )
+
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
             if history_seq_map is not None:
@@ -2084,122 +1762,67 @@ class Agent(Executable):
                 )
                 return
 
+        # Create ToolExecutor once for the entire _do() invocation.
+        executor = ToolExecutor(
+            tool_manager=self.tool_manager,
+            sub_agents=self._sub_agents,
+            memory_manager=self.memory_manager,
+            agent_name=self.name,
+            agent_id=self._db_agent_id,
+        )
+
+        # Shared kwargs for _process_chat_turn across turns.
+        chat_kwargs: dict[str, Any] = {
+            "model_override": model_override,
+            "temperature_override": temperature_override,
+            "max_tokens_override": max_tokens_override,
+            "top_p_override": top_p_override,
+            "frequency_penalty_override": frequency_penalty_override,
+            "presence_penalty_override": presence_penalty_override,
+            "reasoning_effort": reasoning_effort,
+            "request_context": request_context,
+        }
+
         while turn < max_turns:
             turn += 1
 
-            content_buffer = ""
-            content_segment_start_seq: int = 0
-            reasoning_segment_start_seq: int | None = None
-            tool_calls = []
-            turn_reasoning = ""
-            async for event in self.chat(
-                messages=context.conversation_history.copy(),
-                context=context,
-                model_override=model_override,
-                temperature_override=temperature_override,
-                max_tokens_override=max_tokens_override,
-                top_p_override=top_p_override,
-                frequency_penalty_override=frequency_penalty_override,
-                presence_penalty_override=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
+            turn_result: ChatTurnResult | None = None
+            async for event, result in self._process_chat_turn(
+                context,
                 selected_tools=selected_tools,
-                request_context=request_context,
+                **chat_kwargs,
             ):
-                if event.type == EventType.DELTA:
-                    if isinstance(event.content, dict) and "tool_calls" in event.content:
-                        # Some LLM providers emit the terminal delta with an empty final_response
-                        # even though we already received streamed text deltas. Never clobber the
-                        # accumulated buffer with an empty final_response.
-                        final_response = event.content.get("final_response", "")
-                        if isinstance(final_response, str) and final_response:
-                            # If the provider sent no streamable text deltas and only populated
-                            # final_response in the terminal marker, synthesize a visible delta
-                            # so UI timelines keep assistant text/tool ordering intact.
-                            if not content_buffer:
-                                synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                                content_buffer = final_response
-                                content_segment_start_seq = synthetic_seq
-                                yield Event.delta(
-                                    call_id=context.call_id,
-                                    content=final_response,
-                                    parent_call_id=context.parent_call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata,
-                                    seq=synthetic_seq,
-                                )
-                            # If we already streamed text, append only the missing suffix.
-                            # This avoids duplicate text when providers also echo final_response.
-                            elif final_response.startswith(content_buffer):
-                                missing_suffix = final_response[len(content_buffer) :]
-                                if missing_suffix:
-                                    synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                                    content_buffer = final_response
-                                    yield Event.delta(
-                                        call_id=context.call_id,
-                                        content=missing_suffix,
-                                        parent_call_id=context.parent_call_id,
-                                        root_call_id=context.root_call_id,
-                                        metadata=context.metadata,
-                                        seq=synthetic_seq,
-                                    )
-                            else:
-                                content_buffer = final_response
-                        tool_calls = event.content.get("tool_calls", []) or []
-                        turn_reasoning = event.content.get("reasoning_summary") or ""
-                        break
-                    elif isinstance(event.content, str):
-                        if getattr(event.metadata, "content_type", None) == "reasoning":
-                            if reasoning_segment_start_seq is None:
-                                reasoning_segment_start_seq = (
-                                    event.seq if isinstance(event.seq, int) else context.next_seq()
-                                )
-                            yield event
-                            continue
-                        if not content_buffer:
-                            content_segment_start_seq = event.seq
-                        content_buffer += event.content
-                        yield event
-                elif event.type == EventType.ERROR:
-                    error_message = (event.content or {}).get("error_message", "Unknown error")
-                    error_type = (event.content or {}).get("error_type", "ChatError")
-                    raise RuntimeError(f"{error_type}: {error_message}")
+                if event is not None:
+                    yield event
+                if result is not None:
+                    turn_result = result
+            assert turn_result is not None  # noqa: S101 – guaranteed by _process_chat_turn
 
-            if tool_calls:
+            if turn_result.tool_calls:
                 # Persist this turn's text segment to conversation_parts.
-                # For sub-agents (parent_call_id is set), use call_id as parent so
-                # the text appears inside the sub-agent container alongside tool calls.
-                # For the root agent, parent_call_id is None (root-level).
                 text_parent = context.call_id if context.parent_call_id else None
                 await self._record_reasoning_segment_safe(
                     context=context,
                     parent_call_id=text_parent,
-                    content=turn_reasoning,
-                    seq=reasoning_segment_start_seq,
-                    fallback_content_seq=content_segment_start_seq,
+                    content=turn_result.reasoning,
+                    seq=turn_result.reasoning_start_seq,
+                    fallback_content_seq=turn_result.content_start_seq,
                     phase="pre-tool-reasoning",
                 )
-                if content_buffer:
+                if turn_result.content:
                     await self._record_text_segment_safe(
                         context=context,
                         parent_call_id=text_parent,
-                        content=content_buffer,
-                        seq=content_segment_start_seq,
+                        content=turn_result.content,
+                        seq=turn_result.content_start_seq,
                         phase="pre-tool",
                     )
 
-                # Use ToolExecutor for concurrent tool execution
-                executor = ToolExecutor(
-                    tool_manager=self.tool_manager,
-                    sub_agents=self._sub_agents,
-                    memory_manager=self.memory_manager,
-                    agent_name=self.name,
-                    agent_id=self._db_agent_id,
-                )
                 async for tool_event in executor.execute(
-                    tool_calls=tool_calls,
+                    tool_calls=turn_result.tool_calls,
                     context=context,
-                    content=content_buffer,
-                    reasoning_content=turn_reasoning,
+                    content=turn_result.content,
+                    reasoning_content=turn_result.reasoning,
                     model_override=model_override,
                     temperature_override=temperature_override,
                     max_tokens_override=max_tokens_override,
@@ -2212,16 +1835,15 @@ class Agent(Executable):
                     yield tool_event
 
                 continue
-            elif content_buffer:
+            elif turn_result.content:
                 # If reflection is enabled, don't persist/commit the assistant response until
-                # reflection approves it. This avoids multiple "final" assistant rows for the
-                # same root call_id when reflection retries.
+                # reflection approves it.
                 reflection_result = None
                 if effective_capabilities["reflection"] and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
                     reflection_call_id = None
                     async for event in self.reflect(
-                        content_buffer,
+                        turn_result.content,
                         input,
                         context.conversation_history[-10:],
                         verbose=context.verbose,
@@ -2267,23 +1889,21 @@ class Agent(Executable):
                 await self._record_reasoning_segment_safe(
                     context=context,
                     parent_call_id=text_parent,
-                    content=turn_reasoning,
-                    seq=reasoning_segment_start_seq,
-                    fallback_content_seq=content_segment_start_seq,
+                    content=turn_result.reasoning,
+                    seq=turn_result.reasoning_start_seq,
+                    fallback_content_seq=turn_result.content_start_seq,
                     phase="final_reasoning",
                 )
-                if content_buffer:
+                if turn_result.content:
                     await self._record_text_segment_safe(
                         context=context,
                         parent_call_id=text_parent,
-                        content=content_buffer,
-                        seq=content_segment_start_seq,
+                        content=turn_result.content,
+                        seq=turn_result.content_start_seq,
                         phase="final",
                     )
 
-                # Commit the assistant response to in-memory conversation history only after
-                # it passes reflection (or reflection is disabled).
-                context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": content_buffer})
+                context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
                 if context.conversation_history_seq_map is not None:
                     context.conversation_history_seq_map.append(None)
 
@@ -2304,103 +1924,42 @@ class Agent(Executable):
                 )
 
         if not completed and turn >= max_turns:
-            forced_content_buffer = ""
-            forced_content_segment_start_seq: int = 0
-            forced_reasoning_segment_start_seq: int | None = None
-            forced_tool_calls: list[dict[str, Any]] = []
-            forced_turn_reasoning = ""
-            async for event in self.chat(
-                messages=context.conversation_history.copy(),
-                context=context,
-                model_override=model_override,
-                temperature_override=temperature_override,
-                max_tokens_override=max_tokens_override,
-                top_p_override=top_p_override,
-                frequency_penalty_override=frequency_penalty_override,
-                presence_penalty_override=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
+            # Forced no-tools final turn — reuses the same _process_chat_turn helper.
+            forced_result: ChatTurnResult | None = None
+            async for event, result in self._process_chat_turn(
+                context,
                 selected_tools=[],
-                request_context=request_context,
+                **chat_kwargs,
             ):
-                if event.type == EventType.DELTA:
-                    if isinstance(event.content, dict) and "tool_calls" in event.content:
-                        final_response = event.content.get("final_response", "")
-                        if isinstance(final_response, str) and final_response:
-                            if not forced_content_buffer:
-                                synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                                forced_content_buffer = final_response
-                                forced_content_segment_start_seq = synthetic_seq
-                                yield Event.delta(
-                                    call_id=context.call_id,
-                                    content=final_response,
-                                    parent_call_id=context.parent_call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata,
-                                    seq=synthetic_seq,
-                                )
-                            elif final_response.startswith(forced_content_buffer):
-                                missing_suffix = final_response[len(forced_content_buffer) :]
-                                if missing_suffix:
-                                    synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                                    forced_content_buffer = final_response
-                                    yield Event.delta(
-                                        call_id=context.call_id,
-                                        content=missing_suffix,
-                                        parent_call_id=context.parent_call_id,
-                                        root_call_id=context.root_call_id,
-                                        metadata=context.metadata,
-                                        seq=synthetic_seq,
-                                    )
-                            else:
-                                logger.warning(
-                                    "Forced no-tools final_response diverged from streamed content; "
-                                    "preserving streamed buffer to keep rendered and persisted text consistent."
-                                )
-                        forced_tool_calls = event.content.get("tool_calls", []) or []
-                        forced_turn_reasoning = event.content.get("reasoning_summary") or ""
-                        break
-                    elif isinstance(event.content, str):
-                        if getattr(event.metadata, "content_type", None) == "reasoning":
-                            if forced_reasoning_segment_start_seq is None:
-                                forced_reasoning_segment_start_seq = (
-                                    event.seq if isinstance(event.seq, int) else context.next_seq()
-                                )
-                            yield event
-                            continue
-                        if not forced_content_buffer:
-                            forced_content_segment_start_seq = (
-                                event.seq if isinstance(event.seq, int) else context.next_seq()
-                            )
-                        forced_content_buffer += event.content
-                        yield event
-                elif event.type == EventType.ERROR:
-                    error_message = (event.content or {}).get("error_message", "Unknown error")
-                    error_type = (event.content or {}).get("error_type", "ChatError")
-                    raise RuntimeError(f"{error_type}: {error_message}")
+                if event is not None:
+                    yield event
+                if result is not None:
+                    forced_result = result
+            assert forced_result is not None  # noqa: S101
 
-            if forced_tool_calls:
+            if forced_result.tool_calls:
                 raise RuntimeError("Invariant violation: forced no-tools turn returned tool calls.")
 
-            if not forced_content_buffer:
+            if not forced_result.content:
                 raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
 
             text_parent = context.call_id if context.parent_call_id else None
             await self._record_reasoning_segment_safe(
                 context=context,
                 parent_call_id=text_parent,
-                content=forced_turn_reasoning,
-                seq=forced_reasoning_segment_start_seq,
-                fallback_content_seq=forced_content_segment_start_seq,
+                content=forced_result.reasoning,
+                seq=forced_result.reasoning_start_seq,
+                fallback_content_seq=forced_result.content_start_seq,
                 phase="final_no_tools_reasoning",
             )
             await self._record_text_segment_safe(
                 context=context,
                 parent_call_id=text_parent,
-                content=forced_content_buffer,
-                seq=forced_content_segment_start_seq,
+                content=forced_result.content,
+                seq=forced_result.content_start_seq,
                 phase="final_no_tools",
             )
-            context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": forced_content_buffer})
+            context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": forced_result.content})
             if context.conversation_history_seq_map is not None:
                 context.conversation_history_seq_map.append(None)
             completed = True

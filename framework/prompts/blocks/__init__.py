@@ -11,6 +11,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Capability blocks
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
+from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
@@ -25,6 +26,7 @@ from framework.prompts.blocks.capabilities.ui import (
     ARTIFACT_DRAFT_SCHEDULED_TASK,
     ARTIFACT_DRAFT_TASK,
     UI,
+    UI_CORE,
 )
 from framework.prompts.blocks.context.custom import get_custom_context
 
@@ -134,6 +136,8 @@ BLOCKS: dict[str, str] = {
     "sub_agent_context": SUB_AGENT_CONTEXT,
     "tool_guidance": TOOL_GUIDANCE,
     "ui": UI,
+    "ui_core": UI_CORE,
+    "citations": CITATIONS,
     "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
     "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
     "artifact_draft_scheduled_task": ARTIFACT_DRAFT_SCHEDULED_TASK,
@@ -164,6 +168,8 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "instructions": "core",
     "answer_format": "core",
     "sub_agent_context": "core",
+    "ui_core": "capabilities",
+    "citations": "capabilities",
     "datetime": "context",
     "examples": "context",
     "custom": "context",
@@ -198,6 +204,8 @@ __all__ = [
     "SUB_AGENT_CONTEXT",
     "TOOL_GUIDANCE",
     "UI",
+    "UI_CORE",
+    "CITATIONS",
     "ARTIFACT_DRAFT_EMAIL",
     "ARTIFACT_DRAFT_MEETING_INVITE",
     "ARTIFACT_DRAFT_SCHEDULED_TASK",

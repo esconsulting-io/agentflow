@@ -195,6 +195,7 @@ mutation RestoreEmail($input: RestoreEmailInput!) {
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _extract_required_payload(
     response: dict[str, Any],
     key: str,
@@ -228,12 +229,7 @@ def _prune_empty(value: Any, *, preserve_empty_keys: set[str] | None = None) -> 
         pruned: dict[str, Any] = {}
         for key, item in value.items():
             cleaned = _prune_empty(item, preserve_empty_keys=preserve_empty_keys)
-            if (
-                preserve_empty_keys
-                and key in preserve_empty_keys
-                and isinstance(cleaned, list)
-                and len(cleaned) == 0
-            ):
+            if preserve_empty_keys and key in preserve_empty_keys and isinstance(cleaned, list) and len(cleaned) == 0:
                 pruned[key] = cleaned
                 continue
             if cleaned is None:
@@ -245,9 +241,7 @@ def _prune_empty(value: Any, *, preserve_empty_keys: set[str] | None = None) -> 
             pruned[key] = cleaned
         return pruned
     if isinstance(value, list):
-        pruned_list = [
-            _prune_empty(item, preserve_empty_keys=preserve_empty_keys) for item in value
-        ]
+        pruned_list = [_prune_empty(item, preserve_empty_keys=preserve_empty_keys) for item in value]
         return [item for item in pruned_list if item is not None]
     return value
 
@@ -295,16 +289,14 @@ def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[st
 def _compact_thread(thread: dict[str, Any]) -> dict[str, Any]:
     raw_emails = thread.get("emails")
     emails = raw_emails if isinstance(raw_emails, list) else []
-    return _prune_empty({
-        "thread_id": thread.get("id"),
-        "email_count": thread.get("numberOfEmails"),
-        "last_email_timestamp": thread.get("lastEmailTimestamp"),
-        "emails": [
-            _compact_email(email, include_body=False)
-            for email in emails
-            if isinstance(email, dict)
-        ],
-    })
+    return _prune_empty(
+        {
+            "thread_id": thread.get("id"),
+            "email_count": thread.get("numberOfEmails"),
+            "last_email_timestamp": thread.get("lastEmailTimestamp"),
+            "emails": [_compact_email(email, include_body=False) for email in emails if isinstance(email, dict)],
+        }
+    )
 
 
 async def _resolve_tool_attachments(
@@ -365,7 +357,8 @@ async def _fetch_email_detail(
     tool_name: str = "get_email",
 ) -> dict[str, Any]:
     data = await execute_graphql(
-        "SearchEmailById", SEARCH_EMAIL_BY_ID_QUERY,
+        "SearchEmailById",
+        SEARCH_EMAIL_BY_ID_QUERY,
         {"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}},
         tool_name=tool_name,
     )
@@ -379,7 +372,8 @@ async def _fetch_email_detail(
         body_s3_key = email.get("bodyS3Key")
         if body_s3_key:
             body_data = await execute_graphql(
-                "GetEmailBody", GET_EMAIL_BODY_QUERY,
+                "GetEmailBody",
+                GET_EMAIL_BODY_QUERY,
                 {"bodyS3Key": body_s3_key},
                 tool_name=tool_name,
             )
@@ -391,6 +385,7 @@ async def _fetch_email_detail(
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
+
 
 @depends_on_client("graphql")
 @tool(
@@ -420,7 +415,7 @@ async def get_email(email_id: str) -> dict[str, Any]:
     agent=EMAILS_AGENT_NAME,
     name="emails",
     label="List Emails",
-    description="List recent emails with flexible filters (rep, account, sender, recipient, direction, date range).",
+    description="List recent emails with flexible filters (rep, account, sender, recipient, direction, date range). Returns {emails: [...], count: int}. Each email has email_id, subject, from, to, direction, timestamp.",
     tags=["emails", "search", "filter", "graphql"],
     group="Emails",
     icon="gmail",
@@ -483,11 +478,7 @@ async def emails(
     raw_emails = _extract_required_payload(response, "fetchEmails", tool_name="emails")
     if not isinstance(raw_emails, list):
         raise ToolError("Expected fetchEmails to be a list", tool_name="emails")
-    compact_emails = [
-        _compact_email(email, include_body=False)
-        for email in raw_emails
-        if isinstance(email, dict)
-    ]
+    compact_emails = [_compact_email(email, include_body=False) for email in raw_emails if isinstance(email, dict)]
     return {
         "emails": compact_emails,
         "count": len(compact_emails),
@@ -535,14 +526,10 @@ async def email_threads(
             {"input": {"recordId": record_id, "days": days}},
             tool_name="email_threads",
         )
-        raw_threads = _extract_required_payload(
-            response, "fetchRecordThreads", tool_name="email_threads"
-        )
+        raw_threads = _extract_required_payload(response, "fetchRecordThreads", tool_name="email_threads")
         if not isinstance(raw_threads, list):
             raise ToolError("Expected fetchRecordThreads to be a list", tool_name="email_threads")
-        compact_threads = [
-            _compact_thread(thread) for thread in raw_threads if isinstance(thread, dict)
-        ]
+        compact_threads = [_compact_thread(thread) for thread in raw_threads if isinstance(thread, dict)]
         return {"threads": compact_threads, "count": len(compact_threads)}
 
     response = await execute_graphql(
@@ -551,24 +538,22 @@ async def email_threads(
         {"input": {"accountId": account_id.strip(), "offset": offset, "limit": limit}},
         tool_name="email_threads",
     )
-    payload = _extract_required_payload(
-        response, "getAccountEmailThreads", tool_name="email_threads"
-    )
+    payload = _extract_required_payload(response, "getAccountEmailThreads", tool_name="email_threads")
     if not isinstance(payload, dict):
         raise ToolError("Expected getAccountEmailThreads to be an object", tool_name="email_threads")
     raw_threads = payload.get("data")
     if not isinstance(raw_threads, list):
         raise ToolError("Expected getAccountEmailThreads.data to be a list", tool_name="email_threads")
-    compact_threads = [
-        _compact_thread(thread) for thread in raw_threads if isinstance(thread, dict)
-    ]
+    compact_threads = [_compact_thread(thread) for thread in raw_threads if isinstance(thread, dict)]
     result: dict[str, Any] = {"threads": compact_threads, "count": len(compact_threads)}
     pagination = payload.get("pagination") if isinstance(payload.get("pagination"), dict) else {}
-    pruned_pagination = _prune_empty({
-        "total": pagination.get("total"),
-        "offset": pagination.get("offset"),
-        "limit": pagination.get("limit"),
-    })
+    pruned_pagination = _prune_empty(
+        {
+            "total": pagination.get("total"),
+            "offset": pagination.get("offset"),
+            "limit": pagination.get("limit"),
+        }
+    )
     if pruned_pagination:
         result["pagination"] = pruned_pagination
     return result
@@ -727,9 +712,7 @@ async def draft_email(
         variables,
         tool_name="draft_email",
     )
-    draft_result = _extract_required_payload(
-        response, "createEmailDraft", tool_name="draft_email"
-    )
+    draft_result = _extract_required_payload(response, "createEmailDraft", tool_name="draft_email")
     if not isinstance(draft_result, dict) or not draft_result.get("success"):
         error_msg = draft_result.get("message", "Unknown error") if isinstance(draft_result, dict) else "No response"
         raise ToolError(f"Failed to create draft: {error_msg}", tool_name="draft_email")
@@ -802,9 +785,7 @@ async def send_email(
         variables,
         tool_name="send_email",
     )
-    send_result = _extract_required_payload(
-        response, "sendEmail", tool_name="send_email"
-    )
+    send_result = _extract_required_payload(response, "sendEmail", tool_name="send_email")
     if not isinstance(send_result, dict) or not send_result.get("success"):
         error_msg = send_result.get("message", "Unknown error") if isinstance(send_result, dict) else "No response"
         raise ToolError(f"Failed to send email: {error_msg}", tool_name="send_email")

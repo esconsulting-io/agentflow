@@ -44,6 +44,7 @@ async def _get_available_kbs(
     if not all_kbs:
         logger.info("KB registry empty, loading from database...")
         from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
+
         all_kbs = await list_kbs_from_database(limit=100)
 
     if not all_kbs:
@@ -52,6 +53,7 @@ async def _get_available_kbs(
     # Filter by agent's assigned KBs if agent_id is provided
     if agent_id:
         from framework.database.connection import get_database
+
         db = await get_database()
         assigned_kb_ids = await db.get_agent_kb_ids(agent_id)
 
@@ -62,7 +64,7 @@ async def _get_available_kbs(
         else:
             # No KBs assigned to agent - check if there are any public KBs
             # If agent has no specific assignments, allow access to public KBs only
-            public_kbs = [kb for kb in all_kbs if getattr(kb, 'is_public', False)]
+            public_kbs = [kb for kb in all_kbs if getattr(kb, "is_public", False)]
             if public_kbs:
                 all_kbs = public_kbs
                 logger.debug(f"Agent {agent_id} has no KB assignments, using {len(public_kbs)} public KBs")
@@ -72,10 +74,7 @@ async def _get_available_kbs(
 
     # Further filter if specific KBs requested
     if kb_filter:
-        all_kbs = [
-            kb for kb in all_kbs
-            if kb.id in kb_filter or kb.name in kb_filter
-        ]
+        all_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]
 
     return all_kbs
 
@@ -178,6 +177,7 @@ async def retrieval(
     """
     # Get agent_id from context for KB access filtering
     from framework.context.tool_context import get_agent_id
+
     agent_id = get_agent_id()
 
     logger.info(
@@ -239,9 +239,7 @@ async def retrieval(
 
         execution_time = time.time() - start_time
         result_count = result.get("total_results", 0)
-        logger.info(
-            f"[Retrieval] Completed in {execution_time:.2f}s, found {result_count} results"
-        )
+        logger.info(f"[Retrieval] Completed in {execution_time:.2f}s, found {result_count} results")
 
         yield RetrievalResult(**result)
 
@@ -255,12 +253,12 @@ async def retrieval(
         timeout_limit = timeout_manager.config.get_timeout(
             TimeoutCategory.SEARCH,
             "retrieval_tool_search",
-            batch_size=len(available_kbs) if "available_kbs" in locals() else (len(knowledge_bases) if knowledge_bases else None),
+            batch_size=len(available_kbs)
+            if "available_kbs" in locals()
+            else (len(knowledge_bases) if knowledge_bases else None),
         )
 
-        logger.error(
-            f"[Retrieval] Timed out after {execution_time:.2f}s (limit: {timeout_limit}s)"
-        )
+        logger.error(f"[Retrieval] Timed out after {execution_time:.2f}s (limit: {timeout_limit}s)")
 
         yield RetrievalResult(
             results=[],
@@ -315,6 +313,7 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
     """
     # Get agent_id from context for KB access filtering
     from framework.context.tool_context import get_agent_id
+
     agent_id = get_agent_id()
 
     try:
@@ -326,27 +325,31 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
             try:
                 counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
 
-                kb_list.append({
-                    "id": kb.id,
-                    "name": kb.name,
-                    "description": kb.description,
-                    "file_count": counts["file_count"],
-                    "chunk_count": counts["chunk_count"],
-                    "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
-                    "vector_db_type": kb.vector_db_type,
-                    "enable_reranking": bool(kb.reranker_model),
-                    "enable_contextual_retrieval": bool(kb.contextual_model),
-                    "group": kb.group,
-                    "tags": kb.tags,
-                })
+                kb_list.append(
+                    {
+                        "id": kb.id,
+                        "name": kb.name,
+                        "description": kb.description,
+                        "file_count": counts["file_count"],
+                        "chunk_count": counts["chunk_count"],
+                        "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
+                        "vector_db_type": kb.vector_db_type,
+                        "enable_reranking": bool(kb.reranker_model),
+                        "enable_contextual_retrieval": bool(kb.contextual_model),
+                        "group": kb.group,
+                        "tags": kb.tags,
+                    }
+                )
             except Exception as e:
                 logger.warning(f"Error getting metadata for KB '{kb.name}': {e}")
-                kb_list.append({
-                    "id": kb.id,
-                    "name": kb.name,
-                    "description": kb.description,
-                    "error": f"Could not retrieve full metadata: {str(e)}",
-                })
+                kb_list.append(
+                    {
+                        "id": kb.id,
+                        "name": kb.name,
+                        "description": kb.description,
+                        "error": f"Could not retrieve full metadata: {str(e)}",
+                    }
+                )
 
         kb_list.sort(key=lambda x: x.get("name", ""))
 

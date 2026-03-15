@@ -21,7 +21,6 @@ class QuestionManager:
     def __init__(self):
         self.pending_requests: dict[str, QuestionRequest] = {}
         self.response_futures: dict[str, asyncio.Future] = {}
-        self.timeout_tasks: dict[str, asyncio.Task] = {}
         logger.info("QuestionManager initialized")
 
     def register_request(self, request: QuestionRequest) -> asyncio.Future:
@@ -30,9 +29,6 @@ class QuestionManager:
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         self.response_futures[request.id] = future
-        self.timeout_tasks[request.id] = asyncio.create_task(
-            self._handle_request_timeout(request.id, request.timeout_seconds)
-        )
         return future
 
     async def respond_to_question(
@@ -82,50 +78,30 @@ class QuestionManager:
         await self._cleanup_request(request_id)
         return True
 
-    async def _handle_request_timeout(self, request_id: str, timeout_seconds: int) -> None:
-        try:
-            await asyncio.sleep(timeout_seconds)
-            future = self.response_futures.get(request_id)
-            request = self.pending_requests.get(request_id)
-            if future is None or request is None:
-                return
-            if not future.done():
-                future.set_exception(
-                    TimeoutError(f"Question request {request_id} timed out after {timeout_seconds} seconds")
-                )
-                logger.warning("Question request %s timed out", request_id)
-            await self._cleanup_request(request_id)
-        except asyncio.CancelledError:
-            return
-
     async def _cleanup_request(self, request_id: str) -> None:
         self.pending_requests.pop(request_id, None)
         self.response_futures.pop(request_id, None)
-        timeout_task = self.timeout_tasks.pop(request_id, None)
-        if timeout_task and not timeout_task.done() and timeout_task is not asyncio.current_task():
-            timeout_task.cancel()
 
     @staticmethod
     def _validate_answers(
         request: QuestionRequest,
         answers: dict[str, str | list[str]],
     ) -> dict[str, str | list[str]]:
-        if not isinstance(answers, dict) or not answers:
-            raise ValueError("answers must be a non-empty object")
+        if not isinstance(answers, dict):
+            raise ValueError("answers must be an object")
+
+        if not answers:
+            return {}
 
         by_question_id = {question.id: question for question in request.questions}
         normalized: dict[str, str | list[str]] = {}
 
-        # Reject unknown question IDs early.
         unknown_ids = [qid for qid in answers if qid not in by_question_id]
         if unknown_ids:
             raise ValueError(f"Unknown question ids in response: {unknown_ids}")
 
-        for question_id, question in by_question_id.items():
-            if question_id not in answers:
-                raise ValueError(f"Missing answer for question '{question_id}'")
-
-            raw_value = answers[question_id]
+        for question_id, raw_value in answers.items():
+            question = by_question_id[question_id]
             option_ids = {option.id for option in question.options}
 
             if question.allow_multiple:

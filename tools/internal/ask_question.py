@@ -78,7 +78,6 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 )
 async def ask_question(
     questions: list[QuestionPayload],
-    timeout_seconds: int = 300,
     **kwargs,
 ) -> AsyncGenerator[Any, None]:
     """
@@ -93,12 +92,10 @@ async def ask_question(
             - allow_multiple: optional bool
             - allow_freeform: optional bool
             Never call this tool without the `questions` array.
-        timeout_seconds: Maximum time to wait for user response.
 
     Remaining kwargs are framework-injected (call_id, conversation_id, etc.).
     """
     parsed_questions = _validate_questions(questions)
-    timeout_seconds = max(30, min(int(timeout_seconds), 3600))
 
     manager = get_question_manager()
 
@@ -112,7 +109,6 @@ async def ask_question(
         conversation_id=kwargs.get("conversation_id"),
         user_id=kwargs.get("user_id"),
         call_id=call_id,
-        timeout_seconds=timeout_seconds,
     )
 
     response_future = manager.register_request(request)
@@ -126,7 +122,6 @@ async def ask_question(
             "id": request.id,
             "tool_name": request.tool_name,
             "questions": [q.model_dump() for q in parsed_questions],
-            "timeout": timeout_seconds,
             "conversation_id": request.conversation_id,
             "call_id": call_id,
         },
@@ -135,23 +130,6 @@ async def ask_question(
 
     try:
         response = await response_future
-    except TimeoutError as e:
-        yield Event(
-            type=EventType.QUESTION_TIMEOUT,
-            call_id=call_id,
-            parent_call_id=kwargs.get("parent_call_id"),
-            root_call_id=kwargs.get("root_call_id"),
-            content={"id": request.id, "tool_name": request.tool_name, "timeout": timeout_seconds},
-            metadata=_BASE_METADATA.with_description("Question timed out"),
-        )
-        raise ToolExecutionError(
-            message=f"Question request timed out after {timeout_seconds} seconds",
-            tool_name="ask_question",
-            inputs={"request_id": request.id},
-            execution_id=call_id,
-            is_retryable=False,
-            error_type="QUESTION_TIMEOUT",
-        ) from e
     except asyncio.CancelledError:
         await manager.cancel_request(request.id)
         raise
