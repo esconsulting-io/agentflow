@@ -5,10 +5,10 @@ Question workflow models for structured user elicitation.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field
 
 QuestionAnswer: TypeAlias = str | list[str]
 
@@ -40,30 +40,6 @@ class QuestionRequest(BaseModel):
     user_id: str | None = None
     call_id: str | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    timeout_seconds: int = Field(300, ge=30, le=3600)
-    expires_at: datetime | None = None
-
-    model_config = ConfigDict(validate_assignment=True)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _set_expiration(cls, values):
-        if isinstance(values, dict) and ("expires_at" not in values or values["expires_at"] is None):
-            timestamp = values.get("timestamp", datetime.now(timezone.utc))
-            timeout = values.get("timeout_seconds", 300)
-            values["expires_at"] = timestamp + timedelta(seconds=timeout)
-        return values
-
-    def is_expired(self) -> bool:
-        return bool(self.expires_at and datetime.now(timezone.utc) > self.expires_at)
-
-    def time_remaining(self) -> int:
-        if not self.expires_at:
-            return 0
-        if self.is_expired():
-            return 0
-        remaining = (self.expires_at - datetime.now(timezone.utc)).total_seconds()
-        return max(0, int(remaining))
 
 
 class QuestionResponse(BaseModel):

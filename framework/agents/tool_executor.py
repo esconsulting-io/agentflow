@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import JobMetadata, create_job, get_status
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
@@ -618,16 +619,27 @@ class ToolExecutor:
                     try:
                         tool_result_data = tool_results.get(tool_call_id, {})
                         result = tool_result_data.get("result")
+                        persisted_request_status = None
+                        try:
+                            db = await get_database()
+                            persisted_parts = await db.get_parts_by_call_id(tool_call_id)
+                            persisted_request = next((p for p in persisted_parts if p.part_id == tool_call_id), None)
+                            persisted_request_status = (
+                                str(persisted_request.status) if persisted_request and persisted_request.status else None
+                            )
+                        except Exception as e:
+                            _record_context_error("get_persisted_execution_part_status", e)
                         was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
                         is_background_pending = (
                             isinstance(result, dict)
                             and result.get("mode") == "non_blocking"
                             and str(result.get("status")) in {"running", "queued", "processing"}
                         )
+                        is_persisted_cancelled = persisted_request_status == "cancelled"
                         is_cancelled_result = (
                             isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
                         )
-                        is_cancelled = is_cancelled_result or (
+                        is_cancelled = is_persisted_cancelled or is_cancelled_result or (
                             was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
                         )
                         if isinstance(result, dict):
@@ -638,6 +650,8 @@ class ToolExecutor:
                             output_data = {"result": str(result), "type": "other"}
                         else:
                             output_data = None
+                        if is_persisted_cancelled and not is_cancelled_result:
+                            output_data = {"cancelled": True}
                         exec_status = (
                             "cancelled"
                             if is_cancelled

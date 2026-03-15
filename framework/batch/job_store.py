@@ -37,6 +37,29 @@ class JobMetadata:
         return json.dumps(payload)
 
 
+def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
+    """Parse persisted job metadata into a dict."""
+    metadata = job.get("metadata")
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
+    if not isinstance(metadata, dict):
+        raise ValueError("Job metadata is missing or invalid.")
+    return metadata
+
+
+def validate_async_job_access(job: dict[str, Any], current_user_id: str | None) -> dict[str, Any]:
+    """Validate that a job is a supported async task visible to the current user."""
+    metadata = parse_job_metadata(job)
+    operation = metadata.get("operation")
+    if operation not in ASYNC_JOB_OPERATIONS:
+        raise ValueError(f"Job is not a supported background async run (operation={operation!r}).")
+
+    owner_id = job.get("created_by_user_id")
+    if current_user_id and owner_id and owner_id != current_user_id:
+        raise PermissionError("Background task does not belong to the current user.")
+    return metadata
+
+
 async def create_job(
     job_id: str,
     user_id: str | None,
@@ -769,6 +792,8 @@ async def recover_stale_async_jobs(
 __all__ = [
     "ASYNC_JOB_OPERATIONS",
     "JobMetadata",
+    "parse_job_metadata",
+    "validate_async_job_access",
     "create_job",
     "mark_processing",
     "mark_completed",

@@ -11,6 +11,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Capability blocks
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
+from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
@@ -20,11 +21,17 @@ from framework.prompts.blocks.capabilities.structured_output_enforcement import 
 from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import (
+    ARTIFACT_COMPANY_NEWS,
+    ARTIFACT_DRAFT_ACCOUNT_SUMMARY,
     ARTIFACT_DRAFT_EMAIL,
     ARTIFACT_DRAFT_MEETING_INVITE,
     ARTIFACT_DRAFT_SCHEDULED_TASK,
+    ARTIFACT_DRAFT_SLACK_MESSAGE,
     ARTIFACT_DRAFT_TASK,
+    ARTIFACT_SLACK_CHANNEL_HISTORY,
+    ARTIFACT_SLACK_THREAD_HISTORY,
     UI,
+    UI_CORE,
 )
 from framework.prompts.blocks.context.custom import get_custom_context
 
@@ -134,10 +141,17 @@ BLOCKS: dict[str, str] = {
     "sub_agent_context": SUB_AGENT_CONTEXT,
     "tool_guidance": TOOL_GUIDANCE,
     "ui": UI,
+    "ui_core": UI_CORE,
+    "citations": CITATIONS,
     "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
     "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
     "artifact_draft_scheduled_task": ARTIFACT_DRAFT_SCHEDULED_TASK,
     "artifact_draft_task": ARTIFACT_DRAFT_TASK,
+    "artifact_draft_slack_message": ARTIFACT_DRAFT_SLACK_MESSAGE,
+    "artifact_slack_channel_history": ARTIFACT_SLACK_CHANNEL_HISTORY,
+    "artifact_slack_thread_history": ARTIFACT_SLACK_THREAD_HISTORY,
+    "artifact_draft_account_summary": ARTIFACT_DRAFT_ACCOUNT_SUMMARY,
+    "artifact_company_news": ARTIFACT_COMPANY_NEWS,
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
@@ -164,6 +178,8 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "instructions": "core",
     "answer_format": "core",
     "sub_agent_context": "core",
+    "ui_core": "capabilities",
+    "citations": "capabilities",
     "datetime": "context",
     "examples": "context",
     "custom": "context",
@@ -198,10 +214,17 @@ __all__ = [
     "SUB_AGENT_CONTEXT",
     "TOOL_GUIDANCE",
     "UI",
+    "UI_CORE",
+    "CITATIONS",
+    "ARTIFACT_COMPANY_NEWS",
+    "ARTIFACT_DRAFT_ACCOUNT_SUMMARY",
     "ARTIFACT_DRAFT_EMAIL",
     "ARTIFACT_DRAFT_MEETING_INVITE",
     "ARTIFACT_DRAFT_SCHEDULED_TASK",
+    "ARTIFACT_DRAFT_SLACK_MESSAGE",
     "ARTIFACT_DRAFT_TASK",
+    "ARTIFACT_SLACK_CHANNEL_HISTORY",
+    "ARTIFACT_SLACK_THREAD_HISTORY",
     "SALESFORCE_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",

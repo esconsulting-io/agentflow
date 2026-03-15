@@ -238,7 +238,7 @@ query TasksQuery($query: QueryPayload) {
     agent="TasksAgent",
     name="create_task",
     label="Create Task",
-    description="Create a new task in Syncly with optional details like description, due date, and assignees.",
+    description="Create a new task in Syncly with optional details like description, due date, and assignees. Returns the created task object with id, name, status, and other fields.",
     tags=["tasks", "create", "graphql"],
     group="Tasks",
     icon="plus",
@@ -459,7 +459,8 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
     label="List Tasks",
     description=(
         "Retrieve tasks from Syncly. Call without parameters to get all tasks. "
-        "Use completed=false to filter for outstanding/incomplete tasks only."
+        "Use completed=false to filter for outstanding/incomplete tasks only. "
+        "Returns {tasks: [...], total: int}. Each task has id, name, status, dueAt, assignees."
     ),
     tags=["tasks", "list", "graphql"],
     group="Tasks",

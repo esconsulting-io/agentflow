@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 import sqlalchemy as sa
@@ -9,6 +10,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
 logger = get_logger()
+
+_batch_worker_task: asyncio.Task | None = None
 
 
 @asynccontextmanager
@@ -40,12 +43,25 @@ async def lifespan(app: FastAPI):
     if application._startup_tenant:
         await _load_public_knowledge_bases_from_database()
 
+    # Start in-process background batch worker
+    global _batch_worker_task
+    _batch_worker_task = asyncio.create_task(_run_batch_worker())
+    logger.info("Background batch worker started")
+
     logger.info("Application startup complete.")
 
     try:
         yield
     finally:
         logger.info("Starting application shutdown cleanup...")
+
+        if _batch_worker_task and not _batch_worker_task.done():
+            _batch_worker_task.cancel()
+            try:
+                await _batch_worker_task
+            except asyncio.CancelledError:
+                pass
+            logger.info("Background batch worker stopped")
 
         try:
             await application.shutdown()
@@ -133,6 +149,49 @@ async def _cleanup_agents(registry):
         logger.debug("Agent registry cache cleared")
     except Exception as e:
         logger.error(f"Error cleaning up agents: {e}", exc_info=True)
+
+
+async def _run_batch_worker() -> None:
+    """Poll queued background tasks across tenant databases active in this process."""
+    from urllib.parse import urlparse
+
+    from framework.database.connection import get_initialized_tenants, set_current_tenant
+    from framework.workers.batch_worker import BatchJobWorker
+
+    database_url = os.getenv("DATABASE_URL", "")
+    default_tenant = (urlparse(database_url).path or "").lstrip("/") or os.getenv("TENANT")
+
+    POLL_INTERVAL = 10
+    workers: dict[str, BatchJobWorker] = {}
+    warned_missing_tenants = False
+
+    while True:
+        try:
+            tenant_names = set(get_initialized_tenants())
+            if default_tenant:
+                tenant_names.add(default_tenant)
+
+            if not tenant_names:
+                if not warned_missing_tenants:
+                    logger.warning("Background batch worker has no tenant databases to poll yet")
+                    warned_missing_tenants = True
+            else:
+                warned_missing_tenants = False
+                for tenant_name in sorted(tenant_names):
+                    set_current_tenant(tenant_name)
+                    worker = workers.get(tenant_name)
+                    if worker is None:
+                        worker = BatchJobWorker(tenant=tenant_name)
+                        workers[tenant_name] = worker
+                    await worker.poll()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Batch worker poll error", exc_info=True)
+        finally:
+            set_current_tenant(None)
+
+        await asyncio.sleep(POLL_INTERVAL)
 
 
 def _cleanup_services():

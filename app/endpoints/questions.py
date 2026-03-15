@@ -40,9 +40,6 @@ async def respond_to_question(
     """
     Submit answers to a pending structured question request.
     """
-    if not response_data.answers:
-        raise HTTPException(status_code=400, detail="answers must include at least one question response")
-
     manager = get_question_manager()
     try:
         success = await manager.respond_to_question(

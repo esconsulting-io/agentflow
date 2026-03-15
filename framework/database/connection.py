@@ -42,6 +42,11 @@ def get_current_tenant() -> str | None:
     return _current_tenant.get()
 
 
+def get_initialized_tenants() -> list[str]:
+    """Return tenant names with initialized database instances in this process."""
+    return list(_tenant_database_instances.keys())
+
+
 async def _get_tenant_lock(tenant_name: str) -> asyncio.Lock:
     """Get/create a per-tenant initialization lock."""
     async with _tenant_init_locks_guard:
@@ -214,4 +219,5 @@ __all__ = [
     "create_database_instance",
     "set_current_tenant",
     "get_current_tenant",
+    "get_initialized_tenants",
 ]

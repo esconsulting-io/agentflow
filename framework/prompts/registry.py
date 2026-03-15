@@ -9,7 +9,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "communication",
         "instructions",
-        "ui",
+        "ui_core",
         "tool_guidance",
         "error_handling",
         "knowledge_bases",
@@ -23,11 +23,19 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "available_skills",
         "error_handling",
         "knowledge_bases",
-        "ui",
+        "ui_core",
+        "artifact_draft_email",
+        "artifact_draft_meeting_invite",
+        "artifact_draft_slack_message",
+        "artifact_slack_channel_history",
+        "artifact_slack_thread_history",
+        "artifact_draft_account_summary",
+        "artifact_company_news",
     ],
     "SalesforceAgent": [
         "role",
         "sub_agent_context",
+        "tool_guidance",
         "salesforce_operations",
         "available_skills",
         "error_handling",
@@ -35,6 +43,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "MeetingsAgent": [
         "role",
         "sub_agent_context",
+        "tool_guidance",
         "artifact_draft_meeting_invite",
         "available_skills",
         "error_handling",
@@ -42,6 +51,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "EmailsAgent": [
         "role",
         "sub_agent_context",
+        "tool_guidance",
         "artifact_draft_email",
         "available_skills",
         "error_handling",
@@ -49,12 +59,14 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "RecordsAgent": [
         "role",
         "sub_agent_context",
+        "tool_guidance",
         "available_skills",
         "error_handling",
     ],
     "TasksAgent": [
         "role",
         "sub_agent_context",
+        "tool_guidance",
         "artifact_draft_scheduled_task",
         "artifact_draft_task",
         "error_handling",
@@ -62,6 +74,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "ResearchAgent": [
         "role",
         "sub_agent_context",
+        "tool_guidance",
         "error_handling",
     ],
 }

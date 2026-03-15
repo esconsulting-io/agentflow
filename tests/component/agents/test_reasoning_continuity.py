@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
 from framework.models.executable import EventMetadata, EventType, ExecutionContext
@@ -511,6 +512,122 @@ class TestResponseIdChaining:
         )
         assert context.custom_metrics.get("last_response_id") == "resp_recovered"
         assert context.custom_metrics.get("last_response_provider") == "openai"
+
+    @pytest.mark.asyncio
+    async def test_interrupted_tool_turn_clears_previous_response_id_before_new_user_turn(self, isolated_registry):
+        """A new user turn after an interrupted tool turn falls back to full local history."""
+        mock_llm = MockLLMServiceWithReasoning(
+            response_id="resp_fresh_chain",
+            responses=["Recovered from interrupted tool turn."],
+        )
+        ServiceRegistry.register("llm_service", mock_llm)
+        agent = Agent(name="TestAgent")
+        agent.memory_manager.manage_conversation_history = AsyncMock(
+            side_effect=lambda history, **kwargs: history
+        )
+
+        context = ExecutionContext(
+            call_id="test_interrupted_tool_turn",
+            conversation_id="conv_interrupted_tool_turn",
+            conversation_history=[
+                {
+                    "role": MessageRole.ASSISTANT,
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_pending",
+                            "type": "function",
+                            "function": {"name": "ask_question", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {
+                    "role": MessageRole.TOOL,
+                    "tool_call_id": "call_pending",
+                    "name": "ask_question",
+                    "content": '{"status":"cancelled","tool_call_id":"call_pending"}',
+                },
+            ],
+        )
+
+        with (
+            patch(
+                "framework.agents.agent.ConversationService.get_last_response_id",
+                new=AsyncMock(return_value="resp_interrupted"),
+            ),
+            patch(
+                "framework.agents.agent.ConversationService.clear_last_response_id",
+                new=AsyncMock(),
+            ) as mock_clear_last_response_id,
+            patch(
+                "framework.agents.agent.ConversationService.set_last_response_id",
+                new=AsyncMock(),
+            ) as mock_set_last_response_id,
+            patch(
+                "framework.agents.agent.ExecutionService.record_text_segment",
+                new=AsyncMock(),
+            ),
+            patch(
+                "framework.agents.agent.ExecutionService.log_execution_metrics",
+                new=AsyncMock(),
+            ),
+        ):
+            async for _ in agent._do(
+                "continue chatting",
+                context,
+                enable_retrieval=False,
+                enable_planning=False,
+                enable_reflection=False,
+            ):
+                pass
+
+        assert mock_llm._last_previous_response_id is None
+        mock_clear_last_response_id.assert_awaited_once_with("conv_interrupted_tool_turn")
+        mock_set_last_response_id.assert_awaited_once_with(
+            "conv_interrupted_tool_turn",
+            "resp_fresh_chain",
+            "openai",
+        )
+        assert context.custom_metrics.get("last_response_id") == "resp_fresh_chain"
+        assert context.custom_metrics.get("last_response_provider") == "openai"
+
+    @pytest.mark.asyncio
+    async def test_cancelled_root_execution_clears_previous_response_id(self, isolated_registry):
+        """Cancelled root executions clear the persisted response chain for the next turn."""
+
+        async def _cancelled_do(self, input, context, **kwargs):
+            raise OperationCancelled(context.call_id)
+            yield  # noqa: F841 — unreachable; required to make this an async generator matching _do's signature
+
+        agent = Agent(name="TestAgent")
+
+        with (
+            patch.object(Agent, "_do", new=_cancelled_do),
+            patch(
+                "framework.services.conversation_service.ConversationService.clear_last_response_id",
+                new=AsyncMock(),
+            ) as mock_clear_last_response_id,
+            patch(
+                "framework.services.execution_service.ExecutionService.record_text_segment",
+                new=AsyncMock(),
+            ),
+            patch(
+                "framework.services.execution_service.ExecutionService.log_execution_metrics",
+                new=AsyncMock(),
+            ),
+        ):
+            events = [
+                event
+                async for event in agent.run(
+                    input="stop this",
+                    stream=False,
+                    conversation_id="conv_cancelled_chain",
+                )
+            ]
+
+        assert events[-1].type == EventType.ERROR
+        assert events[-1].content["error_type"] == "OperationCancelled"
+        mock_clear_last_response_id.assert_awaited_once_with("conv_cancelled_chain")
 
     @pytest.mark.asyncio
     async def test_xai_previous_response_id_passed_to_create_response(self, isolated_registry):

@@ -58,6 +58,7 @@ from framework.services.sfdc_context_service import (
     build_sfdc_user_context_block,
     get_sfdc_entity_contexts,
 )
+from framework.services.slack_context_service import get_slack_entity_contexts
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
@@ -116,6 +117,24 @@ async def _load_user_settings(user_id: str) -> dict[str, Any]:
     settings_service = await get_settings_service()
     settings = await settings_service.get_settings(user_id=user_id)
     return settings if isinstance(settings, dict) else {}
+
+
+async def _init_authenticated_request(
+    *,
+    current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None,
+    agent_id: str,
+) -> tuple[dict[str, Any], Any]:
+    """Common request init: set tool context, load user settings + agent in parallel.
+
+    Returns (user_settings, agent).
+    """
+    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    user_settings, agent = await asyncio.gather(
+        _load_user_settings(current_user.auth0_user_id),
+        get_agent_by_id(agent_id),
+    )
+    return user_settings, agent
 
 
 async def _fetch_user_profile() -> dict[str, Any]:
@@ -399,15 +418,10 @@ async def chat_with_agent(
     """
     # Streaming and non-streaming paths share most prep logic
     try:
-        _set_request_tool_context(
+        user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
-        )
-
-        # Load user settings and agent concurrently — both are independent.
-        user_settings, agent = await asyncio.gather(
-            _load_user_settings(current_user.auth0_user_id),
-            get_agent_by_id(agent_id),
+            agent_id=agent_id,
         )
 
         # Apply user's default model from DB settings (only if not overridden)
@@ -432,62 +446,37 @@ async def chat_with_agent(
             },
         )
 
-        # Conversation history used for execution context.
-        # Single source of truth: for existing conversations, always rebuild from
-        # persisted conversation_parts (never trust client-supplied history).
-        conversation_history: list[dict[str, Any]] = []
-        conversation_history_seq_map: list[int | None] | None = None
-        if not is_new_conversation:
-            from framework.agents.agent import Agent
+        # --- Parallel pre-LLM setup ---
+        # After _ensure_conversation_exists, these are all independent:
+        # history rebuild, attachment processing, SFDC entities, KB search,
+        # user profile, SFDC context block.
 
-            try:
-                conversation_history, conversation_history_seq_map = await Agent._rebuild_llm_history_from_parts(
-                    conversation_id,
-                    parent_call_id=None,
-                    include_seq_map=True,
-                )
-            except ValueError as e:
-                logger.warning(
-                    "Skipping canonical history for conversation '%s' due to integrity validation: %s",
-                    conversation_id,
-                    e,
-                )
-                conversation_history = []
-                conversation_history_seq_map = None
-        llm_input = request.message
-        vision_message_parts = None
+        async def _rebuild_history():
+            if not is_new_conversation:
+                from framework.agents.agent import Agent
 
-        # Process attachments
-        try:
-            file_contents = await gather_attachment_contents(request.attachment_ids)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if request.attachment_ids and not file_contents:
-            raise HTTPException(status_code=400, detail="No valid attachments found")
-
-        # Auto-select vision model if images present
-        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)
-        if has_images and not request.model_override:
-            request.model_override = get_default_vision_model()
-
-        # Format message with attachments
-        if file_contents:
-            llm_input, vision_message_parts = format_message_with_attachments(
-                message=request.message,
-                file_contents=file_contents,
-                model_override=request.model_override,
-                image_detail=request.image_detail,
-                has_images=has_images,
-            )
-
-        # Parallelize independent context fetching (SFDC + KB search)
-        # Both can run concurrently since they don't depend on each other.
-        sfdc_entities: list[dict[str, Any]] = []
-        kb_results = None
+                try:
+                    return await Agent._rebuild_llm_history_from_parts(
+                        conversation_id,
+                        parent_call_id=None,
+                        include_seq_map=True,
+                    )
+                except ValueError as e:
+                    logger.warning(
+                        "Skipping canonical history for conversation '%s' due to integrity validation: %s",
+                        conversation_id,
+                        e,
+                    )
+            return [], None
 
         async def _fetch_sfdc():
             if request.sfdc_context_ids:
                 return await get_sfdc_entity_contexts(request.sfdc_context_ids)
+            return []
+
+        async def _fetch_slack():
+            if request.slack_context_ids:
+                return await get_slack_entity_contexts(request.slack_context_ids)
             return []
 
         async def _search_kb():
@@ -504,18 +493,65 @@ async def chat_with_agent(
                     return search_result
             return None
 
-        # Run in parallel if either needed
-        if request.sfdc_context_ids or request.knowledge_base_ids:
-            sfdc_entities, kb_results = await asyncio.gather(_fetch_sfdc(), _search_kb())
+        async def _fetch_attachments():
+            try:
+                return await gather_attachment_contents(request.attachment_ids)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # Single gather for all independent operations
+        (
+            history_result,
+            file_contents,
+            sfdc_entities,
+            slack_entities,
+            kb_results,
+            user_profile,
+            sfdc_block,
+        ) = await asyncio.gather(
+            _rebuild_history(),
+            _fetch_attachments(),
+            _fetch_sfdc(),
+            _fetch_slack(),
+            _search_kb(),
+            _fetch_user_profile(),
+            build_sfdc_user_context_block(),
+        )
+
+        conversation_history, conversation_history_seq_map = history_result
+        if conversation_history is None:
+            conversation_history = []
+
+        if request.attachment_ids and not file_contents:
+            raise HTTPException(status_code=400, detail="No valid attachments found")
+
+        llm_input = request.message
+        vision_message_parts = None
+
+        # Auto-select vision model if images present
+        has_images = any(fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents)
+        if has_images and not request.model_override:
+            request.model_override = get_default_vision_model()
+
+        # Format message with attachments
+        if file_contents:
+            llm_input, vision_message_parts = format_message_with_attachments(
+                message=request.message,
+                file_contents=file_contents,
+                model_override=request.model_override,
+                image_detail=request.image_detail,
+                has_images=has_images,
+            )
 
         # Context aggregation (entities + KB + attachments) into final LLM input
+        all_entities = sfdc_entities + slack_entities
         enrichment_data: dict[str, Any] | None = None
-        if kb_results or file_contents or sfdc_entities:
+        if kb_results or file_contents or all_entities:
             packed = add_prompt_context(
                 message=llm_input,
                 kb_results=kb_results,
                 file_contents=file_contents,
-                entities=sfdc_entities,
+                entities=all_entities,
             )
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
@@ -531,7 +567,6 @@ async def chat_with_agent(
             updated_vision_parts if updated_vision_parts is not None else llm_input
         )
 
-        # Final token validation for the complete LLM input
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
         max_context_tokens = get_model_context_window(token_count_model) or 100_000
 
@@ -539,8 +574,9 @@ async def chat_with_agent(
             messages_for_count = [{"role": "user", "content": updated_vision_parts}]
         else:
             messages_for_count = [{"role": "user", "content": llm_input}]
-        token_counter_fn = cast(Callable[..., int] | None, getattr(litellm, "token_counter", None))
+
         total_tokens: int | None = None
+        token_counter_fn = cast(Callable[..., int] | None, getattr(litellm, "token_counter", None))
         if token_counter_fn is not None:
             try:
                 total_tokens = token_counter_fn(model=token_count_model, messages=messages_for_count)
@@ -574,12 +610,6 @@ async def chat_with_agent(
             conversation_history.append({"role": "user", "content": updated_vision_parts})
             if conversation_history_seq_map is not None:
                 conversation_history_seq_map.append(None)
-
-        # Build per-request context (user profile + SFDC org context) for system prompt injection.
-        user_profile, sfdc_block = await asyncio.gather(
-            _fetch_user_profile(),
-            build_sfdc_user_context_block(),
-        )
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
@@ -728,12 +758,12 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     try:
-        _set_request_tool_context(
+        user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
+            agent_id=agent_id,
         )
 
-        agent = await get_agent_by_id(agent_id)
         sub_agent = await agent.get_sub_agent(subagent_id)
 
         if not sub_agent:
@@ -760,7 +790,7 @@ async def run_sub_agent_directly(
             include_llm_overrides=True,
         )
 
-        # Reserve a unique seq range and persist raw user message.
+        # Reserve seq and build request context — independent, run in parallel.
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
             message_id=message_id,
@@ -769,8 +799,6 @@ async def run_sub_agent_directly(
             turn_input=build_turn_input_artifact(request.message),
         )
 
-        # Per-request context for sub-agent system prompt.
-        user_settings = await _load_user_settings(current_user.auth0_user_id)
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,

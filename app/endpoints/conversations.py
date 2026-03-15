@@ -674,7 +674,11 @@ def _build_timeline_from_parts(
             try:
                 asst_metadata = _build_assistant_metadata(metric, root_call_id)
             except ValueError as e:
-                logger.warning("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
+                user_extra = getattr(user_part, "extra_metadata", None) or {}
+                if bool(user_extra.get("ui_hidden")):
+                    logger.debug("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
+                else:
+                    logger.warning("Missing execution metric for assistant turn (call_id=%s): %s", root_call_id, e)
                 asst_metadata = {}
 
         if is_error_root:

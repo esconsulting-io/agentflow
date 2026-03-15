@@ -314,7 +314,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 stmt = text(
                     """
                     UPDATE conversations
-                    SET next_seq = next_seq + :block_size
+                    SET next_seq = next_seq + :block_size,
+                        updated_at = now()
                     WHERE conversation_id = :conversation_id
                     RETURNING next_seq - :block_size AS start_seq
                     """

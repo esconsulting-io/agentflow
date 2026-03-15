@@ -1,0 +1,194 @@
+import asyncio
+import os
+from typing import Any
+
+import httpx
+
+from config.settings import MASTER_AGENT_NAME
+from framework import tool
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+VAPI_BASE_URL = "https://api.vapi.ai"
+POLL_INTERVAL_SECONDS = 5
+POLL_TIMEOUT_SECONDS = 600
+
+
+def _vapi_headers() -> dict[str, str]:
+    api_key = os.getenv("VAPI_API_KEY")
+    if not api_key:
+        raise ValueError("VAPI_API_KEY not found in environment variables")
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _build_system_message(objective: str, context: str | None, contact_name: str | None) -> str:
+    parts = [
+        "You are a voice assistant making an outbound call on behalf of the Syncly team.",
+        f"Your objective for this call: {objective}",
+    ]
+    if contact_name:
+        parts.append(f"You are speaking with {contact_name}.")
+    if context:
+        parts.append(f"Background context:\n{context}")
+    parts.append(
+        "Be professional, concise, and friendly. "
+        "Stay focused on the objective. "
+        "If the person is unavailable or asks to be called back, acknowledge and end politely."
+    )
+    return "\n\n".join(parts)
+
+
+async def _initiate_call(
+    phone_number: str,
+    system_message: str,
+    first_message: str | None,
+    contact_name: str | None,
+) -> dict[str, Any]:
+    phone_number_id = os.getenv("VAPI_PHONE_NUMBER_ID")
+    if not phone_number_id:
+        raise ValueError("VAPI_PHONE_NUMBER_ID not found in environment variables")
+
+    payload: dict[str, Any] = {
+        "assistant": {
+            "transcriber": {"provider": "deepgram", "model": "nova-3"},
+            "model": {
+                "provider": "openai",
+                "model": "gpt-4o",
+                "messages": [{"role": "system", "content": system_message}],
+            },
+            "voice": {"provider": "11labs", "voiceId": "21m00Tcm4TlvDq8ikWAM"},
+        },
+        "phoneNumberId": phone_number_id,
+        "customer": {"number": phone_number},
+    }
+
+    if first_message:
+        payload["assistant"]["firstMessage"] = first_message
+    if contact_name:
+        payload["customer"]["name"] = contact_name
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            f"{VAPI_BASE_URL}/call",
+            headers=_vapi_headers(),
+            json=payload,
+        )
+        if response.status_code != 201:
+            raise Exception(f"Vapi API error (status {response.status_code}): {response.text}")
+        return response.json()
+
+
+async def _poll_call_status(call_id: str) -> dict[str, Any]:
+    """Poll Vapi until the call reaches a terminal state."""
+    elapsed = 0
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        while elapsed < POLL_TIMEOUT_SECONDS:
+            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            elapsed += POLL_INTERVAL_SECONDS
+
+            try:
+                response = await client.get(
+                    f"{VAPI_BASE_URL}/call/{call_id}",
+                    headers=_vapi_headers(),
+                )
+            except httpx.HTTPError as exc:
+                logger.warning("Vapi poll request failed for call %s: %s", call_id, exc)
+                continue
+            if response.status_code != 200:
+                logger.warning(f"Vapi poll returned {response.status_code} for call {call_id}")
+                continue
+
+            data = response.json()
+            status = data.get("status")
+            if status == "ended":
+                return data
+
+    raise TimeoutError(f"Call {call_id} did not complete within {POLL_TIMEOUT_SECONDS}s")
+
+
+def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
+    ended_reason = call_data.get("endedReason", "unknown")
+
+    status_map = {
+        "assistant-error": "failed",
+        "phone-call-provider-bypass-enabled-but-no-call-received": "failed",
+        "pipeline-error-openai-llm-failed": "failed",
+        "customer-busy": "busy",
+        "customer-did-not-answer": "no_answer",
+        "customer-did-not-give-microphone-permission": "failed",
+    }
+    resolved_status = status_map.get(ended_reason, "completed")
+
+    started_at = call_data.get("startedAt")
+    ended_at = call_data.get("endedAt")
+    duration = None
+    if started_at and ended_at:
+        from datetime import datetime, timezone
+
+        start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
+        duration = int((end - start).total_seconds())
+
+    return {
+        "call_id": call_data.get("id"),
+        "status": resolved_status,
+        "ended_reason": ended_reason,
+        "duration_seconds": duration,
+        "transcript": call_data.get("transcript", ""),
+        "summary": call_data.get("summary", ""),
+        "recording_url": call_data.get("recordingUrl"),
+        "cost": call_data.get("cost"),
+    }
+
+
+@tool(
+    agent=MASTER_AGENT_NAME,
+    name="make_call",
+    label="Make Call",
+    description=(
+        "Place an outbound voice call to a phone number. "
+        "A voice agent will conduct the conversation based on the objective you provide. "
+        "Returns the call transcript and outcome when the call ends. "
+        "This tool is long-running — use blocking=false for calls expected to last more than a few seconds."
+    ),
+    tags=["voice", "call", "phone", "outbound"],
+    group="Voice",
+    icon="phone",
+    icon_type="heroicon",
+    require_approval=True,
+)
+async def make_call(
+    phone_number: str,
+    objective: str,
+    context: str | None = None,
+    first_message: str | None = None,
+    contact_name: str | None = None,
+) -> dict[str, Any]:
+    """
+    Place an outbound voice call via Vapi.
+
+    Args:
+        phone_number: Target phone number in E.164 format (e.g. +14155551234)
+        objective: What the call should accomplish — used to instruct the voice agent
+        context: Background information the voice agent should know (account details, prior interactions, etc.)
+        first_message: Specific opening line for the voice agent to say when the call connects
+        contact_name: Name of the person being called, for personalization
+
+    Returns:
+        dict: Call outcome including status, transcript, summary, duration, and recording URL
+    """
+    system_message = _build_system_message(objective, context, contact_name)
+
+    logger.info(f"Initiating voice call to {phone_number}")
+    call_data = await _initiate_call(phone_number, system_message, first_message, contact_name)
+    call_id = call_data["id"]
+    logger.info(f"Call initiated: {call_id}, polling for completion")
+
+    completed = await _poll_call_status(call_id)
+    result = _extract_result(completed)
+    logger.info(f"Call {call_id} finished with status={result['status']}, duration={result['duration_seconds']}s")
+    return result

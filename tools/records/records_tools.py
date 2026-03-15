@@ -430,9 +430,7 @@ def _coerce_record_object_type_or_none(value: Any) -> RecordObjectType | None:
 
 
 def _normalize_object_type(value: str, *, tool_name: str) -> RecordObjectType:
-    raw_value = _require_non_empty_string(
-        value, field_name="object_type", tool_name=tool_name
-    )
+    raw_value = _require_non_empty_string(value, field_name="object_type", tool_name=tool_name)
     normalized = _coerce_record_object_type_or_none(raw_value)
     if normalized is None:
         raise ToolError(
@@ -482,9 +480,7 @@ def _normalize_rep_ids(
 
     normalized: list[str] = []
     for rep_id in rep_ids:
-        normalized.append(
-            _require_non_empty_string(rep_id, field_name="rep_ids[]", tool_name=tool_name)
-        )
+        normalized.append(_require_non_empty_string(rep_id, field_name="rep_ids[]", tool_name=tool_name))
     return normalized
 
 
@@ -494,9 +490,7 @@ def _normalize_optional_field_kind(
     tool_name: str,
 ) -> FieldKind | None:
     if field_kind is not None:
-        normalized = _require_non_empty_string(
-            field_kind, field_name="field_kind", tool_name=tool_name
-        ).lower()
+        normalized = _require_non_empty_string(field_kind, field_name="field_kind", tool_name=tool_name).lower()
         if normalized not in {"builtin", "custom", "metric"}:
             raise ToolError(
                 "field_kind must be one of: builtin, custom, metric",
@@ -544,12 +538,8 @@ def _translate_field_filter(
             tool_name=tool_name,
         )
 
-    field_name = _require_non_empty_string(
-        raw_filter.get("field"), field_name="field", tool_name=tool_name
-    )
-    operator = _require_non_empty_string(
-        raw_filter.get("operator"), field_name="operator", tool_name=tool_name
-    ).lower()
+    field_name = _require_non_empty_string(raw_filter.get("field"), field_name="field", tool_name=tool_name)
+    operator = _require_non_empty_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name).lower()
     resolved_field_name, field_kind, _builtin_field = _resolve_search_field(
         field_name,
         raw_filter.get("field_kind"),
@@ -590,9 +580,7 @@ def _translate_field_filter(
         return {"bool": {"must_not": [{"terms": {path: value}}]}}
 
     if operator == "contains":
-        text_value = _require_non_empty_string(
-            value, field_name="value", tool_name=tool_name
-        )
+        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
         return {
             "wildcard": {
                 path: {
@@ -603,9 +591,7 @@ def _translate_field_filter(
         }
 
     if operator == "not_contains":
-        text_value = _require_non_empty_string(
-            value, field_name="value", tool_name=tool_name
-        )
+        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
         return {
             "bool": {
                 "must_not": [
@@ -690,9 +676,7 @@ def _resolve_sort_path(
 def _normalize_sort_order(sort_order: str | None, *, tool_name: str) -> SortOrder:
     if sort_order is None:
         return "asc"
-    normalized = _require_non_empty_string(
-        sort_order, field_name="sort_order", tool_name=tool_name
-    ).lower()
+    normalized = _require_non_empty_string(sort_order, field_name="sort_order", tool_name=tool_name).lower()
     if normalized not in {"asc", "desc"}:
         raise ToolError(
             "sort_order must be 'asc' or 'desc'",
@@ -722,9 +706,7 @@ async def _build_search_input(
     object_definition: list[dict[str, Any]] = []
 
     if query is not None:
-        normalized_query = _require_non_empty_string(
-            query, field_name="query", tool_name=tool_name
-        )
+        normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
         search_input["query"] = normalized_query
 
     normalized_rep_ids = _normalize_rep_ids(rep_ids, tool_name=tool_name)
@@ -736,14 +718,8 @@ async def _build_search_input(
             object_type,
             tool_name=tool_name,
         )
-        field_mappings = [
-            mapping for mapping in raw_field_mappings if isinstance(mapping, dict)
-        ]
-        object_definition = [
-            definition
-            for definition in raw_object_definition
-            if isinstance(definition, dict)
-        ]
+        field_mappings = [mapping for mapping in raw_field_mappings if isinstance(mapping, dict)]
+        object_definition = [definition for definition in raw_object_definition if isinstance(definition, dict)]
 
     if field_filters is not None:
         if not isinstance(field_filters, list):
@@ -906,11 +882,7 @@ async def _search_object(
 
     return {
         "object_type": object_type,
-        "records": [
-            _compact_search_record(object_type, record)
-            for record in raw_records
-            if isinstance(record, dict)
-        ],
+        "records": [_compact_search_record(object_type, record) for record in raw_records if isinstance(record, dict)],
         "pagination": {
             "offset": pagination.get("offset"),
             "limit": pagination.get("limit"),
@@ -1031,9 +1003,7 @@ def _find_field_mapping(
     tool_name: str,
 ) -> dict[str, Any]:
     if field_id is not None:
-        normalized_id = _require_non_empty_string(
-            field_id, field_name="field_id", tool_name=tool_name
-        )
+        normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
         for mapping in field_mappings:
             if not isinstance(mapping, dict):
                 continue
@@ -1050,9 +1020,7 @@ def _find_field_mapping(
             tool_name=tool_name,
         )
 
-    normalized_name = _require_non_empty_string(
-        field_name, field_name="field_name", tool_name=tool_name
-    ).lower()
+    normalized_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name).lower()
 
     for mapping in field_mappings:
         if not isinstance(mapping, dict):
@@ -1130,17 +1098,11 @@ def _resolve_search_field(
     object_definition: list[dict[str, Any]],
     tool_name: str,
 ) -> tuple[str, FieldKind, dict[str, Any] | None]:
-    normalized_field_name = _require_non_empty_string(
-        field_name, field_name="field_name", tool_name=tool_name
-    )
+    normalized_field_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
     explicit_kind = _normalize_optional_field_kind(field_kind, tool_name=tool_name)
 
-    mapping = _find_field_mapping_or_none(
-        field_mappings, field_name=normalized_field_name
-    )
-    builtin_field = _find_builtin_field_or_none(
-        object_definition, field_name=normalized_field_name
-    )
+    mapping = _find_field_mapping_or_none(field_mappings, field_name=normalized_field_name)
+    builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_field_name)
 
     if explicit_kind == "metric":
         if not mapping or not (mapping.get("readonly") and mapping.get("systemLocked")):
@@ -1169,11 +1131,7 @@ def _resolve_search_field(
         return str(builtin_field.get("name") or normalized_field_name), "builtin", builtin_field
 
     if mapping:
-        inferred_kind: FieldKind = (
-            "metric"
-            if mapping.get("readonly") and mapping.get("systemLocked")
-            else "custom"
-        )
+        inferred_kind: FieldKind = "metric" if mapping.get("readonly") and mapping.get("systemLocked") else "custom"
         return str(mapping.get("name") or normalized_field_name), inferred_kind, mapping
 
     raise ToolError(
@@ -1245,9 +1203,7 @@ async def _get_record_detail(
     *,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_id = _require_non_empty_string(
-        record_id, field_name="record_id", tool_name=tool_name
-    )
+    normalized_id = _require_non_empty_string(record_id, field_name="record_id", tool_name=tool_name)
     variable_name = DETAIL_ID_VARIABLE_BY_OBJECT[object_type]
     response = await execute_graphql(
         DETAIL_OPERATION_BY_OBJECT[object_type],
@@ -1310,18 +1266,14 @@ def _resolve_upsert_field_reference(
     tool_name: str,
 ) -> dict[str, Any]:
     if field_id is not None:
-        normalized_id = _require_non_empty_string(
-            field_id, field_name="field_id", tool_name=tool_name
-        )
+        normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
         for mapping in field_mappings:
             if not isinstance(mapping, dict):
                 continue
             if str(mapping.get("id")) == normalized_id:
                 return _build_mapping_field_reference(mapping)
 
-        builtin_field = _find_builtin_field_or_none(
-            object_definition, field_name=normalized_id
-        )
+        builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_id)
         if builtin_field is not None:
             matching_mapping = _find_field_mapping_or_none(
                 field_mappings,
@@ -1340,12 +1292,8 @@ def _resolve_upsert_field_reference(
             tool_name=tool_name,
         )
 
-    normalized_name = _require_non_empty_string(
-        field_name, field_name="field_name", tool_name=tool_name
-    )
-    builtin_field = _find_builtin_field_or_none(
-        object_definition, field_name=normalized_name
-    )
+    normalized_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
+    builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_name)
     if builtin_field is not None:
         matching_mapping = _find_field_mapping_or_none(
             field_mappings,
@@ -1371,9 +1319,7 @@ async def _search_records_impl(
     limit: int,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_query = _require_non_empty_string(
-        query, field_name="query", tool_name=tool_name
-    )
+    normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
     normalized_limit = _normalize_limit(limit, tool_name=tool_name, max_limit=50)
     object_types = _normalize_object_types(objects, tool_name=tool_name)
     normalized_rep_ids = _normalize_rep_ids(rep_ids, tool_name=tool_name)
@@ -1460,9 +1406,7 @@ def _extract_view_filters(view_filters: Any) -> list[dict[str, Any]]:
             group_filters = raw_group.get("filters")
             if not isinstance(group_filters, list):
                 continue
-            flattened_group_filters.extend(
-                raw_filter for raw_filter in group_filters if isinstance(raw_filter, dict)
-            )
+            flattened_group_filters.extend(raw_filter for raw_filter in group_filters if isinstance(raw_filter, dict))
         if flattened_group_filters:
             return flattened_group_filters
 
@@ -1477,9 +1421,7 @@ def _extract_view_filters(view_filters: Any) -> list[dict[str, Any]]:
         nested_filters = raw_filter.get("filters")
         if isinstance(nested_filters, list):
             flattened_filters.extend(
-                nested_filter
-                for nested_filter in nested_filters
-                if isinstance(nested_filter, dict)
+                nested_filter for nested_filter in nested_filters if isinstance(nested_filter, dict)
             )
             continue
         flattened_filters.append(raw_filter)
@@ -1613,9 +1555,7 @@ def _build_view_list_records_input(
     unsupported_filters: list[str] = []
 
     for filter_config in _extract_view_filters(view_filters):
-        translated_filter, unsupported_filter = _translate_view_filter_to_record_filter(
-            filter_config
-        )
+        translated_filter, unsupported_filter = _translate_view_filter_to_record_filter(filter_config)
         if translated_filter is not None:
             translated_filters.append(translated_filter)
         elif unsupported_filter is not None:
@@ -1642,7 +1582,7 @@ def _build_view_list_records_input(
     agent=RECORDS_AGENT_NAME,
     name="search_records",
     label="Search Records",
-    description="Search warehouse-backed records by fuzzy name. You must specify which object types to search. Use objects=['accounts'] for account lookups, or objects=['accounts', 'contacts', 'opportunities'] when the type is truly unknown.",
+    description="Search warehouse-backed records by fuzzy name. You must specify which object types to search. Use objects=['accounts'] for account lookups, or objects=['accounts', 'contacts', 'opportunities'] when the type is truly unknown. Returns {results: [{id, name, type, fields...}], total: int} grouped by object type.",
     tags=["records", "search", "graphql"],
     group="Records",
     icon="table_cells",
@@ -1679,7 +1619,7 @@ async def search_records(
     agent=RECORDS_AGENT_NAME,
     name="list_records",
     label="List Records",
-    description="Search or filter warehouse-backed account, opportunity, or contact records. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities.",
+    description="Search or filter warehouse-backed account, opportunity, or contact records. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities. Returns {records: [{id, name, fields...}], total: int, hasMore: bool}.",
     tags=["records", "list", "graphql"],
     group="Records",
     icon="table_cells",
@@ -1705,9 +1645,7 @@ async def list_records(
     {"field": "health_score", "field_kind": "custom", "operator": "eq", "value": "green"}
     {"field": "meetings_last_30d", "field_kind": "metric", "operator": "gt", "value": 0}
     """
-    normalized_object_type = _normalize_object_type(
-        object_type, tool_name="list_records"
-    )
+    normalized_object_type = _normalize_object_type(object_type, tool_name="list_records")
     return await _list_records_impl(
         normalized_object_type,
         query=query,
@@ -1742,19 +1680,13 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     opportunity/opportunities. The API contract is canonicalized to the
     plural forms: accounts, contacts, opportunities.
     """
-    normalized_object_type = _normalize_object_type(
-        object_type, tool_name="get_record_fields"
-    )
+    normalized_object_type = _normalize_object_type(object_type, tool_name="get_record_fields")
     field_mappings, object_definition = await _load_record_metadata(
         normalized_object_type,
         tool_name="get_record_fields",
     )
 
-    compact_fields = [
-        _compact_field_mapping(mapping)
-        for mapping in field_mappings
-        if isinstance(mapping, dict)
-    ]
+    compact_fields = [_compact_field_mapping(mapping) for mapping in field_mappings if isinstance(mapping, dict)]
     metric_fields = [field for field in compact_fields if field["is_metric"]]
     mapped_fields = [field for field in compact_fields if not field["is_metric"]]
 
@@ -1798,9 +1730,7 @@ async def get_record(
     record_id: str,
 ) -> dict[str, Any]:
     """Load one record detail payload by object type and record ID."""
-    normalized_object_type = _normalize_object_type(
-        object_type, tool_name="get_record"
-    )
+    normalized_object_type = _normalize_object_type(object_type, tool_name="get_record")
     return {
         "object_type": normalized_object_type,
         "record": await _get_record_detail(
@@ -1829,9 +1759,7 @@ async def list_views(
     """List saved records views and return compact view summaries."""
     normalized_object_type: RecordObjectType | None = None
     if object_type is not None:
-        normalized_object_type = _normalize_object_type(
-            object_type, tool_name="list_views"
-        )
+        normalized_object_type = _normalize_object_type(object_type, tool_name="list_views")
 
     response = await execute_graphql(
         "ListViews",
@@ -1883,9 +1811,7 @@ async def list_views(
 )
 async def get_view(view_uuid: str) -> dict[str, Any]:
     """Load one saved records view by UUID."""
-    normalized_view_uuid = _require_non_empty_string(
-        view_uuid, field_name="view_uuid", tool_name="get_view"
-    )
+    normalized_view_uuid = _require_non_empty_string(view_uuid, field_name="view_uuid", tool_name="get_view")
     response = await execute_graphql(
         "GetView",
         GET_VIEW_QUERY,
@@ -1929,10 +1855,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
         "filter_count": len(active_filters),
         "filter_summaries": [
             summary
-            for summary in (
-                _summarize_view_filter(filter_config)
-                for filter_config in active_filters
-            )
+            for summary in (_summarize_view_filter(filter_config) for filter_config in active_filters)
             if summary is not None
         ],
         "sorting": view_filters.get("sorting") if isinstance(view_filters, dict) else None,
@@ -1972,18 +1895,12 @@ async def record_metric_drilldown(
     Accepted object_type values: account/accounts, contact/contacts,
     opportunity/opportunities.
     """
-    normalized_object_type = _normalize_object_type(
-        object_type, tool_name="record_metric_drilldown"
-    )
+    normalized_object_type = _normalize_object_type(object_type, tool_name="record_metric_drilldown")
     normalized_record_id = _require_non_empty_string(
         record_id, field_name="record_id", tool_name="record_metric_drilldown"
     )
-    normalized_limit = _normalize_limit(
-        limit, tool_name="record_metric_drilldown", max_limit=100
-    )
-    normalized_offset = _normalize_offset(
-        offset, tool_name="record_metric_drilldown"
-    )
+    normalized_limit = _normalize_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
+    normalized_offset = _normalize_offset(offset, tool_name="record_metric_drilldown")
 
     field_mappings, _ = await _load_record_metadata(
         normalized_object_type,
@@ -2076,15 +1993,9 @@ async def update_record_field(
     Accepted object_type values: account/accounts, contact/contacts,
     opportunity/opportunities.
     """
-    normalized_object_type = _normalize_object_type(
-        object_type, tool_name="update_record_field"
-    )
-    normalized_record_id = _require_non_empty_string(
-        record_id, field_name="record_id", tool_name="update_record_field"
-    )
-    normalized_value = _require_non_empty_string(
-        value, field_name="value", tool_name="update_record_field"
-    )
+    normalized_object_type = _normalize_object_type(object_type, tool_name="update_record_field")
+    normalized_record_id = _require_non_empty_string(record_id, field_name="record_id", tool_name="update_record_field")
+    normalized_value = _require_non_empty_string(value, field_name="value", tool_name="update_record_field")
 
     field_mappings, object_definition = await _load_record_metadata(
         normalized_object_type,
@@ -2274,15 +2185,9 @@ async def create_contact(
 ) -> dict[str, Any]:
     """Create a new contact."""
     input_payload: dict[str, Any] = {
-        "firstName": _require_non_empty_string(
-            first_name, field_name="first_name", tool_name="create_contact"
-        ),
-        "lastName": _require_non_empty_string(
-            last_name, field_name="last_name", tool_name="create_contact"
-        ),
-        "email": _require_non_empty_string(
-            email, field_name="email", tool_name="create_contact"
-        ),
+        "firstName": _require_non_empty_string(first_name, field_name="first_name", tool_name="create_contact"),
+        "lastName": _require_non_empty_string(last_name, field_name="last_name", tool_name="create_contact"),
+        "email": _require_non_empty_string(email, field_name="email", tool_name="create_contact"),
     }
     if record_id is not None:
         input_payload["recordId"] = _require_non_empty_string(
@@ -2566,18 +2471,14 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     Args:
         contact_id: Contact UUID from the warehouse. Use search_records to resolve a name or email first.
     """
-    normalized = _require_non_empty_string(
-        contact_id, field_name="contact_id", tool_name="get_contact_information"
-    )
+    normalized = _require_non_empty_string(contact_id, field_name="contact_id", tool_name="get_contact_information")
     response = await execute_graphql(
         "ContactInformation",
         CONTACT_INFORMATION_QUERY,
         {"contactId": normalized},
         tool_name="get_contact_information",
     )
-    payload = _extract_required_payload(
-        response, "contactInformation", tool_name="get_contact_information"
-    )
+    payload = _extract_required_payload(response, "contactInformation", tool_name="get_contact_information")
     if payload is None:
         raise ToolError(
             f"No contact found for contact_id `{normalized}`",
@@ -2605,18 +2506,14 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     Args:
         account_id: Account UUID from the warehouse. Use search_records to resolve a name or domain first.
     """
-    normalized = _require_non_empty_string(
-        account_id, field_name="account_id", tool_name="get_account_information"
-    )
+    normalized = _require_non_empty_string(account_id, field_name="account_id", tool_name="get_account_information")
     response = await execute_graphql(
         "AccountInformation",
         ACCOUNT_INFORMATION_QUERY,
         {"accountId": normalized},
         tool_name="get_account_information",
     )
-    payload = _extract_required_payload(
-        response, "accountInformation", tool_name="get_account_information"
-    )
+    payload = _extract_required_payload(response, "accountInformation", tool_name="get_account_information")
     if payload is None:
         raise ToolError(
             f"No account found for account_id `{normalized}`",
@@ -2653,9 +2550,7 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
         {"opportunityId": normalized},
         tool_name="get_opportunity_information",
     )
-    payload = _extract_required_payload(
-        response, "opportunityInformation", tool_name="get_opportunity_information"
-    )
+    payload = _extract_required_payload(response, "opportunityInformation", tool_name="get_opportunity_information")
     if payload is None:
         raise ToolError(
             f"No opportunity found for opportunity_id `{normalized}`",
