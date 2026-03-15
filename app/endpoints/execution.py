@@ -567,8 +567,6 @@ async def chat_with_agent(
             updated_vision_parts if updated_vision_parts is not None else llm_input
         )
 
-        # Token validation — use cheap char-based heuristic first, only run
-        # the expensive litellm.token_counter() when input looks large.
         token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
         max_context_tokens = get_model_context_window(token_count_model) or 100_000
 
@@ -577,20 +575,14 @@ async def chat_with_agent(
         else:
             messages_for_count = [{"role": "user", "content": llm_input}]
 
-        # Rough char-based estimate: ~4 chars per token
-        estimated_input_chars = sum(len(str(m.get("content", ""))) for m in messages_for_count)
-        estimated_tokens = estimated_input_chars // 4
         total_tokens: int | None = None
-
-        # Only do expensive token counting if estimate is > 50% of context window
-        if estimated_tokens > max_context_tokens * 0.5:
-            token_counter_fn = cast(Callable[..., int] | None, getattr(litellm, "token_counter", None))
-            if token_counter_fn is not None:
-                try:
-                    total_tokens = token_counter_fn(model=token_count_model, messages=messages_for_count)
-                except Exception as e:
-                    logger.debug(f"Token counting failed for model '{token_count_model}': {e}")
-                    total_tokens = None
+        token_counter_fn = cast(Callable[..., int] | None, getattr(litellm, "token_counter", None))
+        if token_counter_fn is not None:
+            try:
+                total_tokens = token_counter_fn(model=token_count_model, messages=messages_for_count)
+            except Exception as e:
+                logger.debug(f"Token counting failed for model '{token_count_model}': {e}")
+                total_tokens = None
 
         if total_tokens is not None and total_tokens > max_context_tokens:
             context_details = []

@@ -24,6 +24,11 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "error_handling",
         "knowledge_bases",
         "ui_core",
+        "artifact_draft_slack_message",
+        "artifact_slack_channel_history",
+        "artifact_slack_thread_history",
+        "artifact_draft_account_summary",
+        "artifact_company_news",
     ],
     "SalesforceAgent": [
         "role",
