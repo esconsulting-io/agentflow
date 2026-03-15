@@ -1551,6 +1551,13 @@ class Agent(Executable):
                                     ),
                                     None,
                                 )
+                        else:
+                            logger.warning(
+                                "Streamed content diverged from final_response "
+                                "(streamed %d chars, final %d chars); keeping streamed buffer",
+                                len(content_buffer),
+                                len(final_response),
+                            )
                     tool_calls = event.content.get("tool_calls", []) or []
                     turn_reasoning = event.content.get("reasoning_summary") or ""
                     break
