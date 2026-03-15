@@ -1565,7 +1565,7 @@ class Agent(Executable):
                         yield event, None
                         continue
                     if not content_buffer:
-                        content_segment_start_seq = event.seq
+                        content_segment_start_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
                     content_buffer += event.content
                     yield event, None
             elif event.type == EventType.ERROR:
