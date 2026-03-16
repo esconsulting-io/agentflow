@@ -16,6 +16,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
+from tests.utils.mock_services import MockLLMService
 
 
 class TestNestedToolEventStreaming:
@@ -37,20 +38,18 @@ class TestNestedToolEventStreaming:
         """Test that sub-agent tool calls generate visible events AND pass results correctly."""
 
         # Create a simple tool for the sub-agent to use
-        def math_tool(operation: str, a: int, b: int) -> str:
-            """Perform basic math operations."""
-            if operation == "add":
-                return f"Result: {a + b}"
-            elif operation == "multiply":
-                return f"Result: {a * b}"
-            else:
-                return f"Unknown operation: {operation}"
+        def simple_math(a: int, b: int) -> str:
+            """Add two numbers."""
+            return f"Result: {a + b}"
 
-        math_tool_instance = Tool(
-            name="math_tool",
-            description="Perform basic math operations",
-            func=math_tool,
+        simple_math_instance = Tool(
+            name="simple_math",
+            description="Add two numbers",
+            func=simple_math,
         )
+
+        # Use mock LLM so the test doesn't hit a real API
+        mock_llm = MockLLMService()
 
         # Create a sub-agent that uses the math tool
         class MathSubAgent(SubAgent):
@@ -58,13 +57,14 @@ class TestNestedToolEventStreaming:
                 super().__init__(
                     name="MathSubAgent",
                     description="A sub-agent that performs math operations",
+                    llm_service=mock_llm,
                 )
-                self.register_tool(math_tool_instance)
+                self.register_tool(simple_math_instance)
 
         # Create master agent
         class MockMasterAgent(Agent):
             def __init__(self):
-                super().__init__(name="MockMasterAgent", description="Test master agent")
+                super().__init__(name="MockMasterAgent", description="Test master agent", llm_service=mock_llm)
 
         # Set up the agents
         master_agent = MockMasterAgent()
@@ -98,7 +98,7 @@ class TestNestedToolEventStreaming:
         # Execute the sub-agent tool and collect all events
         main_call_id = build_call_id("sub_agent_call")
         async for event in sub_agent_tool.run(
-            input='{"message": "Please add 5 and 3. Use the math_tool for this calculation."}',
+            input='{"message": "Please add 5 and 3 using the simple_math tool."}',
             call_id=main_call_id,
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
@@ -137,7 +137,7 @@ class TestNestedToolEventStreaming:
         for event in events:
             event_content_str = str(event.content).lower()
             # Look for tool names, math operations, or other tool-specific indicators
-            if any(indicator in event_content_str for indicator in ["math_tool", "add", "result:", "tool"]):
+            if any(indicator in event_content_str for indicator in ["simple_math", "add", "result:", "tool"]):
                 tool_related_events.append(event)
 
         assert (

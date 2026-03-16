@@ -127,6 +127,9 @@ class ConversationService:
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
+        from framework.tools.result_cache import get_result_cache
+
+        get_result_cache().clear_conversation(conversation_id)
         db = await get_database()
         return await db.delete_conversation(conversation_id)
 

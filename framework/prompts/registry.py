@@ -21,6 +21,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "communication",
         "tool_guidance",
         "available_skills",
+        "cached_results",
         "error_handling",
         "knowledge_bases",
         "ui_core",
@@ -38,6 +39,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "salesforce_operations",
         "available_skills",
+        "cached_results",
         "error_handling",
     ],
     "MeetingsAgent": [
@@ -46,6 +48,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "artifact_draft_meeting_invite",
         "available_skills",
+        "cached_results",
         "error_handling",
     ],
     "EmailsAgent": [
@@ -54,6 +57,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "artifact_draft_email",
         "available_skills",
+        "cached_results",
         "error_handling",
     ],
     "RecordsAgent": [
@@ -61,6 +65,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "sub_agent_context",
         "tool_guidance",
         "available_skills",
+        "cached_results",
         "error_handling",
     ],
     "TasksAgent": [
@@ -69,6 +74,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "tool_guidance",
         "artifact_draft_scheduled_task",
         "artifact_draft_task",
+        "cached_results",
         "error_handling",
     ],
     "ResearchAgent": [

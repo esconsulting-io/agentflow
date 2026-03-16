@@ -93,8 +93,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
     label="Get Company News",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",
-    icon="news",
-    icon_type="custom",
+    icon="newspaper",
 )
 async def company_news(
     account_id: str,
