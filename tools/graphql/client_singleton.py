@@ -16,8 +16,11 @@ from framework.exceptions import ToolError
 logger = logging.getLogger(__name__)
 
 
-def _get_local_api_env_path() -> Path:
-    return Path(__file__).resolve().parents[4] / "api" / ".env"
+def _get_local_api_env_path() -> Path | None:
+    try:
+        return Path(__file__).resolve().parents[4] / "api" / ".env"
+    except IndexError:
+        return None
 
 
 def get_internal_api_token() -> str:
@@ -25,9 +28,8 @@ def get_internal_api_token() -> str:
     if token:
         return token
 
-    # Local monorepo dev keeps the trusted API token in the sibling api/.env.
     api_env_path = _get_local_api_env_path()
-    if not api_env_path.is_file():
+    if api_env_path is None or not api_env_path.is_file():
         return ""
 
     try:
