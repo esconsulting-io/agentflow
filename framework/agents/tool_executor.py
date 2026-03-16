@@ -18,6 +18,7 @@ from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, Eve
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.result_summarizers import maybe_cache_result
 from framework.utils.serialization import serialize_tool_result
 
 if TYPE_CHECKING:
@@ -734,7 +735,15 @@ class ToolExecutor:
                 ):
                     llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
 
-                content_for_history = serialize_tool_result(llm_result, tool_name)
+                cached = maybe_cache_result(
+                    result=llm_result,
+                    tool_name=tool_name,
+                    conversation_id=context.conversation_id,
+                )
+                content_for_history = serialize_tool_result(
+                    cached if cached is not None else llm_result,
+                    tool_name,
+                )
                 _append_history_message(
                     {
                         "role": MessageRole.TOOL,

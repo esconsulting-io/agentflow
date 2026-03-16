@@ -10,6 +10,7 @@ from typing import Any
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Capability blocks
+from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
@@ -130,6 +131,7 @@ async def build_available_skills_runtime_block(agent_name: str) -> str:
 
 # Block dictionaries for easy lookup
 BLOCKS: dict[str, str] = {
+    "cached_results": CACHED_RESULTS,
     "soul": SOUL,
     "role": ROLE,
     "constitution": CONSTITUTION,
@@ -178,6 +180,7 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "instructions": "core",
     "answer_format": "core",
     "sub_agent_context": "core",
+    "cached_results": "capabilities",
     "ui_core": "capabilities",
     "citations": "capabilities",
     "datetime": "context",
@@ -209,6 +212,7 @@ __all__ = [
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
+    "CACHED_RESULTS",
     "CAPABILITIES",
     "ERROR_HANDLING",
     "SUB_AGENT_CONTEXT",

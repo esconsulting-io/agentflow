@@ -1669,7 +1669,6 @@ async def list_records(
     tags=["records", "fields", "metadata", "graphql"],
     group="Records",
     icon="list_bullet",
-    icon_type="heroicon",
     source_type="records",
 )
 async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any]:
@@ -2461,7 +2460,6 @@ query OpportunityInformation($opportunityId: String!) {
     tags=["records", "contacts", "information", "graphql"],
     group="Records",
     icon="user",
-    icon_type="heroicon",
     source_type="records",
 )
 async def get_contact_information(contact_id: str) -> dict[str, Any]:
@@ -2496,7 +2494,6 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     tags=["records", "accounts", "information", "graphql"],
     group="Records",
     icon="building_office",
-    icon_type="heroicon",
     source_type="records",
 )
 async def get_account_information(account_id: str) -> dict[str, Any]:
@@ -2531,7 +2528,6 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     tags=["records", "opportunities", "information", "graphql"],
     group="Records",
     icon="currency_dollar",
-    icon_type="heroicon",
     source_type="records",
 )
 async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:

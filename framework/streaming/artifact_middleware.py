@@ -55,6 +55,21 @@ PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 ID_ATTR_PATTERN = re.compile(r'id=["\']([^"\']+)["\']')
+
+# Pattern to detect self-closing tags with a cache ref attribute.
+# Matches only self-closing syntax (the prompt instructs the LLM to emit these):
+#   <meetings ref="cr_abc123def456" />
+#   <table ref="cr_abc123def456" />
+#   <calendar view="week" ref="cr_abc123def456" />
+CACHE_REF_TAG_PATTERN = re.compile(
+    r"<(\w+)"  # group 1: tag name
+    r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
+    r'\s+ref=["\']'
+    r"(cr_[a-f0-9]+)"  # group 3: cache_id
+    r'["\']'
+    r"((?:\s+[^>]*?)?)"  # group 4: trailing attributes (optional)
+    r"\s*/>"
+)
 VALID_STREAM_STATUSES = {"in_progress", "executing", "complete", "error"}
 ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
     None: {"in_progress"},
@@ -124,14 +139,60 @@ class ArtifactMiddleware:
         else:
             return await self._process_normal_buffer()
 
+    def _expand_cache_refs(self) -> None:
+        """Expand self-closing tags with ref="cr_..." into inline data.
+
+        Looks up the cache_id in ResultCache and replaces the tag with
+        data inlined so the frontend receives a normal artifact/UI component.
+        Respects markdown code context (backtick spans / fenced blocks).
+
+        ``<table ref="cr_abc" />``       → ``<table data='[...]' />``
+        ``<meetings ref="cr_abc" />``    → ``<meetings>[...]</meetings>``
+        ``<calendar ref="cr_abc" />``    → ``<calendar>[...]</calendar>``
+        """
+        from framework.tools.result_cache import get_result_cache
+
+        cache = get_result_cache()
+
+        def _replace(match: re.Match) -> str:
+            # Skip tags inside markdown code blocks / inline code spans
+            if self._is_position_inside_markdown_code(match.start()):
+                return match.group(0)
+
+            tag_name = match.group(1)
+            cache_id = match.group(3)
+
+            items = cache.get_items(self.conversation_id, cache_id)
+            if items is None:
+                logger.warning("Cache ref %s not found, passing tag through", cache_id)
+                return match.group(0)
+
+            data_json = json.dumps(items, default=str)
+
+            # Collect non-ref attributes from groups 2 (before ref) and 4 (after ref)
+            other_attrs = f"{match.group(2)} {match.group(4)}".strip()
+            attr_str = f" {other_attrs}" if other_attrs else ""
+
+            if tag_name == "table":
+                # Table uses data attribute with single-quoted JSON.
+                # Escape any literal single quotes in JSON to avoid breaking the attribute.
+                return f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />"
+            return f"<{tag_name}{attr_str}>{data_json}</{tag_name}>"
+
+        self.buffer = CACHE_REF_TAG_PATTERN.sub(_replace, self.buffer)
+
     async def _process_normal_buffer(self) -> str:
         """Process buffer when not inside a tag.
 
         Handles:
-        1. Self-closing tags (emit complete tag immediately)
-        2. Opening tags (start buffering until closing tag)
-        3. Partial tags at buffer end (keep buffering)
+        1. Cache ref expansion (resolve ref="cr_..." to inline data)
+        2. Self-closing tags (emit complete tag immediately)
+        3. Opening tags (start buffering until closing tag)
+        4. Partial tags at buffer end (keep buffering)
         """
+        # Expand any cache ref tags before other processing
+        self._expand_cache_refs()
+
         # First, check for complete self-closing tags and emit them
         # Process all self-closing tags in sequence
         while True:

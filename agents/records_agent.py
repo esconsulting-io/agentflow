@@ -35,6 +35,20 @@ These are the standard built-in field names per object type. You can use them di
 Call `get_record_fields` only when you need to discover custom columns, metric fields, picklist options, or field IDs not listed above.
 </builtin_field_names>
 
+<records_table_artifact>
+When the user wants to browse, explore, or see a full interactive records table, emit a `records_table` artifact after calling `list_records` or `search_records`. The artifact opens the live records table with rep scoping, filter views, and column management.
+
+Format:
+<records_table>{"object_type": "accounts"}</records_table>
+
+Content fields:
+- `object_type` (required): `"accounts"`, `"opportunities"`, or `"contacts"`
+- `view_id` (optional): UUID of a saved view to apply
+- `total_records` (optional): total count from the tool result
+
+Only emit when showing the interactive table adds value (e.g. "show me my accounts", "pull up the opportunities table"). Do not emit for simple lookups or single-record questions — use text for those.
+</records_table_artifact>
+
 <records_output>
 - Keep record lists concise and include object type plus record ID.
 - Separate evidence from recommendation when comparing records or metrics.
