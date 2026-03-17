@@ -183,6 +183,13 @@ class ConversationMemoryManager:
             return system_msgs + recent_msgs
 
         if not self.config.enable_summarization or not self.llm_service:
+            if target_covered_count > 0:
+                notice = (
+                    f"[Note: {target_covered_count} earlier messages were dropped from context "
+                    "because summarization is not available. If you need details from "
+                    "earlier in the conversation, use tools to look them up.]"
+                )
+                recent_msgs = [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
             return system_msgs + recent_msgs
 
         old_msgs = conversation_msgs[:target_covered_count]
@@ -246,7 +253,12 @@ class ConversationMemoryManager:
                 len(recent_msgs),
                 e,
             )
-            return system_msgs + recent_msgs
+            notice = (
+                f"[Note: {len(old_msgs)} earlier messages could not be summarized and were "
+                "dropped from context. If you need details from earlier in the conversation, "
+                "use tools to look them up rather than relying on memory.]"
+            )
+            return system_msgs + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         if not summary_text.strip():
             return system_msgs + recent_msgs
@@ -582,8 +594,8 @@ Summary:"""
 
             if role in (MessageRole.TOOL, "tool"):
                 if content_text:
-                    if len(content_text) > 200:
-                        formatted.append(f"Tool result: {content_text[:200]}...")
+                    if len(content_text) > 500:
+                        formatted.append(f"Tool result: {content_text[:500]}...")
                     else:
                         formatted.append(f"Tool result: {content_text}")
                 continue

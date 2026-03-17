@@ -5,12 +5,15 @@ from framework.decorators import sub_agent
 from framework.prompts import build_prompt
 from framework.prompts.blocks import build_available_skills_runtime_block
 from framework.prompts.registry import get_agent_blocks
+from framework.services.sfdc_context_service import build_user_context_block
 
 _build_records_available_skills_block = partial(
     build_available_skills_runtime_block, "RecordsAgent"
 )
 
 RECORDS_ROLE = """You are a precise records assistant for Syncly accounts, opportunities, and contacts backed by the warehouse GraphQL API. Answer in one tool call when possible.
+
+Your system context includes the current user's book-of-business overview (account counts, types, open opportunities by stage), rep hierarchy (IC or manager, team size), and fiscal quarter dates. Use these to inform your queries — do not call tools to discover information already in your context. For "my accounts" or "my team" queries, use `rep_ids=["self"]`.
 
 <records_routing>
 - Use `search_records` to resolve names across accounts, opportunities, and contacts when the object type is unclear.
@@ -80,4 +83,5 @@ class RecordsAgent(SubAgent):
 
     runtime_prompt_block_builders = {
         "available_skills": _build_records_available_skills_block,
+        "user_context": build_user_context_block,
     }

@@ -30,15 +30,9 @@ async def search_web(
     and synthesize factual responses. Returns both an AI-generated synthesis and individual sources.
 
     Args:
-        query: The search query
-        num_results: Maximum number of results to return (default: 3, includes AI synthesis + sources)
-        include_metadata: Include detailed source metadata and result classification
-
-    Returns:
-        dict: Search results containing:
-            - First result: AI synthesis/overview (Perplexity's intelligent analysis)
-            - Additional results: Individual source excerpts with attribution
-            - Optional metadata: Source classification, URLs, dates, confidence scores
+        query: The search query.
+        num_results: Max results to return. Includes AI synthesis + individual sources.
+        include_metadata: Include source metadata and result classification.
     """
     api_key = os.getenv("PERPLEXITY_API_KEY")
     if not api_key:

@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
+# Strong references to fire-and-forget tasks to prevent GC before completion.
+_background_tasks: set[asyncio.Task] = set()
+
 
 def remap_history_seq_map(
     *,
@@ -276,6 +279,7 @@ class ToolExecutor:
                     raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
 
                 # Record execution start in database
+                _start_part_coro = None
                 if context.conversation_id:
                     try:
                         display_obj = tool_obj if tool_obj is not None else self.sub_agents.get(tool_name)
@@ -284,7 +288,7 @@ class ToolExecutor:
                         tool_seq = context.next_seq()
                         tool_request_part_seqs[tool_call_id] = tool_seq
                         part_type = "sub_agent_request" if is_sub_agent else "tool_request"
-                        await ExecutionService.start_execution_part(
+                        _start_part_coro = ExecutionService.start_execution_part(
                             call_id=tool_call_id,
                             conversation_id=context.conversation_id,
                             tool_name=tool_name,
@@ -296,8 +300,29 @@ class ToolExecutor:
                             seq=tool_seq,
                             status="queued" if not tool_blocking else "running",
                         )
+                        if is_sub_agent:
+                            # For sub-agents, defer the await — run in parallel below.
+                            pass
+                        else:
+                            # Fire-and-forget for regular tools: this write is
+                            # observability-only and the complete_execution_part
+                            # call after tool completion ensures eventual consistency.
+                            _task = asyncio.create_task(_start_part_coro)
+                            _background_tasks.add(_task)
+
+                            def _on_done(t: asyncio.Task) -> None:
+                                _background_tasks.discard(t)
+                                if t.exception():
+                                    _record_context_error(
+                                        "ExecutionService.start_execution_part (background)",
+                                        t.exception(),
+                                    )
+
+                            _task.add_done_callback(_on_done)
+                            _start_part_coro = None  # already scheduled
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution_part", e)
+                        _start_part_coro = None
 
                 # Execute tool or sub-agent.
                 # Sub-agents must run through the native sub-agent path to avoid
@@ -308,36 +333,64 @@ class ToolExecutor:
                     delegated_query = (
                         tool_args.get("query") or tool_args.get("message") or tool_args.get("input") or str(tool_args)
                     )
+                    # Capture seq values synchronously before any async work so
+                    # the history read uses a consistent snapshot.
                     current_seq = context.seq_counter  # capture before next_seq() advances it
+                    delegated_query_seq = context.next_seq()
+
+                    # Run all three DB operations in parallel — they are independent:
+                    # start_execution_part (write), record_delegated_query (write),
+                    # get_sub_agent_history (read using pre-captured current_seq).
+                    scoped_history: list[dict[str, Any]] = []
                     if context.conversation_id:
-                        try:
-                            await ExecutionService.record_delegated_query(
+                        _gather_coros: list[Any] = []
+
+                        # 1. start_execution_part (deferred from above)
+                        if _start_part_coro is not None:
+                            _gather_coros.append(_start_part_coro)
+
+                        # 2. record_delegated_query
+                        _gather_coros.append(
+                            ExecutionService.record_delegated_query(
                                 conversation_id=context.conversation_id,
                                 parent_call_id=tool_call_id,
                                 root_call_id=context.root_call_id,
                                 content=delegated_query,
-                                seq=context.next_seq(),
+                                seq=delegated_query_seq,
                             )
-                        except Exception as e:
-                            _record_context_error("ExecutionService.record_delegated_query", e)
+                        )
 
-                    # Build scoped sub-agent memory: only previous interactions
-                    # between the main agent and this specific sub-agent in this
-                    # conversation. Does NOT include the main agent's broader history.
-                    scoped_history: list[dict[str, Any]] = []
-                    if context.conversation_id:
-                        try:
-                            prior_parts = await ConversationService.get_sub_agent_history(
+                        # 3. get_sub_agent_history
+                        _gather_coros.append(
+                            ConversationService.get_sub_agent_history(
                                 conversation_id=context.conversation_id,
                                 tool_name=tool_name,
                                 before_seq=current_seq,
                             )
-                            if prior_parts:
+                        )
+
+                        try:
+                            results = await asyncio.gather(*_gather_coros, return_exceptions=True)
+                            # The history result is always the last coroutine.
+                            history_result = results[-1]
+                            if isinstance(history_result, BaseException):
+                                _record_context_error("ConversationService.get_sub_agent_history", history_result)
+                            elif history_result:
                                 from framework.agents.agent import Agent
 
-                                scoped_history = Agent._build_sub_agent_scoped_history(prior_parts)
+                                scoped_history = Agent._build_sub_agent_scoped_history(history_result)
+
+                            # Log errors from the write operations.
+                            for i, res in enumerate(results[:-1]):
+                                if isinstance(res, BaseException):
+                                    label = (
+                                        "ExecutionService.start_execution_part"
+                                        if i == 0 and _start_part_coro is not None
+                                        else "ExecutionService.record_delegated_query"
+                                    )
+                                    _record_context_error(label, res)
                         except Exception as e:
-                            _record_context_error("ConversationService.get_sub_agent_history", e)
+                            _record_context_error("sub-agent DB setup gather", e)
 
                     if not tool_blocking:
                         # Non-blocking start events are always emitted regardless of
@@ -626,7 +679,9 @@ class ToolExecutor:
                             persisted_parts = await db.get_parts_by_call_id(tool_call_id)
                             persisted_request = next((p for p in persisted_parts if p.part_id == tool_call_id), None)
                             persisted_request_status = (
-                                str(persisted_request.status) if persisted_request and persisted_request.status else None
+                                str(persisted_request.status)
+                                if persisted_request and persisted_request.status
+                                else None
                             )
                         except Exception as e:
                             _record_context_error("get_persisted_execution_part_status", e)
@@ -640,8 +695,12 @@ class ToolExecutor:
                         is_cancelled_result = (
                             isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
                         )
-                        is_cancelled = is_persisted_cancelled or is_cancelled_result or (
-                            was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
+                        is_cancelled = (
+                            is_persisted_cancelled
+                            or is_cancelled_result
+                            or (
+                                was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
+                            )
                         )
                         if isinstance(result, dict):
                             output_data = result

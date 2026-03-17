@@ -7,11 +7,9 @@ This module contains endpoints for executing agents, tools, and sub-agents
 import asyncio
 import json
 import uuid
-from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, cast
+from typing import Any
 
-import litellm
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
@@ -35,7 +33,6 @@ from app.execution.attachments import (
 
 # Third-party / framework imports
 from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
@@ -45,7 +42,6 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
-from framework.llm.model_registry import get_model_context_window
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -69,6 +65,9 @@ from framework.utils.kwargs_utils import (
 )
 from framework.utils.sse import create_sse_response
 from framework.vision import get_default_vision_model
+
+# Strong references to fire-and-forget tasks to prevent GC before completion.
+_background_tasks: set[asyncio.Task] = set()
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -211,6 +210,51 @@ def _build_request_context(
     return request_context
 
 
+async def _persist_user_message_background(
+    *,
+    conversation_id: str,
+    message_id: str,
+    content: str,
+    seq: int,
+    log_label: str,
+    enrichment_data: dict[str, Any] | None = None,
+    turn_input: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
+) -> None:
+    """Persist the raw user message and link attachments (fire-and-forget safe)."""
+    try:
+        add_message_kwargs: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "content": content,
+            "seq": seq,
+            "part_id": message_id,
+        }
+        if enrichment_data is not None:
+            add_message_kwargs["enrichment_data"] = enrichment_data
+        if turn_input is not None:
+            add_message_kwargs["turn_input"] = turn_input
+
+        await ConversationService.add_user_message_part(**add_message_kwargs)
+
+        if attachment_ids:
+            from framework.attachments import link_attachment_to_part
+
+            # Parallelize attachment linking instead of sequential loop.
+            await asyncio.gather(
+                *(link_attachment_to_part(file_id, message_id) for file_id in attachment_ids),
+                return_exceptions=True,
+            )
+    except Exception as e:
+        logger.error(
+            "Failed to persist %s user message conversation_id=%s message_id=%s error=%s",
+            log_label,
+            conversation_id,
+            message_id,
+            e,
+            exc_info=True,
+        )
+
+
 async def _reserve_seq_and_persist_user_message(
     *,
     conversation_id: str | None,
@@ -221,51 +265,35 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
 ) -> int:
-    """Reserve sequence range and persist the raw user message plus replay input."""
+    """Reserve sequence range and fire-and-forget the message persist + attachment linking.
+
+    Only the seq reservation is awaited (needed by the agent). The DB write and
+    attachment linking run as a background task to reduce time-to-first-token.
+    """
     initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
-    if not (conversation_id and message_id):
-        return initial_seq
-
-    try:
-        add_message_kwargs: dict[str, Any] = {
-            "conversation_id": conversation_id,
-            "content": content,
-            "seq": initial_seq,
-            "part_id": message_id,
-        }
-        if enrichment_data is not None:
-            add_message_kwargs["enrichment_data"] = enrichment_data
-        if turn_input is not None:
-            add_message_kwargs["turn_input"] = turn_input
-
-        await ConversationService.add_user_message_part(**add_message_kwargs)
-        initial_seq += 1
-
-        if attachment_ids:
-            from framework.attachments import link_attachment_to_part
-
-            for file_id in attachment_ids:
-                try:
-                    await link_attachment_to_part(file_id, message_id)
-                except Exception as e:
-                    logger.error(
-                        "Failed to link attachment to user message conversation_id=%s message_id=%s file_id=%s error=%s",
-                        conversation_id,
-                        message_id,
-                        file_id,
-                        e,
-                        exc_info=True,
-                    )
-    except Exception as e:
-        logger.error(
-            "Failed to persist %s user message conversation_id=%s message_id=%s error=%s",
-            log_label,
-            conversation_id,
-            message_id,
-            e,
-            exc_info=True,
+    if conversation_id and message_id:
+        task = asyncio.create_task(
+            _persist_user_message_background(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content=content,
+                seq=initial_seq,
+                log_label=log_label,
+                enrichment_data=enrichment_data,
+                turn_input=turn_input,
+                attachment_ids=attachment_ids,
+            )
         )
+        _background_tasks.add(task)
+
+        def _on_done(t: asyncio.Task) -> None:
+            _background_tasks.discard(t)
+            if t.exception():
+                logger.error("Background user message persist failed: %s", t.exception())
+
+        task.add_done_callback(_on_done)
+        initial_seq += 1
 
     return initial_seq
 
@@ -429,45 +457,42 @@ async def chat_with_agent(
             request.model_override = selected_model
         conversation_id, message_id = extract_client_ids(request)
 
-        # Ensure conversation exists (race-safe under concurrent first writes).
-        agent_config = None
-        if hasattr(agent, "config") and hasattr(agent.config, "model_dump"):
-            # Use mode='json' to ensure datetime objects are serialized as strings
-            agent_config = agent.config.model_dump(mode="json", exclude_none=True)
-
-        is_new_conversation = await _ensure_conversation_exists(
-            conversation_id=conversation_id,
-            current_user=current_user,
-            agent_id=agent_id,
-            agent_config=agent_config,
-            metadata={
-                "auto_created": True,
-                "first_message_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
-
         # --- Parallel pre-LLM setup ---
-        # After _ensure_conversation_exists, these are all independent:
-        # history rebuild, attachment processing, SFDC entities, KB search,
-        # user profile, SFDC context block.
+        # Conversation ensure, history rebuild, attachment processing, SFDC
+        # entities, KB search, user profile, and SFDC context block are all
+        # independent and run concurrently.
 
-        async def _rebuild_history():
-            if not is_new_conversation:
+        agent_config = getattr(agent, "config_as_json", None)
+
+        async def _ensure_and_rebuild_history():
+            """Ensure conversation exists, then rebuild history if not new."""
+            is_new = await _ensure_conversation_exists(
+                conversation_id=conversation_id,
+                current_user=current_user,
+                agent_id=agent_id,
+                agent_config=agent_config,
+                metadata={
+                    "auto_created": True,
+                    "first_message_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+            if not is_new:
                 from framework.agents.agent import Agent
 
                 try:
-                    return await Agent._rebuild_llm_history_from_parts(
+                    history, seq_map = await Agent._rebuild_llm_history_from_parts(
                         conversation_id,
                         parent_call_id=None,
                         include_seq_map=True,
                     )
+                    return is_new, history, seq_map
                 except ValueError as e:
                     logger.warning(
                         "Skipping canonical history for conversation '%s' due to integrity validation: %s",
                         conversation_id,
                         e,
                     )
-            return [], None
+            return is_new, [], None
 
         async def _fetch_sfdc():
             if request.sfdc_context_ids:
@@ -487,7 +512,7 @@ async def chat_with_agent(
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                     search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                    enable_query_rewrite=True,
+                    enable_query_rewrite=False,
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
@@ -501,7 +526,7 @@ async def chat_with_agent(
 
         # Single gather for all independent operations
         (
-            history_result,
+            conv_history_result,
             file_contents,
             sfdc_entities,
             slack_entities,
@@ -509,7 +534,7 @@ async def chat_with_agent(
             user_profile,
             sfdc_block,
         ) = await asyncio.gather(
-            _rebuild_history(),
+            _ensure_and_rebuild_history(),
             _fetch_attachments(),
             _fetch_sfdc(),
             _fetch_slack(),
@@ -518,9 +543,10 @@ async def chat_with_agent(
             build_sfdc_user_context_block(),
         )
 
-        conversation_history, conversation_history_seq_map = history_result
-        if conversation_history is None:
-            conversation_history = []
+        is_new_conversation, history_result_list, history_result_seq_map = conv_history_result
+
+        conversation_history = history_result_list if history_result_list is not None else []
+        conversation_history_seq_map = history_result_seq_map
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -567,35 +593,10 @@ async def chat_with_agent(
             updated_vision_parts if updated_vision_parts is not None else llm_input
         )
 
-        token_count_model = request.model_override or DEFAULT_AGENT_LLM_MODEL
-        max_context_tokens = get_model_context_window(token_count_model) or 100_000
-
-        if updated_vision_parts:
-            messages_for_count = [{"role": "user", "content": updated_vision_parts}]
-        else:
-            messages_for_count = [{"role": "user", "content": llm_input}]
-
-        total_tokens: int | None = None
-        token_counter_fn = cast(Callable[..., int] | None, getattr(litellm, "token_counter", None))
-        if token_counter_fn is not None:
-            try:
-                total_tokens = token_counter_fn(model=token_count_model, messages=messages_for_count)
-            except Exception as e:
-                logger.debug(f"Token counting failed for model '{token_count_model}': {e}")
-                total_tokens = None
-
-        if total_tokens is not None and total_tokens > max_context_tokens:
-            context_details = []
-            if request.attachment_ids and file_contents:
-                context_details.append(f"{len(file_contents)} file attachments")
-            if kb_results:
-                context_details.append(f"{kb_results['total_results']} knowledge base results")
-
-            raise HTTPException(
-                status_code=400,
-                detail=f"Context too large: {total_tokens:,} tokens (max: {max_context_tokens:,}). "
-                f"Consider reducing {' and '.join(context_details)}.",
-            )
+        # Token validation is intentionally omitted here — the LLM API itself
+        # rejects context-too-large requests, and the error propagates through
+        # the SSE error handler to the client.  Removing the pre-check eliminates
+        # 50-200ms of synchronous litellm.token_counter() on the critical path.
 
         kwargs = _build_runtime_kwargs(
             request,
@@ -658,6 +659,7 @@ async def chat_with_agent(
             conversation_history_seq_map=conversation_history_seq_map,
             request_context=request_context,
             initial_seq=initial_seq,  # Agent starts after user message seq
+            history_preloaded=True,  # Skip redundant rebuild in _do()
             **kwargs,
         )
 

@@ -28,6 +28,8 @@ class ToolManager:
         self._tools_by_name: dict[str, Tool] = {}
         self.agent_name = agent_name
         self.logger = logger
+        # Cached OpenAI tool definitions — invalidated on register/remove.
+        self._tools_cache: list[dict[str, Any]] | None = None
 
     def _tool_to_api_dict(self, tool: Tool, *, include_role: bool) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -57,6 +59,9 @@ class ToolManager:
 
         tool_name = tool_instance.name
         tool_id = tool_instance.id
+
+        # Invalidate cached definitions.
+        self._tools_cache = None
 
         # Store by ID (primary storage)
         self._tools_by_id[tool_id] = tool_instance
@@ -165,9 +170,14 @@ class ToolManager:
         return sorted(tools, key=lambda tool: (tool.name, tool.id))
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
-        """Returns the list of tools formatted for OpenAI API."""
+        """Returns the list of tools formatted for OpenAI API (cached)."""
+        if self._tools_cache is not None:
+            return self._tools_cache
         logger.debug(f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available")
-        return [tool.get_tool_definition() for tool in self._sorted_tool_list(list(self._tools_by_id.values()))]
+        self._tools_cache = [
+            tool.get_tool_definition() for tool in self._sorted_tool_list(list(self._tools_by_id.values()))
+        ]
+        return self._tools_cache
 
     def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
         """
@@ -261,6 +271,7 @@ class ToolManager:
                 removed_tool = self._tools_by_name.pop(tool_name)
                 # Also remove from ID-based storage
                 self._tools_by_id.pop(removed_tool.id, None)
+                self._tools_cache = None
                 self.logger.debug(
                     f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
                     agent=self.agent_name,

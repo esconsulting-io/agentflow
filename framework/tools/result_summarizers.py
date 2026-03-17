@@ -74,6 +74,38 @@ def _record_list_summarizer(items_key: str) -> Callable:
     return summarizer
 
 
+def _summarize_messages(result: dict, _tool_name: str) -> dict:
+    """Summarize Slack message lists (channel history, thread replies)."""
+    messages = result.get("messages", [])
+    return {
+        "total": len(messages),
+        "preview": messages[:3],
+        "has_more": result.get("has_more", False),
+        "next_cursor": result.get("next_cursor"),
+    }
+
+
+def _summarize_record_fields(result: dict, _tool_name: str) -> dict:
+    """Summarize record field metadata."""
+    counts = result.get("counts", {})
+    fields = result.get("fields", [])
+    return {
+        "object_type": result.get("object_type"),
+        "counts": counts,
+        "field_names": [f.get("name") or f.get("label") for f in fields[:10]],
+        "truncated": len(fields) > 10,
+    }
+
+
+def _summarize_views(result: dict, _tool_name: str) -> dict:
+    """Summarize saved record views."""
+    views = result.get("views", [])
+    return {
+        "count": result.get("count", len(views)),
+        "preview": views[:5],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Registry: tool_name → config (summarizer + items_key for cache expansion)
 # ---------------------------------------------------------------------------
@@ -86,13 +118,23 @@ class _ToolCacheConfig:
 
 
 TOOL_CACHE_CONFIGS: dict[str, _ToolCacheConfig] = {
+    # Salesforce
     "run_soql_query": _ToolCacheConfig(_record_list_summarizer("records"), "records"),
     "list_records": _ToolCacheConfig(_summarize_records_with_metadata, "records"),
     "search_records": _ToolCacheConfig(_summarize_records_with_metadata, "records"),
+    # Email
     "emails": _ToolCacheConfig(_record_list_summarizer("emails"), "emails"),
     "email_threads": _ToolCacheConfig(_record_list_summarizer("threads"), "threads"),
+    # Meetings
     "search_meetings": _ToolCacheConfig(_record_list_summarizer("meetings"), "meetings"),
+    # Tasks
     "list_tasks": _ToolCacheConfig(_summarize_tasks, "tasks.data"),
+    # Slack
+    "get_slack_channel_history": _ToolCacheConfig(_summarize_messages, "messages"),
+    "get_slack_thread_replies": _ToolCacheConfig(_summarize_messages, "messages"),
+    # Records
+    "get_record_fields": _ToolCacheConfig(_summarize_record_fields, "fields"),
+    "list_views": _ToolCacheConfig(_summarize_views, "views"),
 }
 
 

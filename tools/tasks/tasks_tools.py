@@ -260,17 +260,17 @@ async def create_task(
     Create a new task in Syncly.
 
     Args:
-        name: Task name (required)
-        order: Position/order for the task
-        source: Source identifier (default: "syncly")
-        description: Task description
-        dueAt: ISO datetime for due date
-        assignee_user_ids: Array of user IDs to assign the task to
-        record_type: CRM record type. Valid values: Account, Opportunity, Contact.
-        record_uuid: CRM record UUID
-        meeting_uuid: Meeting UUID if task is associated with a meeting
-        is_agenda: Whether this is an agenda item
-        is_follow_up: Whether this is a follow-up task
+        name: Task name.
+        order: Display position/order for the task.
+        source: Source system identifier.
+        description: Task description or details.
+        dueAt: Due date in ISO 8601 (e.g. "2026-04-01T09:00:00Z").
+        assignee_user_ids: User IDs to assign the task to.
+        record_type: CRM record type to link. Use together with record_uuid.
+        record_uuid: CRM record UUID to link. Use together with record_type.
+        meeting_uuid: Link task to a meeting (e.g. for action items from a meeting).
+        is_agenda: Mark as an agenda item for a linked meeting.
+        is_follow_up: Mark as a follow-up task for a linked meeting.
     """
     input_payload: dict[str, Any] = {"order": order, "name": name, "source": source}
     if description is not None:
@@ -303,7 +303,7 @@ async def create_task(
     agent="TasksAgent",
     name="get_task",
     label="Get Task",
-    description="Get detailed information about a specific task by its UUID.",
+    description="Get detailed information about a specific task by its UUID. Returns the task with id, name, status, dueAt, assignees, linked records, and meeting.",
     tags=["tasks", "read", "graphql"],
     group="Tasks",
     icon="document_text",
@@ -328,7 +328,7 @@ async def get_task(uuid: str) -> dict[str, Any]:
     agent="TasksAgent",
     name="update_task",
     label="Update Task",
-    description="Update task details such as name, description, due date, or assignees.",
+    description="Update task details such as name, description, due date, or assignees. Only provided fields are changed. Returns the updated task fields.",
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="wrench_screwdriver",
@@ -344,11 +344,11 @@ async def update_task(
     Update task fields. Calls the appropriate specific mutation(s) based on which fields are provided.
 
     Args:
-        uuid: Task UUID (required)
-        name: New task name
-        description: New task description
-        dueAt: New due date (ISO datetime)
-        assignee_user_ids: New array of assignee user IDs (replaces existing assignees)
+        uuid: Task UUID.
+        name: New task name.
+        description: New task description.
+        dueAt: New due date in ISO 8601.
+        assignee_user_ids: New assignee list. Replaces all existing assignees — include everyone who should remain.
     """
     results = []
 
@@ -432,7 +432,7 @@ async def delete_task(uuid: str) -> dict[str, Any]:
     agent="TasksAgent",
     name="toggle_task",
     label="Toggle Task Complete",
-    description="Toggle task completion status between completed and incomplete.",
+    description="Toggle task completion status between completed and incomplete. Returns the updated task.",
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="check_circle",
@@ -483,20 +483,17 @@ async def list_tasks(
     Query tasks with flexible filtering options.
 
     Args:
-        completed: Filter by completion status (false=incomplete/outstanding, true=completed, None=all)
-        assignee_user_ids: Filter by assignee user IDs (array of strings)
-        created_by_user_ids: Filter by creator user IDs (array of strings)
-        meeting_uuid: Filter tasks associated with a specific meeting
-        account_uuid: Filter tasks linked to a specific account
-        opportunity_uuid: Filter tasks linked to a specific opportunity
-        lead_uuid: Filter tasks linked to a specific lead
-        due_at_lower_bound: Filter tasks due at or after this ISO datetime
-        due_at_upper_bound: Filter tasks due at or before this ISO datetime
-        due_at_operator: Operator for due date filtering ("before", "after", "on", "between")
-        offset: Number of tasks to skip (for pagination)
-
-    Returns:
-        dict containing tasks data with pagination info
+        completed: Filter by completion status. false=incomplete, true=completed, null=all.
+        assignee_user_ids: Filter by assignee user IDs.
+        created_by_user_ids: Filter by creator user IDs.
+        meeting_uuid: Filter to tasks linked to a specific meeting.
+        account_uuid: Filter to tasks linked to a specific account.
+        opportunity_uuid: Filter to tasks linked to a specific opportunity.
+        lead_uuid: Filter to tasks linked to a specific lead.
+        due_at_lower_bound: Tasks due at or after this ISO 8601 datetime. Required when due_at_operator is "after" or "between".
+        due_at_upper_bound: Tasks due at or before this ISO 8601 datetime. Required when due_at_operator is "before" or "between".
+        due_at_operator: How to apply the due date bounds. Use "between" with both bounds set.
+        offset: Pagination offset.
     """
     # Build query payload with explicit filters matching GraphQL schema
     query_payload: dict[str, Any] = {"offset": offset}

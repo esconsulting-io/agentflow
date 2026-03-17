@@ -80,14 +80,7 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
     Asynchronously fetches and extracts the main content from a list of URLs. This tool is useful for gathering context from online articles, documentation, or other web resources.
 
     Args:
-        urls (List[str]): A list of one or more full URLs to retrieve text from.
-
-    Returns:
-        Dict[str, str]: A dictionary where keys are the original URLs and values are the extracted text content or an error message.
-
-    Examples:
-        >>> get_url_context(urls=["https://en.wikipedia.org/wiki/OpenAI"])
-        {'https://en.wikipedia.org/wiki/OpenAI': 'OpenAI is an American artificial intelligence (AI) research organization...'}
+        urls: One or more full URLs to retrieve text from. Must not be empty.
     """
     if not urls:
         raise ToolError(

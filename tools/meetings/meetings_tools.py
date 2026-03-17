@@ -454,20 +454,20 @@ async def search_meetings(
     Search meetings with flexible filters. Also accepts meetingUuids for direct lookup.
 
     Args:
-        meetingUuids: Look up specific meetings by UUID (bypasses date-range scoping).
+        meetingUuids: Look up specific meetings by UUID. Bypasses date-range scoping.
         name: Filter by meeting name (contains match).
-        recordName: Filter by CRM account/record name (e.g. 'Apple'). Resolved automatically.
-        recordId: Filter by single CRM record UUID.
-        recordIds: Filter by CRM record UUIDs. Multiple IDs are rejected.
-        startDateTime: Range start in ISO 8601.
-        endDateTime: Range end in ISO 8601.
-        attendeeEmail: Filter by attendee email.
-        externalOnly: Only meetings with external attendees.
-        internalOnly: Only internal-only meetings.
-        fullDay: True for full-day only, false for timed only.
-        repIds: Filter by rep IDs.
-        responseStatus: Filter by attendee response (needsAction, declined, tentative, accepted).
-        limit: Max meetings to return (default: 25).
+        recordName: Filter by CRM account/record name (e.g. "Apple"). Resolved automatically.
+        recordId: Filter by single CRM record UUID. Provide recordId or recordIds, not both.
+        recordIds: Filter by CRM record UUIDs. Only one ID supported per call.
+        startDateTime: Range start in ISO 8601. Omit both start/end to search all time.
+        endDateTime: Range end in ISO 8601. Omit both start/end to search all time.
+        attendeeEmail: Filter to meetings where this email is an attendee.
+        externalOnly: Only meetings with external attendees. Cannot combine with internalOnly.
+        internalOnly: Only internal-only meetings. Cannot combine with externalOnly.
+        fullDay: true for full-day events only, false for timed events only.
+        repIds: Filter to meetings where these reps are attendees.
+        responseStatus: Filter by the attendee's calendar response.
+        limit: Max meetings to return.
     """
     if externalOnly and internalOnly:
         raise ToolError("externalOnly and internalOnly cannot both be true.")
@@ -613,7 +613,7 @@ async def check_availability(
     Args:
         startDateTime: Range start in ISO 8601.
         endDateTime: Range end in ISO 8601.
-        minDurationMinutes: Minimum slot duration in minutes (default: 30).
+        minDurationMinutes: Minimum slot duration in minutes.
     """
     search_input: dict[str, Any] = {
         "filters": [
@@ -697,7 +697,8 @@ async def check_availability(
     label="Create Meeting",
     description=(
         "Create a meeting in the user's Google Calendar. "
-        "Pass attendees as attendeeEmails. Auto-creates a Meet link by default."
+        "Pass attendees as attendeeEmails. Auto-creates a Meet link by default. "
+        "Returns {success, meeting: {uuid, name, startDateTime, meetingLink, ...}}."
     ),
     tags=["meetings", "calendar", "create", "graphql"],
     group="Meetings",
@@ -728,12 +729,12 @@ async def create_meeting(
         timezone: IANA timezone (e.g. America/New_York).
         description: Meeting description/body.
         meetingGoal: Meeting goal text.
-        meetingLink: Explicit meeting URL (overrides auto-created Meet link).
+        meetingLink: Explicit meeting URL. Overrides auto-created Meet link.
         recurrence: Google-style recurrence payload.
-        purposeUuid: Optional purpose UUID.
-        attendeeEmails: Attendee email list.
-        sendUpdates: Email notification mode (all, externalOnly, none).
-        createMeetLink: Auto-create a Meet link (default: true).
+        purposeUuid: Purpose UUID. Get available values from the meeting_purposes tool.
+        attendeeEmails: Attendee email addresses. These users will receive calendar invitations.
+        sendUpdates: Who receives email notifications about this event.
+        createMeetLink: Auto-create a Google Meet link for the event.
     """
     meeting_payload: dict[str, Any] = {
         "name": name,
@@ -783,7 +784,8 @@ async def create_meeting(
     label="Update Meeting",
     description=(
         "Update an existing calendar meeting (title, time, description, attendees). "
-        "For recurring events, set scope to INSTANCE or SERIES."
+        "For recurring events, set scope to INSTANCE or SERIES. "
+        "Returns {success, meeting: {uuid, name, ...}}."
     ),
     tags=["meetings", "calendar", "update", "graphql"],
     group="Meetings",
@@ -806,14 +808,14 @@ async def update_meeting(
 
     Args:
         meetingUuid: UUID of the meeting to update.
-        scope: For recurring events: INSTANCE (one) or SERIES (all).
-        sendUpdates: Email notification mode (all, externalOnly, none).
+        scope: For recurring events: update one instance or the whole series.
+        sendUpdates: Email notification mode.
         name: New meeting title.
         description: New description.
         timezone: IANA timezone.
         startDateTime: New start in ISO 8601.
         endDateTime: New end in ISO 8601.
-        attendeeEmails: Replacement attendee email list.
+        attendeeEmails: New attendee list. Replaces all existing attendees — include everyone who should remain.
     """
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if scope is not None:
@@ -853,7 +855,8 @@ async def update_meeting(
     label="Delete Meeting",
     description=(
         "Delete (cancel) a calendar meeting. "
-        "For recurring events, set scope to INSTANCE or SERIES."
+        "For recurring events, set scope to INSTANCE or SERIES. "
+        "Returns {success}."
     ),
     tags=["meetings", "calendar", "delete", "graphql"],
     group="Meetings",
@@ -870,8 +873,8 @@ async def delete_meeting(
 
     Args:
         meetingUuid: UUID of the meeting to delete.
-        scope: For recurring events: INSTANCE (one) or SERIES (all).
-        sendUpdates: Email notification mode (all, externalOnly, none).
+        scope: For recurring events: delete one instance or the whole series.
+        sendUpdates: Email notification mode.
     """
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if scope is not None:
@@ -999,7 +1002,7 @@ async def manage_recording_bot(
     agent="MeetingsAgent",
     name="meeting_purposes",
     label="List Meeting Purposes",
-    description="List all meeting purpose options from the meeting_purpose custom field.",
+    description="List all meeting purpose options from the meeting_purpose custom field. Returns {count, purposes: [{uuid, name, color}]}.",
     tags=["meetings", "purpose", "lookup", "graphql"],
     group="Meetings",
     icon="google_calendar",
@@ -1044,8 +1047,8 @@ async def edit_meeting_purpose(
 
     Args:
         uuid: Meeting UUID.
-        purposeName: Purpose name (e.g. 'Demo'). Resolved automatically.
-        purposeUuid: Purpose UUID (alternative to purposeName).
+        purposeName: Purpose name (e.g. "Demo"). Resolved automatically. Provide purposeName or purposeUuid.
+        purposeUuid: Purpose UUID. Provide purposeName or purposeUuid.
     """
     meeting_uuid = uuid.strip() if isinstance(uuid, str) else ""
     if not meeting_uuid:

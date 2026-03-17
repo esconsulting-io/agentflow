@@ -7,6 +7,7 @@ Used by both UI_CORE (MainAgent) and SUB_AGENT_CONTEXT (sub-agents).
 CITATIONS = """**Citations:**
 `<cite type="TYPE" id="ID" ...attrs></cite>`
 ID must come from tool output. For CRM citations and timeline payloads, use the Syncly record id from tool output. Cite facts referenced in prose.
+Context tags (<DOCUMENT>, <RESULT>, <ENTITY>) use the same attribute names as cite tags. Carry them through when citing.
 Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
 - `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
