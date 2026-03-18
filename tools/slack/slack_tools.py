@@ -201,8 +201,11 @@ async def list_slack_channels(
     """
     List Slack destinations the user is a member of.
 
-    Returns:
-        list[dict]: Compact list of Slack conversations.
+    Args:
+        include_direct_messages: Include 1:1 DMs in results.
+        include_group_direct_messages: Include group DMs in results.
+        query: Filter channels by name.
+        limit: Max channels to return. Must be a positive integer, max 200.
     """
     if not isinstance(limit, int) or limit <= 0:
         raise ToolError(
@@ -327,7 +330,13 @@ async def find_slack_users(
     query: str,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Find Slack users for identity disambiguation before direct messages."""
+    """
+    Find Slack users for identity disambiguation before direct messages.
+
+    Args:
+        query: Display name, real name, username, or email to search for.
+        limit: Max users to return. Must be a positive integer, max 50.
+    """
     if not query or not query.strip():
         raise ToolError(
             "query is required",
@@ -384,7 +393,7 @@ async def find_slack_users(
 @tool(
     name="get_slack_channel_history",
     label="Get Slack Channel History",
-    description="Get recent message history for a Slack conversation.",
+    description="Get recent message history for a Slack conversation. Returns {conversation_id, messages: [{ts, user, text, ...}], has_more, next_cursor}.",
     tags=["slack", "history", "messages", "graphql"],
     group="Slack",
     icon="slack",
@@ -398,7 +407,16 @@ async def get_slack_channel_history(
     oldest: str | None = None,
     latest: str | None = None,
 ) -> dict[str, Any]:
-    """Get recent message history for a Slack channel or conversation."""
+    """
+    Get recent message history for a Slack channel or conversation.
+
+    Args:
+        channel: Channel name (e.g. "general") or conversation ID (C.../D.../G...).
+        limit: Max messages to return. Must be a positive integer.
+        cursor: Pagination cursor from a previous response's next_cursor.
+        oldest: Only return messages after this Slack ts (epoch format, e.g. "1234567890.123456").
+        latest: Only return messages before this Slack ts (epoch format, e.g. "1234567890.123456").
+    """
     if not channel or not channel.strip():
         raise ToolError(
             "channel is required",
@@ -463,7 +481,7 @@ async def get_slack_channel_history(
 @tool(
     name="get_slack_thread_replies",
     label="Get Slack Thread Replies",
-    description="Get replies for a Slack thread in a conversation.",
+    description="Get replies for a Slack thread in a conversation. Returns {conversation_id, thread_ts, messages: [{ts, user, text, ...}], has_more, next_cursor}.",
     tags=["slack", "thread", "history", "messages", "graphql"],
     group="Slack",
     icon="slack",
@@ -478,7 +496,17 @@ async def get_slack_thread_replies(
     oldest: str | None = None,
     latest: str | None = None,
 ) -> dict[str, Any]:
-    """Get replies for a Slack thread."""
+    """
+    Get replies for a Slack thread.
+
+    Args:
+        channel: Channel name or conversation ID containing the thread.
+        thread_ts: Thread timestamp (ts field) of the parent message from channel history.
+        limit: Max replies to return. Must be a positive integer.
+        cursor: Pagination cursor from a previous response's next_cursor.
+        oldest: Only return replies after this Slack ts (epoch format, e.g. "1234567890.123456").
+        latest: Only return replies before this Slack ts (epoch format, e.g. "1234567890.123456").
+    """
     if not channel or not channel.strip():
         raise ToolError(
             "channel is required",
@@ -549,7 +577,7 @@ async def get_slack_thread_replies(
 @tool(
     name="post_meeting_notes_to_slack",
     label="Post Meeting Notes",
-    description="Post meeting notes to a Slack channel. Requires a note UUID and channel name.",
+    description="Post meeting notes to a Slack channel. Requires a note UUID and channel name. Returns {success, note_uuid, channel}.",
     tags=["slack", "notes", "meeting", "post", "graphql"],
     group="Slack",
     icon="slack",
@@ -565,12 +593,9 @@ async def post_meeting_notes_to_slack(
     Post meeting notes to a Slack channel.
 
     Args:
-        note_uuid: UUID of the note to post
-        channel: Slack channel name (e.g., "#general" or "general")
-        body: Optional custom body text (if not provided, uses note content)
-
-    Returns:
-        dict: Result with posted note information
+        note_uuid: UUID of the note to post.
+        channel: Slack channel name (e.g. "general") or conversation ID.
+        body: Custom body text. If omitted, uses note content.
     """
     if not note_uuid or not note_uuid.strip():
         raise ToolError(
@@ -711,13 +736,11 @@ async def send_slack_message(
     """
     Send or schedule a message to Slack.
 
-    `channel` accepts:
-      - channel names (e.g. "#general", "general")
-      - conversation IDs (C..., D..., G...)
-      - user IDs for 1:1 DM (U..., W...)
-
-    `scheduled_at` is an optional absolute ISO 8601 datetime for future delivery,
-    e.g. `2026-02-13T14:00:00Z` or `2026-02-13T09:00:00-05:00`.
+    Args:
+        channel: Channel name ("general"), conversation ID (C.../D.../G...), or user ID (U.../W...) for 1:1 DM.
+        text: Message content. Supports Slack mrkdwn formatting.
+        thread_ts: Thread timestamp to reply to. Use the ts value from a message in channel history.
+        scheduled_at: ISO 8601 datetime for future delivery (e.g. "2026-02-13T14:00:00Z").
     """
     if not channel or not channel.strip():
         raise ToolError(

@@ -5,15 +5,11 @@ All execution follows the Executable protocol (run() → _do() → events).
 """
 
 import asyncio
-import dataclasses
-import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime, timezone
+from collections.abc import AsyncIterator
 from functools import cached_property
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Optional, Union, cast
-from zoneinfo import ZoneInfo
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
@@ -24,13 +20,16 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
+from framework.agents._capability_mixin import CapabilityMixin
+from framework.agents._models import ChatTurnResult, RuntimePromptBlockBuilder
+from framework.agents._persistence_mixin import PersistenceMixin
+from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
 from framework.llm.retry_manager import RetryManager
@@ -39,7 +38,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
-from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.templates import REFINEMENT_PROMPT
 from framework.registry import global_tool_registry
 from framework.services import ServiceRegistry
@@ -49,28 +47,15 @@ from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
-from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+from framework.utils.kwargs_utils import build_call_id
 
 if TYPE_CHECKING:
     pass
 
 logger = get_logger()
 
-RuntimePromptBlockBuilder = Callable[[], Awaitable[str]]
 
-
-@dataclasses.dataclass
-class ChatTurnResult:
-    """Result from a single chat turn (LLM call + streaming)."""
-
-    content: str
-    tool_calls: list[dict[str, Any]]
-    reasoning: str
-    content_start_seq: int
-    reasoning_start_seq: int | None
-
-
-class Agent(Executable):
+class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
 
@@ -222,6 +207,17 @@ class Agent(Executable):
         self._sub_agent_ids: list[str] = []
         self._sub_agents_cache: dict[str, Agent] = {}
         self._registered_knowledge_bases: list[str] = []
+        # Cache for _build_configured_system_prompt keyed on prompt config hash.
+        self._configured_prompt_cache: dict[str, str] = {}
+        # Cached JSON serialization of agent config (stable per process).
+        self._config_json_cache: dict[str, Any] | None = None
+
+    @property
+    def config_as_json(self) -> dict[str, Any] | None:
+        """Cached JSON-serializable agent config. Stable per process lifetime."""
+        if self._config_json_cache is None and hasattr(self.config, "model_dump"):
+            self._config_json_cache = self.config.model_dump(mode="json", exclude_none=True)
+        return self._config_json_cache
 
     @property
     def role(self) -> ExecutionType:
@@ -324,378 +320,6 @@ class Agent(Executable):
     def identifier(self) -> str:
         """Get the unique identifier for this agent from the registry."""
         return getattr(self, "_registry_id", None) or f"agent_{self.name}"
-
-    @cached_property
-    def system_prompt(self) -> str:
-        """Get the agent system prompt."""
-        if self.config.system_prompt:
-            return self.config.system_prompt
-
-        result = build_prompt(
-            agent_name=self.name,
-            context=self.config.additional_context,
-            custom_instructions=self.config.custom_instructions,
-            # Datetime is injected per-request in `_build_system_messages` so it stays fresh.
-            include_datetime=False,
-        )
-        return result.prompt
-
-    def _get_runtime_prompt_configuration(self, request_context: dict[str, Any] | None) -> dict[str, Any] | None:
-        """Resolve per-request prompt configuration by canonical agent ID key."""
-        if not isinstance(request_context, dict):
-            return None
-
-        prompt_configurations = request_context.get("prompt_configurations")
-        if not isinstance(prompt_configurations, dict):
-            return None
-
-        if not isinstance(self._db_agent_id, str) or not self._db_agent_id:
-            return None
-
-        config = prompt_configurations.get(self._db_agent_id)
-        return config if isinstance(config, dict) else None
-
-    def _build_configured_system_prompt(self, prompt_config: dict[str, Any]) -> str | None:
-        """Build a runtime prompt from stored prompt configuration."""
-        selected_blocks = prompt_config.get("selected_blocks")
-        if not isinstance(selected_blocks, list) or not selected_blocks:
-            return None
-
-        try:
-            builder = PromptBuilder(self.name)
-            selected_block_ids = {b for b in selected_blocks if isinstance(b, str)}
-            for block_id in builder.blocks:
-                builder.blocks[block_id].enabled = block_id in selected_block_ids
-
-            # Datetime is injected per-request in _build_system_messages.
-            builder.set_datetime(False)
-
-            block_overrides = prompt_config.get("block_overrides")
-            if isinstance(block_overrides, dict):
-                builder.set_block_overrides(block_overrides)
-
-            custom_blocks = prompt_config.get("custom_blocks")
-            if isinstance(custom_blocks, list):
-                builder.set_custom_blocks(custom_blocks)
-
-            block_order = prompt_config.get("block_order")
-            if isinstance(block_order, list):
-                builder.set_block_order([b for b in block_order if isinstance(b, str)])
-
-            custom_instructions = prompt_config.get("custom_instructions")
-            if isinstance(custom_instructions, str):
-                builder.set_custom_instructions(custom_instructions)
-            elif isinstance(self.config.custom_instructions, str):
-                builder.set_custom_instructions(self.config.custom_instructions)
-
-            result = builder.build(additional_context=self.config.additional_context)
-            return result.prompt
-        except Exception as e:
-            logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
-            return None
-
-    def _build_system_messages(self, *, request_context: dict[str, Any] | None) -> list[dict[str, Any]]:
-        """
-        Build the system message(s) to prepend for an LLM call.
-
-        We intentionally keep the base agent system prompt as its own system message
-        so LiteLLM prompt caching can remain effective even when we add per-user or
-        per-request context in a second system message.
-        """
-        prompt_config = self._get_runtime_prompt_configuration(request_context)
-        configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
-        base_prompt = configured_prompt or self.system_prompt
-        messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
-
-        extra_blocks: list[str] = []
-        personalization_block = self._build_personalization_block(request_context)
-        if personalization_block:
-            extra_blocks.append(personalization_block)
-
-        request_context_block = self._build_request_context_block(request_context)
-        if request_context_block:
-            extra_blocks.append(request_context_block)
-
-        if self.role == ExecutionType.SUB_AGENT and self.config.max_turns:
-            extra_blocks.append(
-                f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
-            )
-
-        if extra_blocks:
-            messages.append({"role": MessageRole.SYSTEM, "content": "\n\n".join(extra_blocks)})
-
-        return messages
-
-    def _should_include_datetime(self, request_context: dict[str, Any] | None) -> bool:
-        """
-        Determine whether to inject the runtime datetime block.
-
-        Precedence:
-        1) Explicit per-request override via request_context["include_datetime"] (if provided)
-        2) Agent prompt configuration store (include_datetime flag)
-        3) Default True
-        """
-        if isinstance(request_context, dict):
-            override = request_context.get("include_datetime")
-            if isinstance(override, bool):
-                return override
-
-        prompt_config = self._get_runtime_prompt_configuration(request_context)
-        if isinstance(prompt_config, dict):
-            config_include_datetime = prompt_config.get("include_datetime")
-            if isinstance(config_include_datetime, bool):
-                return config_include_datetime
-
-        if isinstance(self._include_datetime, bool):
-            return self._include_datetime
-
-        self._include_datetime = True
-        return True
-
-    def _build_personalization_block(self, request_context: dict[str, Any] | None) -> str | None:
-        if not isinstance(request_context, dict):
-            return None
-
-        personalization = request_context.get("personalization")
-        if not isinstance(personalization, dict):
-            return None
-
-        base_style = personalization.get("baseStyleTone")
-        about_user = personalization.get("aboutUser")
-        custom_instructions = personalization.get("customInstructions")
-
-        base_style = base_style.strip().lower() if isinstance(base_style, str) else "default"
-        about_user = about_user.strip() if isinstance(about_user, str) else ""
-        custom_instructions = custom_instructions.strip() if isinstance(custom_instructions, str) else ""
-
-        if base_style == "default" and not about_user and not custom_instructions:
-            return None
-
-        lines: list[str] = [
-            "<user_editable_context>",
-            "The user provided the following information about themselves. This profile is shown in all conversations, but is usually not relevant.",
-            "Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.",
-        ]
-
-        if about_user:
-            lines.extend(["", "About user:", f"```{about_user}```"])
-
-        if custom_instructions:
-            lines.extend(
-                [
-                    "",
-                    "Response preferences:",
-                    "Follow the instructions below naturally, without repeating, referencing, echoing, or mirroring any of their wording.",
-                    "These instructions must guide your behavior silently and must not be mentioned explicitly.",
-                    f"```{custom_instructions}```",
-                ]
-            )
-
-        if base_style != "default":
-            lines.extend(["", f"Base style and tone: {base_style}"])
-
-        lines.append("</user_editable_context>")
-        return "\n".join(lines).strip()
-
-    async def _prepare_request_context(
-        self, request_context: dict[str, Any] | None, _context: ExecutionContext
-    ) -> dict[str, Any]:
-        """
-        Prepare per-request prompt context before LLM execution.
-        """
-        ctx = dict(request_context) if isinstance(request_context, dict) else {}
-        block_builders = (
-            self.runtime_prompt_block_builders if isinstance(self.runtime_prompt_block_builders, dict) else {}
-        )
-        if not block_builders:
-            return ctx
-
-        raw_blocks = ctx.get("runtime_prompt_blocks")
-        blocks = (
-            {
-                key: value.strip()
-                for key, value in raw_blocks.items()
-                if isinstance(key, str) and isinstance(value, str) and value.strip()
-            }
-            if isinstance(raw_blocks, dict)
-            else {}
-        )
-        ctx["runtime_prompt_blocks"] = blocks
-
-        missing_keys = [key for key in block_builders if key not in blocks]
-        if not missing_keys:
-            return ctx
-
-        results = await asyncio.gather(
-            *(block_builders[key]() for key in missing_keys),
-            return_exceptions=True,
-        )
-        for key, result in zip(missing_keys, results, strict=False):
-            if isinstance(result, Exception):
-                logger.warning(
-                    "Runtime prompt block '%s' failed for agent '%s': %s",
-                    key,
-                    self.name,
-                    result,
-                )
-                continue
-            if isinstance(result, str) and result.strip():
-                blocks[key] = result.strip()
-        return ctx
-
-    def _build_request_context_block(self, request_context: dict[str, Any] | None) -> str | None:
-        if not isinstance(request_context, dict):
-            return None
-
-        parts: list[str] = []
-
-        context_lines: list[str] = []
-        if request_context.get("user_name"):
-            context_lines.append(f"Name: {request_context['user_name']}")
-        if request_context.get("user_email"):
-            context_lines.append(f"Email: {request_context['user_email']}")
-        if request_context.get("user_company"):
-            context_lines.append(f"Company: {request_context['user_company']}")
-        if request_context.get("user_title"):
-            context_lines.append(f"Title: {request_context['user_title']}")
-        if request_context.get("user_department"):
-            context_lines.append(f"Department: {request_context['user_department']}")
-        if request_context.get("user_is_manager"):
-            context_lines.append("Role: Manager")
-        if request_context.get("user_timezone"):
-            context_lines.append(f"Timezone: {request_context['user_timezone']}")
-        if context_lines:
-            parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
-
-        runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
-        if isinstance(runtime_prompt_blocks, dict):
-            for block in runtime_prompt_blocks.values():
-                if isinstance(block, str) and block.strip():
-                    parts.append(block.strip())
-
-        if not parts:
-            return None
-        return "\n\n".join(parts).strip()
-
-    @staticmethod
-    def _is_user_message_role(role: Any) -> bool:
-        if role in (MessageRole.USER, "user"):
-            return True
-        return getattr(role, "value", None) == "user"
-
-    @staticmethod
-    def _append_reminder_to_user_content(
-        content: Any,
-        reminder_block: str,
-    ) -> Any:
-        """Append reminder text to user content while preserving content shape."""
-        if isinstance(content, str):
-            base = content.rstrip()
-            return f"{base}\n\n{reminder_block}" if base else reminder_block
-        if isinstance(content, list):
-            updated = list(content)
-            updated.append({"type": "text", "text": reminder_block})
-            return updated
-        if content is None:
-            return reminder_block
-        return f"{str(content).rstrip()}\n\n{reminder_block}"
-
-    def _build_runtime_system_reminders(self, request_context: dict[str, Any] | None) -> list[str]:
-        """
-        Build composable LLM-only reminder blocks injected into the active user turn.
-
-        Returns a list so new reminder types can be appended here without changing
-        the injection contract in _inject_system_reminders_into_messages.
-        """
-        reminders: list[str] = []
-
-        if self._should_include_datetime(request_context):
-            reminder = self._try_build_reminder("datetime", self._build_datetime_context_block, request_context)
-            if reminder:
-                reminders.append(reminder)
-
-        return reminders
-
-    @staticmethod
-    def _try_build_reminder(reminder_type: str, builder, request_context: dict[str, Any] | None) -> str | None:
-        try:
-            content = builder(request_context)
-        except Exception as e:
-            logger.debug("Failed to build system reminder '%s': %s", reminder_type, e)
-            return None
-        if not isinstance(content, str) or not content.strip():
-            return None
-        return f'<system_reminder type="{reminder_type}">\n{content.strip()}\n</system_reminder>'
-
-    def _inject_system_reminders_into_messages(
-        self,
-        *,
-        messages: list[dict[str, Any]],
-        request_context: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        """
-        Inject runtime reminders into the latest user message for the active turn.
-
-        This modifies only the outbound LLM message copy (not persisted conversation
-        history), so reminders remain invisible in the user-facing timeline.
-        """
-        reminders = self._build_runtime_system_reminders(request_context)
-        if not reminders:
-            return messages
-
-        latest_user_idx: int | None = None
-        for index in range(len(messages) - 1, -1, -1):
-            if self._is_user_message_role(messages[index].get("role")):
-                latest_user_idx = index
-                break
-        if latest_user_idx is None:
-            return messages
-
-        reminder_block = "<system_reminders>\n" + "\n\n".join(reminders) + "\n</system_reminders>"
-
-        updated_messages = list(messages)
-        original = updated_messages[latest_user_idx]
-        updated = dict(original)
-        updated["content"] = self._append_reminder_to_user_content(
-            original.get("content"),
-            reminder_block,
-        )
-        updated_messages[latest_user_idx] = updated
-        return updated_messages
-
-    def _build_datetime_context_block(self, request_context: dict[str, Any] | None) -> str:
-        """
-        Per-request datetime block so "now" is always current.
-
-        Includes UTC time always and, when available, the user's timezone-local time.
-        """
-        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
-        user_tz = None
-        if isinstance(request_context, dict):
-            tz = request_context.get("user_timezone")
-            if isinstance(tz, str) and tz.strip():
-                user_tz = tz.strip()
-
-        lines: list[str] = ["<datetime>"]
-        lines.append(f"  utc_iso: {now_utc.isoformat()}")
-        lines.append(f"  utc_date: {now_utc.strftime('%Y-%m-%d')}")
-        lines.append(f"  utc_time: {now_utc.strftime('%H:%M:%S')}")
-        lines.append(f"  utc_day_of_week: {now_utc.strftime('%A')}")
-
-        if user_tz:
-            try:
-                now_local = now_utc.astimezone(ZoneInfo(user_tz))
-                lines.append(f"  user_timezone: {user_tz}")
-                lines.append(f"  user_iso: {now_local.isoformat()}")
-                lines.append(f"  user_date: {now_local.strftime('%Y-%m-%d')}")
-                lines.append(f"  user_time: {now_local.strftime('%H:%M:%S')}")
-                lines.append(f"  user_day_of_week: {now_local.strftime('%A')}")
-            except Exception as e:
-                # If timezone parsing fails, omit local fields (UTC is still present).
-                logger.debug(f"Skipping invalid user timezone '{user_tz}': {e}")
-
-        lines.append("</datetime>")
-        return "\n".join(lines).strip()
 
     @property
     def tool_retry_config(self) -> dict[str, Any]:
@@ -887,190 +511,6 @@ class Agent(Executable):
             "reflection": self.config.enable_reflection,
         }
 
-    async def register_knowledge_base(self, knowledge_base) -> None:
-        """
-        Register a knowledge base.
-        """
-        if not isinstance(knowledge_base, KnowledgeBase):
-            raise ValueError(f"Expected KnowledgeBase instance, got {type(knowledge_base)}")
-        if knowledge_base.name not in self._registered_knowledge_bases:
-            self._registered_knowledge_bases.append(knowledge_base.name)
-
-    def list_knowledge_bases(self) -> list[str]:
-        """List available knowledge bases."""
-        return self._registered_knowledge_bases.copy()
-
-    async def plan(
-        self,
-        query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute planning capability."""
-        tool = self.tool_manager.get_tool("planning")
-        if tool is None:
-            raise ValueError("Planning tool not found")
-
-        arguments = {
-            "query": query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        llm_config_override = build_llm_overrides_simple(
-            model=model_override,
-            temperature=temperature_override,
-        )
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=call_id or build_call_id("planning"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
-        ):
-            yield event
-
-    async def retrieve(
-        self,
-        query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute retrieval capability."""
-        tool = self.tool_manager.get_tool("retrieval")
-        if tool is None:
-            raise ValueError("Retrieval tool not found")
-
-        arguments = {
-            "query": query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=call_id or build_call_id("retrieval"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-        ):
-            yield event
-
-    async def reflect(
-        self,
-        response: str,
-        original_query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute reflection capability."""
-        tool = self.tool_manager.get_tool("reflection")
-        if tool is None:
-            raise ValueError("Reflection tool not found")
-
-        arguments = {
-            "response": response,
-            "original_query": original_query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        llm_config_override = build_llm_overrides_simple(
-            model=model_override,
-            temperature=temperature_override,
-        )
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=call_id or build_call_id("reflection"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
-        ):
-            yield event
-
-    async def call_tool(
-        self, tool_or_name: Union[str, "Tool"], arguments: dict[str, Any], context: ExecutionContext | None = None
-    ) -> AsyncIterator[Event]:
-        """Call a tool and stream its events."""
-        self._ensure_initialized()
-        if isinstance(tool_or_name, str):
-            tool = self.tool_manager.get_tool(tool_or_name)
-            if tool is None:
-                raise ValueError(f"Tool '{tool_or_name}' not found. Available tools: {self.list_tools()}")
-        else:
-            tool = tool_or_name
-        tool_name = tool.name
-        if context is None:
-            context = ExecutionContext(
-                call_id=build_call_id(f"tool_{tool_name}"),
-                stream=True,
-                verbose=False,
-                conversation_history=[],
-            )
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=context.call_id,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            stream=context.stream,
-            verbose=context.verbose,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
-            conversation_history=getattr(context, "conversation_history", []),
-        ):
-            yield event
-
-    @staticmethod
-    async def _rebuild_llm_history_from_parts(
-        conversation_id: str,
-        parent_call_id: str | None = None,
-        include_seq_map: bool = False,
-    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
-        """Rebuild LLM-compatible conversation history from conversation_parts.
-
-        Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
-        breaks the reconstruction into independently testable stages.
-        """
-        from framework.agents.history_rebuilder import rebuild
-
-        return await rebuild(conversation_id, parent_call_id, include_seq_map)
-
     async def call_sub_agent(
         self,
         agent_name: str,
@@ -1169,69 +609,6 @@ class Agent(Executable):
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
         return self.tool_definitions
 
-    async def _record_text_segment_safe(
-        self,
-        *,
-        context: ExecutionContext,
-        parent_call_id: str | None,
-        content: str,
-        seq: int | None,
-        phase: str,
-        extra_metadata: dict[str, Any] | None = None,
-    ) -> None:
-        """Persist assistant text segment and continue on persistence failure."""
-        if not context.conversation_id:
-            return
-        try:
-            await ExecutionService.record_text_segment(
-                conversation_id=context.conversation_id,
-                call_id=context.call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=context.root_call_id,
-                content=content,
-                seq=seq,
-                extra_metadata=extra_metadata,
-            )
-        except Exception as e:
-            logger.error(
-                "record_text_segment (%s) failed: %s | conv=%s call=%s seq=%s len=%d",
-                phase,
-                e,
-                context.conversation_id,
-                context.call_id,
-                seq,
-                len(content),
-                exc_info=True,
-            )
-
-    async def _record_reasoning_segment_safe(
-        self,
-        *,
-        context: ExecutionContext,
-        parent_call_id: str | None,
-        content: str,
-        seq: int | None,
-        fallback_content_seq: int | None,
-        phase: str,
-    ) -> None:
-        """Persist reasoning text with the same metadata contract everywhere."""
-        if not content:
-            return
-        reasoning_seq = seq
-        if reasoning_seq is None:
-            reasoning_seq = max(fallback_content_seq - 1, 0) if fallback_content_seq else 0
-        await self._record_text_segment_safe(
-            context=context,
-            parent_call_id=parent_call_id,
-            content=content,
-            seq=reasoning_seq,
-            phase=phase,
-            extra_metadata={
-                "content_type": "reasoning",
-                "show_in_timeline": bool(parent_call_id),
-            },
-        )
-
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -1245,13 +622,19 @@ class Agent(Executable):
         reasoning_effort: str | None = None,
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
+        response_chain: ResponseChainManager | None = None,
+        system_messages: list[dict[str, Any]] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response."""
-        tools = self._resolve_selected_tool_definitions(selected_tools)
+        if tools is None:
+            tools = self._resolve_selected_tool_definitions(selected_tools)
         # Never mutate caller-provided message history in place.
         working_messages = list(messages)
 
-        system_messages = self._build_system_messages(request_context=request_context)
+        # Reuse pre-computed system messages when provided (stable across turns).
+        if system_messages is None:
+            system_messages = self._build_system_messages(request_context=request_context)
         if system_messages and (
             not working_messages
             or (
@@ -1275,7 +658,9 @@ class Agent(Executable):
         target_model = llm_config["model"]
 
         tool_choice = "auto" if tools else "none"
-        chain = ResponseChainManager(context=context, provider=_resolve_provider(target_model))
+        # Reuse the ResponseChainManager from _do() when available to avoid
+        # re-creating it every turn.
+        chain = response_chain or ResponseChainManager(context=context, provider=_resolve_provider(target_model))
         response_metadata: ResponseMetadata = chain.prepare_metadata()
         create_response_kwargs = {
             "messages": working_messages,
@@ -1490,6 +875,9 @@ class Agent(Executable):
         reasoning_effort: str | None = None,
         selected_tools: list[str] | None = None,
         request_context: dict[str, Any] | None = None,
+        response_chain: ResponseChainManager | None = None,
+        system_messages: list[dict[str, Any]] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
 
@@ -1515,6 +903,9 @@ class Agent(Executable):
             reasoning_effort=reasoning_effort,
             selected_tools=selected_tools,
             request_context=request_context,
+            response_chain=response_chain,
+            system_messages=system_messages,
+            tools=tools,
         ):
             if event.type == EventType.DELTA:
                 if isinstance(event.content, dict) and "tool_calls" in event.content:
@@ -1648,10 +1039,16 @@ class Agent(Executable):
         # but no pre-populated history. Only for root-level agents; sub-agents
         # receive scoped history from call_sub_agent().
         history_seq_map = kwargs.pop("conversation_history_seq_map", None)
+        history_preloaded = kwargs.pop("history_preloaded", False)
         if not isinstance(history_seq_map, list):
             existing_seq_map = context.conversation_history_seq_map
             history_seq_map = existing_seq_map if isinstance(existing_seq_map, list) else None
-        if not context.conversation_history and context.conversation_id and not context.parent_call_id:
+        if (
+            not history_preloaded
+            and not context.conversation_history
+            and context.conversation_id
+            and not context.parent_call_id
+        ):
             try:
                 result = await self._rebuild_llm_history_from_parts(
                     context.conversation_id,
@@ -1676,10 +1073,11 @@ class Agent(Executable):
             context=context,
             provider=_resolve_provider(current_model),
         )
-        await response_chain.load(
-            history_has_interrupted_turn=self._history_contains_interrupted_tool_turn(context.conversation_history),
-        )
 
+        # Compute interrupted-turn flag upfront (pure read of existing history).
+        history_has_interrupted = self._history_contains_interrupted_tool_turn(context.conversation_history)
+
+        # Append user message before memory management (which may prune it).
         if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
             context.conversation_history.append({"role": MessageRole.USER, "content": input})
             if history_seq_map is not None:
@@ -1687,10 +1085,23 @@ class Agent(Executable):
 
         pre_prune_history = list(context.conversation_history)
         pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
-        context.conversation_history = await self.memory_manager.manage_conversation_history(
-            context.conversation_history or [],
-            conversation_id=(context.conversation_id if not context.parent_call_id else None),
-            seq_map=history_seq_map,
+
+        # Run response_chain.load() and memory management in parallel.
+        # response_chain.load() reads DB/custom_metrics — never touches conversation_history.
+        # Memory management reads/modifies history — never touches response chain state.
+        _memory_history_snapshot = list(context.conversation_history) if context.conversation_history else []
+        _memory_seq_map_snapshot = list(history_seq_map) if history_seq_map is not None else None
+
+        async def _manage_memory():
+            return await self.memory_manager.manage_conversation_history(
+                _memory_history_snapshot,
+                conversation_id=(context.conversation_id if not context.parent_call_id else None),
+                seq_map=_memory_seq_map_snapshot,
+            )
+
+        _, context.conversation_history = await asyncio.gather(
+            response_chain.load(history_has_interrupted_turn=history_has_interrupted),
+            _manage_memory(),
         )
         history_seq_map = remap_history_seq_map(
             prior_history=pre_prune_history,
@@ -1776,6 +1187,11 @@ class Agent(Executable):
             agent_id=self._db_agent_id,
         )
 
+        # Pre-compute stable values once — they don't change across turns
+        # within the same _do() invocation.
+        cached_system_messages = self._build_system_messages(request_context=request_context)
+        cached_tools = self._resolve_selected_tool_definitions(selected_tools)
+
         # Shared kwargs for _process_chat_turn across turns.
         chat_kwargs: dict[str, Any] = {
             "model_override": model_override,
@@ -1786,6 +1202,9 @@ class Agent(Executable):
             "presence_penalty_override": presence_penalty_override,
             "reasoning_effort": reasoning_effort,
             "request_context": request_context,
+            "response_chain": response_chain,
+            "system_messages": cached_system_messages,
+            "tools": cached_tools,
         }
 
         while turn < max_turns:
@@ -1922,11 +1341,48 @@ class Agent(Executable):
                 break
 
             else:
-                raise RuntimeError(
+                error_msg = (
                     f"LLM returned neither content nor tool calls on turn {turn}. "
                     f"This indicates an LLM service or configuration issue. "
                     f"Model: {model_override or self.config.llm_config.get('model', 'unknown')}"
                 )
+                yield Event.error(
+                    call_id=context.call_id,
+                    error_message=error_msg,
+                    error_type="LLMEmptyResponseError",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    seq=context.next_seq(),
+                    metadata=context.metadata,
+                )
+                if context.conversation_id:
+                    failed_metrics = ExecutionMetrics(
+                        duration=time.perf_counter() - execution_start,
+                        success=False,
+                        total_tokens=context.metrics_collector["total_tokens"],
+                        input_tokens=context.metrics_collector["input_tokens"],
+                        output_tokens=context.metrics_collector["output_tokens"],
+                        total_cost=context.metrics_collector["total_cost"],
+                        llm_calls=context.metrics_collector["llm_calls"],
+                        models_used=list(context.metrics_collector["models_used"]),
+                        context_window_size=context.metrics_collector["context_window_size"],
+                        context_usage_percentage=context.metrics_collector["context_usage_percentage"],
+                        custom_metrics=context.get_custom_metrics(),
+                    )
+                    try:
+                        await ExecutionService.log_execution_metrics(
+                            call_id=context.call_id,
+                            conversation_id=context.conversation_id,
+                            execution_type=ExecutionType.AGENT,
+                            metrics=failed_metrics,
+                        )
+                    except Exception as metrics_err:
+                        logger.error(
+                            "log_execution_metrics failed for failed agent call: %s",
+                            metrics_err,
+                            exc_info=True,
+                        )
+                return
 
         if not completed and turn >= max_turns:
             # Forced no-tools final turn — reuses the same _process_chat_turn helper.
@@ -1934,7 +1390,7 @@ class Agent(Executable):
             async for event, result in self._process_chat_turn(
                 context,
                 selected_tools=[],
-                **chat_kwargs,
+                **{**chat_kwargs, "tools": []},
             ):
                 if event is not None:
                     yield event
@@ -1943,10 +1399,20 @@ class Agent(Executable):
             assert forced_result is not None  # noqa: S101
 
             if forced_result.tool_calls:
-                raise RuntimeError("Invariant violation: forced no-tools turn returned tool calls.")
+                logger.error("Invariant violation: forced no-tools turn returned tool calls.")
 
             if not forced_result.content:
-                raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+                error_msg = f"Maximum conversation turns ({max_turns}) reached without a final response."
+                yield Event.error(
+                    call_id=context.call_id,
+                    error_message=error_msg,
+                    error_type="MaxTurnsExhaustedError",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    seq=context.next_seq(),
+                    metadata=context.metadata,
+                )
+                return
 
             text_parent = context.call_id if context.parent_call_id else None
             await self._record_reasoning_segment_safe(

@@ -108,35 +108,21 @@ async def planning(
         {"role": "user", "content": user_content},
     ]
 
-    # Create LLM call params for streaming
-    params = LLMParams.from_config(config=llm_config, messages=messages, stream=True)
+    # Create LLM call params (no streaming — we need the full response before processing)
+    params = LLMParams.from_config(config=llm_config, messages=messages, stream=False)
 
-    # Call LLM service with streaming enabled
-    completion_stream = await llm_service.create_chat_completion(
+    completion = await llm_service.create_chat_completion(
         messages=params.messages,
         model=params.model,
         temperature=params.temperature,
         response_format=params.response_format,
-        stream=True,
+        stream=False,
         reasoning_effort=kwargs.get("reasoning_effort"),
     )
 
-    # ---------------------------------------------------------------------
-    # Collect LLM response completely, then process and yield once
-    # ---------------------------------------------------------------------
-    response_content: str = ""
-
-    try:
-        if completion_stream is not None:
-            async for chunk in completion_stream:  # type: ignore
-                if chunk.choices and chunk.choices[0].delta.content:
-                    chunk_content = chunk.choices[0].delta.content
-                    response_content += chunk_content
-                    # Don't yield individual chunks - we'll process and yield the complete result
-
-    except Exception as e:
-        logger.error(f"Error collecting planning response: {e}")
-        response_content = ""
+    response_content = ""
+    if completion and completion.choices:
+        response_content = completion.choices[0].message.content or ""
 
     # Process the complete response and yield the final result with UUID
     if not response_content:

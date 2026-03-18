@@ -11,6 +11,7 @@ from config.settings import MASTER_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
 from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
+from framework.exceptions import ToolError
 from framework.utils.timeout_utils import run_with_timeout
 
 # Setup logger for this module
@@ -96,11 +97,14 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                 # If not a query result UUID, treat as attachment UUID.
                 tenant_id = get_tenant_id()
                 if not tenant_id:
-                    return f"Error: Tenant context is required to read attachment UUID '{path}'"
+                    raise ToolError(
+                        tool_name="read_file",
+                        message=f"Tenant context is required to read attachment UUID '{path}'",
+                    )
 
                 file_content = await get_attachment_content(path)
                 if not file_content:
-                    return f"Error: Attachment not found for UUID '{path}'"
+                    raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
 
                 metadata = file_content["metadata"]
                 content = file_content["content"]
@@ -135,9 +139,9 @@ async def read_file(path: str, max_lines: int = 0) -> str:
             file_type = "regular file"
 
         if not file_path.exists():
-            return f"Error: File not found at {path}"
+            raise ToolError(tool_name="read_file", message=f"File not found at {path}")
         if not file_path.is_file():
-            return f"Error: {path} is not a file"
+            raise ToolError(tool_name="read_file", message=f"{path} is not a file")
 
         def read_sync():
             with open(file_path, encoding="utf-8", errors="replace") as f:
@@ -189,9 +193,11 @@ async def read_file(path: str, max_lines: int = 0) -> str:
 
         logger.info(f"Read file: Successfully read {len(content)} characters from {file_path}")
         return content
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error reading file {path}: {e}")
-        return f"Error reading {path}: {str(e)}"
+        raise ToolError(tool_name="read_file", message=f"Error reading {path}: {e}") from e
 
 
 @tool(
@@ -235,11 +241,14 @@ async def list_directory(
         if UUID_PATTERN.match(directory):
             tenant_id = get_tenant_id()
             if not tenant_id:
-                return f"Error: Tenant context is required to resolve attachment UUID '{directory}'"
+                raise ToolError(
+                    tool_name="list_directory",
+                    message=f"Tenant context is required to resolve attachment UUID '{directory}'",
+                )
 
             file_content = await get_attachment_content(directory)
             if not file_content:
-                return f"Error: Attachment not found for UUID '{directory}'"
+                raise ToolError(tool_name="list_directory", message=f"Attachment not found for UUID '{directory}'")
 
             # Found attachment - get its file path and list that directory
             metadata = file_content["metadata"]
@@ -249,14 +258,14 @@ async def list_directory(
                 directory = str(_resolve_workspace_path(str(Path(attachment_file_path).parent)))
                 logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
             else:
-                return f"Error: No file path found for attachment {directory}"
+                raise ToolError(tool_name="list_directory", message=f"No file path found for attachment {directory}")
 
         dir_path = _resolve_workspace_path(directory)
 
         if not dir_path.exists():
-            return f"Error: Directory not found at {directory}"
+            raise ToolError(tool_name="list_directory", message=f"Directory not found at {directory}")
         if not dir_path.is_dir():
-            return f"Error: {directory} is not a directory"
+            raise ToolError(tool_name="list_directory", message=f"{directory} is not a directory")
 
         def list_sync():
             search_pattern = os.path.join(str(dir_path), pattern)
@@ -329,9 +338,11 @@ async def list_directory(
         )
         logger.info(f"List files: Successfully listed files in {dir_path} with pattern {pattern}")
         return result
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error listing files in {directory}: {e}")
-        return f"Error listing files in {directory}: {str(e)}"
+        raise ToolError(tool_name="list_directory", message=f"Error listing files in {directory}: {e}") from e
 
 
 @tool(
@@ -359,20 +370,24 @@ async def write_file(path: str, operation: FileOperation, content: str = "", old
     try:
         if operation == "write":
             if not content:
-                return "Error: content parameter is required for write operation"
+                raise ToolError(tool_name="write_file", message="content parameter is required for write operation")
             return await _write_file(path, content)
         elif operation == "edit":
             if not old_text:
-                return "Error: old_text parameter is required for edit operation"
+                raise ToolError(tool_name="write_file", message="old_text parameter is required for edit operation")
             if not new_text:
-                return "Error: new_text parameter is required for edit operation"
+                raise ToolError(tool_name="write_file", message="new_text parameter is required for edit operation")
             return await _edit_file(path, old_text, new_text)
         else:
-            logger.error(f"Write file: Unsupported operation '{operation}'")
-            return f"Error: Unsupported operation '{operation}'. Use 'write' or 'edit'."
+            raise ToolError(
+                tool_name="write_file",
+                message=f"Unsupported operation '{operation}'. Use 'write' or 'edit'.",
+            )
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Write file operation failed: {e}")
-        return f"Error: {str(e)}"
+        raise ToolError(tool_name="write_file", message=f"Write file operation failed: {e}") from e
 
 
 @tool(
@@ -412,7 +427,7 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
     try:
         tenant_id = get_tenant_id()
         if not tenant_id:
-            return "Error searching attachments: tenant context is required"
+            raise ToolError(tool_name="search_attachments", message="Tenant context is required")
 
         # Extract agent_id from context if available (will be passed by framework)
         # For now, we'll search across all agents
@@ -461,73 +476,63 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
 
         return "\n".join(result_lines)
 
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error searching attachments: {e}")
-        return f"Error searching attachments: {str(e)}"
+        raise ToolError(tool_name="search_attachments", message=f"Error searching attachments: {e}") from e
 
 
 async def _write_file(path: str, content: str) -> str:
     """Write content to a file."""
-    try:
-        file_path = _resolve_workspace_path(path, allow_missing=True)
-        os.makedirs(file_path.parent, exist_ok=True)
+    file_path = _resolve_workspace_path(path, allow_missing=True)
+    os.makedirs(file_path.parent, exist_ok=True)
 
-        def write_sync():
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            return f"Successfully wrote {len(content)} characters to {path}"
+    def write_sync():
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return f"Successfully wrote {len(content)} characters to {path}"
 
-        result = await run_with_timeout(
-            write_sync,
-            timeout_type="file_operations",
-            wrap_errors=False,
-        )
-        logger.info(f"Write file: {result}")
-        return result
-    except Exception as e:
-        logger.error(f"Error writing to {path}: {e}")
-        return f"Error writing to {path}: {str(e)}"
+    result = await run_with_timeout(
+        write_sync,
+        timeout_type="file_operations",
+        wrap_errors=False,
+    )
+    logger.info(f"Write file: {result}")
+    return result
 
 
 async def _edit_file(path: str, old_text: str, new_text: str) -> str:
     """Make targeted changes to a file."""
-    try:
-        file_path = _resolve_workspace_path(path, allow_missing=True)
+    file_path = _resolve_workspace_path(path, allow_missing=True)
 
-        if not file_path.exists():
-            return f"Error: File not found at {path}"
-        if not file_path.is_file():
-            return f"Error: {path} is not a file"
+    if not file_path.exists():
+        raise ToolError(tool_name="write_file", message=f"File not found at {path}")
+    if not file_path.is_file():
+        raise ToolError(tool_name="write_file", message=f"{path} is not a file")
 
-        def edit_sync():
-            try:
-                with open(file_path, encoding="utf-8", errors="replace") as f:
-                    content = f.read()
+    def edit_sync():
+        with open(file_path, encoding="utf-8", errors="replace") as f:
+            content = f.read()
 
-                if old_text not in content:
-                    return f"Error: The specified text was not found in {path}"
+        if old_text not in content:
+            raise ToolError(tool_name="write_file", message=f"The specified text was not found in {path}")
 
-                # Count occurrences to warn about multiple matches
-                count = content.count(old_text)
-                new_content = content.replace(old_text, new_text)
+        count = content.count(old_text)
+        new_content = content.replace(old_text, new_text)
 
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(new_content)
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(new_content)
 
-                if count > 1:
-                    return f"Warning: Found {count} occurrences. All were replaced in {path}"
-                else:
-                    return f"Successfully edited {path}"
-            except UnicodeDecodeError:
-                return f"Error: {path} appears to be a binary file"
+        if count > 1:
+            return f"Warning: Found {count} occurrences. All were replaced in {path}"
+        else:
+            return f"Successfully edited {path}"
 
-        result = await run_with_timeout(
-            edit_sync,
-            timeout_type="file_operations",
-            wrap_errors=False,
-        )
-        logger.info(f"Edit file: {result}")
-        return result
-    except Exception as e:
-        logger.error(f"Error editing {path}: {e}")
-        return f"Error editing {path}: {str(e)}"
+    result = await run_with_timeout(
+        edit_sync,
+        timeout_type="file_operations",
+        wrap_errors=False,
+    )
+    logger.info(f"Edit file: {result}")
+    return result

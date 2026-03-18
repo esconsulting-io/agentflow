@@ -139,7 +139,7 @@ def _format_document_tag(
         tail_chars=tail_chars,
     )
 
-    attrs = f'filename="{_xml_attr(filename)}" uuid="{_xml_attr(file_id)}" type="{_xml_attr(file_type)}"'
+    attrs = f'id="{_xml_attr(file_id)}" file="{_xml_attr(filename)}" type="file"'
     if page_count is not None:
         attrs += f' page_count="{page_count}"'
 
@@ -203,7 +203,7 @@ def _group_kb_results(
                 head_chars=snippet_chars,
                 tail_chars=0,
             )
-            r_attrs = f'index="{i}" source_file="{_xml_attr(source_file)}"'
+            r_attrs = f'index="{i}" file="{_xml_attr(source_file)}" type="kb"'
             if kb_id:
                 r_attrs += f' kb_id="{_xml_attr(kb_id)}"'
             if chunk_id:
@@ -376,3 +376,5 @@ __all__ = [
     "add_prompt_context",
     "extract_turn_input_content",
 ]
+
+

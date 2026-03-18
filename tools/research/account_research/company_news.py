@@ -108,12 +108,7 @@ async def company_news(
 
     Args:
         account_id: The Salesforce/CRM account ID.
-        company_name: Optional company name override. If not provided,
-            the name is looked up from the account record.
-
-    Returns:
-        Structured dict containing the news summary and sources, ready
-        to be persisted as an artifact.
+        company_name: Company name override. If omitted, looked up from the account record.
     """
     domain: str | None = None
 

@@ -1599,11 +1599,10 @@ async def search_records(
     Search across warehouse-backed account, opportunity, and contact records.
 
     Args:
-        query: Fuzzy search string.
-        objects: Required subset of object types to search. Accepted values:
-            account/accounts, contact/contacts, opportunity/opportunities.
-        rep_ids: Optional rep scope. Use "self" for the current user.
-        limit: Maximum records to return across all requested object types.
+        query: Fuzzy name search string (e.g. "Acme", "John").
+        objects: Object types to search. Use ["accounts"] for account lookups, or multiple types when the category is unknown.
+        rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
+        limit: Max records to return across all requested object types. Must be between 1 and 50.
     """
     return await _search_records_impl(
         query=query,
@@ -1632,18 +1631,24 @@ async def list_records(
     rep_ids: list[str] | None = None,
     field_filters: list[dict[str, Any]] | None = None,
     sort_field: str | None = None,
-    sort_field_kind: str | None = None,
-    sort_order: str | None = None,
+    sort_field_kind: FieldKind | None = None,
+    sort_order: SortOrder | None = None,
     limit: int = 25,
     offset: int = 0,
 ) -> dict[str, Any]:
     """
     Search or filter records for one object type.
 
-    `field_filters` accepts objects like:
-    {"field": "renewalDate", "operator": "gte", "value": "2026-01-01"}
-    {"field": "health_score", "field_kind": "custom", "operator": "eq", "value": "green"}
-    {"field": "meetings_last_30d", "field_kind": "metric", "operator": "gt", "value": 0}
+    Args:
+        object_type: Record type to query.
+        query: Fuzzy name search string to filter records by display name.
+        rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
+        field_filters: Filter objects. Operators: eq, neq, gt, gte, lt, lte, contains, not_contains, in, not_in. Set field_kind to "custom" or "metric" for non-builtin fields. Examples: {"field": "renewalDate", "operator": "gte", "value": "2026-01-01"}, {"field": "health_score", "field_kind": "custom", "operator": "eq", "value": "green"}, {"field": "meetings_last_30d", "field_kind": "metric", "operator": "gt", "value": 0}.
+        sort_field: Field name to sort by. Call get_record_fields first to discover available field names.
+        sort_field_kind: Set to "custom" or "metric" when sorting on a non-builtin field. Defaults to builtin if omitted.
+        sort_order: Sort direction.
+        limit: Max records to return. Must be between 1 and 100.
+        offset: Pagination offset. Must be >= 0.
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="list_records")
     return await _list_records_impl(
@@ -1665,7 +1670,7 @@ async def list_records(
     agent=RECORDS_AGENT_NAME,
     name="get_record_fields",
     label="Get Record Fields",
-    description="Load built-in fields, mapped custom columns, and metric fields for a record object type. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities.",
+    description="Load built-in fields, mapped custom columns, and metric fields for a record object type. Use before filtering or sorting to discover available field names and IDs. Returns {object_type, built_in_fields: [...], fields: [...], metric_fields: [...], counts}.",
     tags=["records", "fields", "metadata", "graphql"],
     group="Records",
     icon="list_bullet",
@@ -1717,7 +1722,7 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     agent=RECORDS_AGENT_NAME,
     name="get_record",
     label="Get Record",
-    description="Load a warehouse-backed account, opportunity, or contact detail record by ID. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities.",
+    description="Load a warehouse-backed account, opportunity, or contact detail record by ID. Returns {object_type, record: {id, name, custom_fields, metrics, external_ids, ...}}.",
     tags=["records", "detail", "graphql"],
     group="Records",
     icon="eye",
@@ -1745,7 +1750,7 @@ async def get_record(
     agent=RECORDS_AGENT_NAME,
     name="list_views",
     label="List Views",
-    description="List saved records table views for accounts, opportunities, and contacts. Optionally filter by object_type.",
+    description="List saved records table views for accounts, opportunities, and contacts. Optionally filter by object_type. Returns {views: [{uuid, name, object_type, ...}], count: int}.",
     tags=["records", "views", "graphql"],
     group="Records",
     icon="queue_list",
@@ -1801,7 +1806,7 @@ async def list_views(
     agent=RECORDS_AGENT_NAME,
     name="get_view",
     label="Get View",
-    description="Load one saved records table view by UUID, including visible columns, active filters, sorting, and a best-effort list_records input.",
+    description="Load one saved records table view by UUID. Returns {view: {uuid, name, columns, filters, sorting, list_records_input}} — the list_records_input can be passed directly to list_records.",
     tags=["records", "views", "graphql"],
     group="Records",
     icon="eye",
@@ -1871,7 +1876,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     agent=RECORDS_AGENT_NAME,
     name="record_metric_drilldown",
     label="Metric Drilldown",
-    description="Expand a warehouse metric field into its underlying meetings or email threads. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities.",
+    description="Expand a warehouse metric field into its underlying meetings or email threads. Returns {field: {id, name, label}, meetings: [...], email_threads: [...], total: int}.",
     tags=["records", "metrics", "graphql"],
     group="Records",
     icon="magnifying_glass",
@@ -1891,8 +1896,15 @@ async def record_metric_drilldown(
     """
     Expand a metric field into underlying meeting or email evidence.
 
-    Accepted object_type values: account/accounts, contact/contacts,
-    opportunity/opportunities.
+    Args:
+        object_type: Record type.
+        record_id: Record to drill down on.
+        field_name: Metric field name to expand. Use values from get_record_fields. Provide field_name or field_id.
+        field_id: Metric field ID to expand. Use IDs from get_record_fields. Provide field_name or field_id.
+        limit: Max evidence items to return. Must be between 1 and 100.
+        offset: Pagination offset. Must be >= 0.
+        thread_id: Narrow results to a specific email thread.
+        meeting_uuid: Narrow results to a specific meeting.
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="record_metric_drilldown")
     normalized_record_id = _require_non_empty_string(
@@ -1972,7 +1984,7 @@ async def record_metric_drilldown(
     agent=RECORDS_AGENT_NAME,
     name="update_record_field",
     label="Update Record Field",
-    description="Update a supported account, opportunity, or contact field via GraphQL-backed field upsert. `object_type` accepts account/accounts, contact/contacts, opportunity/opportunities.",
+    description="Update a supported account, opportunity, or contact field. Returns {success, field: {id, name, label}, value}. Readonly fields cannot be updated.",
     tags=["records", "write", "graphql"],
     group="Records",
     icon="pencil_square",
@@ -1989,8 +2001,12 @@ async def update_record_field(
     """
     Update a mapped field by field_name or field_id.
 
-    Accepted object_type values: account/accounts, contact/contacts,
-    opportunity/opportunities.
+    Args:
+        object_type: Record type.
+        record_id: Record to update.
+        value: New field value, always as a string (even for numeric fields).
+        field_name: Field to update by name. Use values from get_record_fields. Provide field_name or field_id.
+        field_id: Field to update by ID. Use IDs from get_record_fields. Provide field_name or field_id.
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="update_record_field")
     normalized_record_id = _require_non_empty_string(record_id, field_name="record_id", tool_name="update_record_field")
@@ -2456,7 +2472,7 @@ query OpportunityInformation($opportunityId: String!) {
     agent=ENTITY_INFO_AGENT_NAMES,
     name="get_contact_information",
     label="Get Contact Information",
-    description="Get comprehensive information about a contact including profile details, associated account, and recent engagement (emails, meetings). Requires a contact UUID. Use search_records to resolve a name or email to a contact ID first.",
+    description="Get comprehensive information about a contact including profile details, associated account, and recent engagement (emails, meetings). Requires a contact UUID — use search_records to resolve a name or email first. Returns {contact, account, emails, meetings, ...}.",
     tags=["records", "contacts", "information", "graphql"],
     group="Records",
     icon="user",
@@ -2490,7 +2506,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     agent=ENTITY_INFO_AGENT_NAMES,
     name="get_account_information",
     label="Get Account Information",
-    description="Get comprehensive information about an account including profile, key contacts, open opportunities, engagement data (emails, meetings), support tickets, and segments. Requires an account UUID. Use search_records to resolve a name or domain to an account ID first.",
+    description="Get comprehensive information about an account including profile, key contacts, open opportunities, engagement data (emails, meetings), support tickets, and segments. Requires an account UUID — use search_records to resolve a name or domain first. Returns {account, contacts, opportunities, emails, meetings, ...}.",
     tags=["records", "accounts", "information", "graphql"],
     group="Records",
     icon="building_office",
@@ -2524,7 +2540,7 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     agent=ENTITY_INFO_AGENT_NAMES,
     name="get_opportunity_information",
     label="Get Opportunity Information",
-    description="Get comprehensive information about an opportunity including deal details, associated account, contacts, and engagement data (emails, meetings). Requires an opportunity UUID. Use search_records to resolve a name to an opportunity ID first.",
+    description="Get comprehensive information about an opportunity including deal details, associated account, contacts, and engagement data (emails, meetings). Requires an opportunity UUID — use search_records to resolve a name first. Returns {opportunity, account, contacts, emails, meetings, ...}.",
     tags=["records", "opportunities", "information", "graphql"],
     group="Records",
     icon="currency_dollar",

@@ -272,29 +272,18 @@ class LiteLLMService:
         context,
         request_start=None,
         reasoning_effort: str | None = None,
+        response_metadata: dict | None = None,
     ):
-        """Wrap streaming response to calculate metrics and provide midstream fallback."""
+        """Wrap streaming response to calculate metrics after completion.
+
+        Token counts come from the provider's response.completed usage data
+        (surfaced via response_metadata["_usage"]) rather than manual counting.
+        This avoids blocking the first token on expensive token_counter calls.
+        """
         first_token_time = None
         stream_start = request_start or time.perf_counter()
-        output_tokens = 0
-        input_tokens_added = False
-        input_cost_added = 0.0
+        last_chunk_usage = None
 
-        # Use LiteLLM's token counter for input tokens - much faster than our custom counting
-        if self.enable_token_counting and messages:
-            input_tokens = _litellm_token_counter(model=model, messages=messages)
-
-            # Still need our logic for context window calculation
-            context_window = get_model_context_window(model)
-            if context_window is None:
-                raise ValueError(f"Context window not configured for model '{model}'")
-            base_usage_percentage = (input_tokens / context_window * 100.0) if context_window else None
-        else:
-            input_tokens = 0
-            context_window = None
-            base_usage_percentage = None
-
-        # Wrap the generator to count tokens and add metrics incrementally
         try:
             async for chunk in stream_generator:
                 # Check cancellation on each chunk for responsive cancellation
@@ -312,135 +301,84 @@ class LiteLLMService:
                     ttft = first_token_time - stream_start
                     logger.info(f"First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
 
-                # Always yield the raw chunk through
+                # Capture usage from the final chunk (most providers include it)
+                usage = getattr(chunk, "usage", None)
+                if usage:
+                    last_chunk_usage = usage
+
                 yield chunk
-
-                # Add input tokens on first chunk (only once)
-                if (
-                    not input_tokens_added
-                    and self.enable_token_counting
-                    and input_tokens > 0
-                    and context is not None
-                    and hasattr(context, "add_llm_metrics")
-                ):
-                    # Use pre-calculated context window values
-                    context_window_size = context_window
-                    context_usage_percentage = base_usage_percentage
-
-                    if self.enable_cost_tracking and model:
-                        # Use LiteLLM's cost calculation for input tokens
-                        # Create a temporary response object for input cost calculation
-                        try:
-                            temp_response = _create_usage_object(input_tokens, 0, model)
-                            input_cost = _litellm_completion_cost(completion_response=temp_response, model=model)
-                            input_cost_added = input_cost
-                            context.add_llm_metrics(
-                                input_tokens,
-                                0,
-                                input_cost,
-                                model,
-                                context_window_size,
-                                context_usage_percentage,
-                            )
-                        except Exception as e:
-                            logger.warning(f"Failed to calculate input cost for streaming request: {e}")
-                            input_cost_added = 0.0
-                            context.add_llm_metrics(
-                                input_tokens,
-                                0,
-                                0.0,
-                                model,
-                                context_window_size,
-                                context_usage_percentage,
-                            )
-                    else:
-                        context.add_llm_metrics(
-                            input_tokens,
-                            0,
-                            0.0,
-                            model,
-                            context_window_size,
-                            context_usage_percentage,
-                        )
-                    input_tokens_added = True
-
-                # Count tokens in the chunk and update context immediately
-                if (
-                    hasattr(chunk, "choices")
-                    and chunk.choices
-                    and self.enable_token_counting
-                    and context is not None
-                    and hasattr(context, "add_llm_metrics")
-                ):
-                    choice = chunk.choices[0]
-                    if (
-                        hasattr(choice, "delta")
-                        and choice.delta
-                        and hasattr(choice.delta, "content")
-                        and choice.delta.content
-                    ):
-                        # Use LiteLLM token counting for accurate streaming metrics
-                        try:
-                            token_count = _litellm_token_counter(model=model, text=choice.delta.content)
-                        except Exception:
-                            # If token counting fails for this chunk, estimate as 1 token
-                            token_count = 1
-
-                        output_tokens += token_count
         except OperationCancelled:
-            # Preserve cooperative cancellation semantics for upstream handling.
             raise
         except Exception as stream_error:
-            # Streaming failed
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
             raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
 
-        # After streaming completes, calculate total cost and finalize metrics
-        if context is not None and hasattr(context, "add_llm_metrics"):
-            total_tokens_used = input_tokens + output_tokens
+        # --- Post-stream metrics using provider-reported usage ---
+        if context is None or not hasattr(context, "add_llm_metrics"):
+            return
 
-            # Calculate total cost using LiteLLM
-            total_cost: float | None = None
-            if self.enable_cost_tracking and total_tokens_used > 0 and model:
+        # Extract usage from the response.completed event (set by _adapt_responses_stream).
+        provider_usage = (response_metadata or {}).get("_usage")
+        if provider_usage:
+            input_tokens = provider_usage.get("input_tokens", 0)
+            output_tokens = provider_usage.get("output_tokens", 0)
+        elif last_chunk_usage:
+            # Standard chat completion path: use usage from the final streamed chunk
+            input_tokens = (
+                getattr(last_chunk_usage, "prompt_tokens", 0)
+                or getattr(last_chunk_usage, "input_tokens", 0)
+                or 0
+            )
+            output_tokens = (
+                getattr(last_chunk_usage, "completion_tokens", 0)
+                or getattr(last_chunk_usage, "output_tokens", 0)
+                or 0
+            )
+        else:
+            # Last resort: count input tokens manually; output stays 0
+            input_tokens = 0
+            output_tokens = 0
+            if self.enable_token_counting and messages:
                 try:
-                    response_obj = _create_usage_object(input_tokens, output_tokens, model)
-                    total_cost = _litellm_completion_cost(completion_response=response_obj, model=model)
+                    input_tokens = _litellm_token_counter(model=model, messages=messages)
                 except Exception as e:
-                    logger.warning(f"Failed to calculate cost for streaming request: {e}")
+                    logger.warning(f"Fallback token counting failed: {e}")
 
-            # Calculate context window usage
-            context_window_size = None
-            context_usage_percentage = None
-            if self.enable_token_counting and context_window is not None:
-                context_window_size = context_window
-                context_usage_percentage = (total_tokens_used / context_window) * 100.0
+        total_tokens = input_tokens + output_tokens
 
-            # Add final metrics to context WITHOUT double-counting input tokens/cost
-            if self.enable_cost_tracking and total_cost is not None:
-                incremental_cost = max(0.0, total_cost - input_cost_added)
-            else:
-                incremental_cost = 0.0
-            context.add_llm_metrics(
-                0,
-                output_tokens,
-                incremental_cost,
-                model,
-                context_window_size,
-                context_usage_percentage,
-            )
+        # Context window usage
+        context_window = get_model_context_window(model) if self.enable_token_counting else None
+        context_usage_percentage = (total_tokens / context_window * 100.0) if context_window and total_tokens else None
 
-            # Add primary metrics for frontend/persistence with strict invariants.
-            self._record_primary_metrics(
-                context,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                total_tokens=total_tokens_used,
-                model=model,
-                context_window_size=context_window_size,
-                context_usage_percentage=context_usage_percentage,
-                reasoning_effort=reasoning_effort,
-                label="streaming",
-            )
+        # Cost tracking
+        total_cost = 0.0
+        if self.enable_cost_tracking and total_tokens > 0 and model:
+            try:
+                response_obj = _create_usage_object(input_tokens, output_tokens, model)
+                total_cost = _litellm_completion_cost(completion_response=response_obj, model=model) or 0.0
+            except Exception as e:
+                logger.warning(f"Failed to calculate cost for streaming request: {e}")
+
+        context.add_llm_metrics(
+            input_tokens,
+            output_tokens,
+            total_cost,
+            model,
+            context_window,
+            context_usage_percentage,
+        )
+
+        self._record_primary_metrics(
+            context,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            model=model,
+            context_window_size=context_window,
+            context_usage_percentage=context_usage_percentage,
+            reasoning_effort=reasoning_effort,
+            label="streaming",
+        )
 
     async def create_chat_completion(
         self,
@@ -981,6 +919,18 @@ class LiteLLMService:
                 if resp:
                     response_metadata["response_id"] = resp.id
                     self._extract_reasoning_from_output(resp.output or [], response_metadata)
+                    # Surface provider-reported usage so _wrap_stream_with_metrics
+                    # can use it instead of manually counting tokens.
+                    usage = getattr(resp, "usage", None)
+                    if usage:
+                        response_metadata["_usage"] = {
+                            "input_tokens": getattr(usage, "input_tokens", 0)
+                            or getattr(usage, "prompt_tokens", 0)
+                            or 0,
+                            "output_tokens": getattr(usage, "output_tokens", 0)
+                            or getattr(usage, "completion_tokens", 0)
+                            or 0,
+                        }
 
         # After stream exhaustion, emit accumulated tool calls as a final chunk
         # so Agent.chat() can process them with the same logic it uses today.
@@ -1163,6 +1113,7 @@ class LiteLLMService:
                 context,
                 request_start,
                 reasoning_effort=reasoning_effort,
+                response_metadata=response_metadata,
             )
         except Exception as e:
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):

@@ -392,7 +392,7 @@ async def _fetch_email_detail(
     agent=EMAILS_AGENT_NAME,
     name="get_email",
     label="Get Email",
-    description="Get a specific email by email_id with full details including body, recipients, and metadata.",
+    description="Get a specific email by email_id. Returns {email: {email_id, subject, from, to, cc, body, direction, timestamp, attachments, ...}}.",
     tags=["emails", "read", "graphql"],
     group="Emails",
     icon="gmail",
@@ -440,18 +440,18 @@ async def emails(
     Fetch emails with flexible DB-backed filters.
 
     Args:
-        rep_ids: Rep scope (`["self"]`, explicit rep IDs, or `["all"]` for managed team).
-        account_ids: List of account UUIDs for direct scope.
-        account_id: Single-account convenience filter.
-        linked_only: When true, only return account-linked emails.
-        sender_email: Exact sender email filter.
-        recipient_email: Exact recipient email filter (to/cc).
-        direction: Direction filter (`INBOUND` or `OUTBOUND`).
-        days: Lookback window in days.
-        start_date_time: ISO range start.
-        end_date_time: ISO range end.
-        limit: Result limit (default 25).
-        offset: Pagination offset (default 0).
+        rep_ids: Rep scope. Pass ["self"] for current user, explicit IDs, or ["all"] for managed team.
+        account_ids: Account UUIDs to scope by multiple accounts.
+        account_id: Single account UUID convenience filter. Use account_ids for multiple.
+        linked_only: When true, only return emails linked to a CRM account.
+        sender_email: Exact sender email address filter.
+        recipient_email: Exact recipient email address filter (matches to/cc).
+        direction: Email direction filter.
+        days: Lookback window in days. Alternative to start_date_time/end_date_time.
+        start_date_time: ISO 8601 range start. Alternative to days.
+        end_date_time: ISO 8601 range end. Alternative to days.
+        limit: Max emails to return.
+        offset: Pagination offset.
     """
     field_map = {
         "repIds": rep_ids,
@@ -490,7 +490,7 @@ async def emails(
     agent=EMAILS_AGENT_NAME,
     name="email_threads",
     label="List Email Threads",
-    description="Get email threads for a record or account. Pass record_id for CRM record threads or account_id for account-level threads with pagination.",
+    description="Get email threads for a record or account. Pass record_id for CRM record threads or account_id for account-level threads with pagination. Returns {threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count: int}.",
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
     icon="gmail",
@@ -508,11 +508,11 @@ async def email_threads(
     Get email threads for a record or account.
 
     Args:
-        record_id: Integration record UUID (uses date-window filtering via `days`).
-        account_id: Account UUID (uses pagination via `offset`/`limit`).
-        days: Lookback window in days when using record_id (default: 30).
-        offset: Pagination offset when using account_id (default: 0).
-        limit: Pagination limit when using account_id (default: 25).
+        record_id: Integration record UUID. Uses date-window filtering via days. Provide record_id or account_id.
+        account_id: Account UUID. Uses offset/limit pagination. Provide record_id or account_id.
+        days: Lookback window in days when using record_id.
+        offset: Pagination offset when using account_id.
+        limit: Pagination limit when using account_id.
     """
     if record_id and account_id:
         raise ToolError("Provide record_id or account_id, not both", tool_name="email_threads")
@@ -564,7 +564,7 @@ async def email_threads(
     agent=EMAILS_AGENT_NAME,
     name="manage_email",
     label="Manage Email",
-    description="Perform common inbox actions in one call: mark read/unread, star/unstar, trash, or restore.",
+    description="Perform common inbox actions in one call: mark read/unread, star/unstar, trash, or restore. Returns {success, action, message_id}.",
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",
     icon="gmail",
@@ -581,10 +581,10 @@ async def manage_email(
     Perform a single inbox-management action for an email.
 
     Args:
-        action: One of mark_read, mark_unread, star, unstar, trash, restore.
-        message_id: Provider message ID (`message_id`) from email/thread tool results.
-        record_id: Required for trash/restore actions.
-        allow_db_only_when_not_found: Passed to trash/restore fallthrough behavior.
+        action: Inbox action to perform.
+        message_id: Provider message ID (message_id field from email/thread tool results).
+        record_id: Record ID, needed for trash/restore actions.
+        allow_db_only_when_not_found: Fallthrough behavior for trash/restore.
     """
     if not message_id or not message_id.strip():
         raise ToolError("message_id is required", tool_name="manage_email")
@@ -655,7 +655,7 @@ async def manage_email(
     agent=EMAILS_AGENT_NAME,
     name="draft_email",
     label="Draft Email",
-    description="Create an email draft in your inbox (Gmail or Outlook) that you can review and send later.",
+    description="Create an email draft in your inbox (Gmail or Outlook) that you can review and send later. Returns {success, draft_id}.",
     tags=["emails", "draft", "compose", "graphql"],
     group="Emails",
     icon="gmail",
@@ -673,12 +673,12 @@ async def draft_email(
     Create an email draft that appears in your connected email provider's drafts.
 
     Args:
-        to: Recipient email address (required)
-        subject: Email subject line (required)
-        body: Email body content (required)
-        cc: CC recipients (optional, comma-separated)
-        bcc: BCC recipients (optional, comma-separated)
-        attachments: Optional attachment identifiers (file IDs or names)
+        to: Recipient email address.
+        subject: Email subject line.
+        body: Email body content. Supports HTML.
+        cc: CC recipients, comma-separated email addresses.
+        bcc: BCC recipients, comma-separated email addresses.
+        attachments: Attachment file IDs from prior email results.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="draft_email")
@@ -728,7 +728,7 @@ async def draft_email(
     agent=EMAILS_AGENT_NAME,
     name="send_email",
     label="Send Email",
-    description="Send an email via your connected provider (Gmail or Outlook).",
+    description="Send an email via your connected provider (Gmail or Outlook). Returns {success, message_id}.",
     tags=["emails", "send", "graphql"],
     group="Emails",
     icon="gmail",
@@ -746,12 +746,12 @@ async def send_email(
     Send an email using the connected email integration (Google or Microsoft).
 
     Args:
-        to: Recipient email address (required)
-        subject: Email subject line (required)
-        body: Email body content (required)
-        cc: Optional CC recipients (comma-separated email addresses)
-        bcc: Optional BCC recipients (comma-separated email addresses)
-        attachments: Optional attachment identifiers (file IDs or names)
+        to: Recipient email address.
+        subject: Email subject line.
+        body: Email body content. Supports HTML.
+        cc: CC recipients, comma-separated email addresses.
+        bcc: BCC recipients, comma-separated email addresses.
+        attachments: Attachment file IDs from prior email results.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="send_email")

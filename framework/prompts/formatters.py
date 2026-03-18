@@ -40,7 +40,7 @@ def format_documents(documents: list[dict[str, Any]], max_preview: int = 200) ->
         attrs = f'index="{i}" source="{source}"'
         if source_file:
             safe_sf = str(source_file).replace('"', "'")
-            attrs += f' source_file="{safe_sf}"'
+            attrs += f' file="{safe_sf}"'
         if chunk_index is not None:
             attrs += f' chunk_index="{chunk_index}"'
 
@@ -78,7 +78,7 @@ def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int 
         preview = text[:max_preview] + ("..." if len(text) > max_preview else "")
 
         formatted.append(
-            f'<file_document index="{i}" filename="{filename}" uuid="{file_id}" type="{file_type}">'
+            f'<file_document index="{i}" id="{file_id}" file="{filename}" type="file">'
             f"{preview}"
             f"</file_document>"
         )

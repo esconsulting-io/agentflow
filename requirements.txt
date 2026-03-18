@@ -62,6 +62,7 @@ google-auth-oauthlib>=1.2.0  # For future end-user OAuth flows
 # Data analysis - minimal new dependencies
 duckdb>=0.10.0  # Fast analytical database for SQL queries
 pandas>=2.0.0  # Data manipulation and analysis
+tabulate>=0.9.0  # Markdown table rendering for pandas DataFrame.to_markdown()
 pytest>=7.0.0  # Testing framework
 rich>=13.0.0  # Rich text and beautiful formatting for terminal output
 docstring_parser>=0.15  # Robust docstring parsing

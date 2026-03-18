@@ -41,8 +41,6 @@ def register_agent_implementations() -> None:
     AgentFactory.register_implementation("WordOfTheDayAgent", SecretAgent)  # SecretAgent is stored as WordOfTheDayAgent in DB
 
 
-# Auto-register when module is imported
-# This ensures agents are registered before they're needed
 register_agent_implementations()
 
 
