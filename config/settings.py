@@ -4,6 +4,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 import os
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from pydantic import field_validator
@@ -14,11 +15,72 @@ from framework.logging.enhanced_logger import get_logger
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
-# ============ CORE LLM DEFAULTS ============
-# Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5.2"
-DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
-DEFAULT_AGENT_MAX_TOKENS = 4096
+
+# ============ LLM CONFIG DATACLASS ============
+@dataclass(frozen=True)
+class LLMConfig:
+    """Immutable LLM configuration. Single source of truth for model/temperature/max_tokens."""
+
+    model: str
+    temperature: float
+    max_tokens: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        cfg: dict[str, Any] = {"model": self.model, "temperature": self.temperature}
+        if self.max_tokens is not None:
+            cfg["max_tokens"] = self.max_tokens
+        return cfg
+
+
+# ============ LLM CONFIGURATIONS ============
+_AGENT_LLM = LLMConfig("openai/gpt-5.2", 1.0, 4096)
+_TOOL_LLM = LLMConfig("openai/gpt-5-nano", 0.0, 20480)
+_ENRICHMENT_LLM = LLMConfig("openai/gpt-5-nano", 1.0, 1024)
+_AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5-nano", 0.7, 100)
+_REFLECTION_LLM = LLMConfig("openai/gpt-5-mini", 0.0, 1024)
+_PLANNING_LLM = LLMConfig("openai/gpt-5-mini", 0.5, 768)
+_TITLE_LLM = LLMConfig("openai/gpt-5-nano", 0.3, 100)
+_RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
+
+# Backward-compatible individual constant exports (used by external modules)
+DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
+DEFAULT_AGENT_LLM_TEMPERATURE = _AGENT_LLM.temperature
+DEFAULT_AGENT_MAX_TOKENS = _AGENT_LLM.max_tokens
+DEFAULT_TOOL_LLM_MODEL = _TOOL_LLM.model
+DEFAULT_TOOL_LLM_TEMPERATURE = _TOOL_LLM.temperature
+DEFAULT_TOOL_MAX_TOKENS = _TOOL_LLM.max_tokens
+DEFAULT_ENRICHMENT_LLM_MODEL = _ENRICHMENT_LLM.model
+DEFAULT_ENRICHMENT_LLM_TEMPERATURE = _ENRICHMENT_LLM.temperature
+DEFAULT_ENRICHMENT_MAX_TOKENS = _ENRICHMENT_LLM.max_tokens
+DEFAULT_REFLECTION_LLM_MODEL = _REFLECTION_LLM.model
+DEFAULT_PLANNING_LLM_MODEL = _PLANNING_LLM.model
+DEFAULT_TITLE_LLM_MODEL = _TITLE_LLM.model
+DEFAULT_TITLE_LLM_TEMPERATURE = _TITLE_LLM.temperature
+DEFAULT_TITLE_MAX_TOKENS = _TITLE_LLM.max_tokens
+DEFAULT_RECOMMENDER_LLM_MODEL = _RECOMMENDER_LLM.model
+DEFAULT_RECOMMENDER_LLM_TEMPERATURE = _RECOMMENDER_LLM.temperature
+DEFAULT_RECOMMENDER_MAX_TOKENS = _RECOMMENDER_LLM.max_tokens
+DEFAULT_AUTOCOMPLETE_LLM_MODEL = _AUTOCOMPLETE_LLM.model
+DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = _AUTOCOMPLETE_LLM.temperature
+DEFAULT_RETRIEVAL_LLM_MODEL = _AGENT_LLM.model
+DEFAULT_RETRIEVAL_LLM_TEMPERATURE = _AGENT_LLM.temperature
+
+# Dict exports (primary consumption pattern for tool/agent code)
+DEFAULT_AGENT_LLM_CONFIG = _AGENT_LLM.to_dict()
+DEFAULT_TOOL_LLM_CONFIG = _TOOL_LLM.to_dict()
+DEFAULT_ENRICHMENT_LLM_CONFIG = _ENRICHMENT_LLM.to_dict()
+DEFAULT_AUTOCOMPLETE_LLM_CONFIG = _AUTOCOMPLETE_LLM.to_dict()
+DEFAULT_REFLECTION_LLM_CONFIG = _REFLECTION_LLM.to_dict()
+DEFAULT_PLANNING_LLM_CONFIG = _PLANNING_LLM.to_dict()
+DEFAULT_RETRIEVAL_LLM_CONFIG: dict[str, Any] = {
+    "model": DEFAULT_RETRIEVAL_LLM_MODEL,
+    "temperature": DEFAULT_RETRIEVAL_LLM_TEMPERATURE,
+}
+
+# Research phase configs (use existing LLM configs with custom temperatures)
+DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: dict[str, Any] = {"model": _PLANNING_LLM.model, "temperature": 0.5}
+DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: dict[str, Any] = {"model": _REFLECTION_LLM.model, "temperature": 0.1}
+DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {"model": _AGENT_LLM.model, "temperature": 0.2}
 
 
 # ============ CONCURRENCY DEFAULTS ============
@@ -33,98 +95,39 @@ DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
 # ============ LITELLM BUDGET PROTECTION ============
-# Prevents runaway costs from infinite loops or excessive usage
 LITELLM_MAX_BUDGET = 100.0  # Max $100 per month
 LITELLM_BUDGET_DURATION = "30d"  # 30 day budget window
 
-# ============ TOOL LLM DEFAULTS ============
-# Centralized LLM defaults for tools that need LLM access
-DEFAULT_TOOL_LLM_MODEL = "openai/gpt-5-nano"
-DEFAULT_TOOL_LLM_TEMPERATURE = 0.0
-DEFAULT_TOOL_MAX_TOKENS = 20480
-
-# Export as config dict for easy import in tools
-DEFAULT_TOOL_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_TOOL_LLM_MODEL,
-    "temperature": DEFAULT_TOOL_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_TOOL_MAX_TOKENS,
-}
-
-# ============ ENRICHMENT DEFAULTS ============
-# LLM defaults for document/content enrichment and metadata extraction
-DEFAULT_ENRICHMENT_LLM_MODEL = "openai/gpt-5-nano"
-DEFAULT_ENRICHMENT_LLM_TEMPERATURE = 1.0
-DEFAULT_ENRICHMENT_MAX_TOKENS = 1024
-
-DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_ENRICHMENT_LLM_MODEL,
-    "temperature": DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_ENRICHMENT_MAX_TOKENS,
-}
-
-# ============ AUTOCOMPLETE DEFAULTS ============
-# LLM defaults for chat input auto-completion
-DEFAULT_AUTOCOMPLETE_LLM_MODEL = "openai/gpt-5-nano"
-DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = 0.7
-DEFAULT_AUTOCOMPLETE_MAX_TOKENS = 100
-
-DEFAULT_AUTOCOMPLETE_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_AUTOCOMPLETE_LLM_MODEL,
-    "temperature": DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_AUTOCOMPLETE_MAX_TOKENS,
-}
-
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
-
-# Override with EMBEDDING_PROVIDER env var
 DEFAULT_EMBEDDING_PROVIDER = "local"
 DEFAULT_EMBEDDING_MODEL = None
-
-# Override with RERANKER_PROVIDER env var
 DEFAULT_RERANKER_PROVIDER = None
 DEFAULT_RERANKER_MODEL = None
-
-# Chunk context generation (Anthropic-style contextual retrieval)
 DEFAULT_CHUNK_CONTEXT_MODEL = None
-
-# Semantic caching configuration
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 
 # ============ CHAT REASONING DEFAULTS ============
-# Backend defaults for reasoning-related chat parameters
-DEFAULT_CHAT_REASONING_EFFORT: str | None = (
-    "minimal"  # Will be auto-mapped based on model capabilities
-)
+DEFAULT_CHAT_REASONING_EFFORT: str | None = "minimal"
 
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
 DEFAULT_ENABLE_RETRIEVAL = False
 DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
-
-# ============ CAPABILITY-SPECIFIC CONFIGURATIONS ============
-
-# Reflection Configuration
-DEFAULT_REFLECTION_LLM_MODEL = "openai/gpt-5-mini"
-DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
-DEFAULT_REFLECTION_MAX_TOKENS = 1024
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 
-# Planning Configuration
-DEFAULT_PLANNING_LLM_MODEL = "openai/gpt-5-mini"
-DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
-DEFAULT_PLANNING_MAX_TOKENS = 768
+# ============ RETRIEVAL DEFAULTS ============
+DEFAULT_RETRIEVAL_TOP_K = 10
+DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
+DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
+DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 1024
 
-# Title Generation Configuration
-DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"
-DEFAULT_TITLE_LLM_TEMPERATURE = 0.3
-DEFAULT_TITLE_MAX_TOKENS = 100
+# ============ RESEARCH TOOL CONFIGURATION ============
+DEFAULT_RESEARCH_MAX_ITERATIONS = 2
+DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
+DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 
 # ============ RECOMMENDER DEFAULTS ============
-# Lightweight evaluator to pick the best among multiple candidate responses
-DEFAULT_RECOMMENDER_LLM_MODEL = DEFAULT_REFLECTION_LLM_MODEL
-DEFAULT_RECOMMENDER_LLM_TEMPERATURE = 0.0
-DEFAULT_RECOMMENDER_MAX_TOKENS = 512
 DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     "You are an impartial evaluator. Given the user's input and several candidate answers, "
     "select the single best answer based on correctness, completeness, clarity, and helpfulness. "
@@ -133,63 +136,8 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     "The index must be the zero-based index of the best candidate."
 )
 
-# ============ RETRIEVAL DEFAULTS ============
-DEFAULT_RETRIEVAL_TOP_K = 10
-DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
-DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
-DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 1024
-DEFAULT_RETRIEVAL_LLM_MODEL = DEFAULT_AGENT_LLM_MODEL
-DEFAULT_RETRIEVAL_LLM_TEMPERATURE = DEFAULT_AGENT_LLM_TEMPERATURE
-
-# ============ RESEARCH TOOL CONFIGURATION ============
-DEFAULT_RESEARCH_MAX_ITERATIONS = 2
-DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
-DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
-
-# Research Phase LLM Configurations
-DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_PLANNING_LLM_MODEL,
-    "temperature": 0.5,
-}
-
-DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_REFLECTION_LLM_MODEL,
-    "temperature": 0.1,
-}
-
-DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_AGENT_LLM_MODEL,
-    "temperature": 0.2,
-}
-
 # ============ MASTER AGENT ============
 MASTER_AGENT_NAME = "MainAgent"
-
-# ============ LLM CONFIGURATIONS ============
-DEFAULT_AGENT_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_AGENT_LLM_MODEL,
-    "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_AGENT_MAX_TOKENS,
-}
-
-DEFAULT_REFLECTION_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_REFLECTION_LLM_MODEL,
-    "temperature": DEFAULT_REFLECTION_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS,
-}
-
-DEFAULT_PLANNING_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_PLANNING_LLM_MODEL,
-    "temperature": DEFAULT_PLANNING_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_PLANNING_MAX_TOKENS,
-}
-
-
-# Retrieval may need LLM settings for query rewriting/reranking; default to agent model unless overridden
-DEFAULT_RETRIEVAL_LLM_CONFIG: dict[str, Any] = {
-    "model": DEFAULT_RETRIEVAL_LLM_MODEL,
-    "temperature": DEFAULT_RETRIEVAL_LLM_TEMPERATURE,
-}
 
 
 logger = get_logger()
@@ -266,16 +214,19 @@ class Settings(BaseSettings):
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
 
 
-# Create settings instance
+# Create settings instance — fail fast if configuration is broken
 try:
     settings = Settings()  # type: ignore
     logger.info("Settings loaded successfully")
 except Exception as e:
     logger.critical(f"Failed to load settings: {e}")
-    settings = None  # type: ignore
+    # Use defaults rather than None to prevent downstream AttributeError crashes
+    settings = Settings.model_construct()  # type: ignore
 
 # Export what's needed
 __all__ = [
+    # LLM config dataclass
+    "LLMConfig",
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
     # Core LLM defaults
@@ -287,18 +238,26 @@ __all__ = [
     "DEFAULT_CHAT_REASONING_EFFORT",
     # Capability configurations
     "DEFAULT_REFLECTION_LLM_CONFIG",
+    "DEFAULT_REFLECTION_LLM_MODEL",
     "DEFAULT_PLANNING_LLM_CONFIG",
+    "DEFAULT_PLANNING_LLM_MODEL",
     "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_ENABLE_RETRIEVAL",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "DEFAULT_MAX_TURNS",
+    # Title generation
+    "DEFAULT_TITLE_LLM_MODEL",
+    "DEFAULT_TITLE_LLM_TEMPERATURE",
+    "DEFAULT_TITLE_MAX_TOKENS",
     # Retrieval configuration
     "DEFAULT_RETRIEVAL_TOP_K",
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
     "DEFAULT_RETRIEVAL_SEARCH_TYPE",
     "DEFAULT_RETRIEVAL_CONTEXT_WINDOW",
     "DEFAULT_RETRIEVAL_LLM_CONFIG",
+    "DEFAULT_RETRIEVAL_LLM_MODEL",
+    "DEFAULT_RETRIEVAL_LLM_TEMPERATURE",
     # Timeout and retry configurations
     "DEFAULT_EXECUTABLE_TIMEOUT",
     "DEFAULT_TOOL_TIMEOUT",

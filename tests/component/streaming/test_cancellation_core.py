@@ -63,7 +63,7 @@ class TestCancellationCore:
 
         # Verify call is in active registry
         assert call_id in ACTIVE_CALLS
-        assert ACTIVE_CALLS[call_id] is token
+        assert ACTIVE_CALLS[call_id][0] is token
 
         # Verify it appears in active calls list
         active_calls = get_active_calls()
@@ -259,7 +259,7 @@ class TestCancellationCore:
 
         # Second registration should overwrite the first
         assert token1 is not token2
-        assert ACTIVE_CALLS[call_id] is token2
+        assert ACTIVE_CALLS[call_id][0] is token2
 
         # Cancelling should affect the current token
         await cancel_call(call_id)

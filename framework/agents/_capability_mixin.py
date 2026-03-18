@@ -28,6 +28,45 @@ class CapabilityMixin:
         """List available knowledge bases."""
         return self._registered_knowledge_bases.copy()
 
+    async def _run_capability(
+        self,
+        capability_name: str,
+        arguments: dict[str, Any],
+        *,
+        call_id: str | None = None,
+        verbose: bool | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+    ) -> AsyncIterator[Event]:
+        """Execute a capability tool by name with standard argument threading."""
+        tool = self.tool_manager.get_tool(capability_name)
+        if tool is None:
+            raise ValueError(f"{capability_name.capitalize()} tool not found")
+
+        llm_config_override = build_llm_overrides_simple(
+            model=model_override,
+            temperature=temperature_override,
+        )
+
+        async for event in tool.run(
+            input=json.dumps(arguments),
+            call_id=call_id or build_call_id(capability_name),
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=True,
+            verbose=verbose if verbose is not None else False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history or [],
+            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
+        ):
+            yield event
+
     async def plan(
         self,
         query: str,
@@ -42,32 +81,13 @@ class CapabilityMixin:
         temperature_override: float | None = None,
     ) -> AsyncIterator[Event]:
         """Execute planning capability."""
-        tool = self.tool_manager.get_tool("planning")
-        if tool is None:
-            raise ValueError("Planning tool not found")
-
-        arguments = {
-            "query": query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        llm_config_override = build_llm_overrides_simple(
-            model=model_override,
-            temperature=temperature_override,
-        )
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=call_id or build_call_id("planning"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
+        async for event in self._run_capability(
+            "planning",
+            {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
+            call_id=call_id, verbose=verbose, parent_call_id=parent_call_id,
+            root_call_id=root_call_id, conversation_id=conversation_id,
+            message_id=message_id, conversation_history=conversation_history,
+            model_override=model_override, temperature_override=temperature_override,
         ):
             yield event
 
@@ -83,26 +103,12 @@ class CapabilityMixin:
         message_id: str | None = None,
     ) -> AsyncIterator[Event]:
         """Execute retrieval capability."""
-        tool = self.tool_manager.get_tool("retrieval")
-        if tool is None:
-            raise ValueError("Retrieval tool not found")
-
-        arguments = {
-            "query": query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=call_id or build_call_id("retrieval"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
+        async for event in self._run_capability(
+            "retrieval",
+            {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
+            call_id=call_id, verbose=verbose, parent_call_id=parent_call_id,
+            root_call_id=root_call_id, conversation_id=conversation_id,
+            message_id=message_id, conversation_history=conversation_history,
         ):
             yield event
 
@@ -121,33 +127,18 @@ class CapabilityMixin:
         temperature_override: float | None = None,
     ) -> AsyncIterator[Event]:
         """Execute reflection capability."""
-        tool = self.tool_manager.get_tool("reflection")
-        if tool is None:
-            raise ValueError("Reflection tool not found")
-
-        arguments = {
-            "response": response,
-            "original_query": original_query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        llm_config_override = build_llm_overrides_simple(
-            model=model_override,
-            temperature=temperature_override,
-        )
-
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=call_id or build_call_id("reflection"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
+        async for event in self._run_capability(
+            "reflection",
+            {
+                "response": response,
+                "original_query": original_query,
+                "conversation_history": conversation_history or [],
+                "agent_name": self.name,
+            },
+            call_id=call_id, verbose=verbose, parent_call_id=parent_call_id,
+            root_call_id=root_call_id, conversation_id=conversation_id,
+            message_id=message_id, conversation_history=conversation_history,
+            model_override=model_override, temperature_override=temperature_override,
         ):
             yield event
 

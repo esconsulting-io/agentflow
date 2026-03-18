@@ -102,6 +102,7 @@ class ToolExecutor:
         presence_penalty_override: float | None = None,
         reasoning_effort: str | None = None,
         request_context: dict[str, Any] | None = None,
+        cancel_on_first_failure: bool = False,
     ) -> "AsyncIterator[Event]":
         """
         Execute tool calls concurrently and yield events.
@@ -250,6 +251,9 @@ class ToolExecutor:
         expected_tools = len(tool_calls)
         completed_count = 0
         spawned_tasks: list[asyncio.Task[Any]] = []
+        # When cancel_on_first_failure is True, set this event on first error
+        # so sibling tasks can check and bail out early.
+        sibling_failure_event: asyncio.Event | None = asyncio.Event() if cancel_on_first_failure else None
 
         async def execute_single_tool(tool_call: dict[str, Any]) -> None:
             nonlocal completed_count
@@ -323,6 +327,16 @@ class ToolExecutor:
                     except Exception as e:
                         _record_context_error("ExecutionService.start_execution_part", e)
                         _start_part_coro = None
+
+                # Check for cancellation before executing the tool
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    from framework.cancellation import OperationCancelled
+
+                    raise OperationCancelled(tool_call_id)
+
+                # Check if a sibling tool already failed (cancel_on_first_failure mode)
+                if sibling_failure_event and sibling_failure_event.is_set():
+                    raise RuntimeError("Cancelled: a sibling tool failed")
 
                 # Execute tool or sub-agent.
                 # Sub-agents must run through the native sub-agent path to avoid
@@ -567,8 +581,28 @@ class ToolExecutor:
                 else:
                     raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
                 if runner is not None:
-                    # Consume events from tool execution
-                    async for event in runner:
+                    # Consume events from tool/sub-agent execution.
+                    # Use a per-event timeout to prevent indefinite hangs
+                    # (e.g. sub-agent LLM call that never returns).
+                    from config.settings import DEFAULT_TOOL_TIMEOUT
+
+                    _runner_iter = runner.__aiter__()
+                    _event_timeout = DEFAULT_TOOL_TIMEOUT + 30  # generous per-event timeout
+                    while True:
+                        try:
+                            event = await asyncio.wait_for(_runner_iter.__anext__(), timeout=_event_timeout)
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError:
+                            logger.error(
+                                "Tool/sub-agent %s (%s) timed out waiting for next event after %ds",
+                                tool_name,
+                                tool_call_id,
+                                _event_timeout,
+                            )
+                            raise TimeoutError(
+                                f"Tool '{tool_name}' timed out after {_event_timeout}s without producing events"
+                            ) from None
                         # Reassign seq from parent context to ensure global ordering.
                         # Tools/sub-agents create their own ExecutionContext with seq starting at 0,
                         # which would cause their events to appear before the parent's text deltas.
@@ -645,6 +679,10 @@ class ToolExecutor:
                 if (retryable := getattr(e, "is_retryable", None)) is not None:
                     error_result["retryable"] = retryable
 
+                # Signal sibling tasks to cancel if opt-in mode is enabled
+                if sibling_failure_event and not sibling_failure_event.is_set():
+                    sibling_failure_event.set()
+
                 if tool_call_id:
                     tool_results[tool_call_id] = {
                         "tool_name": safe_tool_name,
@@ -652,20 +690,26 @@ class ToolExecutor:
                         "success": False,
                     }
 
-                if context.verbose:
-                    with contextlib.suppress(Exception):
-                        terminal_part_seq = context.next_seq()
-                        await event_queue.put(
-                            Event.error(
-                                call_id=safe_call_id,
-                                error_message=str(e),
-                                error_type=type(e).__name__,
-                                parent_call_id=context.call_id,
-                                root_call_id=context.root_call_id,
-                                metadata=context.metadata,
-                                seq=terminal_part_seq,
-                            )
+                with contextlib.suppress(Exception):
+                    terminal_part_seq = context.next_seq()
+                    error_event = Event.error(
+                        call_id=safe_call_id,
+                        error_message=str(e),
+                        error_type=type(e).__name__,
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=terminal_part_seq,
+                    )
+                    if not context.verbose:
+                        # Re-scope to parent so error is visible in the non-verbose stream
+                        error_event = dataclasses.replace(
+                            error_event,
+                            call_id=context.call_id,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
                         )
+                    await event_queue.put(error_event)
 
             finally:
                 # Record execution completion
@@ -747,12 +791,30 @@ class ToolExecutor:
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(execute_single_tool(tool_call)))
 
-            # Yield events as they come in
+            # Yield events as they come in.
+            # Use a generous timeout to prevent infinite hangs if a tool task
+            # gets stuck without producing events or sending the None sentinel.
+            from config.settings import DEFAULT_TOOL_TIMEOUT
+
+            queue_drain_timeout = DEFAULT_TOOL_TIMEOUT + 60  # tool timeout + 1min grace
             while True:
-                event = await event_queue.get()
+                try:
+                    event = await asyncio.wait_for(event_queue.get(), timeout=queue_drain_timeout)
+                except asyncio.TimeoutError:
+                    logger.error(
+                        "ToolExecutor event queue drain timed out after %ds — "
+                        "possible hung tool task (expected=%d, completed=%d)",
+                        queue_drain_timeout,
+                        expected_tools,
+                        completed_count,
+                    )
+                    break
                 if event is None:
                     break
                 yield event
+                # Check for cancellation between events
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    break
         finally:
             # Clean up any running tasks
             for t in spawned_tasks:

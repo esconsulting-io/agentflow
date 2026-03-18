@@ -78,9 +78,15 @@ class ConversationMemoryManager:
         self.config = config or MemoryConfig()
         self.llm_service = llm_service
         self._conversation_locks: dict[str, asyncio.Lock] = {}
-        self._conversation_lock_refcounts: dict[str, int] = {}
-        self._conversation_locks_guard = asyncio.Lock()
         self._background_tasks: set[asyncio.Task] = set()
+
+    def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
+        """Get or create a per-conversation lock."""
+        lock = self._conversation_locks.get(conversation_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._conversation_locks[conversation_id] = lock
+        return lock
 
     async def manage_conversation_history(
         self,
@@ -107,33 +113,14 @@ class ConversationMemoryManager:
             return history
 
         if conversation_id and seq_map and persist_checkpoint:
-            async with self._conversation_locks_guard:
-                lock = self._conversation_locks.get(conversation_id)
-                if lock is None:
-                    lock = asyncio.Lock()
-                    self._conversation_locks[conversation_id] = lock
-                self._conversation_lock_refcounts[conversation_id] = (
-                    self._conversation_lock_refcounts.get(conversation_id, 0) + 1
+            async with self._get_conversation_lock(conversation_id):
+                return await self._manage_history_core(
+                    history=history,
+                    conversation_id=conversation_id,
+                    seq_map=seq_map,
+                    persist_checkpoint=True,
+                    force_refresh_summary=force_refresh_summary,
                 )
-            try:
-                async with lock:
-                    return await self._manage_history_core(
-                        history=history,
-                        conversation_id=conversation_id,
-                        seq_map=seq_map,
-                        persist_checkpoint=True,
-                        force_refresh_summary=force_refresh_summary,
-                    )
-            finally:
-                async with self._conversation_locks_guard:
-                    remaining = self._conversation_lock_refcounts.get(conversation_id, 0) - 1
-                    if remaining <= 0:
-                        self._conversation_lock_refcounts.pop(conversation_id, None)
-                        current = self._conversation_locks.get(conversation_id)
-                        if current is lock and not lock.locked():
-                            self._conversation_locks.pop(conversation_id, None)
-                    else:
-                        self._conversation_lock_refcounts[conversation_id] = remaining
 
         return await self._manage_history_core(
             history=history,

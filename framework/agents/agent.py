@@ -1338,11 +1338,48 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 break
 
             else:
-                raise RuntimeError(
+                error_msg = (
                     f"LLM returned neither content nor tool calls on turn {turn}. "
                     f"This indicates an LLM service or configuration issue. "
                     f"Model: {model_override or self.config.llm_config.get('model', 'unknown')}"
                 )
+                yield Event.error(
+                    call_id=context.call_id,
+                    error_message=error_msg,
+                    error_type="LLMEmptyResponseError",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    seq=context.next_seq(),
+                    metadata=context.metadata,
+                )
+                if context.conversation_id:
+                    failed_metrics = ExecutionMetrics(
+                        duration=time.perf_counter() - execution_start,
+                        success=False,
+                        total_tokens=context.metrics_collector["total_tokens"],
+                        input_tokens=context.metrics_collector["input_tokens"],
+                        output_tokens=context.metrics_collector["output_tokens"],
+                        total_cost=context.metrics_collector["total_cost"],
+                        llm_calls=context.metrics_collector["llm_calls"],
+                        models_used=list(context.metrics_collector["models_used"]),
+                        context_window_size=context.metrics_collector["context_window_size"],
+                        context_usage_percentage=context.metrics_collector["context_usage_percentage"],
+                        custom_metrics=context.get_custom_metrics(),
+                    )
+                    try:
+                        await ExecutionService.log_execution_metrics(
+                            call_id=context.call_id,
+                            conversation_id=context.conversation_id,
+                            execution_type=ExecutionType.AGENT,
+                            metrics=failed_metrics,
+                        )
+                    except Exception as metrics_err:
+                        logger.error(
+                            "log_execution_metrics failed for failed agent call: %s",
+                            metrics_err,
+                            exc_info=True,
+                        )
+                return
 
         if not completed and turn >= max_turns:
             # Forced no-tools final turn — reuses the same _process_chat_turn helper.
@@ -1359,10 +1396,20 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             assert forced_result is not None  # noqa: S101
 
             if forced_result.tool_calls:
-                raise RuntimeError("Invariant violation: forced no-tools turn returned tool calls.")
+                logger.error("Invariant violation: forced no-tools turn returned tool calls.")
 
             if not forced_result.content:
-                raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+                error_msg = f"Maximum conversation turns ({max_turns}) reached without a final response."
+                yield Event.error(
+                    call_id=context.call_id,
+                    error_message=error_msg,
+                    error_type="MaxTurnsExhaustedError",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    seq=context.next_seq(),
+                    metadata=context.metadata,
+                )
+                return
 
             text_parent = context.call_id if context.parent_call_id else None
             await self._record_reasoning_segment_safe(

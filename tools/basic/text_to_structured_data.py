@@ -2,17 +2,12 @@ import json
 import logging
 from typing import Any
 
-from pydantic import BaseModel
-
 from config.settings import DEFAULT_TOOL_LLM_CONFIG, MASTER_AGENT_NAME
 from framework import tool
+from framework.llm.llm_protocol import LLMService
+from framework.services.service_registry import ServiceRegistry
 
 logger = logging.getLogger(__name__)
-
-
-class StructuredDataInput(BaseModel):
-    input_text: str
-    description_of_fields_and_attributes: str
 
 
 @tool(
@@ -25,7 +20,6 @@ class StructuredDataInput(BaseModel):
     group="Data Processing",
 )
 async def convert_text_to_structured_data(
-    llm_service: Any,
     input_text: str,
     description_of_fields_and_attributes: str,
     **kwargs  # Hidden parameters for framework use (model, temperature, etc.)
@@ -36,7 +30,6 @@ async def convert_text_to_structured_data(
     data objects that may be needed by the user or another tool. Use this call once per input user request.
 
     Args:
-        llm_service: The LLM service instance to use for the conversion.
         input_text: The text from which data will be derived
         description_of_fields_and_attributes: User input of data to be extracted from the text block
         **kwargs: Hidden parameters like model, temperature (uses centralized defaults from settings)
@@ -45,10 +38,10 @@ async def convert_text_to_structured_data(
         dict: Structured data extracted from the text in JSON format
 
     Example:
-        # Example usage would need modification to pass llm_service
-        # convert_text_to_structured_data(llm_service_instance, "The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
+        # convert_text_to_structured_data("The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
         # Expected Output: {"temperature": 75, "weather": "rainy"}
     """
+    llm_service = ServiceRegistry.get("llm_service", LLMService)
 
     # Create template for extraction
     template = f"""
@@ -80,7 +73,6 @@ async def convert_text_to_structured_data(
     target_temperature = kwargs.get("temperature", DEFAULT_TOOL_LLM_CONFIG["temperature"])
     target_max_tokens = kwargs.get("max_tokens", DEFAULT_TOOL_LLM_CONFIG["max_tokens"])
 
-    # Use the injected LLM service
     completion = await llm_service.create_completion(
         messages=messages,
         model=target_model,

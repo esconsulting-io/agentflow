@@ -48,6 +48,7 @@ class QuestionResponse(BaseModel):
     request_id: str
     responder: str
     answers: dict[str, QuestionAnswer]
+    timed_out: bool = False
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

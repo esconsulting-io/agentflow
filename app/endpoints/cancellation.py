@@ -8,10 +8,12 @@ This module provides endpoints for cancelling active agent executions:
 - GET /active-calls - Get list of active calls
 """
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
-from framework.cancellation import cancel_all_calls, cancel_call, get_active_calls
+from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, get_active_calls
 from framework.database.base import is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -217,11 +219,21 @@ async def cancel_execution(
             await _mark_active_execution_children_cancelled(call_id)
         except Exception as e:
             logger.warning("Failed to mark cancelled child execution parts for %s: %s", call_id, e)
-        logger.info(f"Cancellation requested for call: {call_id}")
+
+        # Wait briefly for the call to be fully deregistered
+        fully_cancelled = False
+        for _ in range(10):  # max 5s at 500ms intervals
+            if call_id not in ACTIVE_CALLS:
+                fully_cancelled = True
+                break
+            await asyncio.sleep(0.5)
+
+        logger.info(f"Cancellation requested for call: {call_id} (fully_cancelled={fully_cancelled})")
         return {
             "success": True,
             "message": f"Cancellation requested for call {call_id}",
             "call_id": call_id,
+            "fully_cancelled": fully_cancelled,
         }
     else:
         logger.warning(f"Call not found for cancellation: {call_id}")

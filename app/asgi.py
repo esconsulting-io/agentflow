@@ -176,7 +176,7 @@ async def health_check():
         health_status["checks"]["memory"] = "warning"
         health_status["status"] = "degraded"
 
-    status_code = 200 if health_status["status"] != "unhealthy" else 503
+    status_code = 200 if health_status["status"] == "healthy" else 503
     return JSONResponse(content=health_status, status_code=status_code)
 
 

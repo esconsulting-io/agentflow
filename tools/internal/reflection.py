@@ -81,29 +81,21 @@ async def reflection(
         {"role": "user", "content": reflection_prompt},
     ]
 
-    # Create LLM call params for streaming
-    params = LLMParams.from_config(config=llm_config, messages=messages, stream=True)
+    # Create LLM call params (no streaming — we need the full response before processing)
+    params = LLMParams.from_config(config=llm_config, messages=messages, stream=False)
 
-    # Single LLM call for assessment and critique with streaming enabled
-    completion_stream = await llm_service.create_chat_completion(
+    completion = await llm_service.create_chat_completion(
         messages=params.messages,
         model=params.model,
         temperature=params.temperature,
         response_format=params.response_format,
-        stream=True,
+        stream=False,
         reasoning_effort=kwargs.get("reasoning_effort"),
     )
 
-    # Stream and collect response
     reflection_content = ""
-    try:
-        if completion_stream:
-            async for chunk in completion_stream:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    reflection_content += chunk.choices[0].delta.content
-    except Exception as e:
-        logger.error(f"Error streaming reflection response: {e}")
-        reflection_content = ""
+    if completion and completion.choices:
+        reflection_content = completion.choices[0].message.content or ""
 
     # Parse reflection result
     fallback_result = {

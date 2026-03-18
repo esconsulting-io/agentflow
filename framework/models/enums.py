@@ -160,4 +160,3 @@ class RetryStrategy(str, Enum):
     NONE = "none"  # No retries
     FIXED = "fixed"  # Retry with a fixed delay
     EXPONENTIAL = "exponential"  # Retry with exponential backoff
-    BACKOFF_DELAY = "backoff_delay"  # Retry with a fixed delay

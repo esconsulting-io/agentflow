@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 
 # Framework imports
@@ -262,38 +261,19 @@ class ToolManager:
 
         Returns:
             True if tool was removed, False if tool was not found
-
-        Raises:
-            ToolError: If tool removal fails for any reason
         """
-        try:
-            if tool_name in self._tools_by_name:
-                removed_tool = self._tools_by_name.pop(tool_name)
-                # Also remove from ID-based storage
-                self._tools_by_id.pop(removed_tool.id, None)
-                self._tools_cache = None
-                self.logger.debug(
-                    f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
-                    agent=self.agent_name,
-                    tool=tool_name,
-                )
-                return True
-            else:
-                raise ToolError(
-                    tool_name="tool_manager",
-                    message=f"Tool '{tool_name}' not found in agent '{self.agent_name}'",
-                    error_type="TOOL_NOT_FOUND",
-                    inputs={"tool_name": tool_name, "agent_name": self.agent_name},
-                )
-        except Exception as e:
-            if isinstance(e, ToolError):
-                raise
-            raise ToolError(
-                tool_name="tool_manager",
-                message=f"Failed to remove tool '{tool_name}': {str(e)}",
-                error_type="EXECUTION_ERROR",
-                inputs={"tool_name": tool_name, "agent_name": self.agent_name},
-            ) from e
+        if tool_name not in self._tools_by_name:
+            return False
+
+        removed_tool = self._tools_by_name.pop(tool_name)
+        self._tools_by_id.pop(removed_tool.id, None)
+        self._tools_cache = None
+        self.logger.debug(
+            f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
+            agent=self.agent_name,
+            tool=tool_name,
+        )
+        return True
 
     @property
     def tools(self) -> dict[str, Tool]:

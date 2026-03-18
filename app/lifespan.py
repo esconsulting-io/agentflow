@@ -12,6 +12,7 @@ from framework.services import ServiceRegistry
 logger = get_logger()
 
 _batch_worker_task: asyncio.Task | None = None
+_stale_calls_cleanup_task: asyncio.Task | None = None
 
 
 @asynccontextmanager
@@ -44,9 +45,13 @@ async def lifespan(app: FastAPI):
         await _load_public_knowledge_bases_from_database()
 
     # Start in-process background batch worker
-    global _batch_worker_task
+    global _batch_worker_task, _stale_calls_cleanup_task
     _batch_worker_task = asyncio.create_task(_run_batch_worker())
     logger.info("Background batch worker started")
+
+    # Start periodic stale ACTIVE_CALLS cleanup
+    _stale_calls_cleanup_task = asyncio.create_task(_run_stale_calls_cleanup())
+    logger.info("Stale calls cleanup task started")
 
     logger.info("Application startup complete.")
 
@@ -54,6 +59,14 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         logger.info("Starting application shutdown cleanup...")
+
+        if _stale_calls_cleanup_task and not _stale_calls_cleanup_task.done():
+            _stale_calls_cleanup_task.cancel()
+            try:
+                await _stale_calls_cleanup_task
+            except asyncio.CancelledError:
+                pass
+            logger.info("Stale calls cleanup task stopped")
 
         if _batch_worker_task and not _batch_worker_task.done():
             _batch_worker_task.cancel()
@@ -66,15 +79,9 @@ async def lifespan(app: FastAPI):
         try:
             await application.shutdown()
             await _cleanup_knowledge_bases()
-            await _cleanup_agents(application.registry)
-            _cleanup_services()
-            # Close DB connections
-            try:
-                from framework.database.connection import close_database
-
-                await close_database()
-            except Exception as db_close_error:
-                logger.warning(f"Error closing database connections: {db_close_error}")
+            # Note: application.shutdown() already invalidates the registry cache
+            # and closes the database connection, so we don't repeat those here.
+            await _cleanup_services()
             logger.info("Application shutdown cleanup complete.")
         except Exception as cleanup_error:
             logger.error(
@@ -129,26 +136,10 @@ async def _load_public_knowledge_bases_from_database() -> None:
 async def _cleanup_knowledge_bases():
     """Clean up knowledge base resources."""
     try:
-        all_kbs = KnowledgeBase.list()
-        for kb in all_kbs:
-            try:
-                logger.debug(f"Cleaning up knowledge base: {kb.name}")
-            except Exception as kb_error:
-                logger.error(f"Error cleaning up knowledge base: {kb_error}", exc_info=True)
-
         KnowledgeBase.clear(global_clear=True)
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:
         logger.error(f"Error cleaning up knowledge bases: {e}", exc_info=True)
-
-
-async def _cleanup_agents(registry):
-    """Clean up agent resources."""
-    try:
-        await registry.invalidate_cache()
-        logger.debug("Agent registry cache cleared")
-    except Exception as e:
-        logger.error(f"Error cleaning up agents: {e}", exc_info=True)
 
 
 async def _run_batch_worker() -> None:
@@ -194,7 +185,23 @@ async def _run_batch_worker() -> None:
         await asyncio.sleep(POLL_INTERVAL)
 
 
-def _cleanup_services():
+async def _run_stale_calls_cleanup() -> None:
+    """Periodically clean up stale entries in ACTIVE_CALLS."""
+    from framework.cancellation import cleanup_stale_calls
+
+    CLEANUP_INTERVAL = 300  # 5 minutes
+
+    while True:
+        try:
+            await asyncio.sleep(CLEANUP_INTERVAL)
+            await cleanup_stale_calls()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Stale calls cleanup error", exc_info=True)
+
+
+async def _cleanup_services():
     """Clean up service registry resources."""
     try:
         services = ServiceRegistry.all()
@@ -202,7 +209,7 @@ def _cleanup_services():
             try:
                 if hasattr(service, "cleanup"):
                     if asyncio.iscoroutinefunction(service.cleanup):
-                        asyncio.create_task(service.cleanup())
+                        await service.cleanup()
                     else:
                         service.cleanup()
             except Exception as service_error:

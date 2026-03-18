@@ -170,11 +170,15 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
     }
 
 
+DEFAULT_SSE_CONNECTION_TIMEOUT = 1800  # 30 minutes max for any SSE connection
+
+
 def create_sse_response(
     event_generator: AsyncIterator[Any],
     enable_heartbeat: bool = False,
     heartbeat_interval: int = 30,
     retry_timeout: int = 5000,
+    connection_timeout: int = DEFAULT_SSE_CONNECTION_TIMEOUT,
 ) -> StreamingResponse:
     """
     Create a Server-Sent Events (SSE) response from an event generator.
@@ -214,12 +218,54 @@ def create_sse_response(
         from framework.models.executable import Event
 
         last_heartbeat = time.time()
+        connection_start = time.monotonic()
         seq = 0  # fallback sequencing for non-Event payloads only
+        last_root_call_id: str | None = None  # track for error event attribution
+
+        async def _cancel_agent_on_disconnect() -> None:
+            """Best-effort cancellation of the agent execution when the client disconnects."""
+            if last_root_call_id:
+                try:
+                    from framework.cancellation import cancel_call
+
+                    await cancel_call(last_root_call_id)
+                    logger.info("Cancelled agent execution %s on client disconnect", last_root_call_id)
+                except Exception:
+                    pass
+            # Close the event generator so it stops producing events
+            if hasattr(event_generator, "aclose"):
+                try:
+                    await event_generator.aclose()
+                except Exception:
+                    pass
 
         try:
             async for event in event_generator:
+                # Check connection timeout
+                if time.monotonic() - connection_start > connection_timeout:
+                    logger.warning(
+                        "SSE connection timed out after %ds (root_call_id=%s)",
+                        connection_timeout,
+                        last_root_call_id,
+                    )
+                    error_event = create_error_event(
+                        TimeoutError(f"SSE connection timed out after {connection_timeout}s"),
+                        call_id=last_root_call_id,
+                    )
+                    if last_root_call_id:
+                        error_event["root_call_id"] = last_root_call_id
+                    error_event.setdefault("seq", seq)
+                    yield f"data: {json.dumps(error_event)}\n\n"
+                    await _cancel_agent_on_disconnect()
+                    return
                 # Handle Event objects
                 if isinstance(event, Event):
+                    # Track the root call_id so error events can be attributed
+                    if event.root_call_id:
+                        last_root_call_id = event.root_call_id
+                    elif not event.parent_call_id and not last_root_call_id:
+                        last_root_call_id = event.call_id
+
                     # Filter internal orchestration marker events from outbound stream:
                     # delta with {final_response, tool_calls}
                     if (
@@ -308,18 +354,24 @@ def create_sse_response(
                         last_heartbeat = current_time
 
         except asyncio.CancelledError:
-            # Client disconnected - clean up gracefully without error logging
-            logger.debug("SSE stream cancelled (client disconnect)")
+            # Client disconnected — cancel the agent so it stops consuming LLM tokens
+            logger.debug("SSE stream cancelled (client disconnect, root_call_id=%s)", last_root_call_id)
+            await _cancel_agent_on_disconnect()
             raise
         except GeneratorExit:
-            # Generator closed - client disconnected
-            logger.debug("SSE generator exit (client disconnect)")
+            # Generator closed — client disconnected
+            logger.debug("SSE generator exit (client disconnect, root_call_id=%s)", last_root_call_id)
+            # Note: cannot await in GeneratorExit, but cancellation is best-effort
+            # The stale call cleanup will handle it if this path doesn't cancel in time
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)
 
-            # Send standardized error event
-            error_event = create_error_event(e)
+            # Send standardized error event using the tracked root call_id so the
+            # frontend can match it to the active operation and clear loading state.
+            error_event = create_error_event(e, call_id=last_root_call_id)
+            if last_root_call_id:
+                error_event["root_call_id"] = last_root_call_id
             error_event.setdefault("seq", seq)
             yield f"data: {json.dumps(error_event)}\n\n"
 

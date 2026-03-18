@@ -5,7 +5,6 @@ Bypass manager for approval bypass logic with environment detection.
 import os
 import sys
 from dataclasses import dataclass
-from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -255,55 +254,17 @@ class BypassManager:
 
     def _is_script_environment(self) -> bool:
         """Detect if running as a standalone script."""
-        # Strict detection to avoid misclassifying API/servers as scripts
         try:
-            # Explicit main-module run
-            if __name__ == "__main__":
-                return True
-
             # Invoked via a .py entrypoint
             if sys.argv and sys.argv[0].endswith(".py"):
-                return True
-
-            # Common server launchers should NOT be treated as scripts
-            argv0 = (sys.argv[0] if sys.argv else "").lower()
-            if any(x in argv0 for x in ("uvicorn", "gunicorn", "uvicorn.workers", "hypercorn")):
-                return False
+                # Common server launchers should NOT be treated as scripts
+                argv0 = sys.argv[0].lower()
+                return not any(x in argv0 for x in ("uvicorn", "gunicorn", "hypercorn"))
         except Exception:
             pass
 
         # Default: not a script (treat as API/UI unless explicitly detected)
         return False
-
-    def get_environment_info(self) -> dict[str, Any]:
-        """Get detailed environment information for debugging."""
-        context = self.get_bypass_context()
-
-        return {
-            "environment": context.environment.value,
-            "interactive_session": context.interactive_session,
-            "force_bypass": context.force_bypass,
-            "test_mode": context.test_mode,
-            "python_executable": sys.executable,
-            "argv": sys.argv,
-            "modules": list(sys.modules.keys())[:10],  # First 10 for brevity
-            "environment_variables": {
-                k: v for k, v in os.environ.items() if k.startswith(("AGENTFLOW_", "JUPYTER_", "PYTEST_", "CI"))
-            },
-        }
-
-    def validate_bypass_request(self, request: ApprovalRequest) -> bool:
-        """
-        Validate that a bypass request is legitimate.
-
-        Can be used to prevent malicious bypass attempts.
-        """
-        # Basic validation - can be extended
-        if request.bypass_reason_internal and not request.bypass_source_internal:
-            logger.warning(f"Bypass request for {request.tool_name} missing source")
-            return False
-
-        return True
 
 
 # Global bypass manager instance
@@ -324,24 +285,3 @@ def set_bypass_manager(manager: BypassManager):
     _bypass_manager = manager
 
 
-def enable_notebook_bypass(reason: str = "Interactive notebook session"):
-    """Convenience function to enable bypass for notebook environments."""
-    manager = get_bypass_manager()
-    context = manager.get_bypass_context()
-
-    if context.environment == EnvironmentType.NOTEBOOK:
-        context.force_bypass = True
-        manager._context_cache = context
-        logger.info(f"Notebook bypass enabled: {reason}")
-    else:
-        logger.warning("enable_notebook_bypass() called outside notebook environment")
-
-
-def disable_all_bypasses():
-    """Disable all bypass mechanisms (for production environments)."""
-    manager = get_bypass_manager()
-    manager._rules.clear()  # Remove all rules
-    context = manager.get_bypass_context()
-    context.force_bypass = False
-    context.test_mode = False
-    logger.warning("All approval bypasses have been disabled")

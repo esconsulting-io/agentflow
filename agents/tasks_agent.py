@@ -1,7 +1,12 @@
+from functools import partial
+
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 from framework.prompts import build_prompt
+from framework.prompts.blocks import build_available_skills_runtime_block
 from framework.prompts.registry import get_agent_blocks
+
+_build_tasks_available_skills_block = partial(build_available_skills_runtime_block, "TasksAgent")
 
 TASKS_ROLE = """You are an expert task manager. Your goal is to quickly manage and track tasks by creating, updating, and organizing task data.
 Prefer answering directly; only ask a clarifying question when a required parameter is missing.
@@ -13,8 +18,10 @@ Prefer answering directly; only ask a clarifying question when a required parame
 - When referencing specific tasks in your response, always include task uuid in parentheses, e.g. Follow up with client (uuid: task-abc-123)
 </tasks_routing>"""
 
+_tasks_base_blocks = [b for b in get_agent_blocks("TasksAgent") if b != "available_skills"]
 _prompt_result = build_prompt(
-    blocks=get_agent_blocks("TasksAgent"),
+    blocks=_tasks_base_blocks,
+    agent_name="TasksAgent",
     block_overrides={"role": {"content": TASKS_ROLE}},
 )
 TASKS_PROMPT = _prompt_result.prompt
@@ -31,4 +38,6 @@ TASKS_PROMPT = _prompt_result.prompt
 class TasksAgent(SubAgent):
     """Handles task creation, tracking, updates, and completion workflows."""
 
-    pass
+    runtime_prompt_block_builders = {
+        "available_skills": _build_tasks_available_skills_block,
+    }

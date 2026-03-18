@@ -14,6 +14,8 @@ from framework.models.question_models import QuestionPermissionError, QuestionRe
 
 logger = get_logger()
 
+DEFAULT_QUESTION_TIMEOUT_SECONDS = int(os.getenv("QUESTION_TIMEOUT_SECONDS", "300"))
+
 
 class QuestionManager:
     """In-memory manager that coordinates pending question requests."""
@@ -21,14 +23,23 @@ class QuestionManager:
     def __init__(self):
         self.pending_requests: dict[str, QuestionRequest] = {}
         self.response_futures: dict[str, asyncio.Future] = {}
+        self.timeout_tasks: dict[str, asyncio.Task] = {}
         logger.info("QuestionManager initialized")
 
-    def register_request(self, request: QuestionRequest) -> asyncio.Future:
+    def register_request(
+        self,
+        request: QuestionRequest,
+        timeout_seconds: int | None = None,
+    ) -> asyncio.Future:
         """Register a pending request and return the response future."""
         self.pending_requests[request.id] = request
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         self.response_futures[request.id] = future
+        effective_timeout = timeout_seconds if timeout_seconds is not None else DEFAULT_QUESTION_TIMEOUT_SECONDS
+        self.timeout_tasks[request.id] = asyncio.create_task(
+            self._handle_request_timeout(request.id, effective_timeout)
+        )
         return future
 
     async def respond_to_question(
@@ -57,13 +68,22 @@ class QuestionManager:
             await self._cleanup_request(request_id)
             return False
 
-        future.set_result(
-            QuestionResponse(
-                request_id=request_id,
-                responder=responder,
-                answers=normalized_answers,
+        try:
+            future.set_result(
+                QuestionResponse(
+                    request_id=request_id,
+                    responder=responder,
+                    answers=normalized_answers,
+                )
             )
-        )
+        except asyncio.InvalidStateError:
+            logger.info(
+                "Question %s future already resolved (concurrent response race) from %s",
+                request_id,
+                responder,
+            )
+            await self._cleanup_request(request_id)
+            return False
         logger.info("Question %s answered by %s", request_id, responder)
         await self._cleanup_request(request_id)
         return True
@@ -78,9 +98,34 @@ class QuestionManager:
         await self._cleanup_request(request_id)
         return True
 
+    async def _handle_request_timeout(self, request_id: str, timeout_seconds: int) -> None:
+        """Resolve a question request with a timeout response after the given duration."""
+        try:
+            await asyncio.sleep(timeout_seconds)
+            future = self.response_futures.get(request_id)
+            if future and not future.done():
+                try:
+                    future.set_result(
+                        QuestionResponse(
+                            request_id=request_id,
+                            responder="system",
+                            answers={},
+                            timed_out=True,
+                        )
+                    )
+                    logger.warning("Question %s timed out after %ds", request_id, timeout_seconds)
+                except asyncio.InvalidStateError:
+                    logger.info("Question %s future already resolved (concurrent response race)", request_id)
+            await self._cleanup_request(request_id)
+        except asyncio.CancelledError:
+            pass
+
     async def _cleanup_request(self, request_id: str) -> None:
         self.pending_requests.pop(request_id, None)
         self.response_futures.pop(request_id, None)
+        timeout_task = self.timeout_tasks.pop(request_id, None)
+        if timeout_task and not timeout_task.done():
+            timeout_task.cancel()
 
     @staticmethod
     def _validate_answers(
