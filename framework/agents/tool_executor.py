@@ -316,7 +316,7 @@ class ToolExecutor:
 
                             def _on_done(t: asyncio.Task) -> None:
                                 _background_tasks.discard(t)
-                                if t.exception():
+                                if not t.cancelled() and t.exception():
                                     _record_context_error(
                                         "ExecutionService.start_execution_part (background)",
                                         t.exception(),

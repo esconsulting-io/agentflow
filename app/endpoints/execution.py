@@ -296,7 +296,7 @@ async def _reserve_seq_and_persist_user_message(
 
         def _on_done(t: asyncio.Task) -> None:
             _background_tasks.discard(t)
-            if t.exception():
+            if not t.cancelled() and t.exception():
                 logger.error("Background user message persist failed: %s", t.exception())
 
         task.add_done_callback(_on_done)
