@@ -260,6 +260,7 @@ async def _persist_user_message_background(
             e,
             exc_info=True,
         )
+        raise
 
 
 async def _reserve_seq_and_persist_user_message(
@@ -280,17 +281,20 @@ async def _reserve_seq_and_persist_user_message(
     initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
     if conversation_id and message_id:
-        await _persist_user_message_background(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content=content,
-            seq=initial_seq,
-            log_label=log_label,
-            enrichment_data=enrichment_data,
-            turn_input=turn_input,
-            attachment_ids=attachment_ids,
-        )
-        initial_seq += 1
+        try:
+            await _persist_user_message_background(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content=content,
+                seq=initial_seq,
+                log_label=log_label,
+                enrichment_data=enrichment_data,
+                turn_input=turn_input,
+                attachment_ids=attachment_ids,
+            )
+            initial_seq += 1
+        except Exception:
+            pass  # already logged by _persist_user_message_background
 
     return initial_seq
 
