@@ -399,6 +399,7 @@ class ApprovalManager:
                 future.set_result(response)
             except asyncio.InvalidStateError:
                 logger.info("Approval %s future already resolved (concurrent response race)", request.id)
+            return  # waiter's finally block handles cleanup
         await self._cleanup_request(request.id)
 
     async def _cleanup_request(self, request_id: str):

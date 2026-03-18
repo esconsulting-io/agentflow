@@ -272,34 +272,24 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
 ) -> int:
-    """Reserve sequence range and fire-and-forget the message persist + attachment linking.
+    """Reserve sequence range and persist the user message + link attachments.
 
-    Only the seq reservation is awaited (needed by the agent). The DB write and
-    attachment linking run as a background task to reduce time-to-first-token.
+    Both the seq reservation and the DB write are awaited to guarantee the
+    message is persisted before the agent starts processing.
     """
     initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
 
     if conversation_id and message_id:
-        task = asyncio.create_task(
-            _persist_user_message_background(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                content=content,
-                seq=initial_seq,
-                log_label=log_label,
-                enrichment_data=enrichment_data,
-                turn_input=turn_input,
-                attachment_ids=attachment_ids,
-            )
+        await _persist_user_message_background(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=content,
+            seq=initial_seq,
+            log_label=log_label,
+            enrichment_data=enrichment_data,
+            turn_input=turn_input,
+            attachment_ids=attachment_ids,
         )
-        _background_tasks.add(task)
-
-        def _on_done(t: asyncio.Task) -> None:
-            _background_tasks.discard(t)
-            if not t.cancelled() and t.exception():
-                logger.error("Background user message persist failed: %s", t.exception())
-
-        task.add_done_callback(_on_done)
         initial_seq += 1
 
     return initial_seq

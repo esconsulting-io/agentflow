@@ -41,6 +41,8 @@ def register_agent_implementations() -> None:
     AgentFactory.register_implementation("WordOfTheDayAgent", SecretAgent)  # SecretAgent is stored as WordOfTheDayAgent in DB
 
 
+register_agent_implementations()
+
 
 __all__ = [
     "MainAgent",

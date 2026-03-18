@@ -87,11 +87,12 @@ class ConversationMemoryManager:
         lock = self._conversation_locks.get(conversation_id)
         if lock is None:
             if len(self._conversation_locks) >= self._MAX_CONVERSATION_LOCKS:
-                # Evict unlocked entries to prevent unbounded growth
-                to_remove = [
+                unlocked = [
                     cid for cid, lk in self._conversation_locks.items() if not lk.locked()
                 ]
-                for cid in to_remove:
+                # Evict only the oldest half of unlocked entries to avoid
+                # removing locks that a concurrent caller is about to acquire.
+                for cid in unlocked[: max(len(unlocked) // 2, 1)]:
                     del self._conversation_locks[cid]
             lock = asyncio.Lock()
             self._conversation_locks[conversation_id] = lock
