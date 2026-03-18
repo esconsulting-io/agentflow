@@ -282,6 +282,7 @@ class LiteLLMService:
         """
         first_token_time = None
         stream_start = request_start or time.perf_counter()
+        last_chunk_usage = None
 
         try:
             async for chunk in stream_generator:
@@ -300,6 +301,11 @@ class LiteLLMService:
                     ttft = first_token_time - stream_start
                     logger.info(f"First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
 
+                # Capture usage from the final chunk (most providers include it)
+                usage = getattr(chunk, "usage", None)
+                if usage:
+                    last_chunk_usage = usage
+
                 yield chunk
         except OperationCancelled:
             raise
@@ -316,9 +322,20 @@ class LiteLLMService:
         if provider_usage:
             input_tokens = provider_usage.get("input_tokens", 0)
             output_tokens = provider_usage.get("output_tokens", 0)
+        elif last_chunk_usage:
+            # Standard chat completion path: use usage from the final streamed chunk
+            input_tokens = (
+                getattr(last_chunk_usage, "prompt_tokens", 0)
+                or getattr(last_chunk_usage, "input_tokens", 0)
+                or 0
+            )
+            output_tokens = (
+                getattr(last_chunk_usage, "completion_tokens", 0)
+                or getattr(last_chunk_usage, "output_tokens", 0)
+                or 0
+            )
         else:
-            # Fallback: count input tokens manually if provider didn't report usage.
-            # This path is hit for providers that don't emit response.completed.
+            # Last resort: count input tokens manually; output stays 0
             input_tokens = 0
             output_tokens = 0
             if self.enable_token_counting and messages:

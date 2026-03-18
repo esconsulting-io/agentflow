@@ -239,11 +239,18 @@ async def _persist_user_message_background(
         if attachment_ids:
             from framework.attachments import link_attachment_to_part
 
-            # Parallelize attachment linking instead of sequential loop.
-            await asyncio.gather(
+            results = await asyncio.gather(
                 *(link_attachment_to_part(file_id, message_id) for file_id in attachment_ids),
                 return_exceptions=True,
             )
+            for file_id, result in zip(attachment_ids, results):
+                if isinstance(result, Exception):
+                    logger.error(
+                        "Failed to link attachment file_id=%s to message_id=%s: %s",
+                        file_id,
+                        message_id,
+                        result,
+                    )
     except Exception as e:
         logger.error(
             "Failed to persist %s user message conversation_id=%s message_id=%s error=%s",
