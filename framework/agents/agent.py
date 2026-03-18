@@ -1387,7 +1387,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             async for event, result in self._process_chat_turn(
                 context,
                 selected_tools=[],
-                **chat_kwargs,
+                **{**chat_kwargs, "tools": []},
             ):
                 if event is not None:
                     yield event

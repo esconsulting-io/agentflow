@@ -13,7 +13,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
-from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, get_active_calls
+from framework.cancellation import cancel_all_calls, cancel_call, get_active_calls, is_call_active
 from framework.database.base import is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -223,7 +223,7 @@ async def cancel_execution(
         # Wait briefly for the call to be fully deregistered
         fully_cancelled = False
         for _ in range(10):  # max 5s at 500ms intervals
-            if call_id not in ACTIVE_CALLS:
+            if not await is_call_active(call_id):
                 fully_cancelled = True
                 break
             await asyncio.sleep(0.5)

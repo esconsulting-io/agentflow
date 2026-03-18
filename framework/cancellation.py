@@ -115,6 +115,12 @@ def get_active_calls() -> list[str]:
     return list(ACTIVE_CALLS.keys())
 
 
+async def is_call_active(call_id: str) -> bool:
+    """Check if a call is registered (under lock)."""
+    async with _ACTIVE_CALLS_LOCK:
+        return call_id in ACTIVE_CALLS
+
+
 def is_call_cancelled(call_id: str) -> bool:
     """
     Check if a call has been cancelled.
