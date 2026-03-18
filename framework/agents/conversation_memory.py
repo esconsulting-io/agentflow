@@ -80,20 +80,14 @@ class ConversationMemoryManager:
         self._conversation_locks: dict[str, asyncio.Lock] = {}
         self._background_tasks: set[asyncio.Task] = set()
 
-    _MAX_CONVERSATION_LOCKS = 500
-
     def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
-        """Get or create a per-conversation lock."""
+        """Get or create a per-conversation lock.
+
+        Locks are never evicted — each is ~100 bytes and the count is bounded
+        by distinct conversations the server handles in its lifetime.
+        """
         lock = self._conversation_locks.get(conversation_id)
         if lock is None:
-            if len(self._conversation_locks) >= self._MAX_CONVERSATION_LOCKS:
-                unlocked = [
-                    cid for cid, lk in self._conversation_locks.items() if not lk.locked()
-                ]
-                # Evict only the oldest half of unlocked entries to avoid
-                # removing locks that a concurrent caller is about to acquire.
-                for cid in unlocked[: max(len(unlocked) // 2, 1)]:
-                    del self._conversation_locks[cid]
             lock = asyncio.Lock()
             self._conversation_locks[conversation_id] = lock
         return lock

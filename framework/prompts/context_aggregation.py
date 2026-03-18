@@ -63,6 +63,8 @@ def extract_turn_input_content(
     """Extract persisted model-visible user-turn content from a conversation part."""
     if turn_input is None:
         return None
+    if not isinstance(turn_input, dict):
+        raise ValueError("turn input payload must be an object")
 
     kind = turn_input.get("kind")
     content = turn_input.get("content")
