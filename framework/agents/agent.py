@@ -1089,11 +1089,13 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Run response_chain.load() and memory management in parallel.
         # response_chain.load() reads DB/custom_metrics — never touches conversation_history.
         # Memory management reads/modifies history — never touches response chain state.
+        _memory_history_snapshot = list(context.conversation_history) if context.conversation_history else []
+
         async def _manage_memory():
             return await self.memory_manager.manage_conversation_history(
-                context.conversation_history or [],
+                _memory_history_snapshot,
                 conversation_id=(context.conversation_id if not context.parent_call_id else None),
-                seq_map=history_seq_map,
+                seq_map=list(history_seq_map) if history_seq_map is not None else None,
             )
 
         _, context.conversation_history = await asyncio.gather(
