@@ -663,7 +663,9 @@ async def chat_with_agent(
         # Return response
         if request.stream:
             if is_new_conversation:
-                asyncio.create_task(_generate_title_background(conversation_id, request.message))
+                _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
+                _background_tasks.add(_title_task)
+                _title_task.add_done_callback(_background_tasks.discard)
             return create_sse_response(event_generator)
         else:
             events = await collect_events_to_json(event_generator)
