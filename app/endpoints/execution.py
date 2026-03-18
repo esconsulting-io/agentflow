@@ -210,7 +210,7 @@ def _build_request_context(
     return request_context
 
 
-async def _persist_user_message_background(
+async def _persist_user_message(
     *,
     conversation_id: str,
     message_id: str,
@@ -221,7 +221,7 @@ async def _persist_user_message_background(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
 ) -> None:
-    """Persist the raw user message and link attachments (fire-and-forget safe)."""
+    """Persist the raw user message and link attachments."""
     try:
         add_message_kwargs: dict[str, Any] = {
             "conversation_id": conversation_id,
@@ -282,7 +282,7 @@ async def _reserve_seq_and_persist_user_message(
 
     if conversation_id and message_id:
         try:
-            await _persist_user_message_background(
+            await _persist_user_message(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 content=content,
