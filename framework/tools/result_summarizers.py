@@ -43,11 +43,11 @@ def _summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def summarize_soql(result: dict, _tool_name: str) -> dict:
+def _summarize_soql(result: dict, _tool_name: str) -> dict:
     return _summarize_record_list(result, "records")
 
 
-def summarize_records(result: dict, _tool_name: str) -> dict:
+def _summarize_records(result: dict, _tool_name: str) -> dict:
     summary = _summarize_record_list(result, "records")
     if "counts_by_object" in result:
         summary["counts_by_type"] = result["counts_by_object"]
@@ -56,15 +56,15 @@ def summarize_records(result: dict, _tool_name: str) -> dict:
     return summary
 
 
-def summarize_emails(result: dict, _tool_name: str) -> dict:
+def _summarize_emails(result: dict, _tool_name: str) -> dict:
     return _summarize_record_list(result, "emails")
 
 
-def summarize_meetings(result: dict, _tool_name: str) -> dict:
+def _summarize_meetings(result: dict, _tool_name: str) -> dict:
     return _summarize_record_list(result, "meetings")
 
 
-def summarize_tasks(result: dict, _tool_name: str) -> dict:
+def _summarize_tasks(result: dict, _tool_name: str) -> dict:
     tasks = result.get("tasks", {})
     data = tasks.get("data", []) if isinstance(tasks, dict) else []
     total = (
@@ -125,13 +125,13 @@ class _CacheConfig(NamedTuple):
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "run_soql_query": _CacheConfig(summarize_soql, "records"),
-    "list_records": _CacheConfig(summarize_records, "records"),
-    "search_records": _CacheConfig(summarize_records, "records"),
-    "emails": _CacheConfig(summarize_emails, "emails"),
+    "run_soql_query": _CacheConfig(_summarize_soql, "records"),
+    "list_records": _CacheConfig(_summarize_records, "records"),
+    "search_records": _CacheConfig(_summarize_records, "records"),
+    "emails": _CacheConfig(_summarize_emails, "emails"),
     "email_threads": _CacheConfig(_summarize_threads, "threads"),
-    "search_meetings": _CacheConfig(summarize_meetings, "meetings"),
-    "list_tasks": _CacheConfig(summarize_tasks, "tasks.data"),
+    "search_meetings": _CacheConfig(_summarize_meetings, "meetings"),
+    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data"),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages"),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages"),
     "get_record_fields": _CacheConfig(_summarize_record_fields, "fields"),
