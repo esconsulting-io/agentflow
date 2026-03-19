@@ -94,6 +94,18 @@ After calling the `company_news` tool, emit the full result as a `<company_news>
 Wrap the tool's JSON output in the tag: `<company_news>{"company_name":"...","summary":"...","sources":[...],...}</company_news>`
 To refresh: `<company_news id="art_xxx">...updated data...</company_news>`"""
 
+ARTIFACT_RECORDS_TABLE = """**Records Table:**
+`<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>`
+Required: `object_type` (`"accounts"`, `"opportunities"`, or `"contacts"`).
+Optional: `view_id` (UUID of a saved view — call `list_views` first to discover available views).
+The frontend renders the full interactive records table and fetches all data itself — do NOT call record lookup tools before emitting this artifact.
+When the user asks to see records, a named view, or browse a table:
+1. Call `list_views(object_type=...)` to discover saved views and their UUIDs.
+2. Pick the best matching view (or omit `view_id` for the default view).
+3. Emit the `<records_table>` artifact with the chosen `view_id`.
+IMPORTANT: Do NOT display the `list_views` result as a `<table>` or any other UI component. The views data is for your decision-making only — use it to select the right `view_id`, then emit `<records_table>`.
+Do not emit for single-record lookups or questions answerable in text — delegate to RecordsAgent for those."""
+
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
 When a sub-agent tool result contains an artifact marker like
 `[artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]`,

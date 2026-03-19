@@ -505,3 +505,100 @@ async def query_emails(
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to fetch related emails") from None
+
+
+# ---------------------------------------------------------------------------
+# Draft Reply with AI
+# ---------------------------------------------------------------------------
+
+
+class ThreadEmail(BaseModel):
+    email_id: str | None = None
+    subject: str | None = None
+    from_address: str | None = Field(None, alias="from")
+    to_address: str | None = Field(None, alias="to")
+    cc: str | None = None
+    body: str | None = None
+    preview: str | None = None
+    direction: str | None = None
+    message_timestamp: str | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class DraftReplyRequest(BaseModel):
+    thread_emails: list[ThreadEmail]
+    reply_to_email_id: str | None = None
+    instructions: str | None = None
+
+
+class DraftReplyResponse(BaseModel):
+    success: bool
+    body: str | None = None
+    message: str
+
+
+@router.post("/draft-reply", response_model=DraftReplyResponse)
+async def draft_reply_with_ai(
+    request: DraftReplyRequest,
+    user: Auth0User = Depends(get_current_user),
+) -> DraftReplyResponse:
+    from framework.llm.llm_protocol import LLMService
+    from framework.registry import ServiceRegistry
+
+    if not request.thread_emails:
+        raise HTTPException(status_code=400, detail="thread_emails is required")
+
+    llm_service = ServiceRegistry.get("llm_service", LLMService)
+
+    thread_text_parts: list[str] = []
+    for email in request.thread_emails:
+        sender = email.from_address or "Unknown"
+        recipients = email.to_address or "Unknown"
+        date = email.message_timestamp or ""
+        subj = email.subject or "(no subject)"
+        content = email.body or email.preview or "(no content)"
+        thread_text_parts.append(
+            f"From: {sender}\nTo: {recipients}\nDate: {date}\nSubject: {subj}\n\n{content}"
+        )
+
+    thread_context = "\n---\n".join(thread_text_parts)
+
+    instruction_block = ""
+    if request.instructions:
+        instruction_block = f"\n\nAdditional instructions from the user:\n{request.instructions}"
+
+    system_prompt = (
+        "You are a professional email assistant. Draft a concise, well-written reply "
+        "to the most recent email in the thread below. Match the tone and formality of "
+        "the conversation. Output ONLY the reply body text — no subject line, no "
+        "greeting preamble like 'Here is your draft', no signature block."
+        f"{instruction_block}"
+    )
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"Email thread:\n\n{thread_context}"},
+    ]
+
+    try:
+        completion = await llm_service.create_chat_completion(
+            messages=messages,
+            model="openai/gpt-5-mini",
+            temperature=0.7,
+            stream=False,
+            max_tokens=2048,
+        )
+
+        draft_body = ""
+        if completion and completion.choices:
+            draft_body = completion.choices[0].message.content or ""
+
+        return DraftReplyResponse(
+            success=True,
+            body=draft_body.strip(),
+            message="Draft generated successfully.",
+        )
+    except Exception:
+        logger.error("Failed to generate draft reply", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to generate draft reply") from None

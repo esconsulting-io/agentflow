@@ -1747,10 +1747,10 @@ async def get_record(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
+    agent=[RECORDS_AGENT_NAME, "MainAgent"],
     name="list_views",
     label="List Views",
-    description="List saved records table views for accounts, opportunities, and contacts. Optionally filter by object_type. Returns {views: [{uuid, name, object_type, ...}], count: int}.",
+    description="List saved records table views for accounts, opportunities, and contacts. Optionally filter by object_type. Returns {views: [{uuid, name, object_type, access_type, ...}], count: int}. access_type is 'public' or 'private'.",
     tags=["records", "views", "graphql"],
     group="Records",
     icon="queue_list",
@@ -1793,6 +1793,7 @@ async def list_views(
                 "uuid": raw_view.get("uuid"),
                 "name": raw_view.get("name"),
                 "object_type": view_object_type,
+                "access_type": raw_view.get("accessType"),
                 "column_count": len(columns),
                 "filter_count": len(filters),
             }

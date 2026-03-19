@@ -39,16 +39,20 @@ Call `get_record_fields` only when you need to discover custom columns, metric f
 </builtin_field_names>
 
 <records_table_artifact>
-When the user wants to browse, explore, or see a full interactive records table, emit a `records_table` artifact after calling `list_records` or `search_records`. The artifact opens the live records table with rep scoping, filter views, and column management.
+When the user wants to browse, explore, or see a full interactive records table, emit a `records_table` artifact. The frontend renders the full table and fetches all data itself — do NOT call `list_records` or `search_records` before emitting.
 
 Format:
-<records_table>{"object_type": "accounts"}</records_table>
+<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>
 
 Content fields:
 - `object_type` (required): `"accounts"`, `"opportunities"`, or `"contacts"`
-- `view_id` (optional): UUID of a saved view to apply
-- `total_records` (optional): total count from the tool result
+- `view_id` (optional): UUID of a saved view to apply — call `list_views` to discover available views
 
+When the user asks for a named view or to browse records:
+1. Call `list_views(object_type=...)` to discover saved views and their UUIDs.
+2. Pick the best matching view (or omit `view_id` for the default view).
+3. Emit the `<records_table>` artifact with the chosen `view_id`.
+Do NOT display the `list_views` result as a `<table>` — use it to select the right `view_id`, then emit `<records_table>`.
 Only emit when showing the interactive table adds value (e.g. "show me my accounts", "pull up the opportunities table"). Do not emit for simple lookups or single-record questions — use text for those.
 </records_table_artifact>
 
