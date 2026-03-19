@@ -175,14 +175,9 @@ async def execute_journey_agentflow_chat(
     if not tenant_name:
         return NodeExecutionResponse(success=False, error="Missing required payload field: tenantName")
 
-    rendered_prompt, unresolved_vars = _render_template(prompt_template, payload.context)
+    rendered_prompt, _ = _render_template(prompt_template, payload.context)
     if not rendered_prompt:
         return NodeExecutionResponse(success=False, error="Rendered prompt is empty")
-    if unresolved_vars:
-        return NodeExecutionResponse(
-            success=False,
-            error=f"Prompt template references missing variables: {', '.join(unresolved_vars)}",
-        )
 
     try:
         set_current_tenant(tenant_name)
