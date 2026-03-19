@@ -205,8 +205,8 @@ async def execute_journey_agentflow_chat(
 
         db = await get_database()
         existing_parts = await db.get_parts_by_call_id(runtime_call_id)
-        has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
-        if existing_parts and has_terminal_part:
+        if existing_parts:
+            has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
             assistant_parts = sorted(
                 [p for p in existing_parts if p.part_type == "agent"],
                 key=lambda p: p.seq,
@@ -221,6 +221,7 @@ async def execute_journey_agentflow_chat(
                 "assistant_message": assistant_message,
                 "assistant_part_id": assistant_part_id,
                 "already_processed": True,
+                "in_progress": not has_terminal_part,
             }
             store_key = str(config.get("store_as") or "agentflow_chat")
             return NodeExecutionResponse(
@@ -257,18 +258,22 @@ async def execute_journey_agentflow_chat(
         )
 
         initial_seq = await ConversationService.reserve_seq_block(conversation_id)
-        await ConversationService.add_user_message_part(
-            conversation_id=conversation_id,
-            content=rendered_prompt,
-            seq=initial_seq,
-            part_id=message_id,
-            root_call_id=runtime_call_id,
-            extra_metadata={
-                "hidden": True,
-                "system_generated": True,
-                "source": "system",
-            },
-        )
+        try:
+            await ConversationService.add_user_message_part(
+                conversation_id=conversation_id,
+                content=rendered_prompt,
+                seq=initial_seq,
+                part_id=message_id,
+                root_call_id=runtime_call_id,
+                extra_metadata={
+                    "hidden": True,
+                    "system_generated": True,
+                    "source": "system",
+                },
+            )
+        except Exception as exc:
+            if not _is_duplicate_part_error(exc):
+                raise
 
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(
@@ -422,8 +427,8 @@ async def execute_scheduled_task(
 
         db = await get_database()
         existing_execution_parts = await db.get_parts_by_call_id(call_id)
-        has_terminal = any(p.status in _TERMINAL_STATUSES for p in existing_execution_parts)
-        if existing_execution_parts and has_terminal:
+        if existing_execution_parts:
+            has_terminal = any(p.status in _TERMINAL_STATUSES for p in existing_execution_parts)
             return NodeExecutionResponse(
                 success=True,
                 result={
@@ -431,6 +436,7 @@ async def execute_scheduled_task(
                     "scheduled_task_id": scheduled_task_id,
                     "execution_key": execution_key,
                     "already_processed": True,
+                    "in_progress": not has_terminal,
                     "call_id": call_id,
                 },
             )
