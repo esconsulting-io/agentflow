@@ -1156,7 +1156,7 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
         tool_name="get_meeting_note",
     )
     meeting = data.get("meeting") if isinstance(data, dict) else None
-    if not meeting:
+    if not isinstance(meeting, dict):
         raise ToolError(
             f"Meeting not found: {meetingUuid}",
             tool_name="get_meeting_note",

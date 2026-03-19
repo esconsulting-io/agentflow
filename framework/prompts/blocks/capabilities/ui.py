@@ -125,7 +125,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 **When to use:**
 - Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
-  `<cite type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group">Adams Group</cite> — Account snapshot`
+  `<mention type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group" />` — Account snapshot
   `- **Owner:** Andy Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`

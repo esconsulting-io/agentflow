@@ -551,8 +551,13 @@ async def draft_reply_with_ai(
 
     llm_service = ServiceRegistry.get("llm_service", LLMService)
 
+    sorted_emails = sorted(
+        request.thread_emails,
+        key=lambda e: e.message_timestamp or "",
+    )
+
     thread_text_parts: list[str] = []
-    for email in request.thread_emails:
+    for email in sorted_emails:
         sender = email.from_address or "Unknown"
         recipients = email.to_address or "Unknown"
         date = email.message_timestamp or ""
@@ -564,6 +569,15 @@ async def draft_reply_with_ai(
 
     thread_context = "\n---\n".join(thread_text_parts)
 
+    reply_target_hint = ""
+    if request.reply_to_email_id:
+        target = next((e for e in sorted_emails if e.email_id == request.reply_to_email_id), None)
+        if target:
+            reply_target_hint = (
+                f"\n\nReply specifically to the email from {target.from_address or 'Unknown'}"
+                f" with subject \"{target.subject or '(no subject)'}\"."
+            )
+
     instruction_block = ""
     if request.instructions:
         instruction_block = f"\n\nAdditional instructions from the user:\n{request.instructions}"
@@ -573,7 +587,7 @@ async def draft_reply_with_ai(
         "to the most recent email in the thread below. Match the tone and formality of "
         "the conversation. Output ONLY the reply body text — no subject line, no "
         "greeting preamble like 'Here is your draft', no signature block."
-        f"{instruction_block}"
+        f"{reply_target_hint}{instruction_block}"
     )
 
     messages = [

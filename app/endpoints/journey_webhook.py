@@ -203,7 +203,11 @@ async def execute_journey_agentflow_chat(
         if existing_parts:
             has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
             assistant_parts = sorted(
-                [p for p in existing_parts if p.part_type == "agent"],
+                [
+                    p for p in existing_parts
+                    if p.part_type == "agent"
+                    and (p.enrichment_data or {}).get("content_type") != "reasoning"
+                ],
                 key=lambda p: p.seq,
             )
             conv_id = existing_parts[0].conversation_id
@@ -301,7 +305,9 @@ async def execute_journey_agentflow_chat(
         assistant_parts = [
             part
             for part in sorted(parts, key=lambda p: p.seq)
-            if part.part_type == "agent" and part.root_call_id == runtime_call_id
+            if part.part_type == "agent"
+            and part.root_call_id == runtime_call_id
+            and (part.enrichment_data or {}).get("content_type") != "reasoning"
         ]
         if not assistant_parts:
             return NodeExecutionResponse(success=False, error="Agent produced no response")
