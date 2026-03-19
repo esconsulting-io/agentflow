@@ -20,17 +20,21 @@ CACHE_THRESHOLD = 10000  # chars of serialized JSON
 # ---------------------------------------------------------------------------
 
 
+def _get_total(result: dict, items: list) -> int:
+    """Return the first non-None total field, falling back to len(items)."""
+    for key in ("totalSize", "total", "count"):
+        val = result.get(key)
+        if val is not None:
+            return val
+    return len(items)
+
+
 def _summarize_record_list(result: dict, items_key: str) -> dict:
     """Generic: extract items from a key, return total + fields + preview."""
     items = result.get(items_key, [])
     fields = list(items[0].keys()) if items else []
     return {
-        "total": (
-            result.get("totalSize")
-            or result.get("total")
-            or result.get("count")
-            or len(items)
-        ),
+        "total": _get_total(result, items),
         "fields": fields,
         "preview": items[:3],
     }
@@ -76,6 +80,37 @@ def _summarize_threads(result: dict, _tool_name: str) -> dict:
     return _summarize_record_list(result, "threads")
 
 
+def _summarize_slack_messages(result: dict, _tool_name: str) -> dict:
+    """Summarize Slack channel history or thread replies."""
+    items = result.get("messages", [])
+    return {
+        "total": len(items),
+        "has_more": result.get("has_more", False),
+        "next_cursor": result.get("next_cursor"),
+        "preview": items[:3],
+    }
+
+
+def _summarize_record_fields(result: dict, _tool_name: str) -> dict:
+    """Summarize record field metadata."""
+    fields = result.get("fields", [])
+    return {
+        "object_type": result.get("object_type"),
+        "counts": result.get("counts", {}),
+        "field_names": [f.get("name") or f.get("label") for f in fields[:20]],
+    }
+
+
+def _summarize_views(result: dict, _tool_name: str) -> dict:
+    """Summarize saved record views."""
+    items = result.get("views", [])
+    count = result.get("count")
+    return {
+        "total": count if count is not None else len(items),
+        "preview": items[:5],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Registry: tool_name → summarizer callable
 # ---------------------------------------------------------------------------
@@ -88,6 +123,10 @@ SUMMARIZERS: dict[str, Callable] = {
     "email_threads": _summarize_threads,
     "search_meetings": summarize_meetings,
     "list_tasks": summarize_tasks,
+    "get_slack_channel_history": _summarize_slack_messages,
+    "get_slack_thread_replies": _summarize_slack_messages,
+    "get_record_fields": _summarize_record_fields,
+    "list_views": _summarize_views,
 }
 
 ITEMS_KEYS: dict[str, str] = {
@@ -98,6 +137,10 @@ ITEMS_KEYS: dict[str, str] = {
     "email_threads": "threads",
     "search_meetings": "meetings",
     "list_tasks": "tasks.data",
+    "get_slack_channel_history": "messages",
+    "get_slack_thread_replies": "messages",
+    "get_record_fields": "fields",
+    "list_views": "views",
 }
 
 
