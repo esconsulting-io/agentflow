@@ -595,22 +595,29 @@ def _build_timeline_from_parts(
                 }
             )
 
-        # Agent text segments as delta events
-        for ap in agent_parts:
-            if ap.content:
-                unified_events.append(
-                    {
-                        "type": "delta",
-                        "call_id": root_call_id,
-                        "parent_call_id": None,
-                        "root_call_id": root_call_id,
-                        "content": ap.content,
-                        "timestamp": ap.started_at.isoformat() if ap.started_at else None,
-                        "call_type": "agent",
-                        "call_name": "Assistant",
-                        "seq": ap.seq,
-                    }
-                )
+        # Agent text + reasoning segments as delta events
+        for ap in all_agent_parts:
+            if not ap.content:
+                continue
+            ap_extra = getattr(ap, "extra_metadata", None) or {}
+            is_reasoning = ap_extra.get("content_type") == "reasoning"
+            event: dict[str, Any] = {
+                "type": "delta",
+                "call_id": root_call_id,
+                "parent_call_id": None,
+                "root_call_id": root_call_id,
+                "content": ap.content,
+                "timestamp": ap.started_at.isoformat() if ap.started_at else None,
+                "call_type": "agent",
+                "call_name": "Assistant",
+                "seq": ap.seq,
+            }
+            if is_reasoning:
+                event["metadata"] = {
+                    "content_type": "reasoning",
+                    "show_in_timeline": bool(ap_extra.get("show_in_timeline", False)),
+                }
+            unified_events.append(event)
 
         # Tool/sub-agent execution events (recursive via _tool_events)
         for ep in exec_parts:

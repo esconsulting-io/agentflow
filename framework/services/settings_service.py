@@ -40,6 +40,7 @@ DEFAULT_SETTINGS = {
         "streamingEnabled": True,
         "verboseEnabled": True,
         "reasoningEffort": "low",
+        "reasoningSummary": "auto",
         "followUpEnabled": True,
         "titleRegenerationInterval": 10,
     },

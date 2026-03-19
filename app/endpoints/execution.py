@@ -325,6 +325,8 @@ def _build_runtime_kwargs(
             kwargs["reasoning_effort_override"] = value
         elif value := getattr(request, "reasoning_effort", None):
             kwargs["reasoning_effort"] = value
+        if value := getattr(request, "reasoning_summary", None):
+            kwargs["reasoning_summary"] = value
 
     return kwargs
 
