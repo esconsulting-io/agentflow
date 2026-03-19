@@ -25,6 +25,7 @@ router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
 security = HTTPBearer(auto_error=False)
 
 TEMPLATE_PATTERN = re.compile(r"\{\{([^}]+)\}\}")
+_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
 class NodeExecutionPayload(BaseModel):
@@ -204,7 +205,8 @@ async def execute_journey_agentflow_chat(
 
         db = await get_database()
         existing_parts = await db.get_parts_by_call_id(runtime_call_id)
-        if existing_parts:
+        has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
+        if existing_parts and has_terminal_part:
             assistant_parts = sorted(
                 [p for p in existing_parts if p.part_type == "agent"],
                 key=lambda p: p.seq,
@@ -420,7 +422,8 @@ async def execute_scheduled_task(
 
         db = await get_database()
         existing_execution_parts = await db.get_parts_by_call_id(call_id)
-        if existing_execution_parts:
+        has_terminal = any(p.status in _TERMINAL_STATUSES for p in existing_execution_parts)
+        if existing_execution_parts and has_terminal:
             return NodeExecutionResponse(
                 success=True,
                 result={

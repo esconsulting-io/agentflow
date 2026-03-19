@@ -25,7 +25,10 @@ def _get_total(result: dict, items: list) -> int:
     for key in ("totalSize", "total", "count"):
         val = result.get(key)
         if val is not None:
-            return val
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                continue
     return len(items)
 
 
