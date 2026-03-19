@@ -3,6 +3,7 @@ Sub-Agent Context prompt block - identity, role, and output format for sub-agent
 """
 
 from framework.prompts.blocks.capabilities.citations import CITATIONS
+from framework.prompts.blocks.capabilities.mentions import MENTIONS
 
 SUB_AGENT_CONTEXT = (
     """You are a stateless sub-agent receiving isolated calls from a main orchestrating agent.
@@ -16,10 +17,12 @@ SUB_AGENT_CONTEXT = (
 - Include all relevant IDs and metadata from tool results
 
 **Output Syntax:**
-Tables: ONLY for 4+ rows of structured data. For 1-3 records, use bullets or cite tags instead.
+Tables: ONLY for 4+ rows of structured data. For 1-3 records, use bullets or mention/cite tags instead.
 Use only payload tables like `<table data='[{"col":"val"}]' columns='["col"]' />`.
 Never use raw HTML `<table>...</table>` or markdown pipe tables.
 """
+    + MENTIONS
+    + "\n"
     + CITATIONS
 )
 

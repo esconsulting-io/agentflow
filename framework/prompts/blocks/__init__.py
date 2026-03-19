@@ -14,6 +14,7 @@ from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
+from framework.prompts.blocks.capabilities.mentions import MENTIONS
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
     STRUCTURED_OUTPUT_ENFORCEMENT,
@@ -146,6 +147,7 @@ BLOCKS: dict[str, str] = {
     "ui": UI,
     "ui_core": UI_CORE,
     "citations": CITATIONS,
+    "mentions": MENTIONS,
     "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
     "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
     "artifact_draft_scheduled_task": ARTIFACT_DRAFT_SCHEDULED_TASK,
@@ -185,6 +187,7 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "cached_results": "capabilities",
     "ui_core": "capabilities",
     "citations": "capabilities",
+    "mentions": "capabilities",
     "datetime": "context",
     "examples": "context",
     "custom": "context",
@@ -222,6 +225,7 @@ __all__ = [
     "UI",
     "UI_CORE",
     "CITATIONS",
+    "MENTIONS",
     "ARTIFACT_COMPANY_NEWS",
     "ARTIFACT_DRAFT_ACCOUNT_SUMMARY",
     "ARTIFACT_DRAFT_EMAIL",

@@ -245,12 +245,7 @@ query MetricDrilldown($input: MetricDrilldownInput!) {
       startDateTime
       endDateTime
       timezone
-      attendees {
-        email
-        name
-        responseStatus
-      }
-      account {
+      accounts {
         accountId
         accountName
       }

@@ -12,6 +12,7 @@ only the artifact blocks the agent actually needs.
 """
 
 from framework.prompts.blocks.capabilities.citations import CITATIONS
+from framework.prompts.blocks.capabilities.mentions import MENTIONS
 
 # ---------------------------------------------------------------------------
 # Artifact sub-blocks (importable by sub-agents)
@@ -168,6 +169,8 @@ Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly`
     + "\n\n"
     + ARTIFACT_PASSTHROUGH
     + "\n\n"
+    + MENTIONS
+    + "\n"
     + CITATIONS
     + """
 
