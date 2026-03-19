@@ -321,12 +321,16 @@ def _build_runtime_kwargs(
         kwargs.update(build_capability_overrides(request))
 
     if include_llm_overrides:
-        if value := getattr(request, "reasoning_effort_override", None):
-            kwargs["reasoning_effort_override"] = value
-        elif value := getattr(request, "reasoning_effort", None):
-            kwargs["reasoning_effort"] = value
-        if value := getattr(request, "reasoning_summary", None):
-            kwargs["reasoning_summary"] = value
+        effort_override = getattr(request, "reasoning_effort_override", None)
+        if effort_override is not None:
+            kwargs["reasoning_effort_override"] = effort_override
+        else:
+            effort = getattr(request, "reasoning_effort", None)
+            if effort is not None:
+                kwargs["reasoning_effort"] = effort
+        reasoning_summary = getattr(request, "reasoning_summary", None)
+        if reasoning_summary is not None:
+            kwargs["reasoning_summary"] = reasoning_summary
 
     return kwargs
 
