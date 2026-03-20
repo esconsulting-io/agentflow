@@ -14,6 +14,7 @@ from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
+from framework.prompts.blocks.capabilities.mentions import MENTIONS
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
     STRUCTURED_OUTPUT_ENFORCEMENT,
@@ -29,6 +30,7 @@ from framework.prompts.blocks.capabilities.ui import (
     ARTIFACT_DRAFT_SCHEDULED_TASK,
     ARTIFACT_DRAFT_SLACK_MESSAGE,
     ARTIFACT_DRAFT_TASK,
+    ARTIFACT_RECORDS_TABLE,
     ARTIFACT_SLACK_CHANNEL_HISTORY,
     ARTIFACT_SLACK_THREAD_HISTORY,
     UI,
@@ -145,6 +147,7 @@ BLOCKS: dict[str, str] = {
     "ui": UI,
     "ui_core": UI_CORE,
     "citations": CITATIONS,
+    "mentions": MENTIONS,
     "artifact_draft_email": ARTIFACT_DRAFT_EMAIL,
     "artifact_draft_meeting_invite": ARTIFACT_DRAFT_MEETING_INVITE,
     "artifact_draft_scheduled_task": ARTIFACT_DRAFT_SCHEDULED_TASK,
@@ -153,6 +156,7 @@ BLOCKS: dict[str, str] = {
     "artifact_slack_channel_history": ARTIFACT_SLACK_CHANNEL_HISTORY,
     "artifact_slack_thread_history": ARTIFACT_SLACK_THREAD_HISTORY,
     "artifact_draft_account_summary": ARTIFACT_DRAFT_ACCOUNT_SUMMARY,
+    "artifact_records_table": ARTIFACT_RECORDS_TABLE,
     "artifact_company_news": ARTIFACT_COMPANY_NEWS,
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
@@ -183,6 +187,7 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "cached_results": "capabilities",
     "ui_core": "capabilities",
     "citations": "capabilities",
+    "mentions": "capabilities",
     "datetime": "context",
     "examples": "context",
     "custom": "context",
@@ -220,6 +225,7 @@ __all__ = [
     "UI",
     "UI_CORE",
     "CITATIONS",
+    "MENTIONS",
     "ARTIFACT_COMPANY_NEWS",
     "ARTIFACT_DRAFT_ACCOUNT_SUMMARY",
     "ARTIFACT_DRAFT_EMAIL",
@@ -227,6 +233,7 @@ __all__ = [
     "ARTIFACT_DRAFT_SCHEDULED_TASK",
     "ARTIFACT_DRAFT_SLACK_MESSAGE",
     "ARTIFACT_DRAFT_TASK",
+    "ARTIFACT_RECORDS_TABLE",
     "ARTIFACT_SLACK_CHANNEL_HISTORY",
     "ARTIFACT_SLACK_THREAD_HISTORY",
     "SALESFORCE_OPERATIONS",

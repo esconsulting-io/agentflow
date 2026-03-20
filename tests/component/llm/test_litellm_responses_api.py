@@ -840,7 +840,7 @@ class TestCreateResponse:
                     pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert call_kwargs["reasoning"] == {"effort": "none", "summary": "concise"}
+            assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
             assert call_kwargs["reasoning_effort"] == "none"
 
     @pytest.mark.asyncio

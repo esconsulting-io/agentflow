@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
+
 
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -321,10 +321,16 @@ def _build_runtime_kwargs(
         kwargs.update(build_capability_overrides(request))
 
     if include_llm_overrides:
-        if value := getattr(request, "reasoning_effort_override", None):
-            kwargs["reasoning_effort_override"] = value
-        elif value := getattr(request, "reasoning_effort", None):
-            kwargs["reasoning_effort"] = value
+        effort_override = getattr(request, "reasoning_effort_override", None)
+        if effort_override is not None:
+            kwargs["reasoning_effort_override"] = effort_override
+        else:
+            effort = getattr(request, "reasoning_effort", None)
+            if effort is not None:
+                kwargs["reasoning_effort"] = effort
+        reasoning_summary = getattr(request, "reasoning_summary", None)
+        if reasoning_summary is not None:
+            kwargs["reasoning_summary"] = reasoning_summary
 
     return kwargs
 
@@ -348,23 +354,17 @@ async def _ensure_conversation_exists(
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
         return False
 
-    try:
-        await ConversationService.create_conversation(
-            user_id=current_user.auth0_user_id,
-            conversation_id=conversation_id,
-            title=title,
-            agent_id=agent_id,
-            agent_config=agent_config,
-            metadata=metadata,
-        )
-        return True
-    except SQLAlchemyIntegrityError:
-        # Concurrent requests can race on first-write for the same conversation_id.
-        existing_after_race = await ConversationService.get_conversation(conversation_id)
-        if not existing_after_race:
-            raise
+    _, was_created = await ConversationService.ensure_conversation(
+        user_id=current_user.auth0_user_id,
+        conversation_id=conversation_id,
+        title=title,
+        agent_id=agent_id,
+        agent_config=agent_config,
+        metadata=metadata,
+    )
+    if not was_created:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
-        return False
+    return was_created
 
 
 # =============================================================================

@@ -1099,5 +1099,94 @@ async def edit_meeting_purpose(
     }
 
 
+# ---------- Meeting Note Query ----------
+
+GET_MEETING_NOTE_QUERY = """
+query GetMeetingNote($uuid: ID!) {
+  meeting(uuid: $uuid) {
+    uuid
+    name
+    note {
+      uuid
+      name
+      body
+      createdBy { id name email }
+      updatedBy { id name email }
+      createdAt
+      updatedAt
+    }
+  }
+}
+"""
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_meeting_note",
+    label="Get Meeting Note",
+    description=(
+        "Get the note for a meeting. Returns the note body and metadata, "
+        "or indicates no note exists for the meeting."
+    ),
+    tags=["meetings", "notes", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+)
+async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
+    """
+    Get the note attached to a meeting.
+
+    Args:
+        meetingUuid: UUID of the meeting to get the note for.
+    """
+    if not meetingUuid or not meetingUuid.strip():
+        raise ToolError(
+            "meetingUuid is required.",
+            tool_name="get_meeting_note",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    data = await execute_graphql(
+        "GetMeetingNote",
+        GET_MEETING_NOTE_QUERY,
+        {"uuid": meetingUuid.strip()},
+        tool_name="get_meeting_note",
+    )
+    meeting = data.get("meeting") if isinstance(data, dict) else None
+    if not isinstance(meeting, dict):
+        raise ToolError(
+            f"Meeting not found: {meetingUuid}",
+            tool_name="get_meeting_note",
+            is_retryable=False,
+            error_type="NOT_FOUND",
+        )
+
+    note = meeting.get("note")
+    if not note:
+        return {
+            "meeting_uuid": meeting["uuid"],
+            "meeting_name": meeting.get("name"),
+            "has_note": False,
+        }
+
+    return {
+        "meeting_uuid": meeting["uuid"],
+        "meeting_name": meeting.get("name"),
+        "has_note": True,
+        "note": {
+            "uuid": note["uuid"],
+            "name": note.get("name"),
+            "body": note.get("body"),
+            "created_by": note.get("createdBy"),
+            "updated_by": note.get("updatedBy"),
+            "created_at": note.get("createdAt"),
+            "updated_at": note.get("updatedAt"),
+        },
+    }
+
+
 
 

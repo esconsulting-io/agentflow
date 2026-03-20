@@ -998,6 +998,7 @@ class LiteLLMService:
         seed: int | None = None,
         context: Any | None = None,
         reasoning_effort: str | None = None,
+        reasoning_summary: str | None = None,
         tenant_id: str | None = None,
         response_metadata: ResponseMetadata | None = None,
     ) -> Any:
@@ -1077,7 +1078,8 @@ class LiteLLMService:
         if reasoning_effort is not None:
             mapped = map_reasoning_effort_for_model(reasoning_effort, target_model)
             if mapped is not None:
-                params["reasoning"] = {"effort": mapped, "summary": "concise"}
+                effective_summary = reasoning_summary or "auto"
+                params["reasoning"] = {"effort": mapped, "summary": effective_summary}
                 params["reasoning_effort"] = mapped
 
         if tenant_id:

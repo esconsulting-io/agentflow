@@ -13,7 +13,6 @@ CACHED_RESULTS = (
     "frontend automatically. Examples:\n"
     '  - `<table ref="CACHE_ID" />` for records or generic data\n'
     '  - `<meetings ref="CACHE_ID" />` for meeting lists\n'
-    '  - `<calendar ref="CACHE_ID" />` for schedule views\n'
     "  Choose the component that best fits the data and the user's "
     "question.\n"
     "- To drill into specific records, call the original tool with narrower "

@@ -68,6 +68,39 @@ class ConversationService:
         return await db.create_conversation(conversation)
 
     @staticmethod
+    async def ensure_conversation(
+        user_id: str | None = None,
+        conversation_id: str | None = None,
+        title: str | None = None,
+        agent_id: str | None = None,
+        agent_config: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[ConversationData | None, bool]:
+        """Create a conversation if it doesn't exist, or return the existing one.
+
+        Returns ``(conversation, was_created)``.  Handles the race where a
+        concurrent/retried request already inserted the same ``conversation_id``.
+        """
+        from sqlalchemy.exc import IntegrityError as _IntegrityError
+
+        try:
+            conv = await ConversationService.create_conversation(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                title=title,
+                agent_id=agent_id,
+                agent_config=agent_config,
+                metadata=metadata,
+            )
+            return conv, True
+        except _IntegrityError:
+            resolved_id = conversation_id or ""
+            existing = await ConversationService.get_conversation(resolved_id)
+            if not existing:
+                raise
+            return existing, False
+
+    @staticmethod
     async def get_conversation(conversation_id: str) -> ConversationData | None:
         """Get a conversation by ID."""
         db = await get_database()

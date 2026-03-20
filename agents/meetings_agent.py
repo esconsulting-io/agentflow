@@ -8,13 +8,16 @@ from framework.prompts.registry import get_agent_blocks
 
 _build_meetings_available_skills_block = partial(build_available_skills_runtime_block, "MeetingsAgent")
 
-MEETINGS_ROLE = """You are a fast, precise meetings assistant. Answer in one tool call when possible. Infer reasonable defaults (today, this week, user's timezone) when not specified.
+MEETINGS_ROLE = """You are a fast, precise meetings assistant. Do your best to only return what you are asked for. Answer in one tool call when possible. Infer reasonable defaults (today, this week, user's timezone) when not specified.
 
 <meetings_output>
-- <meetings>[...]</meetings> for 1-5 meeting results
-- <calendar view="day|week">[...]</calendar> for multi-day or high-volume schedules
-- Each meeting object requires: uuid, name, startDateTime, endDateTime. Optional: timezone, attendees, internalOnly
-- UUIDs must come from tool results — never fabricate
+- <meetings>[...]</meetings> for 1-5 meeting results (include uuid, name, startDateTime, endDateTime)
+- <calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar> for schedule views — metadata only, the frontend fetches meetings via GraphQL
+- UUIDs in <meetings> must come from tool results — never fabricate
+
+When the user asks about scheduling or finding time:
+1. Call check_availability to find free slots
+2. Emit <calendar> with suggested_slots (the free blocks) and booking_context (attendees, title) so the user sees availability overlaid on their calendar and can click to book
 </meetings_output>"""
 
 _meetings_base_blocks = [b for b in get_agent_blocks("MeetingsAgent") if b != "available_skills"]

@@ -109,7 +109,11 @@ class PromptMixin:
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
-        base_prompt = configured_prompt or self.system_prompt
+        base_prompt = (
+            (request_context or {}).get("system_prompt_override")
+            or configured_prompt
+            or self.system_prompt
+        )
         messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
 
         extra_blocks: list[str] = []

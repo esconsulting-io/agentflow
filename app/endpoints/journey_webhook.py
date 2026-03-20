@@ -2,6 +2,7 @@
 Internal Journey webhook endpoint for third-party journey nodes.
 """
 
+import asyncio
 import hashlib
 import os
 import re
@@ -15,18 +16,16 @@ from pydantic import BaseModel
 
 from app.endpoints.shared import collect_events_to_json, get_agent_registry
 from framework.context.tool_context import clear_context, set_full_context
-from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
 router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
 security = HTTPBearer(auto_error=False)
 
 TEMPLATE_PATTERN = re.compile(r"\{\{([^}]+)\}\}")
+_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
 class NodeExecutionPayload(BaseModel):
@@ -83,13 +82,35 @@ def _resolve_path(data: dict[str, Any], path: str) -> Any:
     return current
 
 
-def _render_template(template: str, context: dict[str, Any]) -> str:
+def _render_template(template: str, context: dict[str, Any]) -> tuple[str, list[str]]:
+    """Render ``{{path.to.var}}`` templates against *context*.
+
+    Returns ``(rendered_string, list_of_unresolved_variable_paths)``.
+    """
+    unresolved: list[str] = []
+
     def _replace(match: re.Match[str]) -> str:
         path = match.group(1).strip()
         value = _resolve_path(context, path)
-        return "" if value is None else str(value)
+        if value is None:
+            unresolved.append(path)
+            return ""
+        return str(value)
 
-    return TEMPLATE_PATTERN.sub(_replace, template).strip()
+    rendered = TEMPLATE_PATTERN.sub(_replace, template).strip()
+    return rendered, unresolved
+
+
+def _journey_chat_digest(correlation_id: str) -> str:
+    return hashlib.sha256(correlation_id.encode("utf-8")).hexdigest()[:24]
+
+
+def _journey_chat_call_id(correlation_id: str) -> str:
+    return f"journey_chat_{_journey_chat_digest(correlation_id)}"
+
+
+def _journey_chat_part_id(correlation_id: str) -> str:
+    return f"msg_jchat_{_journey_chat_digest(correlation_id)}"
 
 
 def _scheduled_task_digest(execution_key: str) -> str:
@@ -154,27 +175,63 @@ async def execute_journey_agentflow_chat(
     if not tenant_name:
         return NodeExecutionResponse(success=False, error="Missing required payload field: tenantName")
 
-    rendered_prompt = _render_template(prompt_template, payload.context)
+    rendered_prompt, _ = _render_template(prompt_template, payload.context)
     if not rendered_prompt:
         return NodeExecutionResponse(success=False, error="Rendered prompt is empty")
 
     try:
-        set_current_tenant(tenant_name.strip())
+        set_current_tenant(tenant_name)
         set_full_context(
             bearer_token=None,
-            tenant_id=tenant_name.strip(),
-            user_id=user_id.strip(),
+            tenant_id=tenant_name,
+            user_id=user_id,
         )
 
         registry = get_agent_registry()
         main_agent = await registry.get_agent_by_name("MainAgent")
         if not main_agent:
             return NodeExecutionResponse(success=False, error="MainAgent not found for tenant")
+        agent_id = getattr(main_agent, "id", None)
+        if not agent_id:
+            return NodeExecutionResponse(success=False, error="MainAgent is missing an id attribute")
+
+        runtime_call_id = _journey_chat_call_id(payload.correlationId)
+        message_id = _journey_chat_part_id(payload.correlationId)
+
+        db = await get_database()
+        existing_parts = await db.get_parts_by_call_id(runtime_call_id)
+        if existing_parts:
+            has_terminal_part = any(p.status in _TERMINAL_STATUSES for p in existing_parts)
+            assistant_parts = sorted(
+                [
+                    p for p in existing_parts
+                    if p.part_type == "agent"
+                    and (getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning"
+                ],
+                key=lambda p: p.seq,
+            )
+            conv_id = existing_parts[0].conversation_id
+            assistant_message = "\n\n".join(
+                (p.content or "").strip() for p in assistant_parts if p.content
+            ).strip()
+            assistant_part_id = assistant_parts[-1].part_id if assistant_parts else None
+            result_payload: dict[str, Any] = {
+                "conversation_id": conv_id,
+                "assistant_message": assistant_message,
+                "assistant_part_id": assistant_part_id,
+                "already_processed": True,
+                "in_progress": not has_terminal_part,
+            }
+            store_key = str(config.get("store_as") or "agentflow_chat")
+            return NodeExecutionResponse(
+                success=True,
+                result=result_payload,
+                updatedContext={"related_objects": {store_key: [result_payload]}},
+            )
 
         conversation_id = str(config.get("conversation_id") or f"conv_{uuid.uuid4().hex[:12]}")
-        message_id = f"jp_{uuid.uuid4().hex[:12]}"
         title_template = str(config.get("title_template") or "").strip()
-        title = _render_template(title_template, payload.context) if title_template else "New Conversation"
+        title = _render_template(title_template, payload.context)[0] if title_template else "New Conversation"
 
         metadata: dict[str, Any] = {
             "auto_created": True,
@@ -191,54 +248,74 @@ async def execute_journey_agentflow_chat(
         if isinstance(config.get("source_ref"), dict):
             metadata["source_ref"] = config["source_ref"]
 
-        await ConversationService.create_conversation(
-            user_id=user_id.strip(),
+        conversation, _ = await ConversationService.ensure_conversation(
+            user_id=user_id,
             conversation_id=conversation_id,
             title=title or "New Conversation",
-            agent_id=getattr(main_agent, "id", None),
+            agent_id=agent_id,
             metadata=metadata,
         )
+        if conversation and conversation.user_id and conversation.user_id != user_id:
+            return NodeExecutionResponse(
+                success=False,
+                error="Conversation belongs to a different user",
+            )
 
         initial_seq = await ConversationService.reserve_seq_block(conversation_id)
-        db = await get_database()
-        await db.create_conversation_part(
-            ConversationPartData(
-                part_id=message_id,
+        try:
+            await ConversationService.add_user_message_part(
                 conversation_id=conversation_id,
-                part_type="user",
-                seq=initial_seq,
                 content=rendered_prompt,
+                seq=initial_seq,
+                part_id=message_id,
+                root_call_id=runtime_call_id,
                 extra_metadata={
                     "hidden": True,
                     "system_generated": True,
                     "source": "system",
                 },
-                started_at=utc_now_naive(),
             )
+        except Exception as exc:
+            if not _is_duplicate_part_error(exc):
+                raise
+
+        timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
+        events = await asyncio.wait_for(
+            collect_events_to_json(
+                main_agent.run(
+                    input=rendered_prompt,
+                    stream=False,
+                    verbose=False,
+                    call_id=runtime_call_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    conversation_history=[],
+                    initial_seq=initial_seq + 1,
+                )
+            ),
+            timeout=timeout,
         )
 
-        runtime_call_id = build_call_id("agent")
-        await collect_events_to_json(
-            main_agent.run(
-                input=rendered_prompt,
-                stream=False,
-                verbose=False,
-                call_id=runtime_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=[],
-                initial_seq=initial_seq + 1,
+        error_events = [e for e in events if e.get("type") == "error"]
+        if error_events:
+            error_content = error_events[-1].get("content", {})
+            error_msg = (
+                error_content.get("error_message", "Agent execution failed")
+                if isinstance(error_content, dict)
+                else "Agent execution failed"
             )
-        )
+            return NodeExecutionResponse(success=False, error=error_msg)
 
         parts = await ConversationService.get_conversation_parts(conversation_id)
         assistant_parts = [
             part
             for part in sorted(parts, key=lambda p: p.seq)
-            if part.part_type == "agent" and part.root_call_id == runtime_call_id
+            if part.part_type == "agent"
+            and part.root_call_id == runtime_call_id
+            and (getattr(part, "extra_metadata", None) or {}).get("content_type") != "reasoning"
         ]
         if not assistant_parts:
-            assistant_parts = [part for part in sorted(parts, key=lambda p: p.seq) if part.part_type == "agent"]
+            return NodeExecutionResponse(success=False, error="Agent produced no response")
 
         assistant_message = "\n\n".join(
             (part.content or "").strip() for part in assistant_parts if part.content
@@ -251,14 +328,14 @@ async def execute_journey_agentflow_chat(
             if isinstance(primary_object, dict) and isinstance(primary_object.get("properties"), dict)
             else {}
         )
-        owner_user_id = user_id.strip()
+        owner_user_id = user_id
         account_id = str(primary_properties.get("account_id") or "").strip()
         raw_account_name = primary_properties.get("account_name")
         account_name = (
             raw_account_name.strip() if isinstance(raw_account_name, str) and raw_account_name.strip() else None
         )
 
-        result_payload: dict[str, Any] = {
+        result_payload = {
             "conversation_id": conversation_id,
             "assistant_message": assistant_message,
             "assistant_part_id": assistant_part_id,
@@ -277,6 +354,14 @@ async def execute_journey_agentflow_chat(
             result=result_payload,
             updatedContext=updated_context,
         )
+    except asyncio.TimeoutError:
+        logger.error(
+            "Journey agent execution timed out journey=%s instance=%s node=%s",
+            payload.journeyUuid,
+            payload.instanceUuid,
+            payload.nodeKey,
+        )
+        return NodeExecutionResponse(success=False, error="Agent execution timed out")
     except Exception as exc:
         logger.error(
             "Journey webhook execution failed journey=%s instance=%s node=%s error=%s",
@@ -349,6 +434,7 @@ async def execute_scheduled_task(
         db = await get_database()
         existing_execution_parts = await db.get_parts_by_call_id(call_id)
         if existing_execution_parts:
+            has_terminal = any(p.status in _TERMINAL_STATUSES for p in existing_execution_parts)
             return NodeExecutionResponse(
                 success=True,
                 result={
@@ -356,6 +442,7 @@ async def execute_scheduled_task(
                     "scheduled_task_id": scheduled_task_id,
                     "execution_key": execution_key,
                     "already_processed": True,
+                    "in_progress": not has_terminal,
                     "call_id": call_id,
                 },
             )
@@ -397,18 +484,32 @@ async def execute_scheduled_task(
             parent_call_id=None,
         )
 
-        event_stream = agent.run(
-            input=prompt,
-            stream=False,
-            verbose=False,
-            call_id=call_id,
-            conversation_id=conversation_id,
-            message_id=seed_part_id,
-            conversation_history=history,
-            initial_seq=initial_seq + 1,
+        timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
+        events = await asyncio.wait_for(
+            collect_events_to_json(
+                agent.run(
+                    input=prompt,
+                    stream=False,
+                    verbose=False,
+                    call_id=call_id,
+                    conversation_id=conversation_id,
+                    message_id=seed_part_id,
+                    conversation_history=history,
+                    initial_seq=initial_seq + 1,
+                )
+            ),
+            timeout=timeout,
         )
-        async for _event in event_stream:
-            pass
+
+        error_events = [e for e in events if e.get("type") == "error"]
+        if error_events:
+            error_content = error_events[-1].get("content", {})
+            error_msg = (
+                error_content.get("error_message", "Scheduled task agent execution failed")
+                if isinstance(error_content, dict)
+                else "Scheduled task agent execution failed"
+            )
+            return NodeExecutionResponse(success=False, error=error_msg)
 
         return NodeExecutionResponse(
             success=True,
@@ -421,6 +522,14 @@ async def execute_scheduled_task(
                 "seed_part_id": seed_part_id,
             },
         )
+    except asyncio.TimeoutError:
+        logger.error(
+            "Scheduled task agent execution timed out conversation=%s task=%s execution_key=%s",
+            conversation_id,
+            scheduled_task_id,
+            execution_key,
+        )
+        return NodeExecutionResponse(success=False, error="Scheduled task agent execution timed out")
     except Exception as exc:
         logger.error(
             "Scheduled task execution failed conversation=%s task=%s execution_key=%s error=%s",

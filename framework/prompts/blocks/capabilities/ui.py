@@ -12,6 +12,7 @@ only the artifact blocks the agent actually needs.
 """
 
 from framework.prompts.blocks.capabilities.citations import CITATIONS
+from framework.prompts.blocks.capabilities.mentions import MENTIONS
 
 # ---------------------------------------------------------------------------
 # Artifact sub-blocks (importable by sub-agents)
@@ -76,10 +77,35 @@ ARTIFACT_DRAFT_ACCOUNT_SUMMARY = """**Account Summary Draft:**
 Emit after calling the `account_summary` tool. The user can review, edit, and save the summary.
 To revise: add `id="art_xxx"` attribute."""
 
+ARTIFACT_CALENDAR = """**Calendar View:**
+`<calendar>{"start_date":"2026-03-15","end_date":"2026-03-21","view":"week"}</calendar>`
+Required: start_date, end_date. Optional: view (day|week|month, default week).
+The frontend fetches meetings automatically via GraphQL — only include metadata, never meeting data.
+
+When the user asks about availability or scheduling, call `check_availability` first, then emit `<calendar>` with the free slots:
+`<calendar>{"start_date":"...","end_date":"...","view":"week","suggested_slots":[{"start":"ISO","end":"ISO","label":"Available"}],"booking_context":{"attendees":["email"],"title_suggestion":"Meeting title"}}</calendar>`
+The frontend renders suggested_slots as green clickable blocks. When the user clicks one, a booking form opens pre-filled from booking_context.
+
+Optional fields for scoping the view:
+- `highlighted_meeting_uuids`: array of UUIDs to visually highlight on the calendar
+- `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches"""
+
 ARTIFACT_COMPANY_NEWS = """**Company News:**
 After calling the `company_news` tool, emit the full result as a `<company_news>` artifact.
 Wrap the tool's JSON output in the tag: `<company_news>{"company_name":"...","summary":"...","sources":[...],...}</company_news>`
 To refresh: `<company_news id="art_xxx">...updated data...</company_news>`"""
+
+ARTIFACT_RECORDS_TABLE = """**Records Table:**
+`<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>`
+Required: `object_type` (`"accounts"`, `"opportunities"`, or `"contacts"`).
+Optional: `view_id` (UUID of a saved view — call `list_views` first to discover available views).
+The frontend renders the full interactive records table and fetches all data itself — do NOT call record lookup tools before emitting this artifact.
+When the user asks to see records, a named view, or browse a table:
+1. Call `list_views(object_type=...)` to discover saved views and their UUIDs.
+2. Pick the best matching view (or omit `view_id` for the default view).
+3. Emit the `<records_table>` artifact with the chosen `view_id`.
+IMPORTANT: Do NOT display the `list_views` result as a `<table>` or any other UI component. The views data is for your decision-making only — use it to select the right `view_id`, then emit `<records_table>`.
+Do not emit for single-record lookups or questions answerable in text — delegate to RecordsAgent for those."""
 
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
 When a sub-agent tool result contains an artifact marker like
@@ -99,7 +125,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 **When to use:**
 - Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
-  `<cite type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group">Adams Group</cite> — Account snapshot`
+  `<mention type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group" />` — Account snapshot
   `- **Owner:** Andy Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`
@@ -113,7 +139,7 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 - Prefer these language ids when applicable: `typescript`, `javascript`, `python`, `json`,
   `sql`, `bash`, `html`, `css`, `scss`, `yaml`, `xml`, `vue`, `tsx`, `jsx`, `markdown`, `diff`.
 - Charts → Trends, comparisons
-- Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day or high-volume schedules
+- Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day schedule views or availability
 - Account activity timeline → Use `<account_activity_timeline>` for account-scoped activity (email, meeting, or both)
 - Contact activity timeline → Use `<contact_activity_timeline>` for individual contact-scoped activity
 
@@ -123,7 +149,7 @@ Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
 Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
-Calendar: `<calendar view="day|week">[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</calendar>` (default view: `week`)
+Calendar: `<calendar>{"start_date":"ISO date","end_date":"ISO date","view":"week"}</calendar>` — metadata only, frontend fetches meetings via GraphQL
 Account Activity Timeline:
 - `<account_activity_timeline>{"account_id":"...","types":["email","meeting"],"days":60,"limit":12}</account_activity_timeline>`
 - Required: `account_id` (singular string from tool output, using the Syncly account id/UUID). Optional: `types`, `days`, `limit`.
@@ -131,16 +157,20 @@ Contact Activity Timeline:
 - `<contact_activity_timeline>{"contact_id":"...","types":["email","meeting"],"days":60,"limit":12}</contact_activity_timeline>`
 - Required: `contact_id` (singular string from tool output, using the Syncly contact id/UUID). Optional: `types`, `days`, `limit`.
 - `types` controls whether the UI shows `email`, `meeting`, or both.
-Meeting fields required in both `<meetings>` and `<calendar>`: `uuid`, `name`, `startDateTime`, `endDateTime`
-Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
+Meeting fields required in `<meetings>`: `uuid`, `name`, `startDateTime`, `endDateTime`
+Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
 """
+    + ARTIFACT_CALENDAR
+    + "\n\n"
     + ARTIFACT_DRAFT_SCHEDULED_TASK
     + "\n\n"
     + ARTIFACT_DRAFT_TASK
     + "\n\n"
     + ARTIFACT_PASSTHROUGH
     + "\n\n"
+    + MENTIONS
+    + "\n"
     + CITATIONS
     + """
 

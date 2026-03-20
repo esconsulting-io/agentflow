@@ -165,6 +165,7 @@ mutation SendSlackMessage($input: SendSlackMessageInput!) {
     ok
     ts
     channel
+    user
     scheduled
     scheduled_message_id
     scheduledAt
@@ -691,6 +692,7 @@ async def _send_slack_message_via_graphql(
             "success": True,
             "ts": result.get("ts"),
             "channel": result.get("channel"),
+            "user": result.get("user"),
             "text": text,
             "scheduled": bool(result.get("scheduled")),
             "scheduled_message_id": result.get("scheduled_message_id"),
