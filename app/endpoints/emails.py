@@ -527,7 +527,7 @@ use them if you need more context to write an appropriate email.
 </rules>"""
 
 _draft_reply_prompt_result = build_prompt(
-    blocks=["tool_guidance", "error_handling"],
+    blocks=["role", "tool_guidance", "error_handling"],
     agent_name="EmailsAgent",
     block_overrides={"role": {"content": _DRAFT_REPLY_ROLE}},
 )
@@ -678,8 +678,12 @@ def _format_recipient_context(info: dict[str, Any], recipient_email: str) -> str
         if isinstance(meeting, list):
             meeting = meeting[0] if meeting else None
         if meeting and meeting.get("title"):
-            attendees = [a.get("name") or a.get("email") for a in (meeting.get("attendees") or []) if a]
-            mtg_line = f'{label}: "{meeting["title"]}" on {meeting.get("date", "unknown date")}'
+            attendees = [
+                a.get("name") or a.get("email")
+                for a in (meeting.get("attendees") or [])
+                if a and (a.get("name") or a.get("email"))
+            ]
+            mtg_line = f'{label}: "{meeting["title"]}" on {meeting.get("date") or "unknown date"}'
             if attendees:
                 mtg_line += f" with {', '.join(attendees[:4])}"
             lines.append(mtg_line)
@@ -746,8 +750,10 @@ def _build_agent_input(request: DraftReplyRequest, recipient_context: str) -> st
 
 
 def _text_to_html_paragraphs(text: str) -> str:
+    from html import escape
+
     return "".join(
-        f"<p>{line}</p>" if line.strip() else "<p><br></p>"
+        f"<p>{escape(line)}</p>" if line.strip() else "<p><br></p>"
         for line in text.strip().splitlines()
     )
 
@@ -783,7 +789,11 @@ async def draft_reply_with_ai(
             max_turns=3,
             enable_reflection=False,
             enable_planning=False,
-            request_context={"system_prompt_override": DRAFT_REPLY_SYSTEM_PROMPT},
+            request_context={
+                "system_prompt_override": DRAFT_REPLY_SYSTEM_PROMPT,
+                "user_name": request.sender_name or user.name,
+                "user_email": request.sender_email or user.email,
+            },
         ):
             if event.type == EventType.DELTA and isinstance(event.content, str):
                 collected_text.append(event.content)
