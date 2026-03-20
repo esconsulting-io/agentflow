@@ -524,6 +524,7 @@ use them if you need more context to write an appropriate email.
 - If recipient context is provided, use it to personalize the email (reference shared history, meetings, etc.) when natural.
 - Do NOT emit XML tags, artifacts, tables, or UI elements. Plain email text only.
 - If you call tools, synthesize the results into the email — do not dump raw data.
+- When referencing times or availability, always include AM/PM and timezone (e.g. "Tuesday 10:00 AM–12:00 PM ET").
 </rules>"""
 
 _draft_reply_prompt_result = build_prompt(

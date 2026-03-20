@@ -68,8 +68,11 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
       messageId
       direction
       messageTimestamp
+      bodyS3Key
       snippet
       preview
+      hasAttachments
+      attachments { id fileName contentType sizeBytes isInline contentId }
     }
   }
 }
@@ -85,6 +88,8 @@ query SearchEmailById($input: SynclyEmailSearchInput!) {
       cc { email }
       bcc { email }
       preview
+      hasAttachments
+      attachments { id fileName contentType sizeBytes isInline contentId }
       accounts { accountId accountName }
     }
   }
@@ -114,8 +119,11 @@ query GetAccountEmailThreads($input: IntegrationThreadsInput!) {
         messageId
         direction
         messageTimestamp
+        bodyS3Key
         snippet
         preview
+        hasAttachments
+        attachments { id fileName contentType sizeBytes isInline contentId }
       }
     }
     pagination { total offset limit }
