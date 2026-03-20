@@ -248,13 +248,18 @@ async def execute_journey_agentflow_chat(
         if isinstance(config.get("source_ref"), dict):
             metadata["source_ref"] = config["source_ref"]
 
-        await ConversationService.ensure_conversation(
+        conversation, _ = await ConversationService.ensure_conversation(
             user_id=user_id,
             conversation_id=conversation_id,
             title=title or "New Conversation",
             agent_id=agent_id,
             metadata=metadata,
         )
+        if conversation and conversation.user_id and conversation.user_id != user_id:
+            return NodeExecutionResponse(
+                success=False,
+                error="Conversation belongs to a different user",
+            )
 
         initial_seq = await ConversationService.reserve_seq_block(conversation_id)
         try:
