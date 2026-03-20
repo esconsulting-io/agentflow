@@ -732,9 +732,17 @@ def _build_agent_input(request: DraftReplyRequest, recipient_context: str) -> st
     parts.append("")
     parts.append("<instructions>")
     if sorted_emails:
+        reply_target = ""
+        if request.reply_to_email_id:
+            target = next((e for e in sorted_emails if e.email_id == request.reply_to_email_id), None)
+            if target:
+                reply_target = (
+                    f" Reply specifically to the email from {target.from_address or 'Unknown'}"
+                    f' with subject "{target.subject or "(no subject)"}".'
+                )
         parts.append(
             "Reply to the most recent email in the thread above. Match the tone and "
-            "formality of the conversation."
+            f"formality of the conversation.{reply_target}"
         )
     else:
         parts.append("Compose a new email based on the context above.")
