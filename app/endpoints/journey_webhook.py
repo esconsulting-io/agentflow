@@ -206,7 +206,7 @@ async def execute_journey_agentflow_chat(
                 [
                     p for p in existing_parts
                     if p.part_type == "agent"
-                    and (p.enrichment_data or {}).get("content_type") != "reasoning"
+                    and (getattr(p, "extra_metadata", None) or {}).get("content_type") != "reasoning"
                 ],
                 key=lambda p: p.seq,
             )
@@ -307,7 +307,7 @@ async def execute_journey_agentflow_chat(
             for part in sorted(parts, key=lambda p: p.seq)
             if part.part_type == "agent"
             and part.root_call_id == runtime_call_id
-            and (part.enrichment_data or {}).get("content_type") != "reasoning"
+            and (getattr(part, "extra_metadata", None) or {}).get("content_type") != "reasoning"
         ]
         if not assistant_parts:
             return NodeExecutionResponse(success=False, error="Agent produced no response")
