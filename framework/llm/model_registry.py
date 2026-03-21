@@ -495,38 +495,12 @@ def supports_vision(model: str) -> bool:
 
 
 def get_model_context_window(model: str) -> int | None:
+    """Get the context window size for a given model.
+
+    Delegates to get_model_spec for lookup; returns None if model not found.
     """
-    Get the context window size for a given model.
-
-    Args:
-        model: Model identifier (e.g., "gpt-4o", "openai/gpt-4o")
-
-    Returns:
-        Context window size in tokens, or None if model not found
-    """
-    # Try exact match first
-    spec = MODEL_REGISTRY.get(model)
-    if spec:
-        return spec.context_window
-
-    # Try normalized lookup (remove provider prefix)
-    if "/" in model:
-        normalized = model.split("/", 1)[1]
-        spec = MODEL_REGISTRY.get(normalized)
-        if spec:
-            return spec.context_window
-
-    # Try with provider prefix
-    for registry_key in MODEL_REGISTRY:
-        if (
-            "/" not in registry_key
-            and registry_key == model
-            or "/" in registry_key
-            and registry_key.endswith("/" + model)
-        ):
-            return MODEL_REGISTRY[registry_key].context_window
-
-    return None
+    spec = get_model_spec(model)
+    return spec.context_window if spec else None
 
 
 def get_model_spec(model: str) -> ModelSpec | None:

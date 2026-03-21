@@ -360,7 +360,7 @@ class CancellationAPITests:
             await asyncio.sleep(0.5)
 
             # Check for active calls using direct API
-            active_calls = get_active_calls()
+            active_calls = await get_active_calls()
             print(f"   Found {len(active_calls)} active calls: {active_calls}")
 
             if len(active_calls) == 0:

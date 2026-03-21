@@ -92,7 +92,7 @@ async def get_active_executions(
     Returns:
         List of active call IDs
     """
-    active_calls = get_active_calls()
+    active_calls = await get_active_calls()
 
     return {
         "success": True,
