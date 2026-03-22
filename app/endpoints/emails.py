@@ -4,7 +4,7 @@ Email Management Endpoints
 This module provides REST API endpoints for email operations:
 - POST /emails/draft - Create an email draft (Gmail/Outlook); may return a Gmail open URL
 - POST /emails/send - Send an email (Gmail/Outlook)
-- POST /emails/query - Query emails using fetchEmails filters
+- POST /emails/query - Query emails using searchSynclyEmails filters
 """
 
 import asyncio
@@ -41,21 +41,24 @@ router = APIRouter(
 
 
 def _build_fetch_emails_query(*, include_snippet: bool) -> str:
-    snippet_field = "\n    snippet" if include_snippet else ""
+    snippet_field = "\n      preview" if include_snippet else ""
     return f"""
-query FetchEmails($input: FetchEmailsInput) {{
-  fetchEmails(input: $input) {{
-    id
-    messageId
-    subject{snippet_field}
-    messageTimestamp
-    direction
-    from {{
-      email
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {{
+  searchSynclyEmails(input: $input) {{
+    data {{
+      emailId
+      messageId
+      subject{snippet_field}
+      messageTimestamp
+      direction
+      from {{
+        email
+      }}
+      to {{
+        email
+      }}
     }}
-    to {{
-      email
-    }}
+    pagination {{ total offset limit }}
   }}
 }}
 """
@@ -299,13 +302,13 @@ class EmailQueryRequest(BaseModel):
 def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
     message_id = str(item.get("messageId") or "").strip()
     if not message_id:
-        raise ValueError(f"fetchEmails row missing messageId (id={item.get('id')})")
+        raise ValueError(f"searchSynclyEmails row missing messageId (emailId={item.get('emailId')})")
 
     return RelatedEmail(
-        id=str(item.get("id") or ""),
+        id=str(item.get("emailId") or item.get("id") or ""),
         message_id=message_id,
         subject=item.get("subject"),
-        snippet=item.get("snippet"),
+        snippet=item.get("preview"),
         message_timestamp=item.get("messageTimestamp"),
         direction=item.get("direction"),
         from_recipients=[
@@ -419,7 +422,7 @@ async def query_emails(
     _current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """Fetch emails using flexible filters backed by GraphQL fetchEmails."""
+    """Fetch emails using flexible filters backed by GraphQL searchSynclyEmails."""
     account_ids = normalize_ids(request.account_ids)
     if request.account_id and request.account_id.strip():
         account_ids.append(request.account_id.strip())
@@ -446,63 +449,37 @@ async def query_emails(
         raise HTTPException(status_code=503, detail="Email service not available")
 
     try:
-        base_input: dict[str, object] = {
+        query_input: dict[str, object] = {
             "days": request.days,
             "limit": request.limit,
             "offset": request.offset,
         }
         if request.direction and request.direction.strip():
-            base_input["direction"] = request.direction.strip().upper()
-
+            query_input["direction"] = request.direction.strip().upper()
         if account_ids:
-            base_input["accountIds"] = account_ids
+            query_input["accountIds"] = account_ids
+        if sender_emails:
+            query_input["senderEmails"] = sender_emails
+        if recipient_emails:
+            query_input["recipientEmails"] = recipient_emails
+
+        result = await client.execute(
+            "SearchSynclyEmails",
+            FETCH_RELATED_EMAILS_QUERY,
+            variables={"input": query_input},
+            profile="default",
+            bearer_token_override=credentials.credentials if credentials else None,
+        )
+        search_result = _extract_graphql_result(result, "searchSynclyEmails")
+        payload = search_result.get("data") if isinstance(search_result, dict) else search_result
+        if not isinstance(payload, list):
+            payload = []
 
         merged: dict[str, RelatedEmail] = {}
-
-        async def execute_and_merge(fetch_input: dict[str, object]) -> None:
-            result = await client.execute(
-                "FetchEmails",
-                FETCH_RELATED_EMAILS_QUERY,
-                variables={"input": fetch_input},
-                profile="default",
-                bearer_token_override=credentials.credentials if credentials else None,
-            )
-            payload = _extract_graphql_result(result, "fetchEmails")
-            if not isinstance(payload, list):
-                return
-
-            for item in payload:
-                mapped = _map_fetch_email_row(item)
-                if mapped.message_id:
-                    merged[mapped.message_id] = mapped
-
-        # Build all scoped inputs, then execute concurrently (bounded)
-        scoped_inputs: list[dict[str, object]] = []
-
-        if account_ids:
-            scoped_inputs.append(dict(base_input))
-
-        for recipient_email in recipient_emails:
-            scoped_inputs.append({**base_input, "recipientEmail": recipient_email})
-
-        for sender_email in sender_emails:
-            scoped_inputs.append({**base_input, "senderEmail": sender_email})
-
-        query_sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
-        async def _bounded_execute(inp: dict[str, object]) -> None:
-            async with query_sem:
-                await execute_and_merge(inp)
-
-        # Results merge into `merged` dict; last-write-wins dedup on message_id.
-        # execute_and_merge is sync on dict writes so concurrent access is safe.
-        query_results = await asyncio.gather(
-            *(_bounded_execute(inp) for inp in scoped_inputs),
-            return_exceptions=True,
-        )
-        for qr in query_results:
-            if isinstance(qr, Exception):
-                raise qr
+        for item in payload:
+            mapped = _map_fetch_email_row(item)
+            if mapped.message_id:
+                merged[mapped.message_id] = mapped
 
         results = list(merged.values())
         results.sort(

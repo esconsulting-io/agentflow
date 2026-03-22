@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from config.settings import (
@@ -124,19 +125,32 @@ async def _fetch_transcript_text(meeting_id: str) -> str | None:
     return (text_data.get("getTranscript") or {}).get("transcript", {}).get("text")
 
 
-async def summarize_transcript(meeting_id: str) -> dict[str, Any] | None:
+async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[str, Any] | None:
     """
     Summarize a meeting transcript. Returns persisted summary from API if already
     summarized; otherwise generates via LLM and writes back.
 
+    Args:
+        meeting_id: UUID of the meeting.
+        force: If True, regenerate even if a summary already exists.
+
     Returns dict with keys: summary, action_items, risks, has_transcript.
     Returns None if no transcript exists.
     """
-    existing = await _fetch_existing_summary(meeting_id)
-    if existing:
-        return existing
-
-    transcript_text = await _fetch_transcript_text(meeting_id)
+    if force:
+        transcript_text = await _fetch_transcript_text(meeting_id)
+    else:
+        existing_task = asyncio.ensure_future(_fetch_existing_summary(meeting_id))
+        transcript_task = asyncio.ensure_future(_fetch_transcript_text(meeting_id))
+        existing = await existing_task
+        if existing:
+            transcript_task.cancel()
+            try:
+                await transcript_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            return existing
+        transcript_text = await transcript_task
     if not transcript_text or not transcript_text.strip():
         return None
 
