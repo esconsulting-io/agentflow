@@ -147,21 +147,30 @@ def _apply_client_side_filters(
     return out
 
 
+RESOLVE_ACCOUNT_QUERY = """
+query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
+  searchSynclyAccounts(input: $input) {
+    data { accountId accountName }
+  }
+}
+"""
+
+
 async def _resolve_record_id(record_name: str) -> str:
-    """Resolve a record name to its integration record ID via GQL."""
+    """Resolve a record name to its Syncly account UUID via ES search."""
     data = await execute_graphql(
-        "SearchIntegrationRecords",
-        SEARCH_INTEGRATION_RECORDS_QUERY,
-        {"input": {"query": record_name}},
+        "SearchSynclyAccounts",
+        RESOLVE_ACCOUNT_QUERY,
+        {"input": {"query": record_name, "limit": 1}},
         tool_name="_resolve_record",
     )
-    records = data.get("searchIntegrationRecords", []) if isinstance(data, dict) else []
-    if not records:
+    accounts = (data.get("searchSynclyAccounts") or {}).get("data") or [] if isinstance(data, dict) else []
+    if not accounts:
         raise ToolError(
-            f"No CRM record found matching '{record_name}'.",
+            f"No account found matching '{record_name}'.",
             tool_name="search_meetings",
         )
-    return records[0]["id"]
+    return accounts[0]["accountId"]
 
 
 async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:
@@ -389,11 +398,6 @@ query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
 }
 """
 
-SEARCH_INTEGRATION_RECORDS_QUERY = """
-query SearchIntegrationRecords($input: SearchIntegrationRecordsInput!) {
-  searchIntegrationRecords(input: $input) { id name type }
-}
-"""
 
 GET_FIELD_MAPPINGS_QUERY = """
 query GetFieldMappings($targetTableName: String!) {
@@ -425,7 +429,8 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     label="Search Meetings",
     description=(
         "Search meetings by date range, name, account, or attendee. "
-        "Accepts recordName (e.g. 'Apple') directly — no need to look up UUIDs first. "
+        "Pass recordId (Syncly account UUID) when available for fastest results. "
+        "Falls back to recordName for name-based lookup. "
         "Returns meetings with attendees and account info."
     ),
     tags=["meetings", "search", "filter", "graphql"],
@@ -456,9 +461,9 @@ async def search_meetings(
     Args:
         meetingUuids: Look up specific meetings by UUID. Bypasses date-range scoping.
         name: Filter by meeting name (contains match).
-        recordName: Filter by CRM account/record name (e.g. "Apple"). Resolved automatically.
-        recordId: Filter by single CRM record UUID. Provide recordId or recordIds, not both.
-        recordIds: Filter by CRM record UUIDs. Only one ID supported per call.
+        recordName: Account name for name-based lookup (e.g. "Apple"). Use recordId instead when the Syncly account UUID is available.
+        recordId: Syncly account UUID (preferred over recordName). Provide recordId or recordIds, not both.
+        recordIds: Syncly account UUIDs. Only one ID supported per call.
         startDateTime: Range start in ISO 8601. Omit both start/end to search all time.
         endDateTime: Range end in ISO 8601. Omit both start/end to search all time.
         attendeeEmail: Filter to meetings where this email is an attendee.
