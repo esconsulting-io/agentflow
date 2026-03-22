@@ -965,27 +965,31 @@ async def process_sub_agent_job(
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
-    runner = sub_agent.run(
-        input=raw_args,
-        call_id=tool_call_id,
-        parent_call_id=parent_call_id,
-        root_call_id=root_call_id,
-        stream=False,
-        verbose=False,
-        conversation_id=conversation_id,
-        message_id=message_id,
-        conversation_history=scoped_history,
-        initial_seq=initial_seq,
-        model_override=model_override,
-        temperature_override=temperature_override,
-        max_tokens_override=max_tokens_override,
-        top_p_override=top_p_override,
-        frequency_penalty_override=frequency_penalty_override,
-        presence_penalty_override=presence_penalty_override,
-        reasoning_effort=reasoning_effort,
-        request_context=request_context,
-        cancellation_token=cancellation_token,
-    )
+    try:
+        runner = sub_agent.run(
+            input=raw_args,
+            call_id=tool_call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=False,
+            verbose=False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=scoped_history,
+            initial_seq=initial_seq,
+            model_override=model_override,
+            temperature_override=temperature_override,
+            max_tokens_override=max_tokens_override,
+            top_p_override=top_p_override,
+            frequency_penalty_override=frequency_penalty_override,
+            presence_penalty_override=presence_penalty_override,
+            reasoning_effort=reasoning_effort,
+            request_context=request_context,
+            cancellation_token=cancellation_token,
+        )
+    except Exception:
+        await deregister_call(tool_call_id)
+        raise
     await _execute_background_job(
         job_id=job_id,
         runner=runner,
@@ -1022,25 +1026,29 @@ async def process_tool_job(
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
-    runner = tool_obj.run(
-        input=raw_args,
-        call_id=tool_call_id,
-        parent_call_id=parent_call_id,
-        root_call_id=root_call_id,
-        stream=False,
-        verbose=False,
-        conversation_id=conversation_id,
-        message_id=message_id,
-        model_override=model_override,
-        temperature_override=temperature_override,
-        max_tokens_override=max_tokens_override,
-        top_p_override=top_p_override,
-        frequency_penalty_override=frequency_penalty_override,
-        presence_penalty_override=presence_penalty_override,
-        reasoning_effort=reasoning_effort,
-        request_context=request_context,
-        cancellation_token=cancellation_token,
-    )
+    try:
+        runner = tool_obj.run(
+            input=raw_args,
+            call_id=tool_call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=False,
+            verbose=False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            model_override=model_override,
+            temperature_override=temperature_override,
+            max_tokens_override=max_tokens_override,
+            top_p_override=top_p_override,
+            frequency_penalty_override=frequency_penalty_override,
+            presence_penalty_override=presence_penalty_override,
+            reasoning_effort=reasoning_effort,
+            request_context=request_context,
+            cancellation_token=cancellation_token,
+        )
+    except Exception:
+        await deregister_call(tool_call_id)
+        raise
     await _execute_background_job(
         job_id=job_id,
         runner=runner,
