@@ -1381,7 +1381,10 @@ class DraftEmailResponse(BaseModel):
 
 
 def _try_parse_structured_draft(text: str) -> dict[str, Any] | None:
-    """Parse agent output as structured JSON for new emails."""
+    """Parse agent output as structured JSON for new emails.
+
+    Handles: raw JSON, markdown-fenced JSON, and JSON preceded by preamble text.
+    """
     import json
 
     cleaned = text.strip()
@@ -1393,6 +1396,17 @@ def _try_parse_structured_draft(text: str) -> dict[str, Any] | None:
             return parsed
     except (json.JSONDecodeError, ValueError):
         pass
+
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        try:
+            parsed = json.loads(text[first_brace : last_brace + 1])
+            if isinstance(parsed, dict) and parsed.get("body"):
+                return parsed
+        except (json.JSONDecodeError, ValueError):
+            pass
+
     return None
 
 

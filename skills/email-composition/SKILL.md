@@ -16,7 +16,7 @@ Before composing, gather the context you need. If any of this context is already
 
 1. **Resolve the recipient** — if you have an email address, call `get_contact_information(contact_id=...)` (resolve contact ID first via `search_records(query="email@example.com", objects=["contacts"])`). If you only have a name or company, use `search_records` to find the contact.
 2. **Look up the recipient's account** — call `get_account_information(account_id=...)` for open opportunities, support tickets, health status, key contacts, and engagement data.
-3. **Check for recent meeting context** — if the recipient/account data shows a recent meeting, call `get_transcript_summary(meeting_id=...)` for decisions, action items, and risks.
+3. **Check for recent meeting context** — if the recipient/account data shows a recent meeting, call `get_transcript_summary(meetingId=...)` for decisions, action items, and risks.
 4. **Search for recent emails with this contact/account** — call `emails(account_id=..., sender_email=<your_email>, days=30, limit=5)` to find recent correspondence you've been part of. Always filter with the sender's email to scope to your conversations.
 5. **Search knowledge bases** — if the email involves product or process details, call `retrieval(query=...)`.
 
