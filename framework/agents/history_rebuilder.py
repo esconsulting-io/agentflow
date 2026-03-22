@@ -252,52 +252,62 @@ class _HistoryRebuilder:
 
         for idx, msg in enumerate(self._history):
             role = _normalize_role(msg.get("role"))
-            if role == "assistant":
-                tool_calls = msg.get("tool_calls")
-                if not tool_calls:
-                    continue
-                for tc in tool_calls:
-                    tc_id = tc.get("id")
-                    if not isinstance(tc_id, str) or not tc_id.strip():
-                        logger.warning(
-                            "Stripping assistant message with tool call missing id "
-                            "(conversation_id=%s, parent_call_id=%s)",
-                            conv,
-                            parent,
-                        )
-                        messages_to_remove.add(idx)
-                        break
-                    if tc_id in declared_set:
-                        logger.warning(
-                            "Stripping assistant message with duplicate tool call id '%s' "
-                            "(conversation_id=%s, parent_call_id=%s)",
-                            tc_id,
-                            conv,
-                            parent,
-                        )
-                        messages_to_remove.add(idx)
-                        break
-                    declared_set.add(tc_id)
-            elif role == "tool":
-                tc_id = msg.get("tool_call_id")
+            if role != "assistant":
+                continue
+            tool_calls = msg.get("tool_calls")
+            if not tool_calls:
+                continue
+            for tc in tool_calls:
+                tc_id = tc.get("id")
                 if not isinstance(tc_id, str) or not tc_id.strip():
                     logger.warning(
-                        "Stripping tool message missing tool_call_id (conversation_id=%s, parent_call_id=%s)",
+                        "Stripping assistant message with tool call missing id "
+                        "(conversation_id=%s, parent_call_id=%s)",
                         conv,
                         parent,
                     )
                     messages_to_remove.add(idx)
-                    continue
-                if tc_id not in declared_set:
+                    break
+                if tc_id in declared_set:
                     logger.warning(
-                        "Stripping orphan tool result '%s' (conversation_id=%s, parent_call_id=%s)",
+                        "Stripping assistant message with duplicate tool call id '%s' "
+                        "(conversation_id=%s, parent_call_id=%s)",
                         tc_id,
                         conv,
                         parent,
                     )
                     messages_to_remove.add(idx)
-                    continue
-                seen_results.add(tc_id)
+                    break
+                declared_set.add(tc_id)
+
+        for idx in messages_to_remove:
+            msg = self._history[idx]
+            for tc in msg.get("tool_calls") or []:
+                declared_set.discard(tc.get("id"))
+
+        for idx, msg in enumerate(self._history):
+            role = _normalize_role(msg.get("role"))
+            if role != "tool":
+                continue
+            tc_id = msg.get("tool_call_id")
+            if not isinstance(tc_id, str) or not tc_id.strip():
+                logger.warning(
+                    "Stripping tool message missing tool_call_id (conversation_id=%s, parent_call_id=%s)",
+                    conv,
+                    parent,
+                )
+                messages_to_remove.add(idx)
+                continue
+            if tc_id not in declared_set:
+                logger.warning(
+                    "Stripping orphan tool result '%s' (conversation_id=%s, parent_call_id=%s)",
+                    tc_id,
+                    conv,
+                    parent,
+                )
+                messages_to_remove.add(idx)
+                continue
+            seen_results.add(tc_id)
 
         missing = declared_set - seen_results
         if missing:

@@ -953,7 +953,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                                 len(content_buffer),
                                 len(final_response),
                             )
-                    tool_calls = event.content.get("tool_calls", [])
+                    tool_calls = event.content.get("tool_calls", []) or []
                     turn_reasoning = event.content.get("reasoning_summary") or ""
                     break
                 elif isinstance(event.content, str):

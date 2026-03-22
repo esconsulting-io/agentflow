@@ -358,14 +358,7 @@ def create_sse_response(
             raise
         except GeneratorExit:
             logger.debug("SSE generator exit (client disconnect, root_call_id=%s)", last_root_call_id)
-            # Cannot await inside GeneratorExit, but we can synchronously set the
-            # cancellation token and schedule async cleanup as a fire-and-forget task.
             if last_root_call_id:
-                from framework.cancellation import ACTIVE_CALLS
-
-                entry = ACTIVE_CALLS.get(last_root_call_id)
-                if entry is not None:
-                    entry[0].set()
                 with contextlib.suppress(RuntimeError):
                     asyncio.get_running_loop().create_task(_cancel_agent_on_disconnect())
             raise

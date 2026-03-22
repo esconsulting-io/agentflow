@@ -50,13 +50,19 @@ _litellm_any = cast(Any, litellm)
 
 
 def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:
+    fn = getattr(_litellm_any, "token_counter", None)
+    if not callable(fn):
+        return 0
     if messages is not None:
-        return int(cast(Any, _litellm_any.token_counter(model=model, messages=messages)))
-    return int(cast(Any, _litellm_any.token_counter(model=model, text=text or "")))
+        return int(cast(Any, fn(model=model, messages=messages)))
+    return int(cast(Any, fn(model=model, text=text or "")))
 
 
 def _litellm_cost_per_token(*, model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    prompt_cost, completion_cost = _litellm_any.cost_per_token(
+    fn = getattr(_litellm_any, "cost_per_token", None)
+    if not callable(fn):
+        return 0.0
+    prompt_cost, completion_cost = fn(
         model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
     )
     return float(prompt_cost + completion_cost)
@@ -468,8 +474,8 @@ class LiteLLMService:
             else:
                 if context and hasattr(context, "add_llm_metrics"):
                     usage = getattr(result, "usage", None)
-                    input_tokens = getattr(usage, "prompt_tokens", 0) or 0 if usage else 0
-                    output_tokens = getattr(usage, "completion_tokens", 0) or 0 if usage else 0
+                    input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+                    output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
                     total_tokens = input_tokens + output_tokens
 
                     cost = 0.0
