@@ -151,7 +151,12 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
-Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
+Charts — all values are **comma-separated inline data** (not column names):
+- `<line_chart title="Revenue by Quarter" x="Q1,Q2,Q3,Q4" y="120,185,210,240" />`
+- `<bar_chart title="Deals by Stage" x="Discovery,Proposal,Negotiation,Closed" y="12,8,5,3" />`
+- `<donut_chart title="Pipeline by Source" labels="Inbound,Outbound,Referral" values="45,30,25" />`
+- `<sparkline values="3,5,4,7,6,8" />`
+`x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar>{"start_date":"ISO date","end_date":"ISO date","view":"week"}</calendar>` — metadata only, frontend fetches meetings via GraphQL
 Account Activity Timeline:
