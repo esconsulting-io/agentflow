@@ -390,6 +390,17 @@ query GetTranscriptWithText($input: GetTranscriptInput!) {
 }
 """
 
+GET_MEETING_TRANSCRIPT_QUERY = """
+query MeetingTranscript($uuid: ID!) {
+  meeting(uuid: $uuid) {
+    uuid
+    transcripts {
+      meetingId botId createdAt participantNames raw
+    }
+  }
+}
+"""
+
 AVAILABILITY_SEARCH_QUERY = """
 query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
   searchSynclyMeetings(input: $input) {
@@ -919,11 +930,11 @@ async def get_transcript(
     botId: str | None = None,
 ) -> dict[str, Any]:
     """
-    Get meeting transcript(s). Auto-fetches full text when a single transcript is found.
+    Get meeting transcript(s). Pulls text directly from Recall in a single query for fastest results.
 
     Args:
-        meetingId: Meeting UUID to find transcripts for.
-        accountId: Account UUID to find transcripts for.
+        meetingId: Meeting UUID — fetches transcript with text in one round-trip via Recall.
+        accountId: Account UUID to list transcripts (metadata only, use meetingId for full text).
         botId: Specific Recall bot ID to get transcript text directly.
     """
     if botId:
@@ -932,34 +943,33 @@ async def get_transcript(
             {"input": {"botId": botId}}, tool_name="get_transcript",
         )
 
-    if not meetingId and not accountId:
-        raise ToolError(
-            "Provide meetingId, accountId, or botId.",
-            tool_name="get_transcript",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-
-    input_payload: dict[str, Any] = {}
     if meetingId:
-        input_payload["meetingId"] = meetingId
-    if accountId:
-        input_payload["accountId"] = accountId
-
-    data = await execute_graphql(
-        "GetTranscripts", GET_TRANSCRIPTS_QUERY,
-        {"input": input_payload}, tool_name="get_transcript",
-    )
-    transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
-
-    if len(transcripts) == 1 and transcripts[0].get("botId"):
-        text_data = await execute_graphql(
-            "GetTranscriptWithText", GET_TRANSCRIPT_WITH_TEXT_QUERY,
-            {"input": {"botId": transcripts[0]["botId"]}}, tool_name="get_transcript",
+        data = await execute_graphql(
+            "MeetingTranscript", GET_MEETING_TRANSCRIPT_QUERY,
+            {"uuid": meetingId}, tool_name="get_transcript",
         )
-        return text_data
+        meeting = data.get("meeting") if isinstance(data, dict) else None
+        if not meeting:
+            raise ToolError(f"Meeting {meetingId} not found.", tool_name="get_transcript")
+        transcripts = meeting.get("transcripts") or []
+        if not transcripts:
+            return {"transcripts": [], "count": 0, "message": "No transcripts available for this meeting."}
+        return {"transcripts": transcripts, "count": len(transcripts)}
 
-    return {"transcripts": transcripts, "count": len(transcripts)}
+    if accountId:
+        data = await execute_graphql(
+            "GetTranscripts", GET_TRANSCRIPTS_QUERY,
+            {"input": {"accountId": accountId}}, tool_name="get_transcript",
+        )
+        transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
+        return {"transcripts": transcripts, "count": len(transcripts)}
+
+    raise ToolError(
+        "Provide meetingId, accountId, or botId.",
+        tool_name="get_transcript",
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
 
 
 @depends_on_client("graphql")

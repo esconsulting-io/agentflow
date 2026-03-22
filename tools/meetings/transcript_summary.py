@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from config.settings import (
@@ -18,21 +17,15 @@ logger = get_logger()
 
 TRANSCRIPT_INPUT_CAP = 15_000
 
-GET_TRANSCRIPT_WITH_TEXT_QUERY = """
-query GetTranscriptWithText($input: GetTranscriptInput!) {
-  getTranscript(input: $input) {
-    transcript {
-      meetingId botId createdAt participantNames text
-    }
-  }
-}
-"""
-
-GET_TRANSCRIPTS_QUERY = """
-query GetTranscripts($input: GetTranscriptsInput!) {
-  getTranscripts(input: $input) {
+GET_MEETING_WITH_TRANSCRIPT_QUERY = """
+query MeetingWithTranscript($uuid: ID!) {
+  meeting(uuid: $uuid) {
+    uuid
+    transcriptSummary
+    transcriptActionItems
+    transcriptRisks
     transcripts {
-      meetingId botId title createdAt durationSeconds participantNames
+      meetingId botId createdAt participantNames raw
     }
   }
 }
@@ -61,96 +54,53 @@ Return valid JSON with these keys:
 - "risks": array of {{"description": "concern or blocker", "severity": "high|medium|low"}}. Concerns, blockers, or unresolved issues raised."""
 
 
-GET_MEETING_SUMMARY_QUERY = """
-query MeetingSummaryCheck($uuid: ID!) {
-  meeting(uuid: $uuid) {
-    uuid
-    transcriptSummary
-    transcriptActionItems
-    transcriptRisks
-  }
-}
-"""
-
-
-async def _fetch_existing_summary(meeting_id: str) -> dict[str, Any] | None:
-    """Check if the meeting already has a persisted transcript summary."""
-    try:
-        data = await execute_graphql(
-            "MeetingSummaryCheck",
-            GET_MEETING_SUMMARY_QUERY,
-            {"uuid": meeting_id},
-            tool_name="get_transcript_summary",
-        )
-        meeting = data.get("meeting") if isinstance(data, dict) else None
-        if not isinstance(meeting, dict):
-            return None
-        summary = meeting.get("transcriptSummary")
-        if not summary:
-            return None
-        return {
-            "meeting_id": meeting_id,
-            "summary": summary,
-            "action_items": meeting.get("transcriptActionItems") or [],
-            "risks": meeting.get("transcriptRisks") or [],
-            "has_transcript": True,
-        }
-    except Exception:
-        logger.warning("Failed to check existing summary for meeting %s", meeting_id, exc_info=True)
-        return None
-
-
-async def _fetch_transcript_text(meeting_id: str) -> str | None:
-    """Fetch transcript text for a meeting. Returns None if no transcript exists."""
-    data = await execute_graphql(
-        "GetTranscripts",
-        GET_TRANSCRIPTS_QUERY,
-        {"input": {"meetingId": meeting_id}},
-        tool_name="get_transcript_summary",
-    )
-    transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
-    if not transcripts:
-        return None
-
-    bot_id = transcripts[0].get("botId")
-    if not bot_id:
-        return None
-
-    text_data = await execute_graphql(
-        "GetTranscriptWithText",
-        GET_TRANSCRIPT_WITH_TEXT_QUERY,
-        {"input": {"botId": bot_id}},
-        tool_name="get_transcript_summary",
-    )
-    return (text_data.get("getTranscript") or {}).get("transcript", {}).get("text")
+def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
+    """Extract raw transcript text from the transcript objects returned by the meeting query."""
+    for t in transcripts:
+        raw = t.get("raw")
+        if isinstance(raw, str) and raw.strip():
+            return raw
+        if isinstance(raw, list):
+            text = "\n".join(
+                f"{entry.get('speaker', 'Unknown')}: {entry.get('text', '')}"
+                for entry in raw if isinstance(entry, dict)
+            )
+            if text.strip():
+                return text
+    return None
 
 
 async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[str, Any] | None:
     """
-    Summarize a meeting transcript. Returns persisted summary from API if already
-    summarized; otherwise generates via LLM and writes back.
+    Summarize a meeting transcript. Single GQL query fetches both existing summary
+    and transcript text (pulled from Recall directly — no Snowflake dependency).
 
-    Args:
-        meeting_id: UUID of the meeting.
-        force: If True, regenerate even if a summary already exists.
-
-    Returns dict with keys: summary, action_items, risks, has_transcript.
-    Returns None if no transcript exists.
+    Returns persisted summary if already summarized (and force=False);
+    otherwise generates via LLM and writes back to MySQL + Snowflake.
     """
-    if force:
-        transcript_text = await _fetch_transcript_text(meeting_id)
-    else:
-        existing_task = asyncio.ensure_future(_fetch_existing_summary(meeting_id))
-        transcript_task = asyncio.ensure_future(_fetch_transcript_text(meeting_id))
-        existing = await existing_task
-        if existing:
-            transcript_task.cancel()
-            try:
-                await transcript_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            return existing
-        transcript_text = await transcript_task
+    data = await execute_graphql(
+        "MeetingWithTranscript",
+        GET_MEETING_WITH_TRANSCRIPT_QUERY,
+        {"uuid": meeting_id},
+        tool_name="get_transcript_summary",
+    )
+    meeting = data.get("meeting") if isinstance(data, dict) else None
+    if not meeting:
+        return None
+
+    if not force:
+        existing_summary = meeting.get("transcriptSummary")
+        if existing_summary:
+            return {
+                "meeting_id": meeting_id,
+                "summary": existing_summary,
+                "action_items": meeting.get("transcriptActionItems") or [],
+                "risks": meeting.get("transcriptRisks") or [],
+                "has_transcript": True,
+            }
+
+    transcripts = meeting.get("transcripts") or []
+    transcript_text = _extract_transcript_text(transcripts)
     if not transcript_text or not transcript_text.strip():
         return None
 
