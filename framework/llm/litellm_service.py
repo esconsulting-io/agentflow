@@ -69,7 +69,10 @@ def _litellm_cost_per_token(*, model: str, prompt_tokens: int, completion_tokens
 
 
 def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
-    return float(cast(Any, _litellm_any.completion_cost(completion_response=completion_response, model=model)))
+    fn = getattr(_litellm_any, "completion_cost", None)
+    if not callable(fn):
+        return 0.0
+    return float(cast(Any, fn(completion_response=completion_response, model=model)))
 
 
 def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:

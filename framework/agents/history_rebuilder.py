@@ -280,10 +280,20 @@ class _HistoryRebuilder:
                     break
                 declared_set.add(tc_id)
 
+        kept_ids: set[str] = set()
+        for idx, msg in enumerate(self._history):
+            if idx in messages_to_remove or _normalize_role(msg.get("role")) != "assistant":
+                continue
+            for tc in msg.get("tool_calls") or []:
+                tc_id = tc.get("id")
+                if isinstance(tc_id, str) and tc_id.strip():
+                    kept_ids.add(tc_id)
         for idx in messages_to_remove:
             msg = self._history[idx]
             for tc in msg.get("tool_calls") or []:
-                declared_set.discard(tc.get("id"))
+                tc_id = tc.get("id")
+                if tc_id and tc_id not in kept_ids:
+                    declared_set.discard(tc_id)
 
         for idx, msg in enumerate(self._history):
             role = _normalize_role(msg.get("role"))

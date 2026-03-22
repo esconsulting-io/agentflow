@@ -941,8 +941,12 @@ def _format_recipient_context(
             lines.append(f"Account health: {acct['health_flag']}")
         if acct.get("renewal_date"):
             lines.append(f"Renewal date: {acct['renewal_date']}")
-        if acct.get("revenue"):
-            lines.append(f"Revenue: ${acct['revenue']:,.0f}")
+        revenue = acct.get("revenue")
+        if revenue is not None:
+            try:
+                lines.append(f"Revenue: ${float(revenue):,.0f}")
+            except (ValueError, TypeError):
+                lines.append(f"Revenue: {revenue}")
 
         opps = account_info.get("open_opportunities") or []
         if opps:
@@ -951,8 +955,11 @@ def _format_recipient_context(
                 opp_line = f"  - {opp.get('name', 'Unnamed')}"
                 if opp.get("stage"):
                     opp_line += f" ({opp['stage']})"
-                if opp.get("amount"):
-                    opp_line += f" — ${opp['amount']:,.0f}"
+                if opp.get("amount") is not None:
+                    try:
+                        opp_line += f" — ${float(opp['amount']):,.0f}"
+                    except (ValueError, TypeError):
+                        opp_line += f" — {opp['amount']}"
                 if opp.get("close_date"):
                     opp_line += f", close {opp['close_date']}"
                 lines.append(opp_line)
