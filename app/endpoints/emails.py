@@ -647,7 +647,8 @@ async def _fetch_thread_emails(
             profile="default",
             bearer_token_override=bearer,
         )
-        emails = (result or {}).get("searchSynclyEmails", {}).get("data", [])
+        search_result = _extract_graphql_result(result, "searchSynclyEmails")
+        emails = (search_result or {}).get("data", [])
         if emails:
             resolved_thread_id = emails[0].get("threadId")
 
@@ -667,7 +668,8 @@ async def _fetch_thread_emails(
         profile="default",
         bearer_token_override=bearer,
     )
-    emails = (result or {}).get("searchSynclyEmails", {}).get("data", [])
+    search_result = _extract_graphql_result(result, "searchSynclyEmails")
+    emails = (search_result or {}).get("data", [])
     if not emails:
         return []
 
@@ -1016,22 +1018,27 @@ def _build_agent_input(
 
     parts.append("")
     parts.append("<instructions>")
-    reply_target = ""
-    if request.reply_to_email_id and thread_emails:
-        target = next(
-            (e for e in thread_emails if e.get("emailId") == request.reply_to_email_id),
-            None,
-        )
-        if target:
-            target_from = _flatten_address_list(target.get("from")) or "Unknown"
-            reply_target = (
-                f" Reply specifically to the email from {target_from}"
-                f' with subject "{target.get("subject") or "(no subject)"}".'
+    if thread_emails:
+        reply_target = ""
+        if request.reply_to_email_id:
+            target = next(
+                (e for e in thread_emails if e.get("emailId") == request.reply_to_email_id),
+                None,
             )
-    parts.append(
-        "Reply to the most recent email in the thread above. Match the tone and "
-        f"formality of the conversation.{reply_target}"
-    )
+            if target:
+                target_from = _flatten_address_list(target.get("from")) or "Unknown"
+                reply_target = (
+                    f" Reply specifically to the email from {target_from}"
+                    f' with subject "{target.get("subject") or "(no subject)"}".'
+                )
+        parts.append(
+            "Reply to the most recent email in the thread above. Match the tone and "
+            f"formality of the conversation.{reply_target}"
+        )
+    else:
+        parts.append(
+            "Draft an appropriate email reply based on the available context."
+        )
     parts.append(
         'Output ONLY the email body — no subject line, no preamble like "Here is '
         'your draft", no formal signature block. End with a natural sign-off '
