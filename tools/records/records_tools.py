@@ -2260,6 +2260,9 @@ query ContactInformation($contactId: String!) {
             title
           }
           purpose
+          transcriptSummary
+          transcriptActionItems
+          transcriptRisks
         }
         upcoming {
           title

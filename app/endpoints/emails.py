@@ -11,6 +11,8 @@ import asyncio
 import base64
 import logging
 import mimetypes
+import re
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -111,6 +113,9 @@ class CreateDraftRequest(BaseModel):
         default=None,
         description="Attachment refs as file_id strings or objects with file_id/name",
     )
+    inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
+    references: str | None = Field(None, description="Space-separated Message-IDs for threading")
+    threadId: str | None = Field(None, description="Provider thread ID for threading")
 
 
 class CreateDraftResponse(BaseModel):
@@ -134,6 +139,9 @@ class SendEmailRequest(BaseModel):
         default=None,
         description="Attachment refs as file_id strings or objects with file_id/name",
     )
+    inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
+    references: str | None = Field(None, description="Space-separated Message-IDs for threading")
+    threadId: str | None = Field(None, description="Provider thread ID for threading")
 
 
 class SendEmailResponse(BaseModel):
@@ -224,6 +232,12 @@ async def _build_email_mutation_variables(
     resolved_attachments = await _resolve_attachments_for_graphql(request.attachments, tenant_name)
     if resolved_attachments:
         payload["attachments"] = resolved_attachments
+    if request.inReplyTo and request.inReplyTo.strip():
+        payload["inReplyTo"] = request.inReplyTo.strip()
+    if request.references and request.references.strip():
+        payload["references"] = request.references.strip()
+    if request.threadId and request.threadId.strip():
+        payload["threadId"] = request.threadId.strip()
     return {"input": payload}
 
 
@@ -513,24 +527,61 @@ async def query_emails(
 # Draft Reply with AI
 # ---------------------------------------------------------------------------
 
-_DRAFT_REPLY_ROLE = """You are an email drafting assistant. Your sole task is to write email body text \
-on behalf of the sender. You have access to tools for looking up contact, account, and email history — \
-use them if you need more context to write an appropriate email.
+_DRAFT_REPLY_ROLE = """You draft email replies on behalf of the sender.
 
-<rules>
+<pre_compiled_context>
+Context about the recipient, their account, thread participants, and the full email thread has been \
+pre-gathered and included below. Use it directly — do not re-fetch this data with tools. Only call \
+tools when you need information beyond what is already provided (e.g., knowledge base lookups, \
+calendar availability, transcript details).
+</pre_compiled_context>
+
+<voice>
+Write like a sharp CSM replying between meetings — direct, warm, natural, and specific. The reader should \
+feel like a real person wrote intentionally, not that a system generated it.
+
+Guiding principles:
+- Lead with the point. First sentence answers the question, confirms the action, or states the purpose.
+- Be specific over polite. "I'll send the SSO doc by Thursday" beats "I wanted to follow up regarding the documentation we discussed."
+- Use short sentences. Vary length naturally — some fragments are fine.
+- One idea per paragraph. White space is your friend.
+- Use the recipient's first name once at most (at the opener). Don't repeat it.
+- Reference real, concrete details from the thread or context — a meeting date, a ticket number, a specific feature. This is what makes an email feel personal.
+- When you don't know something, say so plainly: "I need to check on that — I'll get back to you by EOD."
+- End with a clear next step or ask. No "please don't hesitate to reach out" closers.
+</voice>
+
+<output_rules>
 - Output ONLY the email body text — no subject line, no preamble like "Here is your draft", no signature block.
-- Match the tone and formality of prior correspondence when available.
-- Be concise and professional. Avoid filler.
-- If recipient context is provided, use it to personalize the email (reference shared history, meetings, etc.) when natural.
+- Read the thread carefully and match its register. If they write casually, you write casually. If they're formal, stay formal. Don't default to corporate.
+- If recipient context mentions shared history (recent meetings, open deals, support tickets), weave in a specific reference when it's relevant — not forced.
 - Do NOT emit XML tags, artifacts, tables, or UI elements. Plain email text only.
-- If you call tools, synthesize the results into the email — do not dump raw data.
-- When referencing times or availability, always include AM/PM and timezone (e.g. "Tuesday 10:00 AM–12:00 PM ET").
-</rules>"""
+- If you call tools, synthesize the results into the email — never dump raw data.
+</output_rules>
+
+"""
+
+# Load the email reply drafting skill at module init — single source of truth for
+# tool workflows, hallucination rules, and quality checks.
+_SKILL_PATH = Path(__file__).resolve().parents[2] / "skills" / "email-reply-drafting" / "SKILL.md"
+_DRAFT_REPLY_SKILL_CONTENT = ""
+if _SKILL_PATH.is_file():
+    _raw = _SKILL_PATH.read_text(encoding="utf-8")
+    # Strip YAML frontmatter
+    if _raw.startswith("---"):
+        _end = _raw.find("---", 3)
+        if _end != -1:
+            _raw = _raw[_end + 3:]
+    _DRAFT_REPLY_SKILL_CONTENT = _raw.strip()
+
+_DRAFT_REPLY_ROLE_FULL = _DRAFT_REPLY_ROLE
+if _DRAFT_REPLY_SKILL_CONTENT:
+    _DRAFT_REPLY_ROLE_FULL += "\n\n" + _DRAFT_REPLY_SKILL_CONTENT
 
 _draft_reply_prompt_result = build_prompt(
     blocks=["role", "tool_guidance", "error_handling"],
     agent_name="EmailsAgent",
-    block_overrides={"role": {"content": _DRAFT_REPLY_ROLE}},
+    block_overrides={"role": {"content": _DRAFT_REPLY_ROLE_FULL}},
 )
 DRAFT_REPLY_SYSTEM_PROMPT = _draft_reply_prompt_result.prompt
 
@@ -538,43 +589,188 @@ DRAFT_REPLY_ALLOWED_TOOLS = [
     "emails",
     "email_threads",
     "get_email",
+    "get_thread_participants",
     "search_records",
     "get_contact_information",
     "get_account_information",
+    "get_opportunity_information",
     "search_meetings",
     "get_transcript",
+    "get_transcript_summary",
     "get_meeting_note",
     "check_availability",
+    "retrieval",
 ]
 
 
-class ThreadEmail(BaseModel):
-    email_id: str | None = None
-    subject: str | None = None
-    from_address: str | None = Field(None, alias="from")
-    to_address: str | None = Field(None, alias="to")
-    cc: str | None = None
-    body: str | None = None
-    preview: str | None = None
-    direction: str | None = None
-    message_timestamp: str | None = None
-
-    model_config = {"populate_by_name": True}
-
-
 class DraftReplyRequest(BaseModel):
-    thread_emails: list[ThreadEmail]
+    thread_id: str | None = None
     reply_to_email_id: str | None = None
     instructions: str | None = None
     recipient_email: str | None = None
     sender_name: str | None = None
     sender_email: str | None = None
 
+    def validate_has_thread_reference(self) -> None:
+        if not self.thread_id and not self.reply_to_email_id:
+            raise HTTPException(
+                status_code=400,
+                detail="At least one of thread_id or reply_to_email_id is required for a reply draft.",
+            )
+
 
 class DraftReplyResponse(BaseModel):
     success: bool
     body: str | None = None
     message: str
+
+
+SEARCH_THREAD_EMAILS_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      emailId subject direction messageTimestamp threadId bodyS3Key preview isDraft
+      from { email }
+      to { email }
+      cc { email }
+    }
+  }
+}
+"""
+
+GET_EMAIL_BODY_QUERY = """
+query GetEmailBody($bodyS3Key: String!) {
+  getEmailBody(bodyS3Key: $bodyS3Key)
+}
+"""
+
+
+async def _fetch_thread_emails(
+    thread_id: str | None,
+    reply_to_email_id: str | None,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> list[dict[str, Any]]:
+    """Fetch all emails in a thread with full bodies from the backend."""
+    if not thread_id and not reply_to_email_id:
+        return []
+
+    client = await get_graphql_client()
+    if client is None:
+        raise HTTPException(status_code=503, detail="Email service not available")
+
+    bearer = credentials.credentials if credentials else None
+
+    resolved_thread_id = thread_id
+    if not resolved_thread_id and reply_to_email_id:
+        result = await client.execute(
+            "SearchSynclyEmails",
+            SEARCH_THREAD_EMAILS_QUERY,
+            variables={"input": {"filters": {"ids": {"values": [reply_to_email_id]}}, "limit": 1}},
+            profile="default",
+            bearer_token_override=bearer,
+        )
+        emails = (result or {}).get("searchSynclyEmails", {}).get("data", [])
+        if emails:
+            resolved_thread_id = emails[0].get("threadId")
+
+    if not resolved_thread_id:
+        return []
+
+    result = await client.execute(
+        "SearchSynclyEmails",
+        SEARCH_THREAD_EMAILS_QUERY,
+        variables={
+            "input": {
+                "filters": {"threadId": {"values": [resolved_thread_id]}},
+                "limit": 50,
+                "sorting": {"field": "messageTimestamp", "direction": "asc"},
+            }
+        },
+        profile="default",
+        bearer_token_override=bearer,
+    )
+    emails = (result or {}).get("searchSynclyEmails", {}).get("data", [])
+    if not emails:
+        return []
+
+    emails = [e for e in emails if not e.get("isDraft")]
+
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+
+    async def _load_body(email: dict[str, Any]) -> dict[str, Any]:
+        s3_key = email.get("bodyS3Key")
+        if not s3_key:
+            return email
+        async with sem:
+            try:
+                body_data = await client.execute(
+                    "GetEmailBody",
+                    GET_EMAIL_BODY_QUERY,
+                    variables={"bodyS3Key": s3_key},
+                    profile="default",
+                    bearer_token_override=bearer,
+                )
+                raw = body_data.get("getEmailBody") if isinstance(body_data, dict) else None
+                email["body"] = _strip_html(raw) if raw else None
+            except Exception:
+                logger.debug("Failed to fetch email body for %s", email.get("emailId"), exc_info=True)
+        return email
+
+    return await asyncio.gather(*(_load_body(e) for e in emails))
+
+
+def _flatten_address_list(recipients: list[dict[str, Any]] | None) -> str:
+    if not recipients:
+        return ""
+    return ", ".join(r.get("email", "") for r in recipients if r.get("email"))
+
+
+def _first_email_address(recipients: list[dict[str, Any]] | None) -> str | None:
+    """Extract the first email address from a recipient list. Used for single-recipient resolution."""
+    if not recipients:
+        return None
+    for r in recipients:
+        addr = r.get("email", "").strip()
+        if addr:
+            return addr
+    return None
+
+
+def _strip_html(html: str, max_length: int = 0) -> str:
+    """Convert HTML email body to plain text for prompt inclusion."""
+    text = re.sub(r"<br\s*/?>", "\n", html, flags=re.IGNORECASE)
+    text = re.sub(r"</p>\s*<p[^>]*>", "\n\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    for entity, char in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'")]:
+        text = text.replace(entity, char)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if max_length and len(text) > max_length:
+        text = text[:max_length] + "..."
+    return text
+
+
+MAX_RECENT_FULL_BODY_EMAILS = 8
+MAX_OLDER_EMAIL_PREVIEW_CHARS = 300
+
+
+ACCOUNT_INFORMATION_QUERY = """
+query AccountInformation($accountId: String!) {
+  accountInformation(accountId: $accountId) {
+    account {
+      id name domain owner_name revenue health_flag
+      customer_start_date renewal_date
+    }
+    key_contacts { id name email title }
+    open_opportunities { id name stage amount close_date }
+    engagement {
+      emails { sent_last_30d received_last_30d }
+      meetings { count_last_30d recent_meeting { title date } next_meeting { title date } }
+    }
+    support { open_ticket_count recent_tickets { title status priority created_at } }
+    segments { name group_name }
+  }
+}
+"""
 
 
 async def _gather_recipient_context(
@@ -610,32 +806,80 @@ async def _gather_recipient_context(
 
         contact = contacts[0]
         contact_id = contact.get("contactId")
+        account_id = contact.get("accountId")
         if not contact_id:
             return f"<recipient_context>\nRecipient: {recipient_email} (no contact record found)\n</recipient_context>"
 
-        info_result = await client.execute(
-            "ContactInformation",
-            CONTACT_INFORMATION_QUERY,
-            variables={"contactId": contact_id},
-            profile="default",
-            bearer_token_override=bearer,
+        async def _fetch_contact_info() -> dict[str, Any] | None:
+            result = await client.execute(
+                "ContactInformation",
+                CONTACT_INFORMATION_QUERY,
+                variables={"contactId": contact_id},
+                profile="default",
+                bearer_token_override=bearer,
+            )
+            return (result or {}).get("contactInformation")
+
+        async def _fetch_account_info() -> dict[str, Any] | None:
+            if not account_id:
+                return None
+            try:
+                result = await client.execute(
+                    "AccountInformation",
+                    ACCOUNT_INFORMATION_QUERY,
+                    variables={"accountId": account_id},
+                    profile="default",
+                    bearer_token_override=bearer,
+                )
+                return (result or {}).get("accountInformation")
+            except Exception:
+                logger.debug("Failed to fetch account information for %s", account_id, exc_info=True)
+                return None
+
+        contact_info, account_info = await asyncio.gather(
+            _fetch_contact_info(), _fetch_account_info(),
         )
 
-        info = (info_result or {}).get("contactInformation")
-        if not info:
+        if not contact_info:
             name = f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip()
             return f"<recipient_context>\nContact: {name or recipient_email} ({recipient_email})\n</recipient_context>"
 
-        return _format_recipient_context(info, recipient_email)
+        return _format_recipient_context(contact_info, account_info, recipient_email)
     except Exception:
         logger.warning("Failed to gather recipient context for %s", recipient_email, exc_info=True)
         return ""
 
 
-def _format_recipient_context(info: dict[str, Any], recipient_email: str) -> str:
+def _format_attendee(a: dict[str, Any]) -> str:
+    name = a.get("name", "")
+    title = a.get("title")
+    return f"{name} ({title})" if title else name
+
+
+def _format_meeting(meeting: dict[str, Any]) -> str:
+    attendees = [
+        _format_attendee(a)
+        for a in (meeting.get("attendees") or [])
+        if a and a.get("name")
+    ]
+    line = f'"{meeting["title"]}" on {meeting.get("date") or "unknown date"}'
+    if attendees:
+        line += f" with {', '.join(attendees[:5])}"
+    if meeting.get("purpose"):
+        line += f" — {meeting['purpose']}"
+    if meeting.get("transcriptSummary"):
+        line += f"\n  Transcript summary: {meeting['transcriptSummary']}"
+    return line
+
+
+def _format_recipient_context(
+    contact_info: dict[str, Any],
+    account_info: dict[str, Any] | None,
+    recipient_email: str,
+) -> str:
     lines: list[str] = ["<recipient_context>"]
 
-    contact = info.get("contact") or {}
+    contact = contact_info.get("contact") or {}
     name = contact.get("name") or f"{contact.get('first_name', '')} {contact.get('last_name', '')}".strip()
     title = contact.get("title")
     contact_line = f"Contact: {name or recipient_email} ({contact.get('email') or recipient_email})"
@@ -643,7 +887,7 @@ def _format_recipient_context(info: dict[str, Any], recipient_email: str) -> str
         contact_line += f", {title}"
     lines.append(contact_line)
 
-    account = info.get("account") or {}
+    account = contact_info.get("account") or {}
     if account.get("name"):
         acct_line = f"Account: {account['name']}"
         if account.get("domain"):
@@ -652,7 +896,7 @@ def _format_recipient_context(info: dict[str, Any], recipient_email: str) -> str
             acct_line += f", owned by {account['owner_name']}"
         lines.append(acct_line)
 
-    engagement = info.get("engagement") or {}
+    engagement = contact_info.get("engagement") or {}
     emails_eng = engagement.get("emails") or {}
     meetings_eng = engagement.get("meetings") or {}
 
@@ -663,67 +907,122 @@ def _format_recipient_context(info: dict[str, Any], recipient_email: str) -> str
 
     recent_emails = emails_eng.get("recent") or []
     if recent_emails:
-        previews = []
-        for e in recent_emails[:3]:
+        lines.append("Recent emails:")
+        for e in recent_emails[:5]:
             subj = e.get("subject") or "(no subject)"
             direction = e.get("direction", "").lower()
-            previews.append(f'"{subj}" ({direction})')
-        lines.append(f"Recent emails: {', '.join(previews)}")
+            preview = e.get("body_preview", "")
+            email_line = f'  - "{subj}" ({direction})'
+            if preview:
+                email_line += f": {preview[:200]}"
+            lines.append(email_line)
 
     meeting_count = meetings_eng.get("count_last_30d", 0)
     if meeting_count:
         lines.append(f"Meetings (last 30 days): {meeting_count}")
 
-    for key, label in [("recent", "Last meeting"), ("upcoming", "Next meeting")]:
-        meeting = meetings_eng.get(key) or meetings_eng.get(f"{key}_meeting")
-        if isinstance(meeting, list):
-            meeting = meeting[0] if meeting else None
-        if meeting and meeting.get("title"):
-            attendees = [
-                a.get("name") or a.get("email")
-                for a in (meeting.get("attendees") or [])
-                if a and (a.get("name") or a.get("email"))
-            ]
-            mtg_line = f'{label}: "{meeting["title"]}" on {meeting.get("date") or "unknown date"}'
-            if attendees:
-                mtg_line += f" with {', '.join(attendees[:4])}"
-            lines.append(mtg_line)
+    recent_meetings = meetings_eng.get("recent") or []
+    if isinstance(recent_meetings, dict):
+        recent_meetings = [recent_meetings]
+    for mtg in recent_meetings[:3]:
+        if mtg and mtg.get("title"):
+            lines.append(f"Recent meeting: {_format_meeting(mtg)}")
+
+    upcoming_meetings = meetings_eng.get("upcoming") or []
+    if isinstance(upcoming_meetings, dict):
+        upcoming_meetings = [upcoming_meetings]
+    for mtg in upcoming_meetings[:3]:
+        if mtg and mtg.get("title"):
+            lines.append(f"Upcoming meeting: {_format_meeting(mtg)}")
+
+    if account_info:
+        acct = account_info.get("account") or {}
+        if acct.get("health_flag"):
+            lines.append(f"Account health: {acct['health_flag']}")
+        if acct.get("renewal_date"):
+            lines.append(f"Renewal date: {acct['renewal_date']}")
+        if acct.get("revenue"):
+            lines.append(f"Revenue: ${acct['revenue']:,.0f}")
+
+        opps = account_info.get("open_opportunities") or []
+        if opps:
+            lines.append("Open opportunities:")
+            for opp in opps[:3]:
+                opp_line = f"  - {opp.get('name', 'Unnamed')}"
+                if opp.get("stage"):
+                    opp_line += f" ({opp['stage']})"
+                if opp.get("amount"):
+                    opp_line += f" — ${opp['amount']:,.0f}"
+                if opp.get("close_date"):
+                    opp_line += f", close {opp['close_date']}"
+                lines.append(opp_line)
+
+        support = account_info.get("support") or {}
+        open_tickets = support.get("open_ticket_count", 0)
+        if open_tickets:
+            lines.append(f"Open support tickets: {open_tickets}")
+            for ticket in (support.get("recent_tickets") or [])[:3]:
+                t_line = f"  - {ticket.get('title', 'Untitled')} ({ticket.get('status', 'unknown')})"
+                if ticket.get("priority"):
+                    t_line += f", {ticket['priority']} priority"
+                lines.append(t_line)
+
+        key_contacts = account_info.get("key_contacts") or []
+        other_contacts = [
+            c for c in key_contacts
+            if c.get("email") and c["email"].lower() != recipient_email.lower()
+        ]
+        if other_contacts:
+            names = [_format_attendee(c) for c in other_contacts[:5]]
+            lines.append(f"Other key contacts: {', '.join(names)}")
 
     lines.append("</recipient_context>")
     return "\n".join(lines)
 
 
-def _build_agent_input(request: DraftReplyRequest, recipient_context: str) -> str:
+def _build_agent_input(
+    request: DraftReplyRequest,
+    thread_emails: list[dict[str, Any]],
+    recipient_context: str,
+    participant_context: str = "",
+    recipient_email: str | None = None,
+) -> str:
     parts: list[str] = []
 
     sender = request.sender_name or "the user"
     sender_email = request.sender_email or ""
     if sender_email:
-        parts.append(f"Draft an email on behalf of {sender} ({sender_email}).")
+        parts.append(f"Draft an email reply on behalf of {sender} ({sender_email}).")
     else:
-        parts.append(f"Draft an email on behalf of {sender}.")
+        parts.append(f"Draft an email reply on behalf of {sender}.")
 
-    if request.recipient_email:
-        parts.append(f"The primary recipient is {request.recipient_email}.")
+    if recipient_email:
+        parts.append(f"The primary recipient is {recipient_email}.")
 
     if recipient_context:
         parts.append("")
         parts.append(recipient_context)
 
-    sorted_emails = sorted(
-        request.thread_emails,
-        key=lambda e: e.message_timestamp or "",
-    ) if request.thread_emails else []
+    if participant_context:
+        parts.append("")
+        parts.append(participant_context)
 
-    if sorted_emails:
+    if thread_emails:
+        total = len(thread_emails)
         thread_lines: list[str] = []
-        for email in sorted_emails:
+        for i, email in enumerate(thread_emails):
+            from_addr = _flatten_address_list(email.get("from")) or "Unknown"
+            to_addr = _flatten_address_list(email.get("to")) or "Unknown"
+            is_recent = i >= total - MAX_RECENT_FULL_BODY_EMAILS
+            body = email.get("body") or email.get("preview") or ""
+            if not is_recent and body:
+                body = body[:MAX_OLDER_EMAIL_PREVIEW_CHARS] + ("..." if len(body) > MAX_OLDER_EMAIL_PREVIEW_CHARS else "")
             thread_lines.append(
-                f"From: {email.from_address or 'Unknown'}\n"
-                f"To: {email.to_address or 'Unknown'}\n"
-                f"Date: {email.message_timestamp or ''}\n"
-                f"Subject: {email.subject or '(no subject)'}\n\n"
-                f"{email.body or email.preview or '(no content)'}"
+                f"From: {from_addr}\n"
+                f"To: {to_addr}\n"
+                f"Date: {email.get('messageTimestamp', '')}\n"
+                f"Subject: {email.get('subject') or '(no subject)'}\n\n"
+                f"{body or '(no content)'}"
             )
         parts.append("")
         parts.append("<email_thread>")
@@ -732,30 +1031,66 @@ def _build_agent_input(request: DraftReplyRequest, recipient_context: str) -> st
 
     parts.append("")
     parts.append("<instructions>")
-    if sorted_emails:
-        reply_target = ""
-        if request.reply_to_email_id:
-            target = next((e for e in sorted_emails if e.email_id == request.reply_to_email_id), None)
-            if target:
-                reply_target = (
-                    f" Reply specifically to the email from {target.from_address or 'Unknown'}"
-                    f' with subject "{target.subject or "(no subject)"}".'
-                )
-        parts.append(
-            "Reply to the most recent email in the thread above. Match the tone and "
-            f"formality of the conversation.{reply_target}"
+    reply_target = ""
+    if request.reply_to_email_id and thread_emails:
+        target = next(
+            (e for e in thread_emails if e.get("emailId") == request.reply_to_email_id),
+            None,
         )
-    else:
-        parts.append("Compose a new email based on the context above.")
+        if target:
+            target_from = _flatten_address_list(target.get("from")) or "Unknown"
+            reply_target = (
+                f" Reply specifically to the email from {target_from}"
+                f' with subject "{target.get("subject") or "(no subject)"}".'
+            )
+    parts.append(
+        "Reply to the most recent email in the thread above. Match the tone and "
+        f"formality of the conversation.{reply_target}"
+    )
     parts.append(
         'Output ONLY the email body — no subject line, no preamble like "Here is '
-        'your draft", no signature block.'
+        'your draft", no signature block. Subject and recipients are handled by the UI.'
     )
     if request.instructions:
         parts.append(f"Additional instructions: {request.instructions}")
     parts.append("</instructions>")
 
     return "\n".join(parts)
+
+
+async def _gather_thread_participants_context(
+    thread_id: str | None,
+    sender_email: str | None,
+    primary_recipient_email: str | None,
+) -> str:
+    """Format thread participants as a prompt context block using the shared tool function."""
+    if not thread_id:
+        return ""
+
+    try:
+        from tools.emails.emails_tools import _resolve_thread_participants
+
+        participants = await _resolve_thread_participants(
+            thread_id, sender_email, primary_recipient_email,
+        )
+    except Exception:
+        logger.debug("Failed to gather thread participants", exc_info=True)
+        return ""
+
+    if not participants:
+        return ""
+
+    lines = ["<thread_participants>"]
+    for p in participants:
+        name = p.get("name", p.get("email", ""))
+        email = p.get("email", "")
+        title = p.get("title")
+        line = f"- {name} ({email})" if name != email else f"- {email}"
+        if title:
+            line += f", {title}"
+        lines.append(line)
+    lines.append("</thread_participants>")
+    return "\n".join(lines)
 
 
 def _text_to_html_paragraphs(text: str) -> str:
@@ -767,6 +1102,131 @@ def _text_to_html_paragraphs(text: str) -> str:
     )
 
 
+def _build_draft_request_context(
+    *,
+    user: Any,
+    user_settings: dict[str, Any],
+    user_profile: dict[str, Any],
+    system_prompt: str,
+    sender_name: str | None = None,
+    sender_email: str | None = None,
+) -> dict[str, Any]:
+    """Build the request_context dict shared by all draft endpoints."""
+    from framework.prompts.blocks import get_knowledge_bases_context
+
+    request_context: dict[str, Any] = {
+        "system_prompt_override": system_prompt,
+        "user_name": sender_name or user.name,
+        "user_email": sender_email or user.email,
+        "user_company": getattr(user, "tenant_name", None),
+    }
+
+    if user_profile.get("title"):
+        request_context["user_title"] = user_profile["title"]
+    if user_profile.get("department"):
+        request_context["user_department"] = user_profile["department"]
+    if user_profile.get("is_manager"):
+        request_context["user_is_manager"] = True
+
+    personalization = user_settings.get("personalization")
+    if isinstance(personalization, dict):
+        request_context["personalization"] = {
+            "baseStyleTone": personalization.get("baseStyleTone", "default"),
+            "customInstructions": personalization.get("customInstructions", ""),
+            "aboutUser": personalization.get("aboutUser", ""),
+        }
+
+    runtime_blocks: dict[str, str] = {}
+    kb_context = get_knowledge_bases_context()
+    if kb_context:
+        runtime_blocks["knowledge_bases"] = kb_context
+    if runtime_blocks:
+        request_context["runtime_prompt_blocks"] = runtime_blocks
+
+    return request_context
+
+
+async def _run_draft_agent(
+    agent_input: str,
+    request_context: dict[str, Any],
+    allowed_tools: list[str],
+    max_turns: int = 5,
+) -> str:
+    """Run MainAgent for drafting, collect text output. Raises HTTPException on failure."""
+    from app.endpoints.shared import get_agent_registry
+    from framework.models.executable import EventType
+
+    registry = get_agent_registry()
+    agent = await registry.get_agent_by_name("MainAgent")
+    if not agent:
+        raise HTTPException(status_code=503, detail="MainAgent not available")
+
+    collected_text: list[str] = []
+    async for event in agent.run(
+        input=agent_input,
+        conversation_id=None,
+        stream=True,
+        verbose=False,
+        selected_tools=allowed_tools,
+        max_turns=max_turns,
+        enable_reflection=False,
+        enable_planning=False,
+        request_context=request_context,
+    ):
+        if event.type == EventType.DELTA and isinstance(event.content, str):
+            collected_text.append(event.content)
+        elif event.type == EventType.ERROR:
+            logger.error("Agent error during draft: %s", event.content)
+            raise HTTPException(status_code=500, detail="Failed to generate draft")
+
+    draft_text = "".join(collected_text).strip()
+    if not draft_text:
+        raise HTTPException(status_code=500, detail="Agent produced empty draft")
+
+    return draft_text
+
+
+async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load user settings (personalization) and profile (title, department) in parallel."""
+    from framework.services.settings_service import get_settings_service
+
+    async def _load_settings() -> dict[str, Any]:
+        try:
+            svc = await get_settings_service()
+            settings = await svc.get_settings(user_id=user.auth0_user_id)
+            return settings if isinstance(settings, dict) else {}
+        except Exception:
+            logger.debug("Failed to load user settings for draft-reply", exc_info=True)
+            return {}
+
+    async def _load_profile() -> dict[str, Any]:
+        try:
+            client = await get_graphql_client()
+            if client is None:
+                return {}
+            data = await client.execute(
+                "MeProfile",
+                "query MeProfile { me { title department managedReps { userId } } }",
+            )
+            me = (data or {}).get("me") if isinstance(data, dict) else None
+            if not isinstance(me, dict):
+                return {}
+            profile: dict[str, Any] = {}
+            for key in ("title", "department"):
+                val = me.get(key)
+                if isinstance(val, str) and val.strip():
+                    profile[key] = val.strip()
+            managed_reps = me.get("managedReps")
+            if isinstance(managed_reps, list) and len(managed_reps) > 0:
+                profile["is_manager"] = True
+            return profile
+        except Exception:
+            logger.debug("Failed to load user profile for draft-reply", exc_info=True)
+            return {}
+
+    return await asyncio.gather(_load_settings(), _load_profile())
+
+
 @router.post("/draft-reply", response_model=DraftReplyResponse)
 async def draft_reply_with_ai(
     request: DraftReplyRequest,
@@ -774,49 +1234,51 @@ async def draft_reply_with_ai(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> DraftReplyResponse:
     from app.endpoints.request_context import set_request_tool_context
-    from app.endpoints.shared import get_agent_registry
-    from framework.models.executable import EventType
 
     set_request_tool_context(current_user=user, credentials=credentials)
+    request.validate_has_thread_reference()
 
-    recipient_context = await _gather_recipient_context(request.recipient_email, credentials)
-    agent_input = _build_agent_input(request, recipient_context)
+    thread_emails, (user_settings, user_profile) = await asyncio.gather(
+        _fetch_thread_emails(request.thread_id, request.reply_to_email_id, credentials),
+        _load_user_context(user),
+    )
+
+    recipient_email = request.recipient_email
+    if not recipient_email and request.reply_to_email_id and thread_emails:
+        target = next(
+            (e for e in thread_emails if e.get("emailId") == request.reply_to_email_id),
+            None,
+        )
+        if target:
+            recipient_email = _first_email_address(target.get("from"))
+
+    resolved_thread_id = request.thread_id
+    if not resolved_thread_id and thread_emails:
+        resolved_thread_id = thread_emails[0].get("threadId")
+
+    recipient_context, participant_context = await asyncio.gather(
+        _gather_recipient_context(recipient_email, credentials),
+        _gather_thread_participants_context(resolved_thread_id, request.sender_email, recipient_email),
+    )
+
+    agent_input = _build_agent_input(
+        request, thread_emails, recipient_context, participant_context, recipient_email=recipient_email,
+    )
+
+    request_context = _build_draft_request_context(
+        user=user,
+        user_settings=user_settings,
+        user_profile=user_profile,
+        system_prompt=DRAFT_REPLY_SYSTEM_PROMPT,
+        sender_name=request.sender_name,
+        sender_email=request.sender_email,
+    )
 
     try:
-        registry = get_agent_registry()
-        agent = await registry.get_agent_by_name("MainAgent")
-        if not agent:
-            raise HTTPException(status_code=503, detail="MainAgent not available")
-
-        collected_text: list[str] = []
-        async for event in agent.run(
-            input=agent_input,
-            conversation_id=None,
-            stream=True,
-            verbose=False,
-            selected_tools=DRAFT_REPLY_ALLOWED_TOOLS,
-            max_turns=3,
-            enable_reflection=False,
-            enable_planning=False,
-            request_context={
-                "system_prompt_override": DRAFT_REPLY_SYSTEM_PROMPT,
-                "user_name": request.sender_name or user.name,
-                "user_email": request.sender_email or user.email,
-            },
-        ):
-            if event.type == EventType.DELTA and isinstance(event.content, str):
-                collected_text.append(event.content)
-            elif event.type == EventType.ERROR:
-                logger.error("Agent error during draft: %s", event.content)
-                raise HTTPException(status_code=500, detail="Failed to generate draft reply")
-
-        draft_body = "".join(collected_text).strip()
-        if not draft_body:
-            raise HTTPException(status_code=500, detail="Agent produced empty draft")
-
+        draft_text = await _run_draft_agent(agent_input, request_context, DRAFT_REPLY_ALLOWED_TOOLS)
         return DraftReplyResponse(
             success=True,
-            body=_text_to_html_paragraphs(draft_body),
+            body=_text_to_html_paragraphs(draft_text),
             message="Draft generated successfully.",
         )
     except HTTPException:
@@ -824,3 +1286,198 @@ async def draft_reply_with_ai(
     except Exception:
         logger.error("Failed to generate draft reply", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to generate draft reply") from None
+
+
+# ---------------------------------------------------------------------------
+# Draft Email (New Composition)
+# ---------------------------------------------------------------------------
+
+_DRAFT_EMAIL_ROLE = """You compose new emails on behalf of the sender.
+
+<pre_compiled_context>
+If context about the recipient or their account is provided below, use it directly — do not \
+re-fetch with tools. Call tools only for information beyond what is provided.
+</pre_compiled_context>
+
+<voice>
+Write like a sharp CSM composing a purposeful email — direct, warm, and specific. The reader \
+should feel like a real person wrote this intentionally.
+
+Guiding principles:
+- Lead with the purpose. First sentence states why you're writing.
+- Be specific over polite. Reference concrete details (a meeting, a feature, a date).
+- Use short sentences. Vary length naturally.
+- One idea per paragraph.
+- Use the recipient's first name once at most.
+- End with a clear next step or ask.
+</voice>
+
+<output_rules>
+Output valid JSON with exactly these keys:
+- "subject": a clear, factual subject line specific to the email's purpose. Not clickbait.
+- "body": the email body text. No signature block.
+- "to": recipient email address, or null if unknown.
+- "cc": CC email addresses (comma-separated), or null if none.
+- "bcc": BCC email addresses (comma-separated), or null if none.
+
+No preamble, no markdown fences, no explanation — just the JSON object.
+</output_rules>
+
+"""
+
+_COMPOSITION_SKILL_PATH = Path(__file__).resolve().parents[2] / "skills" / "email-composition" / "SKILL.md"
+_DRAFT_EMAIL_SKILL_CONTENT = ""
+if _COMPOSITION_SKILL_PATH.is_file():
+    _raw_comp = _COMPOSITION_SKILL_PATH.read_text(encoding="utf-8")
+    if _raw_comp.startswith("---"):
+        _end_comp = _raw_comp.find("---", 3)
+        if _end_comp != -1:
+            _raw_comp = _raw_comp[_end_comp + 3:]
+    _DRAFT_EMAIL_SKILL_CONTENT = _raw_comp.strip()
+
+_DRAFT_EMAIL_ROLE_FULL = _DRAFT_EMAIL_ROLE
+if _DRAFT_EMAIL_SKILL_CONTENT:
+    _DRAFT_EMAIL_ROLE_FULL += "\n\n" + _DRAFT_EMAIL_SKILL_CONTENT
+
+_draft_email_prompt_result = build_prompt(
+    blocks=["role", "tool_guidance", "error_handling"],
+    agent_name="EmailsAgent",
+    block_overrides={"role": {"content": _DRAFT_EMAIL_ROLE_FULL}},
+)
+DRAFT_EMAIL_SYSTEM_PROMPT = _draft_email_prompt_result.prompt
+
+DRAFT_EMAIL_ALLOWED_TOOLS = [
+    "emails",
+    "email_threads",
+    "get_email",
+    "search_records",
+    "get_contact_information",
+    "get_account_information",
+    "get_opportunity_information",
+    "search_meetings",
+    "get_transcript",
+    "get_transcript_summary",
+    "get_meeting_note",
+    "check_availability",
+    "retrieval",
+]
+
+
+class DraftEmailRequest(BaseModel):
+    instructions: str
+    recipient_email: str | None = None
+    sender_name: str | None = None
+    sender_email: str | None = None
+
+
+class DraftEmailResponse(BaseModel):
+    success: bool
+    subject: str | None = None
+    body: str | None = None
+    to: str | None = None
+    cc: str | None = None
+    bcc: str | None = None
+    message: str
+
+
+def _try_parse_structured_draft(text: str) -> dict[str, Any] | None:
+    """Parse agent output as structured JSON for new emails."""
+    import json
+
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict) and parsed.get("body"):
+            return parsed
+    except (json.JSONDecodeError, ValueError):
+        pass
+    return None
+
+
+def _build_compose_agent_input(
+    request: DraftEmailRequest,
+    recipient_context: str,
+) -> str:
+    parts: list[str] = []
+
+    sender = request.sender_name or "the user"
+    sender_email = request.sender_email or ""
+    if sender_email:
+        parts.append(f"Compose a new email on behalf of {sender} ({sender_email}).")
+    else:
+        parts.append(f"Compose a new email on behalf of {sender}.")
+
+    if request.recipient_email:
+        parts.append(f"The intended recipient is {request.recipient_email}.")
+
+    if recipient_context:
+        parts.append("")
+        parts.append(recipient_context)
+
+    parts.append("")
+    parts.append("<instructions>")
+    parts.append(request.instructions)
+    parts.append(
+        "Output valid JSON with keys: subject, body, to, cc, bcc. "
+        "Use null for any field you cannot determine. No preamble or markdown."
+    )
+    parts.append("</instructions>")
+
+    return "\n".join(parts)
+
+
+@router.post("/draft-email", response_model=DraftEmailResponse)
+async def draft_email_with_ai(
+    request: DraftEmailRequest,
+    user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> DraftEmailResponse:
+    from app.endpoints.request_context import set_request_tool_context
+
+    set_request_tool_context(current_user=user, credentials=credentials)
+
+    recipient_context_coro = _gather_recipient_context(request.recipient_email, credentials)
+    user_context_coro = _load_user_context(user)
+
+    recipient_context, (user_settings, user_profile) = await asyncio.gather(
+        recipient_context_coro, user_context_coro,
+    )
+
+    agent_input = _build_compose_agent_input(request, recipient_context)
+
+    request_context = _build_draft_request_context(
+        user=user,
+        user_settings=user_settings,
+        user_profile=user_profile,
+        system_prompt=DRAFT_EMAIL_SYSTEM_PROMPT,
+        sender_name=request.sender_name,
+        sender_email=request.sender_email,
+    )
+
+    try:
+        draft_text = await _run_draft_agent(agent_input, request_context, DRAFT_EMAIL_ALLOWED_TOOLS)
+
+        parsed = _try_parse_structured_draft(draft_text)
+        if parsed:
+            return DraftEmailResponse(
+                success=True,
+                subject=parsed.get("subject"),
+                body=_text_to_html_paragraphs(parsed.get("body", "")),
+                to=parsed.get("to"),
+                cc=parsed.get("cc"),
+                bcc=parsed.get("bcc"),
+                message="Draft generated successfully.",
+            )
+
+        return DraftEmailResponse(
+            success=True,
+            body=_text_to_html_paragraphs(draft_text),
+            message="Draft generated successfully.",
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error("Failed to generate draft email", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to generate draft email") from None

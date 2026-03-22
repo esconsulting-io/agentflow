@@ -101,7 +101,7 @@ class LiteLLMService:
     LiteLLM service implementation supporting 100+ LLM providers.
 
     Drop-in replacement for OpenAICompletionService with multi-provider support:
-    - OpenAI: openai/gpt-5.2, openai/gpt-5-mini, openai/gpt-5-nano
+    - OpenAI: openai/gpt-5.4, openai/gpt-5.4-mini, openai/gpt-5.4-nano
     - Anthropic: anthropic/claude-sonnet-4-5-20250929, anthropic/claude-haiku-4-5-20251101
     - Google: google/gemini-2.5-pro, google/gemini-2.5-flash
     - xAI: xai/grok-4, xai/grok-3
@@ -110,7 +110,7 @@ class LiteLLMService:
 
     def __init__(
         self,
-        default_model: str = "openai/gpt-5.2",
+        default_model: str = "openai/gpt-5.4",
         retry_attempts: int = 3,
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
@@ -121,7 +121,7 @@ class LiteLLMService:
         Initialize LiteLLM service.
 
         Args:
-            default_model: Default model to use (e.g., "openai/gpt-5.2")
+            default_model: Default model to use (e.g., "openai/gpt-5.4")
             retry_attempts: Number of retry attempts (LiteLLM handles retry logic internally)
             enable_token_counting: Enable token counting
             enable_cost_tracking: Enable cost tracking

@@ -1188,5 +1188,52 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     }
 
 
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_transcript_summary",
+    label="Get Transcript Summary",
+    description=(
+        "Get an LLM-generated summary of a meeting's transcript. Returns summary, action items, "
+        "and risks. Generates and caches the summary on first call; subsequent calls return the "
+        "cached version instantly. Use this instead of get_transcript when you need a concise "
+        "overview rather than the full transcript text."
+    ),
+    tags=["meetings", "transcript", "summary", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+    source_type="meetings",
+)
+async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
+    """
+    Get a structured summary of a meeting transcript.
+
+    Returns summary text, action items (with owners), and risks/blockers.
+    Generates the summary on first call and persists it on the meeting for reuse.
+
+    Args:
+        meetingId: UUID of the meeting to summarize.
+    """
+    if not meetingId or not meetingId.strip():
+        raise ToolError(
+            "meetingId is required.",
+            tool_name="get_transcript_summary",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    from tools.meetings.transcript_summary import summarize_transcript
+
+    result = await summarize_transcript(meetingId.strip())
+    if result is None:
+        return {
+            "meeting_id": meetingId.strip(),
+            "has_transcript": False,
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    return result
 
 

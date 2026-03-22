@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from framework.llm.llm_protocol import LLMService
 
+from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
 from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
     QueryProcessorConfig,
@@ -72,7 +73,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
             config={
                 "num_queries": 5,
                 "include_original": True,
-                "model": "gpt-5-nano",
+                "model": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
                 "temperature": 0.3,
                 "max_tokens": 200,
                 "prompt_template": None,  # Will use lazy-loaded prompt at runtime

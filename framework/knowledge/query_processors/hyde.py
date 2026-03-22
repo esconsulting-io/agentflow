@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from framework.llm.llm_protocol import LLMService
 
+from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
 from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
     QueryProcessorConfig,
@@ -74,7 +75,7 @@ class HyDEProcessor(BaseQueryProcessor):
             priority=40,  # Higher priority than multi-query (runs earlier)
             config={
                 "include_original": True,
-                "model": "gpt-5-nano",
+                "model": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
                 "temperature": 0.7,  # Higher temp for creative generation
                 "max_tokens": 300,
                 "prompt_template": None,  # Will use DEFAULT_PROMPT_TEMPLATE at runtime

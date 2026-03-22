@@ -663,8 +663,12 @@ async def manage_email(
     agent=EMAILS_AGENT_NAME,
     name="draft_email",
     label="Draft Email",
-    description="Create an email draft in your inbox (Gmail or Outlook) that you can review and send later. Returns {success, draft_id}.",
-    tags=["emails", "draft", "compose", "graphql"],
+    description=(
+        "Create an email draft in your inbox (Gmail or Outlook). Works for both new emails and "
+        "replies — pass in_reply_to and thread_id to create a reply draft in an existing thread. "
+        "Returns {success, draft_id}."
+    ),
+    tags=["emails", "draft", "compose", "reply", "graphql"],
     group="Emails",
     icon="gmail",
     icon_type="custom",
@@ -676,9 +680,13 @@ async def draft_email(
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Create an email draft that appears in your connected email provider's drafts.
+    For replies, pass in_reply_to and thread_id so the draft lands in the correct thread.
 
     Args:
         to: Recipient email address.
@@ -687,6 +695,9 @@ async def draft_email(
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
+        in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
+        references: Space-separated Message-IDs for threading (from the email headers).
+        thread_id: Provider thread ID (e.g. Gmail threadId from thread data). Ensures draft appears in the thread.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="draft_email")
@@ -710,6 +721,12 @@ async def draft_email(
         variables["input"]["cc"] = cc.strip()
     if bcc and bcc.strip():
         variables["input"]["bcc"] = bcc.strip()
+    if in_reply_to and in_reply_to.strip():
+        variables["input"]["inReplyTo"] = in_reply_to.strip()
+    if references and references.strip():
+        variables["input"]["references"] = references.strip()
+    if thread_id and thread_id.strip():
+        variables["input"]["threadId"] = thread_id.strip()
     cleaned_attachments = await _resolve_tool_attachments(attachments)
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
@@ -736,8 +753,12 @@ async def draft_email(
     agent=EMAILS_AGENT_NAME,
     name="send_email",
     label="Send Email",
-    description="Send an email via your connected provider (Gmail or Outlook). Returns {success, message_id}.",
-    tags=["emails", "send", "graphql"],
+    description=(
+        "Send an email via your connected provider (Gmail or Outlook). Works for both new emails "
+        "and replies — pass in_reply_to and thread_id to send a reply in an existing thread. "
+        "Returns {success, message_id}."
+    ),
+    tags=["emails", "send", "reply", "graphql"],
     group="Emails",
     icon="gmail",
     icon_type="custom",
@@ -749,9 +770,13 @@ async def send_email(
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Send an email using the connected email integration (Google or Microsoft).
+    For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
 
     Args:
         to: Recipient email address.
@@ -760,6 +785,9 @@ async def send_email(
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
+        in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
+        references: Space-separated Message-IDs for threading.
+        thread_id: Provider thread ID (e.g. Gmail threadId). Ensures email appears in the thread.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="send_email")
@@ -783,6 +811,12 @@ async def send_email(
         variables["input"]["cc"] = cc.strip()
     if bcc and bcc.strip():
         variables["input"]["bcc"] = bcc.strip()
+    if in_reply_to and in_reply_to.strip():
+        variables["input"]["inReplyTo"] = in_reply_to.strip()
+    if references and references.strip():
+        variables["input"]["references"] = references.strip()
+    if thread_id and thread_id.strip():
+        variables["input"]["threadId"] = thread_id.strip()
     cleaned_attachments = await _resolve_tool_attachments(attachments)
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
@@ -802,3 +836,143 @@ async def send_email(
         "success": True,
         "message_id": send_result.get("message_id"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Thread Participant Lookup
+# ---------------------------------------------------------------------------
+
+SEARCH_THREAD_PARTICIPANTS_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      from { email }
+      to { email }
+      cc { email }
+    }
+  }
+}
+"""
+
+
+async def _resolve_thread_participants(
+    thread_id: str,
+    sender_email: str | None = None,
+    primary_recipient_email: str | None = None,
+    max_lookups: int = 5,
+) -> list[dict[str, Any]]:
+    """
+    Core logic for resolving external thread participants.
+    Returns list of dicts with name, email, and title for each external participant.
+    Used by both the get_thread_participants tool and the sidebar pre-compilation.
+    """
+    from tools.records.records_tools import SEARCH_SYNCLY_CONTACTS_QUERY
+
+    data = await execute_graphql(
+        "SearchSynclyEmails",
+        SEARCH_THREAD_PARTICIPANTS_QUERY,
+        {"input": {
+            "filters": {"threadId": {"values": [thread_id]}},
+            "limit": 50,
+        }},
+        tool_name="get_thread_participants",
+    )
+    emails_data = (data.get("searchSynclyEmails") or {}).get("data") or []
+
+    sender_domain = (sender_email or "").split("@")[-1].lower() if sender_email else ""
+    skip_emails = {
+        (sender_email or "").lower(),
+        (primary_recipient_email or "").lower(),
+    }
+
+    external_emails: set[str] = set()
+    for email in emails_data:
+        for field in ("from", "to", "cc"):
+            for recipient in email.get(field) or []:
+                addr = (recipient.get("email") or "").lower().strip()
+                if not addr or addr in skip_emails:
+                    continue
+                domain = addr.split("@")[-1]
+                if sender_domain and domain == sender_domain:
+                    continue
+                external_emails.add(addr)
+
+    if not external_emails:
+        return []
+
+    all_emails = list(external_emails)
+    lookup_emails = all_emails[:max_lookups]
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+
+    async def _lookup(addr: str) -> dict[str, Any]:
+        async with sem:
+            try:
+                result = await execute_graphql(
+                    "SearchSynclyContacts",
+                    SEARCH_SYNCLY_CONTACTS_QUERY,
+                    {"input": {"query": addr, "limit": 1}},
+                    tool_name="get_thread_participants",
+                )
+                contacts = (result or {}).get("searchSynclyContacts", {}).get("data", [])
+                if contacts:
+                    c = contacts[0]
+                    name = f"{c.get('firstName', '')} {c.get('lastName', '')}".strip()
+                    return {
+                        "email": addr,
+                        "name": name or addr,
+                        "title": c.get("title"),
+                        "account_id": c.get("accountId"),
+                    }
+            except Exception:
+                logger.debug("Contact lookup failed for %s", addr, exc_info=True)
+            return {"email": addr, "name": addr, "title": None, "account_id": None}
+
+    enriched = await asyncio.gather(*(_lookup(addr) for addr in lookup_emails))
+    unenriched = [
+        {"email": addr, "name": addr, "title": None, "account_id": None}
+        for addr in all_emails[max_lookups:]
+    ]
+    return list(enriched) + unenriched
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=EMAILS_AGENT_NAME,
+    name="get_thread_participants",
+    label="Get Thread Participants",
+    description=(
+        "Look up external participants in an email thread. Returns names, titles, and "
+        "account IDs for non-internal contacts found in the thread's from/to/cc fields. "
+        "Excludes the sender and primary recipient (pass those to filter them out)."
+    ),
+    tags=["emails", "contacts", "thread", "graphql"],
+    group="Emails",
+    icon="gmail",
+    icon_type="custom",
+    source_type="emails",
+)
+async def get_thread_participants(
+    thread_id: str,
+    sender_email: str | None = None,
+    primary_recipient_email: str | None = None,
+) -> dict[str, Any]:
+    """
+    Get external participants in an email thread with CRM contact details.
+
+    Args:
+        thread_id: Thread ID to look up participants for.
+        sender_email: Sender's email to exclude from results.
+        primary_recipient_email: Primary recipient's email to exclude from results.
+    """
+    if not thread_id or not thread_id.strip():
+        raise ToolError(
+            "thread_id is required.",
+            tool_name="get_thread_participants",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    participants = await _resolve_thread_participants(
+        thread_id.strip(), sender_email, primary_recipient_email,
+    )
+    return {"participants": participants, "count": len(participants)}

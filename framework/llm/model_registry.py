@@ -31,6 +31,7 @@ class ReasoningEffort(str, Enum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+    XHIGH = "xhigh"
 
 
 @dataclass
@@ -170,6 +171,75 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ["minimal", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.00005, "output": 0.0004},
         max_tokens=8192,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+    ),
+    # GPT-5.4: supports none, low, medium, high, xhigh - fixed temperature=1.0
+    "gpt-5.4": ModelSpec(
+        "GPT-5.4",
+        1050000,
+        "openai",
+        "Frontier model for agentic, coding, and professional workflows",
+        ["none", "low", "medium", "high", "xhigh"],
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+    ),
+    "openai/gpt-5.4": ModelSpec(
+        "GPT-5.4",
+        1050000,
+        "openai",
+        "Frontier model for agentic, coding, and professional workflows",
+        ["none", "low", "medium", "high", "xhigh"],
+        cost_per_1k_tokens={"input": 0.0025, "output": 0.015},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+    ),
+    # GPT-5.4-mini: supports reasoning - fixed temperature=1.0
+    "gpt-5.4-mini": ModelSpec(
+        "GPT-5.4 mini",
+        400000,
+        "openai",
+        "Strongest mini model for coding, computer use, and subagents",
+        ["low", "medium", "high"],
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+    ),
+    "openai/gpt-5.4-mini": ModelSpec(
+        "GPT-5.4 mini",
+        400000,
+        "openai",
+        "Strongest mini model for coding, computer use, and subagents",
+        ["low", "medium", "high"],
+        cost_per_1k_tokens={"input": 0.00075, "output": 0.0045},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+    ),
+    # GPT-5.4-nano: fast, cost-efficient for high-volume tasks - fixed temperature=1.0
+    "gpt-5.4-nano": ModelSpec(
+        "GPT-5.4 nano",
+        400000,
+        "openai",
+        "Cheapest GPT-5.4-class model for high-volume tasks",
+        ["low", "medium", "high"],
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+    ),
+    "openai/gpt-5.4-nano": ModelSpec(
+        "GPT-5.4 nano",
+        400000,
+        "openai",
+        "Cheapest GPT-5.4-class model for high-volume tasks",
+        ["low", "medium", "high"],
+        cost_per_1k_tokens={"input": 0.0002, "output": 0.00125},
+        max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
         max_temperature=1.0,
