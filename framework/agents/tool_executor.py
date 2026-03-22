@@ -284,7 +284,7 @@ class ToolExecutor:
                 tool_results[tool_call_id] = {
                     "tool_name": tool_name,
                     "result": result,
-                    "success": existing_status not in {"failed"},
+                    "success": existing_status not in {"failed", "cancelled"},
                 }
                 _record_background_task(result, tool_name)
                 return result

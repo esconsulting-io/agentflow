@@ -522,6 +522,8 @@ async def email_threads(
         if not isinstance(email, dict):
             continue
         tid = email.get("threadId") or email.get("messageId") or ""
+        if not tid:
+            continue
         threads_map.setdefault(tid, []).append(email)
 
     grouped_threads: list[dict[str, Any]] = []
@@ -856,7 +858,8 @@ async def _resolve_thread_participants(
         }},
         tool_name="get_thread_participants",
     )
-    emails_data = (data.get("searchSynclyEmails") or {}).get("data") or []
+    raw_data = (data.get("searchSynclyEmails") or {}).get("data") or []
+    emails_data = [e for e in raw_data if isinstance(e, dict)]
 
     sender_domain = (sender_email or "").split("@")[-1].lower() if sender_email else ""
     skip_emails = {
@@ -867,7 +870,12 @@ async def _resolve_thread_participants(
     external_emails: set[str] = set()
     for email in emails_data:
         for field in ("from", "to", "cc"):
-            for recipient in email.get(field) or []:
+            recipients = email.get(field) or []
+            if not isinstance(recipients, list):
+                continue
+            for recipient in recipients:
+                if not isinstance(recipient, dict):
+                    continue
                 addr = (recipient.get("email") or "").lower().strip()
                 if not addr or addr in skip_emails:
                     continue

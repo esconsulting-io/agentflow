@@ -449,34 +449,45 @@ async def query_emails(
         raise HTTPException(status_code=503, detail="Email service not available")
 
     try:
-        query_input: dict[str, object] = {
+        base_input: dict[str, object] = {
             "days": request.days,
             "limit": request.limit,
             "offset": request.offset,
         }
         if request.direction and request.direction.strip():
-            query_input["direction"] = request.direction.strip().upper()
-        if account_ids:
-            query_input["accountIds"] = account_ids
-        if sender_emails:
-            query_input["senderEmails"] = sender_emails
-        if recipient_emails:
-            query_input["recipientEmails"] = recipient_emails
+            base_input["direction"] = request.direction.strip().upper()
 
-        result = await client.execute(
-            "SearchSynclyEmails",
-            FETCH_RELATED_EMAILS_QUERY,
-            variables={"input": query_input},
-            profile="default",
-            bearer_token_override=credentials.credentials if credentials else None,
-        )
-        search_result = _extract_graphql_result(result, "searchSynclyEmails")
-        payload = search_result.get("data") if isinstance(search_result, dict) else search_result
-        if not isinstance(payload, list):
-            payload = []
+        filter_groups: list[dict[str, object]] = []
+        if account_ids:
+            filter_groups.append({"accountIds": account_ids})
+        if sender_emails:
+            filter_groups.append({"senderEmails": sender_emails})
+        if recipient_emails:
+            filter_groups.append({"recipientEmails": recipient_emails})
+
+        bearer = credentials.credentials if credentials else None
+
+        async def _run_query(extra: dict[str, object]) -> list[dict[str, Any]]:
+            query_input = {**base_input, **extra}
+            result = await client.execute(
+                "SearchSynclyEmails",
+                FETCH_RELATED_EMAILS_QUERY,
+                variables={"input": query_input},
+                profile="default",
+                bearer_token_override=bearer,
+            )
+            search_result = _extract_graphql_result(result, "searchSynclyEmails")
+            payload = search_result.get("data") if isinstance(search_result, dict) else search_result
+            return payload if isinstance(payload, list) else []
+
+        if len(filter_groups) <= 1:
+            all_items = await _run_query(filter_groups[0] if filter_groups else {})
+        else:
+            results_per_group = await asyncio.gather(*[_run_query(fg) for fg in filter_groups])
+            all_items = [item for group in results_per_group for item in group]
 
         merged: dict[str, RelatedEmail] = {}
-        for item in payload:
+        for item in all_items:
             mapped = _map_fetch_email_row(item)
             if mapped.message_id:
                 merged[mapped.message_id] = mapped
