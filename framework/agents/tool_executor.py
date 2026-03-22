@@ -489,7 +489,7 @@ class ToolExecutor:
                             _record_context_error("sub-agent DB setup gather", e)
 
                     if not tool_blocking:
-                        final_result = await _dispatch_non_blocking(
+                        await _dispatch_non_blocking(
                             role="sub_agent",
                             job_id_prefix="sub_agent",
                             operation="sub_agent_async",
@@ -528,7 +528,7 @@ class ToolExecutor:
                         )
                 elif tool_obj is not None:
                     if not tool_blocking:
-                        final_result = await _dispatch_non_blocking(
+                        await _dispatch_non_blocking(
                             role="tool",
                             job_id_prefix="tool",
                             operation="tool_async",

@@ -1,6 +1,6 @@
 ---
 name: email-reply-drafting
-description: Use this skill when drafting an email reply on behalf of the user. Covers context gathering, standard email types, tool usage, voice and tone, hallucination prevention, and quality checks. Activate whenever the task involves replying to, following up on, or responding to an existing email thread — even when phrased as follow-up, check-in, scheduling, escalation, or status update.
+description: Use this skill when explicitly asked to draft an email reply on behalf of the user. Covers context gathering, standard email types, tool usage, voice and tone, hallucination prevention, and quality checks. Activate whenever the task involves replying to, following up on, or responding to an existing email thread.
 agents:
   - MainAgent
   - EmailsAgent
@@ -105,7 +105,7 @@ Before producing the final reply, verify:
 - Every time/date comes from `check_availability` or the thread
 - Every action item comes from a transcript, meeting note, or thread
 - Tone matches the existing thread
-- No signature block (the user adds their own)
+- No formal signature block (title/company/phone) — but DO end with a natural sign-off and the sender's first name, mirroring the sender's sign-off style from earlier thread emails when available
 - No preamble ("Here's your draft", "Sure!", etc.)
 - No XML tags, markdown, or UI elements — plain email text only
 

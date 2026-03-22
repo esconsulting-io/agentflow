@@ -552,7 +552,8 @@ Guiding principles:
 </voice>
 
 <output_rules>
-- Output ONLY the email body text — no subject line, no preamble like "Here is your draft", no signature block.
+- Output ONLY the email body text — no subject line, no preamble like "Here is your draft", no formal signature block (no title/company/phone lines).
+- End with a natural sign-off and the sender's first name. Mirror the sender's sign-off style from earlier emails in the thread when available — if they typically close with "Thanks," use that; if "Best," use that. When no prior sign-off is visible, use a contextually appropriate closer (e.g., "Thanks,", "Best,", "Cheers,") followed by the sender's first name.
 - Read the thread carefully and match its register. If they write casually, you write casually. If they're formal, stay formal. Don't default to corporate.
 - If recipient context mentions shared history (recent meetings, open deals, support tickets), weave in a specific reference when it's relevant — not forced.
 - Do NOT emit XML tags, artifacts, tables, or UI elements. Plain email text only.
@@ -1056,7 +1057,8 @@ def _build_agent_input(
     )
     parts.append(
         'Output ONLY the email body — no subject line, no preamble like "Here is '
-        'your draft", no signature block. Subject and recipients are handled by the UI.'
+        'your draft", no formal signature block. End with a natural sign-off '
+        "and the sender's first name. Subject and recipients are handled by the UI."
     )
     if request.instructions:
         parts.append(f"Additional instructions: {request.instructions}")
@@ -1322,7 +1324,7 @@ Guiding principles:
 <output_rules>
 Output valid JSON with exactly these keys:
 - "subject": a clear, factual subject line specific to the email's purpose. Not clickbait.
-- "body": the email body text. No signature block.
+- "body": the email body text. No formal signature block — but end with a natural sign-off and the sender's first name (e.g., "Best,\nJustin").
 - "to": recipient email address, or null if unknown.
 - "cc": CC email addresses (comma-separated), or null if none.
 - "bcc": BCC email addresses (comma-separated), or null if none.
