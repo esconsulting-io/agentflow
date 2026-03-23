@@ -1106,7 +1106,7 @@ def _text_to_html_paragraphs(text: str) -> str:
     )
 
 
-def _build_draft_request_context(
+async def _build_draft_request_context(
     *,
     user: Any,
     user_settings: dict[str, Any],
@@ -1141,7 +1141,7 @@ def _build_draft_request_context(
         }
 
     runtime_blocks: dict[str, str] = {}
-    kb_context = get_knowledge_bases_context()
+    kb_context = await get_knowledge_bases_context()
     if kb_context:
         runtime_blocks["knowledge_bases"] = kb_context
     if runtime_blocks:
@@ -1269,7 +1269,7 @@ async def draft_reply_with_ai(
         request, thread_emails, recipient_context, participant_context, recipient_email=recipient_email,
     )
 
-    request_context = _build_draft_request_context(
+    request_context = await _build_draft_request_context(
         user=user,
         user_settings=user_settings,
         user_profile=user_profile,
@@ -1465,7 +1465,7 @@ async def draft_email_with_ai(
 
     agent_input = _build_compose_agent_input(request, recipient_context)
 
-    request_context = _build_draft_request_context(
+    request_context = await _build_draft_request_context(
         user=user,
         user_settings=user_settings,
         user_profile=user_profile,

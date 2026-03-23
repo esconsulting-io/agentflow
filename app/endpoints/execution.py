@@ -649,7 +649,7 @@ async def chat_with_agent(
         runtime_blocks: dict[str, str] = {}
         if sfdc_block:
             runtime_blocks["salesforce_context"] = sfdc_block
-        kb_context = get_knowledge_bases_context()
+        kb_context = await get_knowledge_bases_context()
         if kb_context:
             runtime_blocks["knowledge_bases"] = kb_context
         if runtime_blocks:
