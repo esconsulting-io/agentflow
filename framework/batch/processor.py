@@ -871,7 +871,15 @@ async def _execute_background_job(
     """
     background_result: Any = None
     success = False
-    started = await mark_processing(job_id)
+    try:
+        started = await mark_processing(job_id)
+    except Exception:
+        logger.warning("mark_processing raised for %s job %s; cleaning up", role, job_id, exc_info=True)
+        with contextlib.suppress(Exception):
+            if hasattr(runner, "aclose"):
+                await runner.aclose()
+        await deregister_call(tool_call_id)
+        return
     if not started:
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
@@ -887,7 +895,6 @@ async def _execute_background_job(
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
     except Exception as e:
         logger.warning("Failed to mark %s job as running (tool_call_id=%s): %s", role, tool_call_id, e)
-    try:
         background_result = await _await_background_runner_result(
             runner=runner,
             conversation_id=conversation_id,

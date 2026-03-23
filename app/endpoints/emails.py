@@ -456,10 +456,10 @@ async def query_emails(
         }
         if request.direction and request.direction.strip():
             base_input["direction"] = request.direction.strip().upper()
+        if account_ids:
+            base_input["accountIds"] = account_ids
 
         filter_groups: list[dict[str, object]] = []
-        if account_ids:
-            filter_groups.append({"accountIds": account_ids})
         if sender_emails:
             filter_groups.append({"senderEmails": sender_emails})
         if recipient_emails:
@@ -1190,7 +1190,7 @@ async def _run_draft_agent(
     return draft_text
 
 
-async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+async def _load_user_context(user: Any) -> list[dict[str, Any]]:
     """Load user settings (personalization) and profile (title, department) in parallel."""
     from framework.services.settings_service import get_settings_service
 
