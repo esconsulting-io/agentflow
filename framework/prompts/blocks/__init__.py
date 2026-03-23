@@ -198,7 +198,6 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "datetime": "context",
     "examples": "context",
     "custom": "context",
-    "knowledge_bases": "context",
     "available_skills": "context",
     "salesforce_mappings": "context",
     "salesforce_user_summary": "context",
