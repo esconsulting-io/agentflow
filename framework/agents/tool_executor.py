@@ -715,7 +715,10 @@ class ToolExecutor:
                         else:
                             output_data = None
                         if is_cancelled and not is_cancelled_result:
-                            output_data = {"cancelled": True}
+                            if isinstance(output_data, dict):
+                                output_data["cancelled"] = True
+                            else:
+                                output_data = {"cancelled": True}
                         exec_status = (
                             "cancelled"
                             if is_cancelled

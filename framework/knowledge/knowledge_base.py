@@ -477,9 +477,10 @@ class KnowledgeBase:
             from config.settings import DEFAULT_EMBEDDING_MODEL
 
             model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+            supports_dimensions = "text-embedding-3" in model
             self._embedder = LiteLLMEmbedder(
                 model=model,
-                dimensions=DEFAULT_EMBEDDING_DIMENSION,
+                dimensions=DEFAULT_EMBEDDING_DIMENSION if supports_dimensions else None,
             )
 
         return self._embedder
