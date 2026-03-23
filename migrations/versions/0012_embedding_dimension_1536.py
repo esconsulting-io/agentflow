@@ -4,8 +4,10 @@ Revision ID: 0012_embedding_1536
 Revises: 0011_cached_results
 Create Date: 2026-03-23
 
-Drops existing chunks (trivial dev data) and rebuilds the column +
-HNSW index at 1536 dimensions to match text-embedding-3-small native output.
+WARNING: Destructive — DELETEs all kb_documents rows because pgvector cannot
+cast between dimensions in-place. Safe only in dev (no production data yet).
+Rebuilds the column + HNSW index at 1536 dimensions to match
+text-embedding-3-small native output.
 """
 
 import sqlalchemy as sa

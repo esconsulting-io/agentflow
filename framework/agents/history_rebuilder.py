@@ -330,6 +330,7 @@ class _HistoryRebuilder:
                 conv,
                 parent,
             )
+            all_ids_to_strip: set[str] = set()
             for idx, msg in enumerate(self._history):
                 role = _normalize_role(msg.get("role"))
                 tcs = msg.get("tool_calls")
@@ -337,7 +338,9 @@ class _HistoryRebuilder:
                     tc_ids = {tc.get("id") for tc in tcs if isinstance(tc, dict)}
                     if tc_ids & missing:
                         messages_to_remove.add(idx)
-                elif role == "tool" and msg.get("tool_call_id") in missing:
+                        all_ids_to_strip.update(tc_ids)
+            for idx, msg in enumerate(self._history):
+                if _normalize_role(msg.get("role")) == "tool" and msg.get("tool_call_id") in all_ids_to_strip:
                     messages_to_remove.add(idx)
 
         if messages_to_remove:
