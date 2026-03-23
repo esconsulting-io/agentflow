@@ -895,6 +895,7 @@ async def _execute_background_job(
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
     except Exception as e:
         logger.warning("Failed to mark %s job as running (tool_call_id=%s): %s", role, tool_call_id, e)
+    try:
         background_result = await _await_background_runner_result(
             runner=runner,
             conversation_id=conversation_id,
