@@ -55,18 +55,34 @@ Return valid JSON with these keys:
 
 
 def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
-    """Extract raw transcript text from the transcript objects returned by the meeting query."""
+    """Extract raw transcript text from the transcript objects returned by the meeting query.
+
+    Recall transcript format: each entry has participant.name and words[].text.
+    """
     for t in transcripts:
         raw = t.get("raw")
         if isinstance(raw, str) and raw.strip():
             return raw
         if isinstance(raw, list):
-            text = "\n".join(
-                f"{entry.get('speaker', 'Unknown')}: {entry.get('text', '')}"
-                for entry in raw if isinstance(entry, dict)
-            )
-            if text.strip():
-                return text
+            lines: list[str] = []
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                participant = entry.get("participant") or {}
+                speaker = participant.get("name") if isinstance(participant, dict) else None
+                speaker = speaker or "Unknown"
+                words = entry.get("words")
+                if isinstance(words, list):
+                    text = " ".join(
+                        w.get("text", "") for w in words if isinstance(w, dict)
+                    ).strip()
+                else:
+                    text = str(entry.get("text", "")).strip()
+                if text:
+                    lines.append(f"{speaker}: {text}")
+            joined = "\n".join(lines)
+            if joined.strip():
+                return joined
     return None
 
 

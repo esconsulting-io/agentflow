@@ -471,9 +471,17 @@ class _HistoryRebuilder:
         force_empty_content: bool = False,
         seq_hint: int | None = None,
     ) -> None:
+        tool_calls = self._build_tool_calls(tool_parts)
+        if not tool_calls:
+            if content:
+                self._append(
+                    {"role": MessageRole.ASSISTANT, "content": content},
+                    seq_hint,
+                )
+            return
         msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
-            "tool_calls": self._build_tool_calls(tool_parts),
+            "tool_calls": tool_calls,
         }
         if content:
             msg["content"] = content
