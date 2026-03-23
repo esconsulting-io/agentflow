@@ -1218,12 +1218,16 @@ async def _load_user_context(user: Any) -> list[dict[str, Any]]:
 
     async def _load_profile() -> dict[str, Any]:
         try:
+            from framework.context.tool_context import get_bearer_token
+
             client = await get_graphql_client()
             if client is None:
                 return {}
+            bearer = get_bearer_token()
             data = await client.execute(
                 "MeProfile",
                 "query MeProfile { me { title department managedReps { userId } } }",
+                bearer_token_override=bearer,
             )
             me = (data or {}).get("me") if isinstance(data, dict) else None
             if not isinstance(me, dict):

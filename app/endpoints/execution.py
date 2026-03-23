@@ -647,7 +647,7 @@ async def chat_with_agent(
         )
         from framework.prompts.blocks import get_knowledge_bases_context
 
-        runtime_blocks: dict[str, str] = {}
+        runtime_blocks: dict[str, str] = request_context.get("runtime_prompt_blocks", {})
         if sfdc_block:
             runtime_blocks["salesforce_context"] = sfdc_block
         kb_context = await get_knowledge_bases_context()
