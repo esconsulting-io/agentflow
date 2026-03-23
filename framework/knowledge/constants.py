@@ -28,8 +28,8 @@ DEFAULT_MAX_TOKENS_PER_CHUNK = 1500
 # Semantic similarity threshold for semantic chunking
 DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.76
 
-# Default embedding dimension (for sentence-transformers all-MiniLM-L6-v2)
-DEFAULT_EMBEDDING_DIMENSION = 384
+# Default embedding dimension (OpenAI text-embedding-3-small native)
+DEFAULT_EMBEDDING_DIMENSION = 1536
 
 
 # =============================================================================
