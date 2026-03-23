@@ -37,7 +37,12 @@ async def summarize_transcript(
 
     set_request_tool_context(current_user=user, credentials=credentials)
 
-    result = await run_summarize(request.meeting_id, force=request.force)
+    try:
+        result = await run_summarize(request.meeting_id, force=request.force)
+    except Exception:
+        logger.exception("Transcript summarization failed for meeting %s", request.meeting_id)
+        raise HTTPException(status_code=502, detail="Transcript summarization failed.")
+
     if not result:
         raise HTTPException(status_code=404, detail="No transcript found for this meeting.")
 

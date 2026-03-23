@@ -1,4 +1,9 @@
-"""Shared transcript summarization with writeback to the Core API."""
+"""Shared transcript summarization via LLM.
+
+Note: the Core API schema does not yet have transcriptSummary / transcriptActionItems /
+transcriptRisks fields or a SaveTranscriptSummary mutation. Until those are added,
+every call generates a fresh summary (no server-side caching).
+"""
 
 from __future__ import annotations
 
@@ -21,21 +26,9 @@ GET_MEETING_WITH_TRANSCRIPT_QUERY = """
 query MeetingWithTranscript($uuid: ID!) {
   meeting(uuid: $uuid) {
     uuid
-    transcriptSummary
-    transcriptActionItems
-    transcriptRisks
     transcripts {
-      meetingId botId createdAt participantNames raw
+      meetingId createdAt participantNames raw
     }
-  }
-}
-"""
-
-SAVE_TRANSCRIPT_SUMMARY_MUTATION = """
-mutation SaveTranscriptSummary($input: SaveTranscriptSummaryInput!) {
-  saveTranscriptSummary(input: $input) {
-    success
-    meetingUuid
   }
 }
 """
@@ -71,13 +64,7 @@ def _extract_transcript_text(transcripts: list[dict[str, Any]]) -> str | None:
 
 
 async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[str, Any] | None:
-    """
-    Summarize a meeting transcript. Single GQL query fetches both existing summary
-    and transcript text (pulled from Recall directly — no Snowflake dependency).
-
-    Returns persisted summary if already summarized (and force=False);
-    otherwise generates via LLM and writes back to MySQL + Snowflake.
-    """
+    """Fetch transcript text via GraphQL and generate an LLM summary."""
     data = await execute_graphql(
         "MeetingWithTranscript",
         GET_MEETING_WITH_TRANSCRIPT_QUERY,
@@ -87,17 +74,6 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
     meeting = data.get("meeting") if isinstance(data, dict) else None
     if not meeting:
         return None
-
-    if not force:
-        existing_summary = meeting.get("transcriptSummary")
-        if existing_summary:
-            return {
-                "meeting_id": meeting_id,
-                "summary": existing_summary,
-                "action_items": meeting.get("transcriptActionItems") or [],
-                "risks": meeting.get("transcriptRisks") or [],
-                "has_transcript": True,
-            }
 
     transcripts = meeting.get("transcripts") or []
     transcript_text = _extract_transcript_text(transcripts)
@@ -133,32 +109,10 @@ async def summarize_transcript(meeting_id: str, *, force: bool = False) -> dict[
             logger.warning("Failed to parse transcript summary JSON for meeting %s", meeting_id)
             return None
 
-    summary = parsed.get("summary", "")
-    action_items = parsed.get("action_items", [])
-    risks = parsed.get("risks", [])
-
-    try:
-        await execute_graphql(
-            "SaveTranscriptSummary",
-            SAVE_TRANSCRIPT_SUMMARY_MUTATION,
-            {
-                "input": {
-                    "meetingUuid": meeting_id,
-                    "summary": summary,
-                    "actionItems": action_items,
-                    "risks": risks,
-                    "model": DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
-                }
-            },
-            tool_name="get_transcript_summary",
-        )
-    except Exception:
-        logger.warning("Failed to write transcript summary back to API for meeting %s", meeting_id, exc_info=True)
-
     return {
         "meeting_id": meeting_id,
-        "summary": summary,
-        "action_items": action_items,
-        "risks": risks,
+        "summary": parsed.get("summary", ""),
+        "action_items": parsed.get("action_items", []),
+        "risks": parsed.get("risks", []),
         "has_transcript": True,
     }
