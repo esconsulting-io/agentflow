@@ -1098,12 +1098,25 @@ async def _gather_thread_participants_context(
 
 
 def _text_to_html_paragraphs(text: str) -> str:
+    """Convert plain text to HTML paragraphs suitable for email.
+
+    Consecutive non-blank lines are joined with <br> inside a single <p>.
+    Blank lines create paragraph breaks (<p> boundaries).
+    """
     from html import escape
 
-    return "".join(
-        f"<p>{escape(line)}</p>" if line.strip() else "<p><br></p>"
-        for line in text.strip().splitlines()
-    )
+    paragraphs: list[str] = []
+    current_lines: list[str] = []
+    for line in text.strip().splitlines():
+        if line.strip():
+            current_lines.append(escape(line))
+        else:
+            if current_lines:
+                paragraphs.append(f"<p>{'<br>'.join(current_lines)}</p>")
+                current_lines = []
+    if current_lines:
+        paragraphs.append(f"<p>{'<br>'.join(current_lines)}</p>")
+    return "".join(paragraphs) if paragraphs else ""
 
 
 async def _build_draft_request_context(
