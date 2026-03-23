@@ -1,5 +1,5 @@
 """
-Conversation-scoped in-memory cache for large tool results.
+Conversation-scoped cache for large tool results, backed by PostgreSQL.
 
 Stores full tool result data so only compact summaries need to live
 in the LLM conversation history, saving context window space.
@@ -10,78 +10,98 @@ for inline artifact expansion.
 import uuid
 from typing import Any
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
+
+from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+CACHED_RESULTS_TABLE = sa.Table(
+    "cached_results",
+    sa.MetaData(),
+    sa.Column("cache_id", sa.String(20), primary_key=True),
+    sa.Column("conversation_id", sa.String(255), nullable=False),
+    sa.Column("data", JSONB, nullable=False),
+    sa.Column("items_key", sa.String(255), nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
+)
+
 
 class ResultCache:
-    """Conversation-scoped cache for large tool results."""
+    """Conversation-scoped cache for large tool results, stored in PostgreSQL."""
 
-    MAX_PER_CONVERSATION = 50
-
-    def __init__(self) -> None:
-        # conversation_id → cache_id → {data, items_key}
-        self._store: dict[str, dict[str, dict]] = {}
-
-    def store(
+    async def store(
         self,
         conversation_id: str,
         data: dict,
         *,
         items_key: str | None = None,
     ) -> str:
-        """Store result, return cache_id (format: cr_<uuid12>).
-
-        Args:
-            conversation_id: Conversation scope.
-            data: Full tool result dict.
-            items_key: Dot-path to the items list inside *data*
-                       (e.g. "records", "meetings", "tasks.data").
-                       Used by get_items() for artifact expansion.
-        """
+        """Store result in Postgres, return cache_id (format: cr_<uuid12>)."""
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
-        bucket = self._store.setdefault(conversation_id, {})
-
-        # Evict oldest entries if over limit (dict preserves insertion order)
-        while len(bucket) >= self.MAX_PER_CONVERSATION:
-            oldest_key = next(iter(bucket))
-            del bucket[oldest_key]
-
-        bucket[cache_id] = {"data": data, "items_key": items_key}
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.insert(CACHED_RESULTS_TABLE).values(
+                    cache_id=cache_id,
+                    conversation_id=conversation_id,
+                    data=data,
+                    items_key=items_key,
+                )
+            )
+            await session.commit()
         return cache_id
 
-    def get(self, conversation_id: str, cache_id: str) -> dict | None:
+    async def get(self, conversation_id: str, cache_id: str) -> dict | None:
         """Retrieve full cached result dict."""
-        bucket = self._store.get(conversation_id)
-        if not bucket:
-            return None
-        entry = bucket.get(cache_id)
-        return entry["data"] if entry else None
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(CACHED_RESULTS_TABLE.c.data).where(
+                    CACHED_RESULTS_TABLE.c.cache_id == cache_id,
+                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+                )
+            )
+            row = result.first()
+        return row.data if row else None
 
-    def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None:
-        """Retrieve just the items array for artifact expansion.
+    async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None:
+        """Retrieve just the items array for artifact expansion."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(CACHED_RESULTS_TABLE.c.data, CACHED_RESULTS_TABLE.c.items_key).where(
+                    CACHED_RESULTS_TABLE.c.cache_id == cache_id,
+                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+                )
+            )
+            row = result.first()
 
-        Returns None if cache_id not found or no items_key was stored.
-        """
-        bucket = self._store.get(conversation_id)
-        if not bucket:
-            return None
-        entry = bucket.get(cache_id)
-        if not entry or not entry.get("items_key"):
+        if not row or not row.items_key:
             return None
 
-        # Support dot-path keys like "tasks.data"
-        obj: Any = entry["data"]
-        for part in entry["items_key"].split("."):
+        obj: Any = row.data
+        for part in row.items_key.split("."):
             if isinstance(obj, dict):
                 obj = obj.get(part)
             else:
                 return None
         return obj if isinstance(obj, list) else None
 
-    def clear_conversation(self, conversation_id: str) -> None:
-        """Evict all entries for a conversation."""
-        self._store.pop(conversation_id, None)
+    async def clear_conversation(self, conversation_id: str) -> None:
+        """Delete all entries for a conversation."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.delete(CACHED_RESULTS_TABLE).where(
+                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+                )
+            )
+            await session.commit()
 
 
-# Module-level singleton
 _cache = ResultCache()
 
 

@@ -144,7 +144,7 @@ _REGISTRY: dict[str, _CacheConfig] = {
 # ---------------------------------------------------------------------------
 
 
-def maybe_cache_result(
+async def cache_large_result(
     result: Any,
     tool_name: str,
     conversation_id: str | None,
@@ -161,7 +161,7 @@ def maybe_cache_result(
         return None
 
     cache = get_result_cache()
-    cache_id = cache.store(conversation_id, result, items_key=config.items_key)
+    cache_id = await cache.store(conversation_id, result, items_key=config.items_key)
     summary = config.summarizer(result, tool_name)
     return {
         "cache_id": cache_id,
