@@ -873,8 +873,9 @@ async def _execute_background_job(
     success = False
     started = await mark_processing(job_id)
     if not started:
-        if hasattr(runner, "aclose"):
-            await runner.aclose()
+        with contextlib.suppress(Exception):
+            if hasattr(runner, "aclose"):
+                await runner.aclose()
         await deregister_call(tool_call_id)
         logger.info(
             "Skipping background %s job because job is not queued",

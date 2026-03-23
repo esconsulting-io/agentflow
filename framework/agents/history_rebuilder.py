@@ -255,9 +255,12 @@ class _HistoryRebuilder:
             if role != "assistant":
                 continue
             tool_calls = msg.get("tool_calls")
-            if not tool_calls:
+            if not isinstance(tool_calls, list) or not tool_calls:
                 continue
             for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    messages_to_remove.add(idx)
+                    break
                 tc_id = tc.get("id")
                 if not isinstance(tc_id, str) or not tc_id.strip():
                     logger.warning(
@@ -329,8 +332,9 @@ class _HistoryRebuilder:
             )
             for idx, msg in enumerate(self._history):
                 role = _normalize_role(msg.get("role"))
-                if role == "assistant" and msg.get("tool_calls"):
-                    tc_ids = {tc.get("id") for tc in msg["tool_calls"]}
+                tcs = msg.get("tool_calls")
+                if role == "assistant" and isinstance(tcs, list) and tcs:
+                    tc_ids = {tc.get("id") for tc in tcs if isinstance(tc, dict)}
                     if tc_ids & missing:
                         messages_to_remove.add(idx)
                 elif role == "tool" and msg.get("tool_call_id") in missing:

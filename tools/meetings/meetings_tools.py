@@ -164,13 +164,19 @@ async def _resolve_record_id(record_name: str) -> str:
         {"input": {"query": record_name, "limit": 1}},
         tool_name="_resolve_record",
     )
-    accounts = (data.get("searchSynclyAccounts") or {}).get("data") or [] if isinstance(data, dict) else []
+    accounts = ((data.get("searchSynclyAccounts") or {}).get("data") or []) if isinstance(data, dict) else []
     if not accounts:
         raise ToolError(
             f"No account found matching '{record_name}'.",
             tool_name="search_meetings",
         )
-    return accounts[0]["accountId"]
+    account_id = accounts[0].get("accountId") if isinstance(accounts[0], dict) else None
+    if not account_id:
+        raise ToolError(
+            f"Account matching '{record_name}' has no accountId.",
+            tool_name="search_meetings",
+        )
+    return account_id
 
 
 async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:

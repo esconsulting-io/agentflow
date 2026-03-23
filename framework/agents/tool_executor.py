@@ -503,6 +503,10 @@ class ToolExecutor:
                                 "initial_seq": context.seq_counter,
                             },
                         )
+                        completed_count += 1
+                        if completed_count == expected_tools:
+                            with contextlib.suppress(Exception):
+                                await event_queue.put(None)
                         return
                     else:
                         runner = sub_agent.run(
@@ -538,6 +542,10 @@ class ToolExecutor:
                             raw_args=raw_args,
                             display_metadata=display_metadata,
                         )
+                        completed_count += 1
+                        if completed_count == expected_tools:
+                            with contextlib.suppress(Exception):
+                                await event_queue.put(None)
                         return
                     else:
                         runner = tool_obj.run(

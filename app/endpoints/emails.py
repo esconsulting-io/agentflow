@@ -1254,7 +1254,11 @@ async def draft_reply_with_ai(
             None,
         )
         if target:
-            recipient_email = _first_email_address(target.get("from"))
+            direction = (target.get("direction") or "").upper()
+            if direction == "OUTBOUND":
+                recipient_email = _first_email_address(target.get("to"))
+            else:
+                recipient_email = _first_email_address(target.get("from"))
 
     resolved_thread_id = request.thread_id
     if not resolved_thread_id and thread_emails:

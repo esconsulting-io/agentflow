@@ -270,7 +270,8 @@ def _format_message_timestamp(client_timezone: str | None) -> str:
     if client_timezone:
         try:
             now_local = now_utc.astimezone(ZoneInfo(client_timezone))
-            return now_local.strftime(f"[%a %Y-%m-%d %H:%M {client_timezone}]")
+            ts = now_local.strftime("[%a %Y-%m-%d %H:%M")
+            return f"{ts} {client_timezone}]"
         except Exception:
             pass
     return now_utc.strftime("[%a %Y-%m-%d %H:%M UTC]")

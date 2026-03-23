@@ -887,7 +887,7 @@ async def _resolve_thread_participants(
     if not external_emails:
         return []
 
-    all_emails = list(external_emails)
+    all_emails = sorted(external_emails)
     lookup_emails = all_emails[:max_lookups]
 
     contact_map: dict[str, dict[str, Any]] = {}
