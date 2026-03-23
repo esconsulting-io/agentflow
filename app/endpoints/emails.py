@@ -701,7 +701,7 @@ async def _fetch_thread_emails(
                     profile="default",
                     bearer_token_override=bearer,
                 )
-                raw = body_data.get("getEmailBody") if isinstance(body_data, dict) else None
+                raw = _extract_graphql_result(body_data, "getEmailBody")
                 email["body"] = _strip_html(raw) if raw else None
             except Exception:
                 logger.debug("Failed to fetch email body for %s", email.get("emailId"), exc_info=True)

@@ -79,19 +79,22 @@ async def get_knowledge_bases_context(
     from framework.database.connection import get_database
     from framework.database.migration_models import KnowledgeBaseModel
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(
-                KnowledgeBaseModel.id,
-                KnowledgeBaseModel.name,
-                KnowledgeBaseModel.description,
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(
+                    KnowledgeBaseModel.id,
+                    KnowledgeBaseModel.name,
+                    KnowledgeBaseModel.description,
+                )
+                .where(KnowledgeBaseModel.is_active)
+                .order_by(KnowledgeBaseModel.name)
+                .limit(max_kbs + 1)
             )
-            .where(KnowledgeBaseModel.is_active)
-            .order_by(KnowledgeBaseModel.name)
-            .limit(max_kbs + 1)
-        )
-        rows = result.all()
+            rows = result.all()
+    except Exception:
+        return ""
 
     if not rows:
         return "No knowledge bases are currently registered."
