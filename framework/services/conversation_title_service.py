@@ -2,6 +2,8 @@
 Conversation title generation service with database integration.
 """
 
+import asyncio
+
 from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
@@ -15,6 +17,7 @@ class ConversationTitleService:
     def __init__(self, llm_service: LLMService | None = None):
         self.llm_service = llm_service
         self._conversation_titles: dict[str, str] = {}
+        self._inflight: dict[str, asyncio.Task[str | None]] = {}
 
     async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
         """Generate a concise title for a conversation."""
@@ -26,6 +29,18 @@ class ConversationTitleService:
             if existing_title != "New Conversation":
                 return existing_title
 
+        # Deduplicate concurrent generation for the same conversation
+        if conversation_id in self._inflight:
+            return await self._inflight[conversation_id]
+
+        task = asyncio.ensure_future(self._do_generate_title(message, conversation_id, max_length))
+        self._inflight[conversation_id] = task
+        try:
+            return await task
+        finally:
+            self._inflight.pop(conversation_id, None)
+
+    async def _do_generate_title(self, message: str, conversation_id: str, max_length: int) -> str | None:
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
 
         try:

@@ -23,6 +23,8 @@ _EMPTY_RESULT_TTL_SECONDS = 60
 
 _runtime_context_cache: dict[str, tuple[float, str]] = {}
 _runtime_context_inflight: dict[str, asyncio.Task[str]] = {}
+_MAX_CACHE_SIZE = 5000
+_last_cache_eviction: float = 0.0
 
 
 def _cache_identity() -> str:
@@ -71,6 +73,16 @@ async def _get_cached_runtime_block(*, cache_key: str, ttl_seconds: int, fetcher
     normalized = value if isinstance(value, str) else ""
     effective_ttl = ttl_seconds if normalized else _EMPTY_RESULT_TTL_SECONDS
     _runtime_context_cache[cache_key] = (time.monotonic() + effective_ttl, normalized)
+
+    # Periodic eviction: remove expired entries every 60s or when cache is large
+    global _last_cache_eviction
+    now = time.monotonic()
+    if len(_runtime_context_cache) > _MAX_CACHE_SIZE or now - _last_cache_eviction > 60:
+        expired = [k for k, (exp, _) in _runtime_context_cache.items() if exp <= now]
+        for k in expired:
+            del _runtime_context_cache[k]
+        _last_cache_eviction = now
+
     return normalized
 
 

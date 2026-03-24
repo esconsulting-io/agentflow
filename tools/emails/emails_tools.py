@@ -102,7 +102,6 @@ query GetEmailBody($bodyS3Key: String!) {
 """
 
 
-
 # ---------------------------------------------------------------------------
 # GraphQL Mutations
 # ---------------------------------------------------------------------------
@@ -499,7 +498,7 @@ async def email_threads(
     if not record_id and not account_id:
         raise ToolError("Either record_id or account_id is required", tool_name="email_threads")
 
-    query_input: dict[str, Any] = {"limit": (offset + limit) * 5}
+    query_input: dict[str, Any] = {"limit": min((offset + limit) * 5, 500)}
     if record_id:
         query_input["recordId"] = record_id
         query_input["days"] = days
@@ -529,14 +528,16 @@ async def email_threads(
     grouped_threads: list[dict[str, Any]] = []
     for tid, emails in threads_map.items():
         emails.sort(key=lambda e: e.get("messageTimestamp") or "")
-        grouped_threads.append({
-            "id": tid,
-            "numberOfEmails": len(emails),
-            "lastEmailTimestamp": emails[-1].get("messageTimestamp") if emails else None,
-            "emails": emails,
-        })
+        grouped_threads.append(
+            {
+                "id": tid,
+                "numberOfEmails": len(emails),
+                "lastEmailTimestamp": emails[-1].get("messageTimestamp") if emails else None,
+                "emails": emails,
+            }
+        )
     grouped_threads.sort(key=lambda t: t.get("lastEmailTimestamp") or "", reverse=True)
-    page = grouped_threads[offset:offset + limit]
+    page = grouped_threads[offset : offset + limit]
     compact_threads = [_compact_thread(thread) for thread in page]
     return {
         "threads": compact_threads,
@@ -849,10 +850,12 @@ async def _resolve_thread_participants(
     data = await execute_graphql(
         "SearchSynclyEmails",
         SEARCH_THREAD_PARTICIPANTS_QUERY,
-        {"input": {
-            "filters": {"threadId": {"values": [thread_id]}},
-            "limit": 50,
-        }},
+        {
+            "input": {
+                "filters": {"threadId": {"values": [thread_id]}},
+                "limit": 50,
+            }
+        },
         tool_name="get_thread_participants",
     )
     raw_data = (data.get("searchSynclyEmails") or {}).get("data") or []
@@ -893,10 +896,12 @@ async def _resolve_thread_participants(
             result = await execute_graphql(
                 "SearchSynclyContacts",
                 SEARCH_SYNCLY_CONTACTS_QUERY,
-                {"input": {
-                    "filters": [{"terms": {"email.keyword": lookup_emails}}],
-                    "limit": len(lookup_emails),
-                }},
+                {
+                    "input": {
+                        "filters": [{"terms": {"email.keyword": lookup_emails}}],
+                        "limit": len(lookup_emails),
+                    }
+                },
                 tool_name="get_thread_participants",
             )
             contacts = (result or {}).get("searchSynclyContacts", {}).get("data", [])
@@ -917,10 +922,7 @@ async def _resolve_thread_participants(
         contact_map.get(addr, {"email": addr, "name": addr, "title": None, "account_id": None})
         for addr in lookup_emails
     ]
-    unenriched = [
-        {"email": addr, "name": addr, "title": None, "account_id": None}
-        for addr in all_emails[max_lookups:]
-    ]
+    unenriched = [{"email": addr, "name": addr, "title": None, "account_id": None} for addr in all_emails[max_lookups:]]
     return enriched + unenriched
 
 
@@ -962,6 +964,8 @@ async def get_thread_participants(
         )
 
     participants = await _resolve_thread_participants(
-        thread_id.strip(), sender_email, primary_recipient_email,
+        thread_id.strip(),
+        sender_email,
+        primary_recipient_email,
     )
     return {"participants": participants, "count": len(participants)}
