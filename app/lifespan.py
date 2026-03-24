@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Starting application shutdown cleanup...")
 
+        SHUTDOWN_TASK_TIMEOUT = 5  # seconds per task
         for task, name in [
             (_expired_cache_cleanup_task, "Expired cache cleanup"),
             (_stale_calls_cleanup_task, "Stale calls cleanup"),
@@ -68,8 +69,8 @@ async def lifespan(app: FastAPI):
         ]:
             if task and not task.done():
                 task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+                with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                    await asyncio.wait_for(task, timeout=SHUTDOWN_TASK_TIMEOUT)
                 logger.info(f"{name} task stopped")
 
         try:

@@ -9,7 +9,8 @@ These endpoints should be admin-only and typically called by:
 
 import os
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -18,7 +19,24 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-router = APIRouter(prefix="/admin/tenant", tags=["admin", "tenant"])
+_admin_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
+
+
+async def _require_admin_key(key: str | None = Security(_admin_key_header)) -> str:
+    """Verify the request carries a valid admin API key."""
+    expected = os.getenv("ADMIN_API_KEY")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Admin endpoints not configured (ADMIN_API_KEY not set)")
+    if not key or key != expected:
+        raise HTTPException(status_code=403, detail="Invalid or missing admin API key")
+    return key
+
+
+router = APIRouter(
+    prefix="/admin/tenant",
+    tags=["admin", "tenant"],
+    dependencies=[Depends(_require_admin_key)],
+)
 
 
 class TenantProvisionRequest(BaseModel):

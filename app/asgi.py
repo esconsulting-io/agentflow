@@ -37,11 +37,11 @@ from app.endpoints import (
     kb_router as agent_kb_router,
 )
 from app.endpoints.approval import router as approval_router
-from app.endpoints.meetings import router as meetings_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router
 from app.endpoints.knowledge_bases import router as kb_router
+from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry
 from app.lifespan import lifespan
@@ -86,10 +86,12 @@ app = FastAPI(
 )
 
 
+_cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:8080,http://localhost:3000")
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,  # credentials forbidden with wildcard per spec
     allow_methods=["*"],
     allow_headers=["*"],
 )
