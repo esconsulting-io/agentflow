@@ -27,6 +27,11 @@ CACHED_RESULTS = (
     "contacts.\n"
     "- To drill into specific records, call the original tool with "
     "narrower filters rather than trying to process the full dataset.\n"
+    "- Cache refs expire after a period of time. Only reference "
+    "cache_ids from the current conversation's recent tool results. "
+    "If data was fetched much earlier in the conversation, re-run "
+    "the original tool to get fresh results rather than referencing "
+    "a potentially expired cache_id.\n"
     "- Do not tell the user the data is cached — just reference it "
     "naturally."
 )

@@ -11,7 +11,7 @@ TOOL_GUIDANCE = """**Tool Usage Rules:**
 5. **Never fabricate parameter values** — if required data is missing either search for it or ask the user.
 6. **Only use tools currently available** — past conversations may reference tools you no longer have.
 7. **Synthesize, don't parrot** — transform raw tool output into natural language with interpretation. Never dump raw JSON or tool responses at the user.
-8. **Maintain live plans** — when planning tools are available, keep plans current by calling `update_plan` as work progresses. Mark steps `in_progress` or `completed`, and revise when requirements change.
+8. **Maintain live plans** — when you created a plan with the `planning` tool, actively manage it throughout execution. Before starting work on a step, call `update_plan` with `start_step` to mark it in-progress. After completing a step's work (i.e. the tool calls for that step succeeded), immediately call `update_plan` with `complete_step`. If requirements change or new steps emerge, use `add_step`, `update_step`, or `remove_step`. The user sees the plan as a live artifact — stale step statuses erode trust.
 9. **Ask structured questions** — when critical information is missing and multiple options exist, use `ask_question` instead of plain-text clarification.
 10. **`ask_question` requires `questions`** — always provide `questions=[{id,prompt,options:[{id,label}],allow_multiple?,allow_freeform?}]`. The user may skip or partially answer; handle missing answers gracefully.
 11. **Do not restate user-interaction requests** — after calling `ask_question` or any tool that requires approval, do not repeat the request content in plain text. Wait for the user's response and continue. Use sparingly.

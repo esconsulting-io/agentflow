@@ -176,16 +176,22 @@ class ArtifactMiddleware:
                 if tag_name == "table":
                     items = await cache.get_items(self.conversation_id, cache_id)
                     if items is None:
-                        logger.warning("Cache ref %s not found for conversation %s", cache_id, self.conversation_id)
-                        parts.append(match.group(0))
+                        logger.warning("Cache ref %s expired or missing for conversation %s", cache_id, self.conversation_id)
+                        parts.append(
+                            f"\n\n*The cached data ({cache_id}) is no longer available. "
+                            "Please re-run the original query to get fresh results.*\n\n"
+                        )
                     else:
                         data_json = json.dumps(items, default=str)
                         parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
                 else:
                     full_data = await cache.get(self.conversation_id, cache_id)
                     if full_data is None:
-                        logger.warning("Cache ref %s not found for conversation %s", cache_id, self.conversation_id)
-                        parts.append(match.group(0))
+                        logger.warning("Cache ref %s expired or missing for conversation %s", cache_id, self.conversation_id)
+                        parts.append(
+                            f"\n\n*The cached data ({cache_id}) is no longer available. "
+                            "Please re-run the original query to get fresh results.*\n\n"
+                        )
                     else:
                         data_json = json.dumps(full_data, default=str)
                         parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")

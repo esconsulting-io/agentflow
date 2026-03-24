@@ -8,6 +8,7 @@ for inline artifact expansion.
 """
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import sqlalchemy as sa
@@ -26,6 +27,12 @@ CACHED_RESULTS_TABLE = sa.Table(
     sa.Column("data", JSONB, nullable=False),
     sa.Column("items_key", sa.String(255), nullable=True),
     sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
+    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
+)
+
+_NOT_EXPIRED = sa.or_(
+    CACHED_RESULTS_TABLE.c.expires_at.is_(None),
+    CACHED_RESULTS_TABLE.c.expires_at > sa.func.now(),
 )
 
 
@@ -38,9 +45,15 @@ class ResultCache:
         data: dict,
         *,
         items_key: str | None = None,
+        ttl_seconds: int | None = None,
     ) -> str:
         """Store result in Postgres, return cache_id (format: cr_<uuid12>)."""
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+            if ttl_seconds is not None
+            else None
+        )
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -49,32 +62,35 @@ class ResultCache:
                     conversation_id=conversation_id,
                     data=data,
                     items_key=items_key,
+                    expires_at=expires_at,
                 )
             )
             await session.commit()
         return cache_id
 
     async def get(self, conversation_id: str, cache_id: str) -> dict | None:
-        """Retrieve full cached result dict."""
+        """Retrieve full cached result dict. Returns None if expired or missing."""
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(CACHED_RESULTS_TABLE.c.data).where(
                     CACHED_RESULTS_TABLE.c.cache_id == cache_id,
                     CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+                    _NOT_EXPIRED,
                 )
             )
             row = result.first()
         return row.data if row else None
 
     async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None:
-        """Retrieve just the items array for artifact expansion."""
+        """Retrieve just the items array for artifact expansion. Returns None if expired."""
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(CACHED_RESULTS_TABLE.c.data, CACHED_RESULTS_TABLE.c.items_key).where(
                     CACHED_RESULTS_TABLE.c.cache_id == cache_id,
                     CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+                    _NOT_EXPIRED,
                 )
             )
             row = result.first()
@@ -100,6 +116,22 @@ class ResultCache:
                 )
             )
             await session.commit()
+
+    async def cleanup_expired(self) -> int:
+        """Delete all expired entries. Returns count of rows removed."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.delete(CACHED_RESULTS_TABLE).where(
+                    CACHED_RESULTS_TABLE.c.expires_at.isnot(None),
+                    CACHED_RESULTS_TABLE.c.expires_at <= sa.func.now(),
+                )
+            )
+            await session.commit()
+        deleted = result.rowcount or 0
+        if deleted:
+            logger.info("Cleaned up %d expired cached_results entries", deleted)
+        return deleted
 
 
 _cache = ResultCache()

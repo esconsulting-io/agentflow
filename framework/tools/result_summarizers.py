@@ -14,6 +14,8 @@ from framework.tools.result_cache import get_result_cache
 
 CACHE_THRESHOLD = 10000  # chars of serialized JSON
 
+DEFAULT_TTL_SECONDS = 3600  # 1 hour
+
 
 # ---------------------------------------------------------------------------
 # Summarizer helpers
@@ -115,27 +117,28 @@ def _summarize_views(result: dict, _tool_name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Registry: tool_name → (summarizer, items_key)
+# Registry: tool_name → (summarizer, items_key, ttl_seconds)
 # ---------------------------------------------------------------------------
 
 
 class _CacheConfig(NamedTuple):
     summarizer: Callable
     items_key: str
+    ttl_seconds: int = DEFAULT_TTL_SECONDS
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "run_soql_query": _CacheConfig(_summarize_soql, "records"),
-    "list_records": _CacheConfig(_summarize_records, "records"),
-    "search_records": _CacheConfig(_summarize_records, "records"),
-    "emails": _CacheConfig(_summarize_emails, "emails"),
-    "email_threads": _CacheConfig(_summarize_threads, "threads"),
-    "search_meetings": _CacheConfig(_summarize_meetings, "meetings"),
-    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data"),
-    "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages"),
-    "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages"),
-    "get_record_fields": _CacheConfig(_summarize_record_fields, "fields"),
-    "list_views": _CacheConfig(_summarize_views, "views"),
+    "run_soql_query": _CacheConfig(_summarize_soql, "records", 1800),
+    "list_records": _CacheConfig(_summarize_records, "records", 1800),
+    "search_records": _CacheConfig(_summarize_records, "records", 1800),
+    "emails": _CacheConfig(_summarize_emails, "emails", 3600),
+    "email_threads": _CacheConfig(_summarize_threads, "threads", 3600),
+    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", 3600),
+    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", 1800),
+    "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages", 600),
+    "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", 600),
+    "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", 86400),
+    "list_views": _CacheConfig(_summarize_views, "views", 86400),
 }
 
 
@@ -161,7 +164,12 @@ async def cache_large_result(
         return None
 
     cache = get_result_cache()
-    cache_id = await cache.store(conversation_id, result, items_key=config.items_key)
+    cache_id = await cache.store(
+        conversation_id,
+        result,
+        items_key=config.items_key,
+        ttl_seconds=config.ttl_seconds,
+    )
     summary = config.summarizer(result, tool_name)
     return {
         "cache_id": cache_id,
