@@ -58,9 +58,9 @@ DEFAULT_SETTINGS = {
         "presencePenaltyOverride": None,
     },
     "model": {
-        "selectedModel": "openai/gpt-5.2",
+        "selectedModel": "openai/gpt-5.4",
         "pinnedDefaultModel": None,
-        "backgroundModel": "openai/gpt-5.2",
+        "backgroundModel": "openai/gpt-5.4",
     },
     "tools": {"selectedTools": []},
     "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},

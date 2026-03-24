@@ -20,7 +20,11 @@ from framework.prompts.blocks.capabilities.mentions import MENTIONS
 
 ARTIFACT_DRAFT_EMAIL = """**Email Draft:**
 `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
-Required: to, subject, body. Optional: cc, bcc, attachments.
+Required: to, subject, body. Optional: cc, bcc, attachments, thread_id, in_reply_to, references.
+For replies in an existing thread, include threading fields so the draft lands in the correct thread:
+- `<thread_id>provider thread ID</thread_id>` (e.g. Gmail threadId from email_threads or get_email)
+- `<in_reply_to>Message-ID of the email being replied to</in_reply_to>` (messageId from get_email)
+- `<references>space-separated Message-IDs</references>` (from email headers)
 When attachments are relevant, include attachment filenames from user-uploaded conversation files.
 Preferred attachments format: `<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: comma-separated names.
 To revise: add `id="art_xxx"` attribute."""
@@ -39,15 +43,13 @@ Use this when drafting a Slack message for user review/edit before sending or sc
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_SLACK_CHANNEL_HISTORY = """**Slack Channel History:**
-`<slack_channel_history>{"conversation_id":"C...","thread_ts":null,"messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null,"parent_user_id":null,"reply_count":2,"latest_reply":"..."}],"has_more":false,"next_cursor":null}</slack_channel_history>`
-Use this after fetching channel history so users can inspect messages and reply from the sidebar.
-Preserve the Slack tool payload verbatim. Do not drop message fields such as `parent_user_id`, `reply_count`, `latest_reply`, `files`, `attachments`, `blocks`, `has_more`, or `next_cursor`.
+`<slack_channel_history ref="CACHE_ID" />` — use this after fetching channel history. When the tool result includes a `cache_id`, emit the self-closing ref tag. The system resolves the full payload automatically.
+For small uncached results, wrap the full JSON payload: `<slack_channel_history>{...}</slack_channel_history>`
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_SLACK_THREAD_HISTORY = """**Slack Thread History:**
-`<slack_thread_history>{"conversation_id":"C...","thread_ts":"...","messages":[{"ts":"...","thread_ts":"...","text":"...","user":"U...","subtype":null,"bot_id":null,"parent_user_id":null,"reply_count":2,"latest_reply":"..."}],"has_more":false,"next_cursor":null}</slack_thread_history>`
-Use this after fetching thread replies so users can review and continue the thread from the sidebar.
-Preserve the Slack tool payload verbatim. Do not drop message fields such as `parent_user_id`, `reply_count`, `latest_reply`, `files`, `attachments`, `blocks`, `has_more`, or `next_cursor`.
+`<slack_thread_history ref="CACHE_ID" />` — use this after fetching thread replies. When the tool result includes a `cache_id`, emit the self-closing ref tag. The system resolves the full payload automatically.
+For small uncached results, wrap the full JSON payload: `<slack_thread_history>{...}</slack_thread_history>`
 To revise: add `id="art_xxx"` attribute."""
 
 # ---------------------------------------------------------------------------
@@ -147,7 +149,12 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
-Charts: `<line_chart x="..." y="..." />` `<bar_chart>` `<donut_chart labels="..." values="..." />` `<sparkline values="..." />`
+Charts — all values are **comma-separated inline data** (not column names):
+- `<line_chart title="Revenue by Quarter" x="Q1,Q2,Q3,Q4" y="120,185,210,240" />`
+- `<bar_chart title="Deals by Stage" x="Discovery,Proposal,Negotiation,Closed" y="12,8,5,3" />`
+- `<donut_chart title="Pipeline by Source" labels="Inbound,Outbound,Referral" values="45,30,25" />`
+- `<sparkline values="3,5,4,7,6,8" />`
+`x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar>{"start_date":"ISO date","end_date":"ISO date","view":"week"}</calendar>` — metadata only, frontend fetches meetings via GraphQL
 Account Activity Timeline:

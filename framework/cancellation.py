@@ -74,9 +74,9 @@ async def cancel_call(call_id: str) -> bool:
     """
     async with _ACTIVE_CALLS_LOCK:
         entry = ACTIVE_CALLS.get(call_id)
+        if entry is not None:
+            entry[0].set()
     if entry is not None:
-        token, _ = entry
-        token.set()
         logger.info(f"Cancellation requested for call: {call_id}")
         return True
     logger.warning(f"Attempted to cancel unknown call: {call_id}")
@@ -92,9 +92,10 @@ async def cancel_all_calls() -> list[str]:
     """
     async with _ACTIVE_CALLS_LOCK:
         items = list(ACTIVE_CALLS.items())
+        for _call_id, (token, _) in items:
+            token.set()
     cancelled_calls = [call_id for call_id, _ in items]
-    for call_id, (token, _) in items:
-        token.set()
+    for call_id in cancelled_calls:
         logger.info(f"Cancellation requested for call: {call_id}")
 
     if cancelled_calls:
@@ -105,14 +106,15 @@ async def cancel_all_calls() -> list[str]:
     return cancelled_calls
 
 
-def get_active_calls() -> list[str]:
+async def get_active_calls() -> list[str]:
     """
     Get list of currently active call IDs.
 
     Returns:
         List of active call_ids
     """
-    return list(ACTIVE_CALLS.keys())
+    async with _ACTIVE_CALLS_LOCK:
+        return list(ACTIVE_CALLS.keys())
 
 
 async def is_call_active(call_id: str) -> bool:
@@ -121,7 +123,7 @@ async def is_call_active(call_id: str) -> bool:
         return call_id in ACTIVE_CALLS
 
 
-def is_call_cancelled(call_id: str) -> bool:
+async def is_call_cancelled(call_id: str) -> bool:
     """
     Check if a call has been cancelled.
 
@@ -131,7 +133,8 @@ def is_call_cancelled(call_id: str) -> bool:
     Returns:
         True if call is cancelled, False otherwise
     """
-    entry = ACTIVE_CALLS.get(call_id)
+    async with _ACTIVE_CALLS_LOCK:
+        entry = ACTIVE_CALLS.get(call_id)
     if entry is not None:
         token, _ = entry
         return token.is_set()

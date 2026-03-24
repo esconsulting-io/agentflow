@@ -10,7 +10,7 @@ Citations attribute facts to specific source documents. ID must come from tool o
 Context tags (<DOCUMENT>, <RESULT>, <ENTITY>) use the same attribute names as cite tags. Carry them through when citing.
 Inner cite text is optional; UI should render from attributes.
 Include type-specific attributes from tool output so the UI can render rich hover previews:
-- `web`: required `id`, `url`; optional `source_name`, `title`, `description`, `favicon`
+- `web`: required `id`, `url`, `title`, `description`; optional `source_name`, `favicon`. Always include `description` with the snippet/summary text from the search result — the UI shows it in the hover preview.
 - `email`: required `id` (`email_id` from tool output), `subject`; optional `message_id`, `from`, `snippet`
 - `meeting`: required `id`, `name`, `start_time`; do not include `summary`/`description`
 - `kb`: required `id`, `file` (KB/source label); optional `chunk_index`

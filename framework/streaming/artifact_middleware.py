@@ -139,12 +139,12 @@ class ArtifactMiddleware:
         else:
             return await self._process_normal_buffer()
 
-    def _expand_cache_refs(self) -> None:
+    async def _expand_cache_refs(self) -> None:
         """Expand self-closing tags with ref="cr_..." into inline data.
 
-        Looks up the cache_id in ResultCache and replaces the tag with
-        data inlined so the frontend receives a normal artifact/UI component.
-        Respects markdown code context (backtick spans / fenced blocks).
+        Looks up the cache_id in ResultCache (backed by PostgreSQL) and
+        replaces the tag with data inlined so the frontend receives a
+        normal artifact/UI component.
 
         ``<table ref="cr_abc" />``       → ``<table data='[...]' />``
         ``<meetings ref="cr_abc" />``    → ``<meetings>[...]</meetings>``
@@ -154,32 +154,52 @@ class ArtifactMiddleware:
 
         cache = get_result_cache()
 
-        def _replace(match: re.Match) -> str:
-            # Skip tags inside markdown code blocks / inline code spans
+        matches = list(CACHE_REF_TAG_PATTERN.finditer(self.buffer))
+        if not matches:
+            return
+
+        parts: list[str] = []
+        last_end = 0
+
+        for match in matches:
+            parts.append(self.buffer[last_end:match.start()])
+
             if self._is_position_inside_markdown_code(match.start()):
-                return match.group(0)
+                parts.append(match.group(0))
+            else:
+                tag_name = match.group(1)
+                cache_id = match.group(3)
 
-            tag_name = match.group(1)
-            cache_id = match.group(3)
+                other_attrs = f"{match.group(2)} {match.group(4)}".strip()
+                attr_str = f" {other_attrs}" if other_attrs else ""
 
-            items = cache.get_items(self.conversation_id, cache_id)
-            if items is None:
-                logger.warning("Cache ref %s not found, passing tag through", cache_id)
-                return match.group(0)
+                if tag_name == "table":
+                    items = await cache.get_items(self.conversation_id, cache_id)
+                    if items is None:
+                        logger.warning("Cache ref %s expired or missing for conversation %s", cache_id, self.conversation_id)
+                        parts.append(
+                            f"\n\n*The cached data ({cache_id}) is no longer available. "
+                            "Please re-run the original query to get fresh results.*\n\n"
+                        )
+                    else:
+                        data_json = json.dumps(items, default=str)
+                        parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
+                else:
+                    full_data = await cache.get(self.conversation_id, cache_id)
+                    if full_data is None:
+                        logger.warning("Cache ref %s expired or missing for conversation %s", cache_id, self.conversation_id)
+                        parts.append(
+                            f"\n\n*The cached data ({cache_id}) is no longer available. "
+                            "Please re-run the original query to get fresh results.*\n\n"
+                        )
+                    else:
+                        data_json = json.dumps(full_data, default=str)
+                        parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")
 
-            data_json = json.dumps(items, default=str)
+            last_end = match.end()
 
-            # Collect non-ref attributes from groups 2 (before ref) and 4 (after ref)
-            other_attrs = f"{match.group(2)} {match.group(4)}".strip()
-            attr_str = f" {other_attrs}" if other_attrs else ""
-
-            if tag_name == "table":
-                # Table uses data attribute with single-quoted JSON.
-                # Escape any literal single quotes in JSON to avoid breaking the attribute.
-                return f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />"
-            return f"<{tag_name}{attr_str}>{data_json}</{tag_name}>"
-
-        self.buffer = CACHE_REF_TAG_PATTERN.sub(_replace, self.buffer)
+        parts.append(self.buffer[last_end:])
+        self.buffer = "".join(parts)
 
     async def _process_normal_buffer(self) -> str:
         """Process buffer when not inside a tag.
@@ -191,7 +211,7 @@ class ArtifactMiddleware:
         4. Partial tags at buffer end (keep buffering)
         """
         # Expand any cache ref tags before other processing
-        self._expand_cache_refs()
+        await self._expand_cache_refs()
 
         # First, check for complete self-closing tags and emit them
         # Process all self-closing tags in sequence

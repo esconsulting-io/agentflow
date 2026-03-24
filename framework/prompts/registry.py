@@ -12,7 +12,6 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "ui_core",
         "tool_guidance",
         "error_handling",
-        "knowledge_bases",
     ],
     "MainAgent": [
         "soul",
@@ -23,7 +22,6 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "available_skills",
         "cached_results",
         "error_handling",
-        "knowledge_bases",
         "ui_core",
         "artifact_draft_email",
         "artifact_draft_meeting_invite",

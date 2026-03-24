@@ -28,29 +28,18 @@ async def _get_available_kbs(
     agent_id: str | None = None,
 ) -> list[KnowledgeBase]:
     """
-    Get available knowledge bases, filtered by agent access and optional ID/name filter.
+    Get available knowledge bases from the database, filtered by agent access.
 
     Args:
         kb_filter: Optional list of KB IDs or names to search (from tool parameter)
         agent_id: Optional agent ID to filter by agent's assigned KBs
-
-    Tries in-memory registry first, falls back to database if empty.
-    If agent_id is provided, only returns KBs assigned to that agent.
     """
-    # Try in-memory registry first (fast path)
-    all_kbs = KnowledgeBase.list()
+    from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-    # If registry is empty, load from database
-    if not all_kbs:
-        logger.info("KB registry empty, loading from database...")
-        from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
-
-        all_kbs = await list_kbs_from_database(limit=100)
-
+    all_kbs = await list_kbs_from_database(limit=100)
     if not all_kbs:
         return []
 
-    # Filter by agent's assigned KBs if agent_id is provided
     if agent_id:
         from framework.database.connection import get_database
 
@@ -58,21 +47,12 @@ async def _get_available_kbs(
         assigned_kb_ids = await db.get_agent_kb_ids(agent_id)
 
         if assigned_kb_ids:
-            # Filter to only KBs assigned to this agent
             all_kbs = [kb for kb in all_kbs if kb.id in assigned_kb_ids]
-            logger.debug(f"Filtered to {len(all_kbs)} KBs assigned to agent {agent_id}")
         else:
-            # No KBs assigned to agent - check if there are any public KBs
-            # If agent has no specific assignments, allow access to public KBs only
-            public_kbs = [kb for kb in all_kbs if getattr(kb, "is_public", False)]
-            if public_kbs:
-                all_kbs = public_kbs
-                logger.debug(f"Agent {agent_id} has no KB assignments, using {len(public_kbs)} public KBs")
-            else:
-                logger.warning(f"Agent {agent_id} has no KB assignments and no public KBs available")
+            all_kbs = [kb for kb in all_kbs if getattr(kb, "is_public", False)]
+            if not all_kbs:
                 return []
 
-    # Further filter if specific KBs requested
     if kb_filter:
         all_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]
 

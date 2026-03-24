@@ -147,21 +147,36 @@ def _apply_client_side_filters(
     return out
 
 
+RESOLVE_ACCOUNT_QUERY = """
+query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
+  searchSynclyAccounts(input: $input) {
+    data { accountId accountName }
+  }
+}
+"""
+
+
 async def _resolve_record_id(record_name: str) -> str:
-    """Resolve a record name to its integration record ID via GQL."""
+    """Resolve a record name to its Syncly account UUID via ES search."""
     data = await execute_graphql(
-        "SearchIntegrationRecords",
-        SEARCH_INTEGRATION_RECORDS_QUERY,
-        {"input": {"query": record_name}},
+        "SearchSynclyAccounts",
+        RESOLVE_ACCOUNT_QUERY,
+        {"input": {"query": record_name, "limit": 1}},
         tool_name="_resolve_record",
     )
-    records = data.get("searchIntegrationRecords", []) if isinstance(data, dict) else []
-    if not records:
+    accounts = ((data.get("searchSynclyAccounts") or {}).get("data") or []) if isinstance(data, dict) else []
+    if not accounts:
         raise ToolError(
-            f"No CRM record found matching '{record_name}'.",
+            f"No account found matching '{record_name}'.",
             tool_name="search_meetings",
         )
-    return records[0]["id"]
+    account_id = accounts[0].get("accountId") if isinstance(accounts[0], dict) else None
+    if not account_id:
+        raise ToolError(
+            f"Account matching '{record_name}' has no accountId.",
+            tool_name="search_meetings",
+        )
+    return account_id
 
 
 async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:
@@ -381,6 +396,17 @@ query GetTranscriptWithText($input: GetTranscriptInput!) {
 }
 """
 
+GET_MEETING_TRANSCRIPT_QUERY = """
+query MeetingTranscript($uuid: ID!) {
+  meeting(uuid: $uuid) {
+    uuid
+    transcripts {
+      meetingId botId createdAt participantNames raw
+    }
+  }
+}
+"""
+
 AVAILABILITY_SEARCH_QUERY = """
 query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
   searchSynclyMeetings(input: $input) {
@@ -389,11 +415,6 @@ query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
 }
 """
 
-SEARCH_INTEGRATION_RECORDS_QUERY = """
-query SearchIntegrationRecords($input: SearchIntegrationRecordsInput!) {
-  searchIntegrationRecords(input: $input) { id name type }
-}
-"""
 
 GET_FIELD_MAPPINGS_QUERY = """
 query GetFieldMappings($targetTableName: String!) {
@@ -425,7 +446,8 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     label="Search Meetings",
     description=(
         "Search meetings by date range, name, account, or attendee. "
-        "Accepts recordName (e.g. 'Apple') directly — no need to look up UUIDs first. "
+        "Pass recordId (Syncly account UUID) when available for fastest results. "
+        "Falls back to recordName for name-based lookup. "
         "Returns meetings with attendees and account info."
     ),
     tags=["meetings", "search", "filter", "graphql"],
@@ -456,9 +478,9 @@ async def search_meetings(
     Args:
         meetingUuids: Look up specific meetings by UUID. Bypasses date-range scoping.
         name: Filter by meeting name (contains match).
-        recordName: Filter by CRM account/record name (e.g. "Apple"). Resolved automatically.
-        recordId: Filter by single CRM record UUID. Provide recordId or recordIds, not both.
-        recordIds: Filter by CRM record UUIDs. Only one ID supported per call.
+        recordName: Account name for name-based lookup (e.g. "Apple"). Use recordId instead when the Syncly account UUID is available.
+        recordId: Syncly account UUID (preferred over recordName). Provide recordId or recordIds, not both.
+        recordIds: Syncly account UUIDs. Only one ID supported per call.
         startDateTime: Range start in ISO 8601. Omit both start/end to search all time.
         endDateTime: Range end in ISO 8601. Omit both start/end to search all time.
         attendeeEmail: Filter to meetings where this email is an attendee.
@@ -914,11 +936,11 @@ async def get_transcript(
     botId: str | None = None,
 ) -> dict[str, Any]:
     """
-    Get meeting transcript(s). Auto-fetches full text when a single transcript is found.
+    Get meeting transcript(s). Pulls text directly from Recall in a single query for fastest results.
 
     Args:
-        meetingId: Meeting UUID to find transcripts for.
-        accountId: Account UUID to find transcripts for.
+        meetingId: Meeting UUID — fetches transcript with text in one round-trip via Recall.
+        accountId: Account UUID to list transcripts (metadata only, use meetingId for full text).
         botId: Specific Recall bot ID to get transcript text directly.
     """
     if botId:
@@ -927,34 +949,33 @@ async def get_transcript(
             {"input": {"botId": botId}}, tool_name="get_transcript",
         )
 
-    if not meetingId and not accountId:
-        raise ToolError(
-            "Provide meetingId, accountId, or botId.",
-            tool_name="get_transcript",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-
-    input_payload: dict[str, Any] = {}
     if meetingId:
-        input_payload["meetingId"] = meetingId
-    if accountId:
-        input_payload["accountId"] = accountId
-
-    data = await execute_graphql(
-        "GetTranscripts", GET_TRANSCRIPTS_QUERY,
-        {"input": input_payload}, tool_name="get_transcript",
-    )
-    transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
-
-    if len(transcripts) == 1 and transcripts[0].get("botId"):
-        text_data = await execute_graphql(
-            "GetTranscriptWithText", GET_TRANSCRIPT_WITH_TEXT_QUERY,
-            {"input": {"botId": transcripts[0]["botId"]}}, tool_name="get_transcript",
+        data = await execute_graphql(
+            "MeetingTranscript", GET_MEETING_TRANSCRIPT_QUERY,
+            {"uuid": meetingId}, tool_name="get_transcript",
         )
-        return text_data
+        meeting = data.get("meeting") if isinstance(data, dict) else None
+        if not meeting:
+            raise ToolError(f"Meeting {meetingId} not found.", tool_name="get_transcript")
+        transcripts = meeting.get("transcripts") or []
+        if not transcripts:
+            return {"transcripts": [], "count": 0, "message": "No transcripts available for this meeting."}
+        return {"transcripts": transcripts, "count": len(transcripts)}
 
-    return {"transcripts": transcripts, "count": len(transcripts)}
+    if accountId:
+        data = await execute_graphql(
+            "GetTranscripts", GET_TRANSCRIPTS_QUERY,
+            {"input": {"accountId": accountId}}, tool_name="get_transcript",
+        )
+        transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
+        return {"transcripts": transcripts, "count": len(transcripts)}
+
+    raise ToolError(
+        "Provide meetingId, accountId, or botId.",
+        tool_name="get_transcript",
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
 
 
 @depends_on_client("graphql")
@@ -1188,5 +1209,52 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     }
 
 
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_transcript_summary",
+    label="Get Transcript Summary",
+    description=(
+        "Get an LLM-generated summary of a meeting's transcript. Returns summary, action items, "
+        "and risks. Generates and caches the summary on first call; subsequent calls return the "
+        "cached version instantly. Use this instead of get_transcript when you need a concise "
+        "overview rather than the full transcript text."
+    ),
+    tags=["meetings", "transcript", "summary", "graphql"],
+    group="Meetings",
+    icon="google_calendar",
+    icon_type="custom",
+    source_type="meetings",
+)
+async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
+    """
+    Get a structured summary of a meeting transcript.
+
+    Returns summary text, action items (with owners), and risks/blockers.
+    Generates the summary on first call and persists it on the meeting for reuse.
+
+    Args:
+        meetingId: UUID of the meeting to summarize.
+    """
+    if not meetingId or not meetingId.strip():
+        raise ToolError(
+            "meetingId is required.",
+            tool_name="get_transcript_summary",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    from tools.meetings.transcript_summary import summarize_transcript
+
+    result = await summarize_transcript(meetingId.strip())
+    if result is None:
+        return {
+            "meeting_id": meetingId.strip(),
+            "has_transcript": False,
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    return result
 
 

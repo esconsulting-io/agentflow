@@ -2,7 +2,6 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
-import sqlalchemy as sa
 from fastapi import FastAPI
 
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -39,10 +38,6 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Application initialized (no pre-warmed tenant — lazy loading enabled)")
     logger.info("Database-backed registry connected to endpoints")
-
-    # Pre-warm KBs only if a startup tenant is configured
-    if application._startup_tenant:
-        await _load_public_knowledge_bases_from_database()
 
     # Start in-process background batch worker
     global _batch_worker_task, _stale_calls_cleanup_task
@@ -88,49 +83,6 @@ async def lifespan(app: FastAPI):
                 f"Error during shutdown cleanup: {cleanup_error}",
                 exc_info=True,
             )
-
-
-async def _load_public_knowledge_bases_from_database() -> None:
-    """Load active, public knowledge bases from the database into the in-memory registry."""
-    logger.info("Loading knowledge bases from database...")
-
-    try:
-        from framework.database.connection import get_database
-        from framework.database.migration_models import KnowledgeBaseModel
-
-        db = await get_database()
-
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
-                    sa.and_(
-                        KnowledgeBaseModel.is_active,
-                        KnowledgeBaseModel.is_public,
-                    )
-                )
-            )
-            kb_records = result.scalars().all()
-
-        kb_success_count = 0
-        kb_failure_count = 0
-
-        for record in kb_records:
-            try:
-                kb = await KnowledgeBase.load_from_database(str(record.id))
-                if kb:
-                    await KnowledgeBase.register(kb, auto_initialize=False)
-                    kb_success_count += 1
-                    logger.info(f"Loaded KB '{kb.name}' from database (ID: {kb.id})")
-            except Exception as e:
-                logger.error(f"Failed to load KB '{record.name}' from database: {e}")
-                kb_failure_count += 1
-
-        logger.info(
-            f"Knowledge base loading completed: {kb_success_count} loaded from database, {kb_failure_count} failed"
-        )
-
-    except Exception as e:
-        logger.error(f"Failed to load knowledge bases from database: {e}", exc_info=True)
 
 
 async def _cleanup_knowledge_bases():

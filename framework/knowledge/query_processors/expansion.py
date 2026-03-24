@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from framework.llm.llm_protocol import LLMService
 
+from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
 from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
     QueryProcessorConfig,
@@ -78,7 +79,7 @@ class QueryExpansionProcessor(BaseQueryProcessor):
             priority=45,  # Between HyDE (40) and multi-query (50)
             config={
                 "include_original": True,
-                "model": "gpt-5-nano",
+                "model": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
                 "temperature": 0.3,  # Lower temp for focused expansion
                 "max_tokens": 150,
                 "prompt_template": QUERY_EXPANSION_PROMPT,

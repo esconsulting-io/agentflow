@@ -38,11 +38,11 @@ from framework.knowledge.base import Document as BaseDocument
 from framework.knowledge.constants import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_CONTEXT_MAX_CHARS,
+    DEFAULT_EMBEDDING_DIMENSION,
 )
 
 # Import Embedder types
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 
 # Import Query Processors
@@ -474,31 +474,14 @@ class KnowledgeBase:
         if self._embedder is None:
             import os
 
-            from config.settings import DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_PROVIDER
+            from config.settings import DEFAULT_EMBEDDING_MODEL
 
-            # Check runtime env var, fall back to default
-            embedding_provider = os.getenv("EMBEDDING_PROVIDER", DEFAULT_EMBEDDING_PROVIDER)
-            embedding_model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-
-            if embedding_provider == "local" and not embedding_model:
-                # API verified: sentence-transformers v2.2+
-                self._embedder = SentenceTransformerEmbedder()
-            else:
-                if embedding_model:
-                    final_model = embedding_model
-                else:
-                    model_map = {
-                        "openai": "openai/text-embedding-3-small",
-                        "cohere": "cohere/embed-english-v3.0",
-                        "ollama": "ollama/all-minilm",
-                        "bedrock": "bedrock/amazon.titan-embed-text-v1",
-                        "azure": "azure/text-embedding-3-small",
-                        "vertex": "vertex_ai/textembedding-gecko",
-                    }
-                    final_model = model_map.get(embedding_provider.lower(), "openai/text-embedding-3-small")
-
-                # API verified: litellm v1.0+
-                self._embedder = LiteLLMEmbedder(model=final_model)
+            model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+            supports_dimensions = "text-embedding-3" in model
+            self._embedder = LiteLLMEmbedder(
+                model=model,
+                dimensions=DEFAULT_EMBEDDING_DIMENSION if supports_dimensions else None,
+            )
 
         return self._embedder
 
@@ -525,24 +508,14 @@ class KnowledgeBase:
         if self._reranker is None:
             import os
 
-            from config.settings import DEFAULT_RERANKER_MODEL, DEFAULT_RERANKER_PROVIDER
+            from config.settings import DEFAULT_RERANKER_MODEL
+            from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
-            reranker_provider = os.getenv("RERANKER_PROVIDER", DEFAULT_RERANKER_PROVIDER)
-            if not reranker_provider:
-                reranker_provider = "cohere"
-
-            reranker_model_override = os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL)
-
-            if reranker_provider:
-                from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-
-                final_reranker_model = reranker_model_override or "cohere/rerank-english-v3.0"
-
-                # API verified: cohere rerank v3.0
-                self._reranker = LiteLLMReranker(
-                    model=final_reranker_model,
-                    top_n=self.reranker_top_n,
-                )
+            model = os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL) or "cohere/rerank-english-v3.0"
+            self._reranker = LiteLLMReranker(
+                model=model,
+                top_n=self.reranker_top_n,
+            )
 
         return self._reranker
 

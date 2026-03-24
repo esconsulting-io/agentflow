@@ -27,7 +27,7 @@ MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
 MAX_CONTEXT_TOKENS = 50_000  # Reasonable context limit
 
 
-def estimate_tokens(text: str, model: str = "gpt-5.2") -> int:
+def estimate_tokens(text: str, model: str = "gpt-5.4") -> int:
     """
     Fast token estimation using LiteLLM.
 

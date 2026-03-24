@@ -990,6 +990,27 @@ def _compact_builtin_field(
     return field_data
 
 
+def _find_in_list_by_name(
+    items: list[dict[str, Any]],
+    name: str,
+) -> dict[str, Any] | None:
+    """Find a dict in a list by case-insensitive name or label match."""
+    normalized = name.lower()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_name = item.get("name")
+        if isinstance(item_name, str) and item_name.lower() == normalized:
+            return item
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_label = item.get("label")
+        if isinstance(item_label, str) and item_label.lower() == normalized:
+            return item
+    return None
+
+
 def _find_field_mapping(
     field_mappings: list[dict[str, Any]],
     *,
@@ -1000,41 +1021,18 @@ def _find_field_mapping(
     if field_id is not None:
         normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
         for mapping in field_mappings:
-            if not isinstance(mapping, dict):
-                continue
-            if str(mapping.get("id")) == normalized_id:
+            if isinstance(mapping, dict) and str(mapping.get("id")) == normalized_id:
                 return mapping
-        raise ToolError(
-            f"No field mapping found for field_id `{normalized_id}`",
-            tool_name=tool_name,
-        )
+        raise ToolError(f"No field mapping found for field_id `{normalized_id}`", tool_name=tool_name)
 
     if field_name is None:
-        raise ToolError(
-            "Provide field_name or field_id",
-            tool_name=tool_name,
-        )
+        raise ToolError("Provide field_name or field_id", tool_name=tool_name)
 
-    normalized_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name).lower()
-
-    for mapping in field_mappings:
-        if not isinstance(mapping, dict):
-            continue
-        mapping_name = mapping.get("name")
-        if isinstance(mapping_name, str) and mapping_name.lower() == normalized_name:
-            return mapping
-
-    for mapping in field_mappings:
-        if not isinstance(mapping, dict):
-            continue
-        mapping_label = mapping.get("label")
-        if isinstance(mapping_label, str) and mapping_label.lower() == normalized_name:
-            return mapping
-
-    raise ToolError(
-        f"No field mapping found for field_name `{field_name}`",
-        tool_name=tool_name,
-    )
+    normalized_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
+    result = _find_in_list_by_name(field_mappings, normalized_name)
+    if result is not None:
+        return result
+    raise ToolError(f"No field mapping found for field_name `{field_name}`", tool_name=tool_name)
 
 
 def _find_field_mapping_or_none(
@@ -1042,23 +1040,7 @@ def _find_field_mapping_or_none(
     *,
     field_name: str,
 ) -> dict[str, Any] | None:
-    normalized_name = field_name.lower()
-
-    for mapping in field_mappings:
-        if not isinstance(mapping, dict):
-            continue
-        mapping_name = mapping.get("name")
-        if isinstance(mapping_name, str) and mapping_name.lower() == normalized_name:
-            return mapping
-
-    for mapping in field_mappings:
-        if not isinstance(mapping, dict):
-            continue
-        mapping_label = mapping.get("label")
-        if isinstance(mapping_label, str) and mapping_label.lower() == normalized_name:
-            return mapping
-
-    return None
+    return _find_in_list_by_name(field_mappings, field_name)
 
 
 def _find_builtin_field_or_none(
@@ -1066,23 +1048,7 @@ def _find_builtin_field_or_none(
     *,
     field_name: str,
 ) -> dict[str, Any] | None:
-    normalized_name = field_name.lower()
-
-    for field_definition in object_definition:
-        if not isinstance(field_definition, dict):
-            continue
-        definition_name = field_definition.get("name")
-        if isinstance(definition_name, str) and definition_name.lower() == normalized_name:
-            return field_definition
-
-    for field_definition in object_definition:
-        if not isinstance(field_definition, dict):
-            continue
-        definition_label = field_definition.get("label")
-        if isinstance(definition_label, str) and definition_label.lower() == normalized_name:
-            return field_definition
-
-    return None
+    return _find_in_list_by_name(object_definition, field_name)
 
 
 def _resolve_search_field(
@@ -2294,6 +2260,9 @@ query ContactInformation($contactId: String!) {
             title
           }
           purpose
+          transcriptSummary
+          transcriptActionItems
+          transcriptRisks
         }
         upcoming {
           title
@@ -2463,6 +2432,30 @@ query OpportunityInformation($opportunityId: String!) {
 """
 
 
+async def _get_entity_information(
+    *,
+    entity_id: str,
+    id_field_name: str,
+    operation_name: str,
+    query: str,
+    variable_name: str,
+    payload_key: str,
+    entity_label: str,
+    tool_name: str,
+) -> dict[str, Any]:
+    normalized = _require_non_empty_string(entity_id, field_name=id_field_name, tool_name=tool_name)
+    response = await execute_graphql(
+        operation_name,
+        query,
+        {variable_name: normalized},
+        tool_name=tool_name,
+    )
+    payload = _extract_required_payload(response, payload_key, tool_name=tool_name)
+    if payload is None:
+        raise ToolError(f"No {entity_label} found for {id_field_name} `{normalized}`", tool_name=tool_name)
+    return payload
+
+
 @depends_on_client("graphql")
 @tool(
     agent=ENTITY_INFO_AGENT_NAMES,
@@ -2481,20 +2474,16 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     Args:
         contact_id: Contact UUID from the warehouse. Use search_records to resolve a name or email first.
     """
-    normalized = _require_non_empty_string(contact_id, field_name="contact_id", tool_name="get_contact_information")
-    response = await execute_graphql(
-        "ContactInformation",
-        CONTACT_INFORMATION_QUERY,
-        {"contactId": normalized},
+    return await _get_entity_information(
+        entity_id=contact_id,
+        id_field_name="contact_id",
+        operation_name="ContactInformation",
+        query=CONTACT_INFORMATION_QUERY,
+        variable_name="contactId",
+        payload_key="contactInformation",
+        entity_label="contact",
         tool_name="get_contact_information",
     )
-    payload = _extract_required_payload(response, "contactInformation", tool_name="get_contact_information")
-    if payload is None:
-        raise ToolError(
-            f"No contact found for contact_id `{normalized}`",
-            tool_name="get_contact_information",
-        )
-    return payload
 
 
 @depends_on_client("graphql")
@@ -2515,20 +2504,16 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     Args:
         account_id: Account UUID from the warehouse. Use search_records to resolve a name or domain first.
     """
-    normalized = _require_non_empty_string(account_id, field_name="account_id", tool_name="get_account_information")
-    response = await execute_graphql(
-        "AccountInformation",
-        ACCOUNT_INFORMATION_QUERY,
-        {"accountId": normalized},
+    return await _get_entity_information(
+        entity_id=account_id,
+        id_field_name="account_id",
+        operation_name="AccountInformation",
+        query=ACCOUNT_INFORMATION_QUERY,
+        variable_name="accountId",
+        payload_key="accountInformation",
+        entity_label="account",
         tool_name="get_account_information",
     )
-    payload = _extract_required_payload(response, "accountInformation", tool_name="get_account_information")
-    if payload is None:
-        raise ToolError(
-            f"No account found for account_id `{normalized}`",
-            tool_name="get_account_information",
-        )
-    return payload
 
 
 @depends_on_client("graphql")
@@ -2549,19 +2534,13 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
     Args:
         opportunity_id: Opportunity UUID from the warehouse. Use search_records to resolve a name first.
     """
-    normalized = _require_non_empty_string(
-        opportunity_id, field_name="opportunity_id", tool_name="get_opportunity_information"
-    )
-    response = await execute_graphql(
-        "OpportunityInformation",
-        OPPORTUNITY_INFORMATION_QUERY,
-        {"opportunityId": normalized},
+    return await _get_entity_information(
+        entity_id=opportunity_id,
+        id_field_name="opportunity_id",
+        operation_name="OpportunityInformation",
+        query=OPPORTUNITY_INFORMATION_QUERY,
+        variable_name="opportunityId",
+        payload_key="opportunityInformation",
+        entity_label="opportunity",
         tool_name="get_opportunity_information",
     )
-    payload = _extract_required_payload(response, "opportunityInformation", tool_name="get_opportunity_information")
-    if payload is None:
-        raise ToolError(
-            f"No opportunity found for opportunity_id `{normalized}`",
-            tool_name="get_opportunity_information",
-        )
-    return payload

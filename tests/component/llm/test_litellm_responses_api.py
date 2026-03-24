@@ -201,6 +201,106 @@ class TestStreamAdapter:
         assert meta["response_id"] == "resp_123"
 
     @pytest.mark.asyncio
+    async def test_text_part_boundary_inserts_paragraph_break(self):
+        """Distinct content parts are separated by paragraph breaks, not concatenated raw."""
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=0,
+                delta="One shot.",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=1,
+                delta="I’m checking the remaining two runs now.",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=2,
+                delta="Quick update: Nvidia is done.",
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_parts", output=[]),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assembled = "".join(c.choices[0].delta.content for c in chunks)
+        assert assembled == (
+            "One shot.\n\n"
+            "I’m checking the remaining two runs now.\n\n"
+            "Quick update: Nvidia is done."
+        )
+
+    @pytest.mark.asyncio
+    async def test_single_content_part_has_no_extra_separator(self):
+        """A single content part (the common case) produces no separator."""
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=0,
+                delta="Hello ",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=0,
+                delta="world.",
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_single", output=[]),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assembled = "".join(c.choices[0].delta.content for c in chunks)
+        assert assembled == "Hello world."
+
+    @pytest.mark.asyncio
+    async def test_text_part_boundary_preserves_markdown_and_cjk(self):
+        """Paragraph break is safe for markdown formatting and CJK text."""
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=0,
+                delta="**Bold text.**",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                content_index=1,
+                delta="日本語のテスト",
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_safe", output=[]),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assembled = "".join(c.choices[0].delta.content for c in chunks)
+        assert assembled == "**Bold text.**\n\n日本語のテスト"
+
+    @pytest.mark.asyncio
     async def test_tool_calls_emitted_as_final_chunk(self):
         """Tool calls are accumulated and emitted as one chunk after stream ends."""
         async def fake_stream():

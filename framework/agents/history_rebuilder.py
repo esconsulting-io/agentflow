@@ -14,6 +14,7 @@ from framework.database.base import (
     is_execution_request_part_type,
     is_execution_response_part_type,
 )
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -21,6 +22,8 @@ from framework.prompts.context_aggregation import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.utils.serialization import serialize_tool_result
+
+logger = get_logger()
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -140,28 +143,39 @@ class _HistoryRebuilder:
             if is_execution_request_part_type(part.part_type):
                 existing = self._request_parts_by_call_id.get(call_id)
                 if existing is not None and existing.part_id != part.part_id:
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: duplicate execution request rows "
-                        f"for call_id='{call_id}' (conversation_id={conv}, parent_call_id={parent})"
+                    logger.warning(
+                        "Duplicate execution request rows for call_id='%s' "
+                        "(conversation_id=%s, parent_call_id=%s); keeping latest",
+                        call_id,
+                        conv,
+                        parent,
                     )
                 self._request_parts_by_call_id[call_id] = part
 
             elif is_execution_response_part_type(part.part_type):
                 existing = self._response_parts_by_call_id.get(call_id)
                 if existing is not None and existing.part_id != part.part_id:
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: duplicate execution response rows "
-                        f"for call_id='{call_id}' (conversation_id={conv}, parent_call_id={parent})"
+                    logger.warning(
+                        "Duplicate execution response rows for call_id='%s' "
+                        "(conversation_id=%s, parent_call_id=%s); keeping latest",
+                        call_id,
+                        conv,
+                        parent,
                     )
                 self._response_parts_by_call_id[call_id] = part
 
-        for response_call_id in self._response_parts_by_call_id:
-            if response_call_id not in self._request_parts_by_call_id:
-                raise ValueError(
-                    "Invariant violation while rebuilding history: orphan execution response "
-                    f"'{response_call_id}' without matching request "
-                    f"(conversation_id={conv}, parent_call_id={parent})"
-                )
+        orphan_response_ids = [
+            cid for cid in self._response_parts_by_call_id if cid not in self._request_parts_by_call_id
+        ]
+        for cid in orphan_response_ids:
+            logger.warning(
+                "Skipping orphan execution response '%s' without matching request "
+                "(conversation_id=%s, parent_call_id=%s)",
+                cid,
+                conv,
+                parent,
+            )
+            del self._response_parts_by_call_id[cid]
 
     # -- Stage 3: build messages -----------------------------------------------
 
@@ -223,55 +237,115 @@ class _HistoryRebuilder:
     # -- Stage 4: validate integrity -------------------------------------------
 
     def _validate_integrity(self) -> None:
-        """Ensure every assistant tool_call has a matching tool result and vice-versa."""
+        """Check tool_call / tool result pairing and repair broken turns in-place.
+
+        Rather than raising on data inconsistencies (which would drop ALL
+        history for the conversation), this method logs warnings and strips
+        the broken messages so the LLM sees a clean — if incomplete — history.
+        """
         conv = self._conversation_id
         parent = self._parent_call_id
 
-        declared_ids: list[str] = []
         declared_set: set[str] = set()
         seen_results: set[str] = set()
+        messages_to_remove: set[int] = set()
 
-        for msg in self._history:
+        for idx, msg in enumerate(self._history):
             role = _normalize_role(msg.get("role"))
-            if role == "assistant":
-                tool_calls = msg.get("tool_calls")
-                if not tool_calls:
-                    continue
-                for tc in tool_calls:
-                    tc_id = tc.get("id")
-                    if not isinstance(tc_id, str) or not tc_id.strip():
-                        raise ValueError(
-                            "Invariant violation while rebuilding history: assistant tool call missing id "
-                            f"(conversation_id={conv}, parent_call_id={parent})"
-                        )
-                    if tc_id in declared_set:
-                        raise ValueError(
-                            "Invariant violation while rebuilding history: duplicate assistant tool call id "
-                            f"'{tc_id}' (conversation_id={conv}, parent_call_id={parent})"
-                        )
-                    declared_set.add(tc_id)
-                    declared_ids.append(tc_id)
-            elif role == "tool":
-                tc_id = msg.get("tool_call_id")
+            if role != "assistant":
+                continue
+            tool_calls = msg.get("tool_calls")
+            if not isinstance(tool_calls, list) or not tool_calls:
+                continue
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    messages_to_remove.add(idx)
+                    break
+                tc_id = tc.get("id")
                 if not isinstance(tc_id, str) or not tc_id.strip():
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: tool message missing tool_call_id "
-                        f"(conversation_id={conv}, parent_call_id={parent})"
+                    logger.warning(
+                        "Stripping assistant message with tool call missing id "
+                        "(conversation_id=%s, parent_call_id=%s)",
+                        conv,
+                        parent,
                     )
-                if tc_id not in declared_set:
-                    raise ValueError(
-                        "Invariant violation while rebuilding history: orphan tool result "
-                        f"'{tc_id}' without matching assistant tool_call "
-                        f"(conversation_id={conv}, parent_call_id={parent})"
+                    messages_to_remove.add(idx)
+                    break
+                if tc_id in declared_set:
+                    logger.warning(
+                        "Stripping assistant message with duplicate tool call id '%s' "
+                        "(conversation_id=%s, parent_call_id=%s)",
+                        tc_id,
+                        conv,
+                        parent,
                     )
-                seen_results.add(tc_id)
+                    messages_to_remove.add(idx)
+                    break
+                declared_set.add(tc_id)
 
-        missing = [tid for tid in declared_ids if tid not in seen_results]
+        kept_ids: set[str] = set()
+        for idx, msg in enumerate(self._history):
+            if idx in messages_to_remove or _normalize_role(msg.get("role")) != "assistant":
+                continue
+            for tc in msg.get("tool_calls") or []:
+                tc_id = tc.get("id")
+                if isinstance(tc_id, str) and tc_id.strip():
+                    kept_ids.add(tc_id)
+        for idx in messages_to_remove:
+            msg = self._history[idx]
+            for tc in msg.get("tool_calls") or []:
+                tc_id = tc.get("id")
+                if tc_id and tc_id not in kept_ids:
+                    declared_set.discard(tc_id)
+
+        for idx, msg in enumerate(self._history):
+            role = _normalize_role(msg.get("role"))
+            if role != "tool":
+                continue
+            tc_id = msg.get("tool_call_id")
+            if not isinstance(tc_id, str) or not tc_id.strip():
+                logger.warning(
+                    "Stripping tool message missing tool_call_id (conversation_id=%s, parent_call_id=%s)",
+                    conv,
+                    parent,
+                )
+                messages_to_remove.add(idx)
+                continue
+            if tc_id not in declared_set:
+                logger.warning(
+                    "Stripping orphan tool result '%s' (conversation_id=%s, parent_call_id=%s)",
+                    tc_id,
+                    conv,
+                    parent,
+                )
+                messages_to_remove.add(idx)
+                continue
+            seen_results.add(tc_id)
+
+        missing = declared_set - seen_results
         if missing:
-            raise ValueError(
-                "Invariant violation while rebuilding history: assistant tool calls missing tool results "
-                f"{missing} (conversation_id={conv}, parent_call_id={parent})"
+            logger.warning(
+                "Tool calls %s missing results — stripping those tool turns (conversation_id=%s, parent_call_id=%s)",
+                sorted(missing),
+                conv,
+                parent,
             )
+            all_ids_to_strip: set[str] = set()
+            for idx, msg in enumerate(self._history):
+                role = _normalize_role(msg.get("role"))
+                tcs = msg.get("tool_calls")
+                if role == "assistant" and isinstance(tcs, list) and tcs:
+                    tc_ids = {tc.get("id") for tc in tcs if isinstance(tc, dict)}
+                    if tc_ids & missing:
+                        messages_to_remove.add(idx)
+                        all_ids_to_strip.update(tc_ids)
+            for idx, msg in enumerate(self._history):
+                if _normalize_role(msg.get("role")) == "tool" and msg.get("tool_call_id") in all_ids_to_strip:
+                    messages_to_remove.add(idx)
+
+        if messages_to_remove:
+            self._history = [msg for i, msg in enumerate(self._history) if i not in messages_to_remove]
+            self._seq_map = [seq for i, seq in enumerate(self._seq_map) if i not in messages_to_remove]
 
     # -- Orchestrator ----------------------------------------------------------
 
@@ -292,15 +366,16 @@ class _HistoryRebuilder:
         self._seq_map.append(seq)
 
     def _append_user_message(self, part: Any) -> None:
-        conv = self._conversation_id
         try:
             enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
-        except ValueError as exc:
-            raise ValueError(
-                "Invariant violation while rebuilding history: invalid persisted user turn input "
-                f"(conversation_id={conv}, part_id={part.part_id})"
-            ) from exc
+        except (ValueError, TypeError, KeyError):
+            logger.warning(
+                "Invalid persisted user turn input — falling back to raw content (conversation_id=%s, part_id=%s)",
+                self._conversation_id,
+                getattr(part, "part_id", "?"),
+            )
+            replay_content = None
         user_content = replay_content if replay_content is not None else (part.content or "")
         self._append(
             {"role": MessageRole.USER, "content": user_content},
@@ -317,17 +392,17 @@ class _HistoryRebuilder:
         return tool_parts, idx
 
     def _build_tool_calls(self, tool_parts: list[Any]) -> list[dict[str, Any]]:
-        conv = self._conversation_id
-        parent = self._parent_call_id
         tool_calls: list[dict[str, Any]] = []
         for tp in tool_parts:
             tc_id = tp.call_id
             if not isinstance(tc_id, str) or not tc_id.strip():
-                raise ValueError(
-                    "Invariant violation while rebuilding history: "
-                    f"tool/sub-agent part missing call_id "
-                    f"(conversation_id={conv}, parent_call_id={parent})"
+                logger.warning(
+                    "Skipping tool/sub-agent part missing call_id (conversation_id=%s, parent_call_id=%s, part_id=%s)",
+                    self._conversation_id,
+                    self._parent_call_id,
+                    getattr(tp, "part_id", "?"),
                 )
+                continue
             tool_calls.append(
                 {
                     "id": tc_id,
@@ -363,9 +438,6 @@ class _HistoryRebuilder:
         return ""
 
     def _append_tool_results(self, tool_parts: list[Any]) -> None:
-        conv = self._conversation_id
-        parent = self._parent_call_id
-
         def _result_seq(tp: Any) -> int | None:
             rp = self._response_part_for_request(tp)
             seq_source = rp if rp is not None else tp
@@ -383,11 +455,7 @@ class _HistoryRebuilder:
         ):
             tc_id = tp.call_id
             if not isinstance(tc_id, str) or not tc_id.strip():
-                raise ValueError(
-                    "Invariant violation while rebuilding history: "
-                    f"tool/sub-agent part missing call_id "
-                    f"(conversation_id={conv}, parent_call_id={parent})"
-                )
+                continue
             self._append(
                 {
                     "role": MessageRole.TOOL,
@@ -406,9 +474,17 @@ class _HistoryRebuilder:
         force_empty_content: bool = False,
         seq_hint: int | None = None,
     ) -> None:
+        tool_calls = self._build_tool_calls(tool_parts)
+        if not tool_calls:
+            if content:
+                self._append(
+                    {"role": MessageRole.ASSISTANT, "content": content},
+                    seq_hint,
+                )
+            return
         msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
-            "tool_calls": self._build_tool_calls(tool_parts),
+            "tool_calls": tool_calls,
         }
         if content:
             msg["content"] = content

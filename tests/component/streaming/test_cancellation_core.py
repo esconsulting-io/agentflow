@@ -66,7 +66,7 @@ class TestCancellationCore:
         assert ACTIVE_CALLS[call_id][0] is token
 
         # Verify it appears in active calls list
-        active_calls = get_active_calls()
+        active_calls = await get_active_calls()
         assert call_id in active_calls
 
     @pytest.mark.asyncio
@@ -86,7 +86,7 @@ class TestCancellationCore:
         assert call_id not in ACTIVE_CALLS
 
         # Verify it doesn't appear in active calls list
-        active_calls = get_active_calls()
+        active_calls = await get_active_calls()
         assert call_id not in active_calls
 
         # Test deregistering non-existent call
@@ -110,7 +110,7 @@ class TestCancellationCore:
         assert token.is_set()  # Token should now be set
 
         # Verify is_call_cancelled returns True
-        assert is_call_cancelled(call_id) is True
+        assert await is_call_cancelled(call_id) is True
 
         # Test cancelling non-existent call
         result = await cancel_call("non-existent-call")
@@ -136,7 +136,7 @@ class TestCancellationCore:
         # Verify all tokens are set
         for call_id in call_ids:
             assert tokens[call_id].is_set()
-            assert is_call_cancelled(call_id) is True
+            assert await is_call_cancelled(call_id) is True
 
         # Test cancel all with no active calls
         ACTIVE_CALLS.clear()
@@ -147,7 +147,7 @@ class TestCancellationCore:
     async def test_get_active_calls(self):
         """Test getting list of active calls."""
         # Initially should be empty
-        active_calls = get_active_calls()
+        active_calls = await get_active_calls()
         assert active_calls == []
 
         # Register some calls
@@ -156,12 +156,12 @@ class TestCancellationCore:
             await register_call(call_id)
 
         # Verify all appear in active calls
-        active_calls = get_active_calls()
+        active_calls = await get_active_calls()
         assert set(active_calls) == set(call_ids)
 
         # Deregister one call
         await deregister_call("active-2")
-        active_calls = get_active_calls()
+        active_calls = await get_active_calls()
         expected = ["active-1", "active-3"]
         assert set(active_calls) == set(expected)
 
@@ -171,15 +171,15 @@ class TestCancellationCore:
         call_id = "test-cancelled-check"
 
         # Non-existent call should return False
-        assert is_call_cancelled("non-existent") is False
+        assert await is_call_cancelled("non-existent") is False
 
         # Register a call - should not be cancelled initially
         await register_call(call_id)
-        assert is_call_cancelled(call_id) is False
+        assert await is_call_cancelled(call_id) is False
 
         # Cancel the call - should now be cancelled
         await cancel_call(call_id)
-        assert is_call_cancelled(call_id) is True
+        assert await is_call_cancelled(call_id) is True
 
     def test_operation_cancelled_exception(self):
         """Test OperationCancelled exception functionality."""
@@ -215,7 +215,7 @@ class TestCancellationCore:
             assert isinstance(token, asyncio.Event)
             assert token.is_set()  # Should be cancelled
             assert cancel_result is True
-            assert is_call_cancelled(call_id) is True
+            assert await is_call_cancelled(call_id) is True
 
     @pytest.mark.asyncio
     async def test_memory_cleanup(self):
@@ -353,13 +353,13 @@ class TestCancellationIntegration:
         # 1. Register call
         token = await register_call(call_id)
         assert not token.is_set()
-        assert call_id in get_active_calls()
+        assert call_id in await get_active_calls()
 
         # 2. Simulate some work being done
         await asyncio.sleep(0.01)
 
         # 3. Check if cancelled (should be false)
-        assert not is_call_cancelled(call_id)
+        assert not await is_call_cancelled(call_id)
 
         # 4. Cancel the call
         result = await cancel_call(call_id)
@@ -367,12 +367,12 @@ class TestCancellationIntegration:
         assert token.is_set()
 
         # 5. Check if cancelled (should be true)
-        assert is_call_cancelled(call_id)
+        assert await is_call_cancelled(call_id)
 
         # 6. Deregister call
         result = await deregister_call(call_id)
         assert result is True
-        assert call_id not in get_active_calls()
+        assert call_id not in await get_active_calls()
 
     @pytest.mark.asyncio
     async def test_multiple_call_lifecycle(self):
@@ -385,15 +385,15 @@ class TestCancellationIntegration:
         }
 
         # Verify all are active
-        active = get_active_calls()
+        active = await get_active_calls()
         assert len(active) == 3
         assert set(active) == set(calls.keys())
 
         # Cancel one specific call
         await cancel_call("call-2")
-        assert is_call_cancelled("call-2")
-        assert not is_call_cancelled("call-1")
-        assert not is_call_cancelled("call-3")
+        assert await is_call_cancelled("call-2")
+        assert not await is_call_cancelled("call-1")
+        assert not await is_call_cancelled("call-3")
 
         # Cancel all remaining calls
         cancelled = await cancel_all_calls()
@@ -405,13 +405,13 @@ class TestCancellationIntegration:
 
         # Verify all are cancelled
         for call_id in calls:
-            assert is_call_cancelled(call_id)
+            assert await is_call_cancelled(call_id)
 
         # Clean up
         for call_id in calls:
             await deregister_call(call_id)
 
-        assert len(get_active_calls()) == 0
+        assert len(await get_active_calls()) == 0
 
 
 # ========================================

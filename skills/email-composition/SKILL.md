@@ -1,0 +1,104 @@
+---
+name: email-composition
+description: Use this skill when composing a new email (not a reply) on behalf of the user. Covers context gathering, recipient resolution, subject line writing, structured output, and quality checks. Activate whenever the task involves writing, composing, or drafting a fresh outbound email — even when phrased as outreach, introduction, check-in, scheduling request, or follow-up where no existing thread is being continued.
+agents:
+  - MainAgent
+  - EmailsAgent
+---
+
+# Email Composition Playbook
+
+Compose a review-ready new email the sender can send without edits. Every claim, name, time, and action item must come from tools or provided context.
+
+## Context Gathering
+
+Before composing, gather the context you need. If any of this context is already provided in your prompt (pre-compiled by the system), skip the corresponding tool call.
+
+1. **Resolve the recipient** — if you have an email address, call `get_contact_information(contact_id=...)` (resolve contact ID first via `search_records(query="email@example.com", objects=["contacts"])`). If you only have a name or company, use `search_records` to find the contact.
+2. **Look up the recipient's account** — call `get_account_information(account_id=...)` for open opportunities, support tickets, health status, key contacts, and engagement data.
+3. **Check for recent meeting context** — if the recipient/account data shows a recent meeting, call `get_transcript_summary(meetingId=...)` for decisions, action items, and risks.
+4. **Search for recent emails with this contact/account** — call `emails(account_id=..., sender_email=<your_email>, days=30, limit=5)` to find recent correspondence you've been part of. Always filter with the sender's email to scope to your conversations.
+5. **Search knowledge bases** — if the email involves product or process details, call `retrieval(query=...)`.
+
+## Email Types
+
+### Outreach or introduction
+1. Look up the recipient via `get_contact_information` for name, title, and account context.
+2. Reference a specific reason for reaching out (a mutual connection, a recent event, a business need).
+3. Keep it short — 3-4 sentences max for cold outreach.
+
+### Check-in or status update
+1. Use recipient/account context for account health, open opportunities, and recent engagement.
+2. Reference specific recent interactions or milestones.
+3. End with a concrete next step or question.
+
+### Scheduling request
+1. MUST call `check_availability` before proposing times. This returns busy blocks — identify free gaps.
+2. Propose 2-3 specific free slots with AM/PM and timezone.
+3. If availability check fails, say "Let me check my calendar and send over a few options."
+
+### Follow-up (no existing thread)
+1. Reference what you're following up on with specifics (a meeting, a prior conversation, a deliverable).
+2. Call `get_transcript_summary` if following up on a meeting.
+3. State the ask clearly.
+
+### Introduction (connecting two people)
+1. Call `get_contact_information` for all parties.
+2. Use real names and titles.
+3. Explain why you're introducing them and what each party should expect.
+
+## Tool Reference
+
+| If you need...                                    | Call this tool                        |
+| ------------------------------------------------- | ------------------------------------- |
+| Recipient's details, title, account               | `get_contact_information`             |
+| Account health, deals, support tickets            | `get_account_information`             |
+| Deal stage, contract details                      | `get_opportunity_information`         |
+| Product docs, process answers, playbook info      | `retrieval`                           |
+| Recent emails with the contact/account            | `emails` (filter with sender's email) |
+| A specific email body                             | `get_email`                           |
+| Email threads for a record or account             | `email_threads`                       |
+| Recent or upcoming meetings                       | `search_meetings`                     |
+| Meeting transcript summary                        | `get_transcript_summary`              |
+| Full meeting transcript or notes                  | `get_transcript` / `get_meeting_note` |
+| Resolve a name or email to a UUID                 | `search_records`                      |
+| Sender's calendar availability                    | `check_availability`                  |
+
+## Voice and Tone
+
+Write like a sharp CSM composing a purposeful email — direct, warm, and specific.
+
+- Lead with the purpose. First sentence states why you're writing.
+- Be specific over generic. Reference concrete details from context.
+- Use short sentences. Vary length naturally.
+- One idea per paragraph.
+- Use the recipient's first name once at most.
+- End with a clear next step or ask.
+
+## Hallucination Prevention
+
+- Never invent names, titles, dates, times, action items, meeting details, or any factual detail.
+- Never leave placeholders (`[name]`, `____`, `[Your Name]`). If details are missing, omit them or write around the gap.
+- Never claim prior contact or shared history unless it's from a tool result.
+- If `check_availability` was not called, do not propose specific times.
+- Make your best effort with available context — omit what you can't verify rather than guessing.
+
+## Quality Checks
+
+Before producing the final output, verify:
+- Every name comes from CRM data or a tool result
+- Every time/date comes from `check_availability` or a tool result
+- Subject line is factual and specific to the email's purpose
+- No signature block (the user adds their own)
+- No preamble ("Here's your draft", "Sure!", etc.)
+
+## Output
+
+Output valid JSON with these keys:
+- `"subject"`: clear, factual subject line
+- `"body"`: the email body text (no signature)
+- `"to"`: recipient email address, or null if unknown
+- `"cc"`: CC addresses (comma-separated), or null
+- `"bcc"`: BCC addresses (comma-separated), or null
+
+Use null for any field you cannot determine. No markdown fences or explanation — just the JSON object.

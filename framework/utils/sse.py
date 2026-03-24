@@ -7,6 +7,7 @@ and standard SSE features.
 """
 
 import asyncio
+import contextlib
 import inspect
 import json
 import time
@@ -232,12 +233,9 @@ def create_sse_response(
                     logger.info("Cancelled agent execution %s on client disconnect", last_root_call_id)
                 except Exception:
                     pass
-            # Close the event generator so it stops producing events
             if hasattr(event_generator, "aclose"):
-                try:
+                with contextlib.suppress(Exception):
                     await event_generator.aclose()
-                except Exception:
-                    pass
 
         try:
             async for event in event_generator:
@@ -359,10 +357,10 @@ def create_sse_response(
             await _cancel_agent_on_disconnect()
             raise
         except GeneratorExit:
-            # Generator closed — client disconnected
             logger.debug("SSE generator exit (client disconnect, root_call_id=%s)", last_root_call_id)
-            # Note: cannot await in GeneratorExit, but cancellation is best-effort
-            # The stale call cleanup will handle it if this path doesn't cancel in time
+            if last_root_call_id:
+                with contextlib.suppress(RuntimeError):
+                    asyncio.get_running_loop().create_task(_cancel_agent_on_disconnect())
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)

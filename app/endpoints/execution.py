@@ -9,6 +9,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -263,6 +264,19 @@ async def _persist_user_message(
         raise
 
 
+def _format_message_timestamp(client_timezone: str | None) -> str:
+    """Human-readable timestamp prefix for LLM temporal awareness."""
+    now_utc = datetime.now(timezone.utc)
+    if client_timezone:
+        try:
+            now_local = now_utc.astimezone(ZoneInfo(client_timezone))
+            ts = now_local.strftime("[%a %Y-%m-%d %H:%M")
+            return f"{ts} {client_timezone}]"
+        except Exception:
+            pass
+    return now_utc.strftime("[%a %Y-%m-%d %H:%M UTC]")
+
+
 async def _reserve_seq_and_persist_user_message(
     *,
     conversation_id: str | None,
@@ -294,7 +308,7 @@ async def _reserve_seq_and_persist_user_message(
             )
             initial_seq += 1
         except Exception:
-            pass  # already logged by _persist_user_message_background
+            pass  # Logged by _persist_user_message; agent proceeds without persisted user part
 
     return initial_seq
 
@@ -496,17 +510,27 @@ async def chat_with_agent(
             return is_new, [], None
 
         async def _fetch_sfdc():
-            if request.sfdc_context_ids:
+            if not request.sfdc_context_ids:
+                return []
+            try:
                 return await get_sfdc_entity_contexts(request.sfdc_context_ids)
-            return []
+            except Exception as e:
+                logger.warning("SFDC entity context fetch failed (non-fatal): %s", e)
+                return []
 
         async def _fetch_slack():
-            if request.slack_context_ids:
+            if not request.slack_context_ids:
+                return []
+            try:
                 return await get_slack_entity_contexts(request.slack_context_ids)
-            return []
+            except Exception as e:
+                logger.warning("Slack entity context fetch failed (non-fatal): %s", e)
+                return []
 
         async def _search_kb():
-            if request.knowledge_base_ids:
+            if not request.knowledge_base_ids:
+                return None
+            try:
                 search_result = await search_knowledge_bases_by_ids(
                     query=request.message,
                     kb_ids=request.knowledge_base_ids,
@@ -517,6 +541,8 @@ async def chat_with_agent(
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
+            except Exception as e:
+                logger.warning("Knowledge base search failed (non-fatal): %s", e)
             return None
 
         async def _fetch_attachments():
@@ -544,10 +570,7 @@ async def chat_with_agent(
             build_sfdc_user_context_block(),
         )
 
-        is_new_conversation, history_result_list, history_result_seq_map = conv_history_result
-
-        conversation_history = history_result_list if history_result_list is not None else []
-        conversation_history_seq_map = history_result_seq_map
+        is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -583,7 +606,11 @@ async def chat_with_agent(
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
 
-        # Ensure token validation uses the same vision payload we will send to the LLM.
+        # Prepend timestamp for LLM temporal awareness across turns.
+        # Persisted in turn_input (LLM sees it); raw content (UI) stays clean.
+        msg_timestamp = _format_message_timestamp(getattr(request, "client_timezone", None))
+        llm_input = f"{msg_timestamp} {llm_input}"
+
         updated_vision_parts = None
         if vision_message_parts:
             updated_vision_parts = _update_vision_message_text(
@@ -618,22 +645,16 @@ async def chat_with_agent(
             client_timezone=getattr(request, "client_timezone", None),
             user_profile=user_profile,
         )
-        if sfdc_block:
-            runtime_blocks = request_context.get("runtime_prompt_blocks")
-            if not isinstance(runtime_blocks, dict):
-                runtime_blocks = {}
-                request_context["runtime_prompt_blocks"] = runtime_blocks
-            runtime_blocks["salesforce_context"] = sfdc_block
-
         from framework.prompts.blocks import get_knowledge_bases_context
 
-        kb_context = get_knowledge_bases_context()
+        runtime_blocks: dict[str, str] = request_context.get("runtime_prompt_blocks") or {}
+        if sfdc_block:
+            runtime_blocks["salesforce_context"] = sfdc_block
+        kb_context = await get_knowledge_bases_context()
         if kb_context:
-            runtime_blocks = request_context.get("runtime_prompt_blocks")
-            if not isinstance(runtime_blocks, dict):
-                runtime_blocks = {}
-                request_context["runtime_prompt_blocks"] = runtime_blocks
             runtime_blocks["knowledge_bases"] = kb_context
+        if runtime_blocks:
+            request_context["runtime_prompt_blocks"] = runtime_blocks
 
         # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(
@@ -674,7 +695,9 @@ async def chat_with_agent(
         else:
             events = await collect_events_to_json(event_generator)
             if is_new_conversation:
-                await _generate_title_background(conversation_id, request.message)
+                _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
+                _background_tasks.add(_title_task)
+                _title_task.add_done_callback(_background_tasks.discard)
             return {"events": events}
 
     except HTTPException:

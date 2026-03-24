@@ -37,6 +37,7 @@ from app.endpoints import (
     kb_router as agent_kb_router,
 )
 from app.endpoints.approval import router as approval_router
+from app.endpoints.meetings import router as meetings_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router
@@ -146,6 +147,7 @@ app.include_router(sfdc_router)
 app.include_router(subagents_router)
 app.include_router(tasks_router)
 app.include_router(tenant_router)
+app.include_router(meetings_router)
 
 
 @app.get("/", tags=["system"], summary="Health Check")

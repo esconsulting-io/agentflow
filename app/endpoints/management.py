@@ -646,7 +646,7 @@ async def generate_tool_code(
         # Call LLM (non-streaming)
         response = await llm_service.create_chat_completion(
             messages=messages,
-            model=model or "openai/gpt-5.2",
+            model=model or "openai/gpt-5.4",
             temperature=temperature,
             stream=False,
         )

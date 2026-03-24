@@ -10,15 +10,15 @@ import dataclasses
 from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import JobMetadata, create_job, get_status
+from framework.cancellation import OperationCancelled
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
-from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
-from framework.tools.result_summarizers import maybe_cache_result
+from framework.tools.result_summarizers import cache_large_result
 from framework.utils.serialization import serialize_tool_result
 
 if TYPE_CHECKING:
@@ -255,6 +255,89 @@ class ToolExecutor:
         # so sibling tasks can check and bail out early.
         sibling_failure_event: asyncio.Event | None = asyncio.Event() if cancel_on_first_failure else None
 
+        async def _dispatch_non_blocking(
+            *,
+            role: str,
+            job_id_prefix: str,
+            operation: str,
+            tool_call_id: str,
+            tool_name: str,
+            tool_args: dict[str, Any],
+            raw_args: str,
+            display_metadata: dict[str, Any] | None,
+            extra_config: dict[str, Any] | None = None,
+        ) -> dict[str, str]:
+            """Shared non-blocking dispatch for tools and sub-agents."""
+            job_id = f"{job_id_prefix}_{tool_call_id}"
+            existing_job = await get_status(job_id)
+            if existing_job:
+                existing_status = _normalize_background_status(existing_job.get("status"))
+                await _emit_non_blocking_start(
+                    role=role,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                    display_metadata=display_metadata,
+                    execution_status=existing_status,
+                )
+                result = _build_non_blocking_result(status=existing_status, job_id=job_id, tool_call_id=tool_call_id)
+                tool_results[tool_call_id] = {
+                    "tool_name": tool_name,
+                    "result": result,
+                    "success": existing_status not in {"failed", "cancelled"},
+                }
+                _record_background_task(result, tool_name)
+                return result
+            config_payload = {
+                "operation": operation,
+                "mode": "non_blocking",
+                "agent_id": self.agent_id,
+                "conversation_id": context.conversation_id,
+                "message_id": context.message_id,
+                "tool_call_id": tool_call_id,
+                "tool_name": tool_name,
+                "parent_call_id": context.call_id,
+                "root_call_id": context.root_call_id,
+                "raw_args": raw_args,
+                "model_override": model_override,
+                "temperature_override": temperature_override,
+                "max_tokens_override": max_tokens_override,
+                "top_p_override": top_p_override,
+                "frequency_penalty_override": frequency_penalty_override,
+                "presence_penalty_override": presence_penalty_override,
+                "reasoning_effort": reasoning_effort,
+                "request_context": request_context,
+            }
+            if extra_config:
+                config_payload.update(extra_config)
+            metadata = JobMetadata(
+                operation=operation,
+                config=config_payload,
+                tenant_id=get_tenant_id(),
+            )
+            await create_job(
+                job_id=job_id,
+                user_id=get_user_id(),
+                items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": tool_args}],
+                metadata=metadata,
+            )
+            await _emit_non_blocking_start(
+                role=role,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                tool_args=tool_args,
+                display_metadata=display_metadata,
+                execution_status="queued",
+            )
+            result = _build_non_blocking_result(status="queued", job_id=job_id, tool_call_id=tool_call_id)
+            tool_results[tool_call_id] = {
+                "tool_name": tool_name,
+                "result": result,
+                "success": True,
+            }
+            _record_background_task(result, tool_name)
+            return result
+
         async def execute_single_tool(tool_call: dict[str, Any]) -> None:
             nonlocal completed_count
             tool_name = (tool_call.get("function") or {}).get("name")
@@ -316,11 +399,12 @@ class ToolExecutor:
 
                             def _on_done(t: asyncio.Task) -> None:
                                 _background_tasks.discard(t)
-                                if not t.cancelled() and t.exception():
-                                    _record_context_error(
-                                        "ExecutionService.start_execution_part (background)",
-                                        t.exception(),
-                                    )
+                                with contextlib.suppress(Exception):
+                                    if not t.cancelled() and t.exception():
+                                        _record_context_error(
+                                            "ExecutionService.start_execution_part (background)",
+                                            t.exception(),
+                                        )
 
                             _task.add_done_callback(_on_done)
                             _start_part_coro = None  # already scheduled
@@ -330,8 +414,6 @@ class ToolExecutor:
 
                 # Check for cancellation before executing the tool
                 if context.cancellation_token and context.cancellation_token.is_set():
-                    from framework.cancellation import OperationCancelled
-
                     raise OperationCancelled(tool_call_id)
 
                 # Check if a sibling tool already failed (cancel_on_first_failure mode)
@@ -407,74 +489,21 @@ class ToolExecutor:
                             _record_context_error("sub-agent DB setup gather", e)
 
                     if not tool_blocking:
-                        # Non-blocking start events are always emitted regardless of
-                        # context.verbose so the UI can show the container immediately.
-                        job_id = f"sub_agent_{tool_call_id}"
-                        existing_job = await get_status(job_id)
-                        if existing_job:
-                            existing_status = _normalize_background_status(existing_job.get("status"))
-                            await _emit_non_blocking_start(
-                                role="sub_agent",
-                                tool_call_id=tool_call_id,
-                                tool_name=tool_name,
-                                tool_args=tool_args,
-                                display_metadata=display_metadata,
-                                execution_status=existing_status,
-                            )
-                            final_result = _build_non_blocking_result(
-                                status=existing_status, job_id=job_id, tool_call_id=tool_call_id
-                            )
-                            tool_results[tool_call_id] = {
-                                "tool_name": tool_name,
-                                "result": final_result,
-                                "success": existing_status not in {"failed"},
-                            }
-                            _record_background_task(final_result, tool_name)
-                            return
-                        metadata = JobMetadata(
-                            operation="sub_agent_async",
-                            config={
-                                "operation": "sub_agent_async",
-                                "mode": "non_blocking",
-                                "agent_id": self.agent_id,
-                                "conversation_id": context.conversation_id,
-                                "message_id": context.message_id,
-                                "tool_call_id": tool_call_id,
-                                "tool_name": tool_name,
-                                "parent_call_id": context.call_id,
-                                "root_call_id": context.root_call_id,
-                                "raw_args": raw_args,
-                                "scoped_history": scoped_history,
-                                "initial_seq": context.seq_counter,
-                                "model_override": model_override,
-                                "temperature_override": temperature_override,
-                                "max_tokens_override": max_tokens_override,
-                                "top_p_override": top_p_override,
-                                "frequency_penalty_override": frequency_penalty_override,
-                                "presence_penalty_override": presence_penalty_override,
-                                "reasoning_effort": reasoning_effort,
-                                "request_context": request_context,
-                            },
-                            tenant_id=get_tenant_id(),
-                        )
-                        await create_job(
-                            job_id=job_id,
-                            user_id=get_user_id(),
-                            items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": tool_args}],
-                            metadata=metadata,
-                        )
-                        await _emit_non_blocking_start(
+                        final_result = await _dispatch_non_blocking(
                             role="sub_agent",
+                            job_id_prefix="sub_agent",
+                            operation="sub_agent_async",
                             tool_call_id=tool_call_id,
                             tool_name=tool_name,
                             tool_args=tool_args,
+                            raw_args=raw_args,
                             display_metadata=display_metadata,
-                            execution_status="queued",
+                            extra_config={
+                                "scoped_history": scoped_history,
+                                "initial_seq": context.seq_counter,
+                            },
                         )
-                        final_result = _build_non_blocking_result(
-                            status="queued", job_id=job_id, tool_call_id=tool_call_id
-                        )
-                        _record_background_task(final_result, tool_name)
+                        return
                     else:
                         runner = sub_agent.run(
                             input=raw_args,
@@ -499,70 +528,17 @@ class ToolExecutor:
                         )
                 elif tool_obj is not None:
                     if not tool_blocking:
-                        job_id = f"tool_{tool_call_id}"
-                        existing_job = await get_status(job_id)
-                        if existing_job:
-                            existing_status = _normalize_background_status(existing_job.get("status"))
-                            await _emit_non_blocking_start(
-                                role="tool",
-                                tool_call_id=tool_call_id,
-                                tool_name=tool_name,
-                                tool_args=tool_args,
-                                display_metadata=display_metadata,
-                                execution_status=existing_status,
-                            )
-                            final_result = _build_non_blocking_result(
-                                status=existing_status, job_id=job_id, tool_call_id=tool_call_id
-                            )
-                            tool_results[tool_call_id] = {
-                                "tool_name": tool_name,
-                                "result": final_result,
-                                "success": existing_status not in {"failed"},
-                            }
-                            _record_background_task(final_result, tool_name)
-                            return
-                        metadata = JobMetadata(
-                            operation="tool_async",
-                            config={
-                                "operation": "tool_async",
-                                "mode": "non_blocking",
-                                "agent_id": self.agent_id,
-                                "conversation_id": context.conversation_id,
-                                "message_id": context.message_id,
-                                "tool_call_id": tool_call_id,
-                                "tool_name": tool_name,
-                                "parent_call_id": context.call_id,
-                                "root_call_id": context.root_call_id,
-                                "raw_args": raw_args,
-                                "model_override": model_override,
-                                "temperature_override": temperature_override,
-                                "max_tokens_override": max_tokens_override,
-                                "top_p_override": top_p_override,
-                                "frequency_penalty_override": frequency_penalty_override,
-                                "presence_penalty_override": presence_penalty_override,
-                                "reasoning_effort": reasoning_effort,
-                                "request_context": request_context,
-                            },
-                            tenant_id=get_tenant_id(),
-                        )
-                        await create_job(
-                            job_id=job_id,
-                            user_id=get_user_id(),
-                            items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": tool_args}],
-                            metadata=metadata,
-                        )
-                        await _emit_non_blocking_start(
+                        final_result = await _dispatch_non_blocking(
                             role="tool",
+                            job_id_prefix="tool",
+                            operation="tool_async",
                             tool_call_id=tool_call_id,
                             tool_name=tool_name,
                             tool_args=tool_args,
+                            raw_args=raw_args,
                             display_metadata=display_metadata,
-                            execution_status="queued",
                         )
-                        final_result = _build_non_blocking_result(
-                            status="queued", job_id=job_id, tool_call_id=tool_call_id
-                        )
-                        _record_background_task(final_result, tool_name)
+                        return
                     else:
                         runner = tool_obj.run(
                             input=raw_args,
@@ -712,39 +688,23 @@ class ToolExecutor:
                     await event_queue.put(error_event)
 
             finally:
-                # Record execution completion
+                # Record execution completion — derive cancellation state from the
+                # in-memory token and result payload
                 if context.conversation_id and tool_call_id:
                     try:
                         tool_result_data = tool_results.get(tool_call_id, {})
                         result = tool_result_data.get("result")
-                        persisted_request_status = None
-                        try:
-                            db = await get_database()
-                            persisted_parts = await db.get_parts_by_call_id(tool_call_id)
-                            persisted_request = next((p for p in persisted_parts if p.part_id == tool_call_id), None)
-                            persisted_request_status = (
-                                str(persisted_request.status)
-                                if persisted_request and persisted_request.status
-                                else None
-                            )
-                        except Exception as e:
-                            _record_context_error("get_persisted_execution_part_status", e)
                         was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
                         is_background_pending = (
                             isinstance(result, dict)
                             and result.get("mode") == "non_blocking"
                             and str(result.get("status")) in {"running", "queued", "processing"}
                         )
-                        is_persisted_cancelled = persisted_request_status == "cancelled"
                         is_cancelled_result = (
                             isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
                         )
-                        is_cancelled = (
-                            is_persisted_cancelled
-                            or is_cancelled_result
-                            or (
-                                was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
-                            )
+                        is_cancelled = is_cancelled_result or (
+                            was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
                         )
                         if isinstance(result, dict):
                             output_data = result
@@ -754,8 +714,11 @@ class ToolExecutor:
                             output_data = {"result": str(result), "type": "other"}
                         else:
                             output_data = None
-                        if is_persisted_cancelled and not is_cancelled_result:
-                            output_data = {"cancelled": True}
+                        if is_cancelled and not is_cancelled_result:
+                            if isinstance(output_data, dict):
+                                output_data["cancelled"] = True
+                            else:
+                                output_data = {"cancelled": True}
                         exec_status = (
                             "cancelled"
                             if is_cancelled
@@ -827,19 +790,12 @@ class ToolExecutor:
                 return tool_response_part_seqs[tool_call_id]
             return tool_request_part_seqs.get(tool_call_id)
 
-        for tool_call in sorted(
-            tool_calls,
-            key=lambda call: (
-                (
-                    _tool_history_seq(str(call.get("id") or ""))
-                    if _tool_history_seq(str(call.get("id") or "")) is not None
-                    else 0
-                )
-                if call.get("id")
-                else 0,
-                str(call.get("id") or ""),
-            ),
-        ):
+        def _sort_key(call: dict[str, Any]) -> tuple[int, str]:
+            cid = str(call.get("id") or "")
+            seq = _tool_history_seq(cid) if cid else None
+            return (seq if seq is not None else 0, cid)
+
+        for tool_call in sorted(tool_calls, key=_sort_key):
             tool_call_id = tool_call.get("id")
             if not tool_call_id:
                 continue
@@ -856,7 +812,7 @@ class ToolExecutor:
                 ):
                     llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
 
-                cached = maybe_cache_result(
+                cached = await cache_large_result(
                     result=llm_result,
                     tool_name=tool_name,
                     conversation_id=context.conversation_id,

@@ -83,7 +83,7 @@ class VisionAnalyzer:
 
             response = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": vision_message_content}],
-                model="gpt-5.2",
+                model="gpt-5.4",
                 temperature=0.1,
                 stream=False,
             )

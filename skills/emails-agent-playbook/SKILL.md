@@ -44,22 +44,19 @@ Stay grounded in actual email and delegated meeting evidence. The caller owns th
    - Use `sender_email` or `recipient_email` directly when you have a concrete contact email address.
    - Use `linked_only=True` when the question is explicitly about account-linked customer email.
    - If you only have an account or contact name, use `search_records` to resolve the entity UUID first, then proceed with the resolved IDs.
-3. `account_email_threads(account_id=...)` is the best account-level thread view.
+3. `email_threads(account_id=...)` is the best account-level thread view.
    - Use it when the question is about what has been discussed with an account across multiple conversations.
    - Use it when you need conversation clusters before drilling into individual messages.
-   - Use it only when the caller has already resolved the account UUID.
 4. `email_threads(record_id=...)` is the record-scoped thread view.
    - Use it when the delegated task already gives a concrete record id and thread continuity matters.
    - Use it only when the caller has already resolved the record UUID.
 5. `get_email(email_id=...)` is the detail fetch tool.
    - Use it only after a search or thread call has identified the exact email that matters.
    - Avoid loading many full bodies when metadata and a few targeted details are enough.
-6. `draft_reply_email(email_id=..., body=..., reply_all=...)` is the safest reply path.
-   - Prefer it when replying to an existing thread because it preserves the right subject and recipient context.
-7. `draft_email(to=..., subject=..., body=...)` is for fresh outbound drafts.
-   - Use it only when recipients and message intent are grounded in the task or evidence.
-8. `email_volume_analytics(...)` and `email_recipient_roles_analytics(...)` are pattern tools.
-   - Use them for outreach volume or internal-vs-external mix questions, not for content summarization.
+6. `draft_email(to=..., subject=..., body=...)` handles both new emails and replies.
+   - For fresh outbound drafts: use it with just to, subject, and body.
+   - For replies in an existing thread: pass `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). This ensures the draft lands in the correct thread in Gmail.
+   - To get the required threading fields, first call `get_email(email_id=...)` to retrieve the target email's `message_id` and `thread_id` fields.
 
 ## Default Evidence Windows
 
@@ -105,7 +102,7 @@ Preferred path:
 ### 1) Summarize what has been discussed with an account or contact
 
 Preferred path:
-1. If `account_id` is known, start with `account_email_threads(account_id=...)`.
+1. If `account_id` is known, start with `email_threads(account_id=...)`.
 2. If the question is about a specific contact and you have a concrete email address, use `emails(sender_email=..., ...)` or `emails(recipient_email=..., ...)`.
 3. If the question is more filter-heavy than thread-heavy, use `emails(account_id=..., linked_only=True, start_date_time=..., end_date_time=...)`.
 4. Identify the 2 to 5 threads or emails that actually carry the substance.
@@ -138,13 +135,13 @@ Do not infer ownership or urgency when the thread does not say it.
 Prefer thread continuity when possible.
 
 Preferred path:
-1. Identify the exact email to reply to.
+1. Identify the exact email to reply to using `get_email(email_id=...)`.
 2. Read the most recent relevant email body and enough nearby context to avoid a tone or factual mismatch.
-3. Use `draft_reply_email(...)` so the reply inherits the correct thread context.
+3. Use `draft_email(...)` with `in_reply_to` set to the target email's `message_id` and `thread_id` set to the thread's `thread_id`. This ensures the draft appears in the correct thread.
 4. Keep the reply grounded in the latest ask, promised next step, or requested confirmation.
 
 When deciding whether to reply-all:
-- use `reply_all=True` only when the existing participant set still makes sense for the task
+- include all original recipients in `to` and `cc` only when the existing participant set still makes sense
 - avoid widening the audience unless the delegated task explicitly calls for it
 
 ### 4) Draft a pre-meeting confirmation or agenda email
@@ -153,8 +150,8 @@ Treat this as a communication task built from meeting evidence, not as a place t
 
 Preferred path:
 1. Use the meeting context already provided to you: meeting name, time, attendee emails, purpose, and any grounded agenda points.
-2. If there is an active customer thread, prefer replying in-thread with `draft_reply_email(...)`.
-3. If there is no existing thread but the recipients are grounded, use `draft_email(...)`.
+2. If there is an active customer thread, prefer replying in-thread with `draft_email(...)` using `in_reply_to` and `thread_id`.
+3. If there is no existing thread but the recipients are grounded, use `draft_email(...)` without threading fields.
 4. Confirm attendance or agenda only from actual meeting evidence.
 
 Good uses:
@@ -180,14 +177,6 @@ Important:
 - if the meeting evidence is ambiguous, soften the wording instead of overclaiming
 - do not include names or signoffs that are not grounded in the task or request context
 
-### 6) Use analytics for communication patterns
-
-Preferred path:
-1. Use `email_volume_analytics(...)` for questions about outreach cadence or activity volume.
-2. Use `email_recipient_roles_analytics(...)` for questions about internal-vs-external participation.
-3. Pair analytics with a short business interpretation.
-
-Do not use analytics as a substitute for reading the thread when the question is about actual content or commitments.
 
 ## Most Likely Next Actions
 

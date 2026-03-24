@@ -52,14 +52,9 @@ async def search_knowledge_bases_by_ids(
     Returns:
         Dict with keys: results, total_results, search_metadata
     """
-    # Load KBs from registry first (fast), fallback to database
-    all_kbs = KnowledgeBase.list()
+    from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-    if not all_kbs:
-        logger.info("KB registry empty, loading from database...")
-        from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
-
-        all_kbs = await list_kbs_from_database(limit=100)
+    all_kbs = await list_kbs_from_database(limit=100)
 
     # Filter to requested KBs
     knowledge_bases = [kb for kb in all_kbs if kb.id in kb_ids or kb.name in kb_ids]

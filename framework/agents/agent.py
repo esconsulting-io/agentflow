@@ -20,6 +20,7 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
+from framework.cancellation import OperationCancelled
 from framework.agents._capability_mixin import CapabilityMixin
 from framework.agents._models import ChatTurnResult, RuntimePromptBlockBuilder
 from framework.agents._persistence_mixin import PersistenceMixin
@@ -553,6 +554,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             conversation_history=conversation_history or [],
             initial_seq=context.seq_counter,
             request_context=request_context,
+            cancellation_token=context.cancellation_token,
         ):
             yield event
 
@@ -709,8 +711,6 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         async for chunk in stream_generator:
             # Check cancellation during streaming for responsive cancellation
             if context.cancellation_token and context.cancellation_token.is_set():
-                from framework.cancellation import OperationCancelled
-
                 raise OperationCancelled(context.call_id)
 
             if not getattr(chunk, "choices", None):
@@ -1219,14 +1219,14 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             turn_result: ChatTurnResult | None = None
             async for event, result in self._process_chat_turn(
                 context,
-                selected_tools=selected_tools,
                 **chat_kwargs,
             ):
                 if event is not None:
                     yield event
                 if result is not None:
                     turn_result = result
-            assert turn_result is not None  # noqa: S101 – guaranteed by _process_chat_turn
+            if turn_result is None:
+                raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
             if turn_result.tool_calls:
                 # Persist this turn's text segment to conversation_parts.
@@ -1362,25 +1362,25 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     metadata=context.metadata,
                 )
                 if context.conversation_id:
-                    failed_metrics = ExecutionMetrics(
-                        duration=time.perf_counter() - execution_start,
-                        success=False,
-                        total_tokens=context.metrics_collector["total_tokens"],
-                        input_tokens=context.metrics_collector["input_tokens"],
-                        output_tokens=context.metrics_collector["output_tokens"],
-                        total_cost=context.metrics_collector["total_cost"],
-                        llm_calls=context.metrics_collector["llm_calls"],
-                        models_used=list(context.metrics_collector["models_used"]),
-                        context_window_size=context.metrics_collector["context_window_size"],
-                        context_usage_percentage=context.metrics_collector["context_usage_percentage"],
-                        custom_metrics=context.get_custom_metrics(),
-                    )
+                    llm = context.get_llm_metrics()
                     try:
                         await ExecutionService.log_execution_metrics(
                             call_id=context.call_id,
                             conversation_id=context.conversation_id,
                             execution_type=ExecutionType.AGENT,
-                            metrics=failed_metrics,
+                            metrics=ExecutionMetrics(
+                                duration=time.perf_counter() - execution_start,
+                                success=False,
+                                total_tokens=llm["total_tokens"],
+                                input_tokens=llm["input_tokens"],
+                                output_tokens=llm["output_tokens"],
+                                total_cost=llm["total_cost"],
+                                llm_calls=llm["llm_calls"],
+                                models_used=llm["models_used"],
+                                context_window_size=llm["context_window_size"],
+                                context_usage_percentage=llm["context_usage_percentage"],
+                                custom_metrics=context.get_custom_metrics(),
+                            ),
                         )
                     except Exception as metrics_err:
                         logger.error(
@@ -1395,14 +1395,14 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             forced_result: ChatTurnResult | None = None
             async for event, result in self._process_chat_turn(
                 context,
-                selected_tools=[],
                 **{**chat_kwargs, "tools": []},
             ):
                 if event is not None:
                     yield event
                 if result is not None:
                     forced_result = result
-            assert forced_result is not None  # noqa: S101
+            if forced_result is None:
+                raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
             if forced_result.tool_calls:
                 logger.error("Invariant violation: forced no-tools turn returned tool calls.")
@@ -1441,25 +1441,25 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 context.conversation_history_seq_map.append(None)
             completed = True
         if context.conversation_id:
-            metrics = ExecutionMetrics(
-                duration=time.perf_counter() - execution_start,
-                success=True,
-                total_tokens=context.metrics_collector["total_tokens"],
-                input_tokens=context.metrics_collector["input_tokens"],
-                output_tokens=context.metrics_collector["output_tokens"],
-                total_cost=context.metrics_collector["total_cost"],
-                llm_calls=context.metrics_collector["llm_calls"],
-                models_used=list(context.metrics_collector["models_used"]),
-                context_window_size=context.metrics_collector["context_window_size"],
-                context_usage_percentage=context.metrics_collector["context_usage_percentage"],
-                custom_metrics=context.get_custom_metrics(),
-            )
+            llm = context.get_llm_metrics()
             try:
                 await ExecutionService.log_execution_metrics(
                     call_id=context.call_id,
                     conversation_id=context.conversation_id,
                     execution_type=ExecutionType.AGENT,
-                    metrics=metrics,
+                    metrics=ExecutionMetrics(
+                        duration=time.perf_counter() - execution_start,
+                        success=True,
+                        total_tokens=llm["total_tokens"],
+                        input_tokens=llm["input_tokens"],
+                        output_tokens=llm["output_tokens"],
+                        total_cost=llm["total_cost"],
+                        llm_calls=llm["llm_calls"],
+                        models_used=llm["models_used"],
+                        context_window_size=llm["context_window_size"],
+                        context_usage_percentage=llm["context_usage_percentage"],
+                        custom_metrics=context.get_custom_metrics(),
+                    ),
                 )
             except Exception as e:
                 logger.error(

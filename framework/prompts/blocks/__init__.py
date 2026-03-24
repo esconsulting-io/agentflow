@@ -7,7 +7,7 @@ Contains modular prompt blocks that can be composed to create system prompts.
 from html import escape
 from typing import Any
 
-from framework.knowledge.knowledge_base import KnowledgeBase
+import sqlalchemy as sa
 
 # Capability blocks
 from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS
@@ -60,7 +60,6 @@ from framework.prompts.blocks.core import (
 )
 
 
-# --- Inline dynamic block: knowledge_bases (kept tiny; avoid extra module file) ---
 def _truncate_kb_desc(text: str, max_chars: int) -> str:
     s = (text or "").strip()
     if max_chars <= 0 or len(s) <= max_chars:
@@ -68,38 +67,47 @@ def _truncate_kb_desc(text: str, max_chars: int) -> str:
     return s[: max_chars - 1].rstrip() + "…"
 
 
-def get_knowledge_bases_context(context: dict[str, Any] | None = None) -> str:
+async def get_knowledge_bases_context(
+    max_kbs: int = 15,
+    max_desc_chars: int = 180,
+) -> str:
     """
-    Render a compact catalog of available knowledge bases.
+    Render a compact catalog of available knowledge bases from the database.
 
-    Context keys (optional):
-      - max_kbs: int (default 15)
-      - max_desc_chars: int (default 180)
+    Always reads from PostgreSQL — the database is the single source of truth.
     """
-    context = context or {}
-    max_kbs = int(context.get("max_kbs") or 15)
-    max_desc_chars = int(context.get("max_desc_chars") or 180)
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KnowledgeBaseModel
 
     try:
-        kbs = KnowledgeBase.list()
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(
+                    KnowledgeBaseModel.id,
+                    KnowledgeBaseModel.name,
+                    KnowledgeBaseModel.description,
+                )
+                .where(KnowledgeBaseModel.is_active)
+                .order_by(KnowledgeBaseModel.name)
+                .limit(max_kbs + 1)
+            )
+            rows = result.all()
     except Exception:
-        kbs = []
+        return ""
 
-    if not kbs:
+    if not rows:
         return "No knowledge bases are currently registered."
 
     lines: list[str] = []
-    for kb in kbs[: max(0, max_kbs)]:
-        kb_id = getattr(kb, "id", None) or getattr(kb, "_id", None) or "unknown"
-        name = getattr(kb, "name", None) or "Unnamed"
-        desc = getattr(kb, "description", "") or ""
-        desc = _truncate_kb_desc(str(desc), max_desc_chars)
+    for row in rows[:max_kbs]:
+        desc = _truncate_kb_desc(str(row.description or ""), max_desc_chars)
         if desc:
-            lines.append(f"- {name} (id: {kb_id}): {desc}")
+            lines.append(f"- {row.name} (id: {row.id}): {desc}")
         else:
-            lines.append(f"- {name} (id: {kb_id})")
+            lines.append(f"- {row.name} (id: {row.id})")
 
-    remaining = len(kbs) - len(lines)
+    remaining = len(rows) - len(lines)
     if remaining > 0:
         lines.append(f"- (and {remaining} more)")
 
@@ -166,7 +174,6 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
     "datetime": get_datetime_context,
     "examples": get_examples_context,
     "custom": get_custom_context,
-    "knowledge_bases": get_knowledge_bases_context,
     "available_skills": get_available_skills_context,
     "salesforce_mappings": get_salesforce_mappings_context,
     "salesforce_user_summary": get_salesforce_user_summary_context,
@@ -191,7 +198,6 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "datetime": "context",
     "examples": "context",
     "custom": "context",
-    "knowledge_bases": "context",
     "available_skills": "context",
     "salesforce_mappings": "context",
     "salesforce_user_summary": "context",

@@ -34,46 +34,45 @@ EmailAction = Literal["mark_read", "mark_unread", "star", "unstar", "trash", "re
 # ---------------------------------------------------------------------------
 
 FETCH_EMAILS_QUERY = """
-query FetchEmails($input: FetchEmailsInput) {
-  fetchEmails(input: $input) {
-    hashedEmailId
-    threadId
-    from { email }
-    to { email }
-    cc { email }
-    bcc { email }
-    subject
-    messageId
-    direction
-    messageTimestamp
-    snippet
-    preview
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      hashedEmailId
+      messageId
+      threadId
+      from { email }
+      to { email }
+      cc { email }
+      bcc { email }
+      subject
+      direction
+      messageTimestamp
+      preview
+    }
+    pagination { total offset limit }
   }
 }
 """
 
-FETCH_RECORD_THREADS_QUERY = """
-query FetchRecordThreads($input: FetchRecordEmailsInput!) {
-  fetchRecordThreads(input: $input) {
-    id
-    numberOfEmails
-    lastEmailTimestamp
-    emails {
+FETCH_THREAD_EMAILS_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
       hashedEmailId
+      messageId
       threadId
       from { email }
       to { email }
       cc { email }
       subject
-      messageId
       direction
       messageTimestamp
       bodyS3Key
-      snippet
       preview
       hasAttachments
       attachments { id fileName contentType sizeBytes isInline contentId }
     }
+    pagination { total offset limit }
   }
 }
 """
@@ -102,34 +101,6 @@ query GetEmailBody($bodyS3Key: String!) {
 }
 """
 
-ACCOUNT_EMAIL_THREADS_QUERY = """
-query GetAccountEmailThreads($input: IntegrationThreadsInput!) {
-  getAccountEmailThreads(input: $input) {
-    data {
-      id
-      numberOfEmails
-      lastEmailTimestamp
-      emails {
-        hashedEmailId
-        threadId
-        from { email }
-        to { email }
-        cc { email }
-        subject
-        messageId
-        direction
-        messageTimestamp
-        bodyS3Key
-        snippet
-        preview
-        hasAttachments
-        attachments { id fileName contentType sizeBytes isInline contentId }
-      }
-    }
-    pagination { total offset limit }
-  }
-}
-"""
 
 
 # ---------------------------------------------------------------------------
@@ -461,13 +432,13 @@ async def emails(
         limit: Max emails to return.
         offset: Pagination offset.
     """
-    field_map = {
+    field_map: dict[str, Any] = {
         "repIds": rep_ids,
         "accountIds": account_ids,
         "linkedOnly": linked_only,
         "accountId": account_id,
-        "senderEmail": sender_email,
-        "recipientEmail": recipient_email,
+        "senderEmails": [sender_email] if sender_email else None,
+        "recipientEmails": [recipient_email] if recipient_email else None,
         "direction": direction,
         "days": days,
         "startDateTime": start_date_time,
@@ -478,14 +449,15 @@ async def emails(
     input_payload = {k: v for k, v in field_map.items() if v is not None}
 
     response = await execute_graphql(
-        "FetchEmails",
+        "SearchSynclyEmails",
         FETCH_EMAILS_QUERY,
         {"input": input_payload},
         tool_name="emails",
     )
-    raw_emails = _extract_required_payload(response, "fetchEmails", tool_name="emails")
+    result = _extract_required_payload(response, "searchSynclyEmails", tool_name="emails")
+    raw_emails = result.get("data") if isinstance(result, dict) else result
     if not isinstance(raw_emails, list):
-        raise ToolError("Expected fetchEmails to be a list", tool_name="emails")
+        raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="emails")
     compact_emails = [_compact_email(email, include_body=False) for email in raw_emails if isinstance(email, dict)]
     return {
         "emails": compact_emails,
@@ -527,44 +499,50 @@ async def email_threads(
     if not record_id and not account_id:
         raise ToolError("Either record_id or account_id is required", tool_name="email_threads")
 
+    query_input: dict[str, Any] = {"limit": (offset + limit) * 5}
     if record_id:
-        response = await execute_graphql(
-            "FetchRecordThreads",
-            FETCH_RECORD_THREADS_QUERY,
-            {"input": {"recordId": record_id, "days": days}},
-            tool_name="email_threads",
-        )
-        raw_threads = _extract_required_payload(response, "fetchRecordThreads", tool_name="email_threads")
-        if not isinstance(raw_threads, list):
-            raise ToolError("Expected fetchRecordThreads to be a list", tool_name="email_threads")
-        compact_threads = [_compact_thread(thread) for thread in raw_threads if isinstance(thread, dict)]
-        return {"threads": compact_threads, "count": len(compact_threads)}
+        query_input["recordId"] = record_id
+        query_input["days"] = days
+    elif account_id:
+        query_input["accountId"] = account_id.strip()
 
     response = await execute_graphql(
-        "GetAccountEmailThreads",
-        ACCOUNT_EMAIL_THREADS_QUERY,
-        {"input": {"accountId": account_id.strip(), "offset": offset, "limit": limit}},
+        "SearchSynclyEmails",
+        FETCH_THREAD_EMAILS_QUERY,
+        {"input": query_input},
         tool_name="email_threads",
     )
-    payload = _extract_required_payload(response, "getAccountEmailThreads", tool_name="email_threads")
-    if not isinstance(payload, dict):
-        raise ToolError("Expected getAccountEmailThreads to be an object", tool_name="email_threads")
-    raw_threads = payload.get("data")
-    if not isinstance(raw_threads, list):
-        raise ToolError("Expected getAccountEmailThreads.data to be a list", tool_name="email_threads")
-    compact_threads = [_compact_thread(thread) for thread in raw_threads if isinstance(thread, dict)]
-    result: dict[str, Any] = {"threads": compact_threads, "count": len(compact_threads)}
-    pagination = payload.get("pagination") if isinstance(payload.get("pagination"), dict) else {}
-    pruned_pagination = _prune_empty(
-        {
-            "total": pagination.get("total"),
-            "offset": pagination.get("offset"),
-            "limit": pagination.get("limit"),
-        }
-    )
-    if pruned_pagination:
-        result["pagination"] = pruned_pagination
-    return result
+    search_result = _extract_required_payload(response, "searchSynclyEmails", tool_name="email_threads")
+    raw_emails = search_result.get("data") if isinstance(search_result, dict) else search_result
+    if not isinstance(raw_emails, list):
+        raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="email_threads")
+
+    threads_map: dict[str, list[dict[str, Any]]] = {}
+    for email in raw_emails:
+        if not isinstance(email, dict):
+            continue
+        tid = email.get("threadId") or email.get("messageId") or ""
+        if not tid:
+            continue
+        threads_map.setdefault(tid, []).append(email)
+
+    grouped_threads: list[dict[str, Any]] = []
+    for tid, emails in threads_map.items():
+        emails.sort(key=lambda e: e.get("messageTimestamp") or "")
+        grouped_threads.append({
+            "id": tid,
+            "numberOfEmails": len(emails),
+            "lastEmailTimestamp": emails[-1].get("messageTimestamp") if emails else None,
+            "emails": emails,
+        })
+    grouped_threads.sort(key=lambda t: t.get("lastEmailTimestamp") or "", reverse=True)
+    page = grouped_threads[offset:offset + limit]
+    compact_threads = [_compact_thread(thread) for thread in page]
+    return {
+        "threads": compact_threads,
+        "count": len(grouped_threads),
+        "pagination": {"total": len(grouped_threads), "offset": offset, "limit": limit},
+    }
 
 
 @depends_on_client("graphql")
@@ -663,8 +641,12 @@ async def manage_email(
     agent=EMAILS_AGENT_NAME,
     name="draft_email",
     label="Draft Email",
-    description="Create an email draft in your inbox (Gmail or Outlook) that you can review and send later. Returns {success, draft_id}.",
-    tags=["emails", "draft", "compose", "graphql"],
+    description=(
+        "Create an email draft in your inbox (Gmail or Outlook). Works for both new emails and "
+        "replies — pass in_reply_to and thread_id to create a reply draft in an existing thread. "
+        "Returns {success, draft_id}."
+    ),
+    tags=["emails", "draft", "compose", "reply", "graphql"],
     group="Emails",
     icon="gmail",
     icon_type="custom",
@@ -676,9 +658,13 @@ async def draft_email(
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Create an email draft that appears in your connected email provider's drafts.
+    For replies, pass in_reply_to and thread_id so the draft lands in the correct thread.
 
     Args:
         to: Recipient email address.
@@ -687,6 +673,9 @@ async def draft_email(
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
+        in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
+        references: Space-separated Message-IDs for threading (from the email headers).
+        thread_id: Provider thread ID (e.g. Gmail threadId from thread data). Ensures draft appears in the thread.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="draft_email")
@@ -710,6 +699,12 @@ async def draft_email(
         variables["input"]["cc"] = cc.strip()
     if bcc and bcc.strip():
         variables["input"]["bcc"] = bcc.strip()
+    if in_reply_to and in_reply_to.strip():
+        variables["input"]["inReplyTo"] = in_reply_to.strip()
+    if references and references.strip():
+        variables["input"]["references"] = references.strip()
+    if thread_id and thread_id.strip():
+        variables["input"]["threadId"] = thread_id.strip()
     cleaned_attachments = await _resolve_tool_attachments(attachments)
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
@@ -736,8 +731,12 @@ async def draft_email(
     agent=EMAILS_AGENT_NAME,
     name="send_email",
     label="Send Email",
-    description="Send an email via your connected provider (Gmail or Outlook). Returns {success, message_id}.",
-    tags=["emails", "send", "graphql"],
+    description=(
+        "Send an email via your connected provider (Gmail or Outlook). Works for both new emails "
+        "and replies — pass in_reply_to and thread_id to send a reply in an existing thread. "
+        "Returns {success, message_id}."
+    ),
+    tags=["emails", "send", "reply", "graphql"],
     group="Emails",
     icon="gmail",
     icon_type="custom",
@@ -749,9 +748,13 @@ async def send_email(
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Send an email using the connected email integration (Google or Microsoft).
+    For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
 
     Args:
         to: Recipient email address.
@@ -760,6 +763,9 @@ async def send_email(
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
+        in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
+        references: Space-separated Message-IDs for threading.
+        thread_id: Provider thread ID (e.g. Gmail threadId). Ensures email appears in the thread.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="send_email")
@@ -783,6 +789,12 @@ async def send_email(
         variables["input"]["cc"] = cc.strip()
     if bcc and bcc.strip():
         variables["input"]["bcc"] = bcc.strip()
+    if in_reply_to and in_reply_to.strip():
+        variables["input"]["inReplyTo"] = in_reply_to.strip()
+    if references and references.strip():
+        variables["input"]["references"] = references.strip()
+    if thread_id and thread_id.strip():
+        variables["input"]["threadId"] = thread_id.strip()
     cleaned_attachments = await _resolve_tool_attachments(attachments)
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
@@ -802,3 +814,154 @@ async def send_email(
         "success": True,
         "message_id": send_result.get("message_id"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Thread Participant Lookup
+# ---------------------------------------------------------------------------
+
+SEARCH_THREAD_PARTICIPANTS_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      from { email }
+      to { email }
+      cc { email }
+    }
+  }
+}
+"""
+
+
+async def _resolve_thread_participants(
+    thread_id: str,
+    sender_email: str | None = None,
+    primary_recipient_email: str | None = None,
+    max_lookups: int = 5,
+) -> list[dict[str, Any]]:
+    """
+    Core logic for resolving external thread participants.
+    Returns list of dicts with name, email, and title for each external participant.
+    Used by both the get_thread_participants tool and the sidebar pre-compilation.
+    """
+    from tools.records.records_tools import SEARCH_SYNCLY_CONTACTS_QUERY
+
+    data = await execute_graphql(
+        "SearchSynclyEmails",
+        SEARCH_THREAD_PARTICIPANTS_QUERY,
+        {"input": {
+            "filters": {"threadId": {"values": [thread_id]}},
+            "limit": 50,
+        }},
+        tool_name="get_thread_participants",
+    )
+    raw_data = (data.get("searchSynclyEmails") or {}).get("data") or []
+    emails_data = [e for e in raw_data if isinstance(e, dict)]
+
+    sender_domain = (sender_email or "").split("@")[-1].lower() if sender_email else ""
+    skip_emails = {
+        (sender_email or "").lower(),
+        (primary_recipient_email or "").lower(),
+    }
+
+    external_emails: set[str] = set()
+    for email in emails_data:
+        for field in ("from", "to", "cc"):
+            recipients = email.get(field) or []
+            if not isinstance(recipients, list):
+                continue
+            for recipient in recipients:
+                if not isinstance(recipient, dict):
+                    continue
+                addr = (recipient.get("email") or "").lower().strip()
+                if not addr or addr in skip_emails:
+                    continue
+                domain = addr.split("@")[-1]
+                if sender_domain and domain == sender_domain:
+                    continue
+                external_emails.add(addr)
+
+    if not external_emails:
+        return []
+
+    all_emails = sorted(external_emails)
+    lookup_emails = all_emails[:max_lookups]
+
+    contact_map: dict[str, dict[str, Any]] = {}
+    if lookup_emails:
+        try:
+            result = await execute_graphql(
+                "SearchSynclyContacts",
+                SEARCH_SYNCLY_CONTACTS_QUERY,
+                {"input": {
+                    "filters": [{"terms": {"email.keyword": lookup_emails}}],
+                    "limit": len(lookup_emails),
+                }},
+                tool_name="get_thread_participants",
+            )
+            contacts = (result or {}).get("searchSynclyContacts", {}).get("data", [])
+            for c in contacts:
+                addr = (c.get("email") or "").lower().strip()
+                if addr:
+                    name = f"{c.get('firstName', '')} {c.get('lastName', '')}".strip()
+                    contact_map[addr] = {
+                        "email": addr,
+                        "name": name or addr,
+                        "title": c.get("title"),
+                        "account_id": c.get("accountId"),
+                    }
+        except Exception:
+            logger.debug("Batch contact lookup failed", exc_info=True)
+
+    enriched = [
+        contact_map.get(addr, {"email": addr, "name": addr, "title": None, "account_id": None})
+        for addr in lookup_emails
+    ]
+    unenriched = [
+        {"email": addr, "name": addr, "title": None, "account_id": None}
+        for addr in all_emails[max_lookups:]
+    ]
+    return enriched + unenriched
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=EMAILS_AGENT_NAME,
+    name="get_thread_participants",
+    label="Get Thread Participants",
+    description=(
+        "Look up external participants in an email thread. Returns names, titles, and "
+        "account IDs for non-internal contacts found in the thread's from/to/cc fields. "
+        "Excludes the sender and primary recipient (pass those to filter them out)."
+    ),
+    tags=["emails", "contacts", "thread", "graphql"],
+    group="Emails",
+    icon="gmail",
+    icon_type="custom",
+    source_type="emails",
+)
+async def get_thread_participants(
+    thread_id: str,
+    sender_email: str | None = None,
+    primary_recipient_email: str | None = None,
+) -> dict[str, Any]:
+    """
+    Get external participants in an email thread with CRM contact details.
+
+    Args:
+        thread_id: Thread ID to look up participants for.
+        sender_email: Sender's email to exclude from results.
+        primary_recipient_email: Primary recipient's email to exclude from results.
+    """
+    if not thread_id or not thread_id.strip():
+        raise ToolError(
+            "thread_id is required.",
+            tool_name="get_thread_participants",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    participants = await _resolve_thread_participants(
+        thread_id.strip(), sender_email, primary_recipient_email,
+    )
+    return {"participants": participants, "count": len(participants)}

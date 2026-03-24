@@ -30,11 +30,6 @@ _build_main_available_skills_block = partial(build_available_skills_runtime_bloc
     icon="command-line",
     icon_type="heroicon",
     label="Success Agent",
-    llm_config={
-        "model": "gpt-5.2",
-        "temperature": 0.7,
-        "max_tokens": 4096,
-    },
 )
 class MainAgent(Agent):
     runtime_prompt_block_builders = {
