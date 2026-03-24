@@ -758,6 +758,7 @@ class LiteLLMService:
         as the stream is consumed.
         """
         tool_calls_by_index: dict[int, dict[str, Any]] = {}
+        last_text_part_key: tuple[int, int] | None = None
 
         async for event in stream:
             raw_type = getattr(event, "type", "")
@@ -765,10 +766,34 @@ class LiteLLMService:
 
             # --- Text deltas ---
             if "output_text.delta" in et:
+                text_part_key = (
+                    getattr(event, "output_index", 0),
+                    getattr(event, "content_index", 0),
+                )
+                if text_part_key != last_text_part_key:
+                    if last_text_part_key is not None:
+                        yield SimpleNamespace(
+                            choices=[
+                                SimpleNamespace(
+                                    delta=SimpleNamespace(
+                                        content="\n\n",
+                                        tool_calls=None,
+                                        reasoning_content=None,
+                                    ),
+                                    finish_reason=None,
+                                )
+                            ]
+                        )
+                    last_text_part_key = text_part_key
+
                 yield SimpleNamespace(
                     choices=[
                         SimpleNamespace(
-                            delta=SimpleNamespace(content=event.delta, tool_calls=None, reasoning_content=None),
+                            delta=SimpleNamespace(
+                                content=event.delta,
+                                tool_calls=None,
+                                reasoning_content=None,
+                            ),
                             finish_reason=None,
                         )
                     ]
