@@ -535,7 +535,7 @@ async def recover_stale_async_jobs(
             result = await session.execute(
                 sa.text(
                     f"""
-                    SELECT job_id, total_items, metadata
+                    SELECT job_id, total_items, metadata, started_at
                     FROM batch_jobs
                     WHERE status = 'processing'
                       AND started_at IS NOT NULL
@@ -613,7 +613,10 @@ async def recover_stale_async_jobs(
                         ),
                         {"job_id": job_id},
                     )
-                    await session.execute(
+                    # CAS guard: only reset if started_at hasn't changed since our
+                    # SELECT — prevents reclaiming a job whose worker is still alive
+                    # and refreshed its lease after the cutoff check.
+                    cas_result = await session.execute(
                         sa.text(
                             """
                             UPDATE batch_jobs
@@ -624,10 +627,14 @@ async def recover_stale_async_jobs(
                                 error = NULL
                             WHERE job_id = :job_id
                               AND status = 'processing'
+                              AND started_at = :original_started_at
                             """
                         ),
-                        {"job_id": job_id},
+                        {"job_id": job_id, "original_started_at": row.started_at},
                     )
+                    if (cas_result.rowcount or 0) == 0:
+                        logger.info("Skipping stale job %s — started_at changed (worker still alive?)", job_id)
+                        continue
                     if isinstance(tool_call_id, str) and tool_call_id.strip():
                         await session.execute(
                             sa.text(

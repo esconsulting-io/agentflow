@@ -144,6 +144,7 @@ class ExecutionContext:
     )
     custom_metrics: dict[str, Any] = field(default_factory=dict)
     seq_counter: int = field(default=0)
+    depth: int = field(default=0)
     initial_seq: int | None = field(default=None)
     conversation_history_seq_map: list[int | None] | None = field(default=None)
 
@@ -497,6 +498,7 @@ class Executable(ABC):
             cancellation_token=cancellation_token,
             user_id=kwargs.get("user_id"),
             initial_seq=initial_seq,
+            depth=kwargs.get("depth", 0),
         )
 
         # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.

@@ -141,6 +141,7 @@ class ArtifactService:
         artifact_id: str,
         content: dict[str, Any],
         updated_by_part_id: str,
+        expected_version: int | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact).
 
@@ -151,11 +152,25 @@ class ArtifactService:
             artifact_id: The artifact to update
             content: New content to replace existing content
             updated_by_part_id: The agent call_id / part that made this update
+            expected_version: If set, reject the update when the current content's
+                ``version`` field doesn't match (optimistic locking).
 
         Returns:
             Updated ArtifactData or None if artifact not found
+
+        Raises:
+            ValueError: if expected_version doesn't match the stored version
         """
         db = await get_database()
+        if expected_version is not None:
+            current = await db.get_artifact(artifact_id)
+            if current is not None:
+                stored_version = (current.content or {}).get("version") if isinstance(current.content, dict) else None
+                if stored_version is not None and stored_version != expected_version:
+                    raise ValueError(
+                        f"Optimistic lock failed: artifact {artifact_id} version is "
+                        f"{stored_version}, expected {expected_version} (concurrent update?)"
+                    )
         return await db.update_artifact_content(artifact_id, content, updated_by_part_id)
 
     @staticmethod

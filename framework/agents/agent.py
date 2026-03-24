@@ -20,7 +20,6 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
-from framework.cancellation import OperationCancelled
 from framework.agents._capability_mixin import CapabilityMixin
 from framework.agents._models import ChatTurnResult, RuntimePromptBlockBuilder
 from framework.agents._persistence_mixin import PersistenceMixin
@@ -31,6 +30,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
+from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
 from framework.llm.retry_manager import RetryManager
@@ -131,47 +131,32 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Get class-level config from decorator (if any)
         class_config = getattr(self.__class__, "_agent_config", None)
 
-        # Build kwargs dict with only non-None values
-        kwargs_config: dict[str, Any] = {}
-        if name is not None:
-            kwargs_config["name"] = name
-        if description is not None:
-            kwargs_config["description"] = description
-        if icon is not None:
-            kwargs_config["icon"] = icon
-        if llm_config is not None:
-            kwargs_config["llm_config"] = llm_config
-        if reasoning_effort is not None:
-            kwargs_config["reasoning_effort"] = reasoning_effort
-        if max_tokens is not None:
-            kwargs_config["max_tokens"] = max_tokens
-        if top_p is not None:
-            kwargs_config["top_p"] = top_p
-        if frequency_penalty is not None:
-            kwargs_config["frequency_penalty"] = frequency_penalty
-        if presence_penalty is not None:
-            kwargs_config["presence_penalty"] = presence_penalty
-        if system_prompt is not None:
-            kwargs_config["system_prompt"] = system_prompt
-        if enable_retrieval is not None:
-            kwargs_config["enable_retrieval"] = enable_retrieval
-        if enable_planning is not None:
-            kwargs_config["enable_planning"] = enable_planning
-        if enable_reflection is not None:
-            kwargs_config["enable_reflection"] = enable_reflection
-        if max_reflection_attempts is not None:
-            kwargs_config["max_reflection_attempts"] = max_reflection_attempts
-        if max_turns is not None:
-            kwargs_config["max_turns"] = max_turns
-        if max_conversation_messages is not None:
-            kwargs_config["max_conversation_messages"] = max_conversation_messages
-        if target_conversation_messages is not None:
-            kwargs_config["target_conversation_messages"] = target_conversation_messages
-        if preserve_recent_turns is not None:
-            kwargs_config["preserve_recent_turns"] = preserve_recent_turns
-
-        # Add any additional config overrides
-        kwargs_config.update({k: v for k, v in config_overrides.items() if v is not None})
+        # Build kwargs dict with only non-None values from constructor args + overrides
+        kwargs_config: dict[str, Any] = {
+            k: v
+            for k, v in {
+                "name": name,
+                "description": description,
+                "icon": icon,
+                "llm_config": llm_config,
+                "reasoning_effort": reasoning_effort,
+                "max_tokens": max_tokens,
+                "top_p": top_p,
+                "frequency_penalty": frequency_penalty,
+                "presence_penalty": presence_penalty,
+                "system_prompt": system_prompt,
+                "enable_retrieval": enable_retrieval,
+                "enable_planning": enable_planning,
+                "enable_reflection": enable_reflection,
+                "max_reflection_attempts": max_reflection_attempts,
+                "max_turns": max_turns,
+                "max_conversation_messages": max_conversation_messages,
+                "target_conversation_messages": target_conversation_messages,
+                "preserve_recent_turns": preserve_recent_turns,
+                **config_overrides,
+            }.items()
+            if v is not None
+        }
 
         # Use class name as default only when name is absent across all inputs.
         # Explicit config from DB must remain authoritative.
@@ -723,7 +708,12 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
                 # Process through artifact middleware if available
                 if artifact_middleware:
-                    processed_content = await artifact_middleware.process_chunk(delta.content)
+                    try:
+                        processed_content = await artifact_middleware.process_chunk(delta.content)
+                    except Exception:
+                        logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
+                        artifact_middleware = None
+                        processed_content = delta.content
                     if processed_content:  # May be empty while buffering artifact
                         processed_buffer += processed_content
                         yield Event.delta(
@@ -772,7 +762,11 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
         # Flush any remaining content from artifact middleware
         if artifact_middleware:
-            final_content = await artifact_middleware.flush()
+            try:
+                final_content = await artifact_middleware.flush()
+            except Exception:
+                logger.warning("Artifact middleware flush failed", exc_info=True)
+                final_content = None
             if final_content:
                 processed_buffer += final_content
                 yield Event.delta(

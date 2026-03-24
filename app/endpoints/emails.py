@@ -9,6 +9,7 @@ This module provides REST API endpoints for email operations:
 
 import asyncio
 import base64
+import html as html_mod
 import logging
 import mimetypes
 import re
@@ -20,12 +21,11 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.prompts import build_prompt
 from framework.attachments import get_attachment_metadata
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
+from framework.prompts import build_prompt
 from framework.services.s3_service import get_s3_service
 from tools.graphql.client_singleton import get_graphql_client
-
 
 logger = logging.getLogger(__name__)
 
@@ -465,6 +465,7 @@ async def query_emails(
         if recipient_emails:
             filter_groups.append({"recipientEmails": recipient_emails})
         if account_ids and filter_groups:
+            # Empty group = account-scoped query with no email filters (OR branch)
             filter_groups.append({})
 
         bearer = credentials.credentials if credentials else None
@@ -562,7 +563,7 @@ if _SKILL_PATH.is_file():
     if _raw.startswith("---"):
         _end = _raw.find("---", 3)
         if _end != -1:
-            _raw = _raw[_end + 3:]
+            _raw = _raw[_end + 3 :]
     _DRAFT_REPLY_SKILL_CONTENT = _raw.strip()
 
 _DRAFT_REPLY_ROLE_FULL = _DRAFT_REPLY_ROLE
@@ -734,8 +735,7 @@ def _strip_html(html: str, max_length: int = 0) -> str:
     text = re.sub(r"<br\s*/?>", "\n", html, flags=re.IGNORECASE)
     text = re.sub(r"</p>\s*<p[^>]*>", "\n\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]+>", "", text)
-    for entity, char in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'")]:
-        text = text.replace(entity, char)
+    text = html_mod.unescape(text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if max_length and len(text) > max_length:
         text = text[:max_length] + "..."
@@ -804,14 +804,18 @@ async def _gather_recipient_context(
             return f"<recipient_context>\nRecipient: {recipient_email} (no contact record found)\n</recipient_context>"
 
         async def _fetch_contact_info() -> dict[str, Any] | None:
-            result = await client.execute(
-                "ContactInformation",
-                CONTACT_INFORMATION_QUERY,
-                variables={"contactId": contact_id},
-                profile="default",
-                bearer_token_override=bearer,
-            )
-            return (result or {}).get("contactInformation")
+            try:
+                result = await client.execute(
+                    "ContactInformation",
+                    CONTACT_INFORMATION_QUERY,
+                    variables={"contactId": contact_id},
+                    profile="default",
+                    bearer_token_override=bearer,
+                )
+                return (result or {}).get("contactInformation")
+            except Exception:
+                logger.debug("Failed to fetch contact information for %s", contact_id, exc_info=True)
+                return None
 
         async def _fetch_account_info() -> dict[str, Any] | None:
             if not account_id:
@@ -830,7 +834,8 @@ async def _gather_recipient_context(
                 return None
 
         contact_info, account_info = await asyncio.gather(
-            _fetch_contact_info(), _fetch_account_info(),
+            _fetch_contact_info(),
+            _fetch_account_info(),
         )
 
         if not contact_info:
@@ -850,12 +855,8 @@ def _format_attendee(a: dict[str, Any]) -> str:
 
 
 def _format_meeting(meeting: dict[str, Any]) -> str:
-    attendees = [
-        _format_attendee(a)
-        for a in (meeting.get("attendees") or [])
-        if a and a.get("name")
-    ]
-    line = f'"{meeting["title"]}" on {meeting.get("date") or "unknown date"}'
+    attendees = [_format_attendee(a) for a in (meeting.get("attendees") or []) if a and a.get("name")]
+    line = f'"{meeting.get("title", "Untitled")}" on {meeting.get("date") or "unknown date"}'
     if attendees:
         line += f" with {', '.join(attendees[:5])}"
     if meeting.get("purpose"):
@@ -968,10 +969,7 @@ def _format_recipient_context(
                 lines.append(t_line)
 
         key_contacts = account_info.get("key_contacts") or []
-        other_contacts = [
-            c for c in key_contacts
-            if c.get("email") and c["email"].lower() != recipient_email.lower()
-        ]
+        other_contacts = [c for c in key_contacts if c.get("email") and c["email"].lower() != recipient_email.lower()]
         if other_contacts:
             names = [_format_attendee(c) for c in other_contacts[:5]]
             lines.append(f"Other key contacts: {', '.join(names)}")
@@ -1016,7 +1014,9 @@ def _build_agent_input(
             is_recent = i >= total - MAX_RECENT_FULL_BODY_EMAILS
             body = email.get("body") or email.get("preview") or ""
             if not is_recent and body:
-                body = body[:MAX_OLDER_EMAIL_PREVIEW_CHARS] + ("..." if len(body) > MAX_OLDER_EMAIL_PREVIEW_CHARS else "")
+                body = body[:MAX_OLDER_EMAIL_PREVIEW_CHARS] + (
+                    "..." if len(body) > MAX_OLDER_EMAIL_PREVIEW_CHARS else ""
+                )
             thread_lines.append(
                 f"From: {from_addr}\n"
                 f"To: {to_addr}\n"
@@ -1049,9 +1049,7 @@ def _build_agent_input(
             f"formality of the conversation.{reply_target}"
         )
     else:
-        parts.append(
-            "Draft an appropriate email reply based on the available context."
-        )
+        parts.append("Draft an appropriate email reply based on the available context.")
     parts.append(
         'Output ONLY the email body — no subject line, no preamble like "Here is '
         'your draft", no formal signature block. End with a natural sign-off '
@@ -1077,7 +1075,9 @@ async def _gather_thread_participants_context(
         from tools.emails.emails_tools import _resolve_thread_participants
 
         participants = await _resolve_thread_participants(
-            thread_id, sender_email, primary_recipient_email,
+            thread_id,
+            sender_email,
+            primary_recipient_email,
         )
     except Exception:
         logger.debug("Failed to gather thread participants", exc_info=True)
@@ -1205,7 +1205,7 @@ async def _run_draft_agent(
     return draft_text
 
 
-async def _load_user_context(user: Any) -> list[dict[str, Any]]:
+async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Load user settings (personalization) and profile (title, department) in parallel."""
     from framework.services.settings_service import get_settings_service
 
@@ -1289,7 +1289,11 @@ async def draft_reply_with_ai(
     )
 
     agent_input = _build_agent_input(
-        request, thread_emails, recipient_context, participant_context, recipient_email=recipient_email,
+        request,
+        thread_emails,
+        recipient_context,
+        participant_context,
+        recipient_email=recipient_email,
     )
 
     request_context = await _build_draft_request_context(
@@ -1359,7 +1363,7 @@ if _COMPOSITION_SKILL_PATH.is_file():
     if _raw_comp.startswith("---"):
         _end_comp = _raw_comp.find("---", 3)
         if _end_comp != -1:
-            _raw_comp = _raw_comp[_end_comp + 3:]
+            _raw_comp = _raw_comp[_end_comp + 3 :]
     _DRAFT_EMAIL_SKILL_CONTENT = _raw_comp.strip()
 
 _DRAFT_EMAIL_ROLE_FULL = _DRAFT_EMAIL_ROLE
@@ -1483,7 +1487,8 @@ async def draft_email_with_ai(
     user_context_coro = _load_user_context(user)
 
     recipient_context, (user_settings, user_profile) = await asyncio.gather(
-        recipient_context_coro, user_context_coro,
+        recipient_context_coro,
+        user_context_coro,
     )
 
     agent_input = _build_compose_agent_input(request, recipient_context)

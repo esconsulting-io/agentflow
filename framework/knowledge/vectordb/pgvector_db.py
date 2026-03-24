@@ -286,6 +286,52 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             documents.append(Document(id=r["id"], content=r["content"], metadata=md))
         return documents
 
+    async def fetch_neighbor_chunks_batch(
+        self,
+        requests: list[tuple[str, int, int]],
+    ) -> dict[str, list[Document]]:
+        """Fetch neighbor chunks for multiple (document_id, center, window) in one round-trip."""
+        if not requests:
+            return {}
+        await self._ensure_pool()
+
+        # Build a single query with OR-ed range conditions per document
+        conditions: list[str] = []
+        params: list[object] = [self.kb_id]  # $1
+        idx = 2
+        for doc_id, center, window in requests:
+            start = max(center - window, 0)
+            end = center + window
+            conditions.append(f"(document_id = ${idx} AND chunk_index BETWEEN ${idx + 1} AND ${idx + 2})")
+            params.extend([doc_id, start, end])
+            idx += 3
+
+        sql = (
+            f"SELECT id, content, chunk_metadata, chunk_index, document_id "
+            f"FROM {self.table_name} "
+            f"WHERE kb_id = $1 AND ({' OR '.join(conditions)}) "
+            f"ORDER BY document_id, chunk_index ASC"
+        )
+
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, *params)
+
+        result: dict[str, list[Document]] = {}
+        for r in rows:
+            md_raw = r["chunk_metadata"]
+            if isinstance(md_raw, str):
+                try:
+                    md = json.loads(md_raw)
+                except Exception:
+                    md = {}
+            else:
+                md = md_raw or {}
+            if isinstance(md, dict) and "chunk_index" not in md and "chunk_number" not in md:
+                md["chunk_index"] = r["chunk_index"]
+            doc_id = r["document_id"]
+            result.setdefault(doc_id, []).append(Document(id=r["id"], content=r["content"], metadata=md))
+        return result
+
     async def fetch_neighbors_by_chunk_id(self, chunk_id: str, window: int) -> list[Document]:
         """
         Deterministic neighbor fetch using the chunk id pattern '<prefix>_<index>'.
@@ -446,7 +492,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                             updates_vec,
                         )
                     except Exception:
-                        pass
+                        logger.warning("Failed to update title embeddings for %s", col, exc_info=True)
 
             # Update generic additional field embeddings
             if additional_field_embeddings:
@@ -466,7 +512,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                             updates_vec,
                         )
                     except Exception:
-                        pass
+                        logger.warning("Failed to update field embeddings for %s", col, exc_info=True)
 
     # Incremental update methods for document-level operations
     async def add_document_chunks(

@@ -6,7 +6,7 @@ TOOL_GUIDANCE = """**Tool Usage Rules:**
 
 1. **Think, then act** — before each tool call, briefly reason about: what information do I need, which tool gets it most directly, and do I already have it? One precise tool call beats three exploratory ones.
 2. **Use tools proactively** — no permission needed. Call when helpful, skip when you know the answer.
-3. **Check context first** — before calling a tool, check whether the information is already available from prior tool results, conversation context, or the user's message. Avoid redundant lookups.
+3. **Never re-fetch data you already have** — before calling any tool, check whether the answer is already present in prior tool results in this conversation. Tool results remain valid within the same session unless the user explicitly asks for fresh data. If a prior turn returned records, emails, meetings, or other data, reference that result directly instead of calling the tool again. Redundant tool calls waste time and context. The only exception is when the user explicitly asks to refresh or re-query.
 4. **Follow schemas exactly** — provide all required parameters. Infer from context when possible.
 5. **Never fabricate parameter values** — if required data is missing either search for it or ask the user.
 6. **Only use tools currently available** — past conversations may reference tools you no longer have.

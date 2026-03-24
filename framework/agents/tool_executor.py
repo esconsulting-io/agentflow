@@ -33,6 +33,8 @@ logger = get_logger()
 # Strong references to fire-and-forget tasks to prevent GC before completion.
 _background_tasks: set[asyncio.Task] = set()
 
+MAX_SUB_AGENT_DEPTH = 10
+
 
 def remap_history_seq_map(
     *,
@@ -424,6 +426,11 @@ class ToolExecutor:
                 # Sub-agents must run through the native sub-agent path to avoid
                 # duplicate lifecycle emission from wrapper-tool + sub-agent run.
                 if is_sub_agent:
+                    if context.depth >= MAX_SUB_AGENT_DEPTH:
+                        raise ValueError(
+                            f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
+                            f"possible recursive delegation cycle involving '{tool_name}'"
+                        )
                     sub_agent = self.sub_agents[tool_name]
                     # Write the delegated query as a user part inside the sub-agent scope
                     delegated_query = (
@@ -489,6 +496,12 @@ class ToolExecutor:
                             _record_context_error("sub-agent DB setup gather", e)
 
                     if not tool_blocking:
+                        logger.info(
+                            "Dispatching non-blocking sub-agent '%s' (call_id=%s, depth=%d)",
+                            tool_name,
+                            tool_call_id,
+                            context.depth,
+                        )
                         final_result = await _dispatch_non_blocking(
                             role="sub_agent",
                             job_id_prefix="sub_agent",
@@ -525,6 +538,7 @@ class ToolExecutor:
                             reasoning_effort=reasoning_effort,
                             request_context=request_context,
                             cancellation_token=context.cancellation_token,
+                            depth=context.depth + 1,
                         )
                 elif tool_obj is not None:
                     if not tool_blocking:

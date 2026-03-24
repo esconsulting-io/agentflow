@@ -766,60 +766,63 @@ def _format_contact_display_name(record: dict[str, Any]) -> str | None:
     return None
 
 
+# Field mappings for compact record representations.
+# Each entry is (output_key, source_key_or_callable).
+_SEARCH_FIELDS: dict[RecordObjectType, list[tuple[str, str | None]]] = {
+    "accounts": [
+        ("id", "accountId"),
+        ("display_name", "accountName"),
+        ("website", "website"),
+        ("revenue", "revenue"),
+        ("health_flag", "healthFlag"),
+        ("customer_start_date", "customerStartDate"),
+        ("renewal_date", "renewalDate"),
+        ("owner_user_id", "ownerUserId"),
+    ],
+    "contacts": [
+        ("id", "contactId"),
+        ("display_name", None),  # special-cased below
+        ("first_name", "firstName"),
+        ("last_name", "lastName"),
+        ("email", "email"),
+        ("title", "title"),
+        ("phone", "phone"),
+        ("account_id", "accountId"),
+    ],
+    "opportunities": [
+        ("id", "opportunityId"),
+        ("display_name", "name"),
+        ("name", "name"),
+        ("stage_name", "stageName"),
+        ("amount", "amount"),
+        ("close_date", "closeDate"),
+        ("account_id", "accountId"),
+        ("is_closed", "isClosed"),
+        ("is_won", "isWon"),
+    ],
+}
+
+_COMMON_TAIL = [
+    ("external_ids", "externalIds"),
+    ("custom_fields", "customFields"),
+    ("metrics", "metrics"),
+    ("updated_at", "updatedAt"),
+]
+
+
 def _compact_search_record(
     object_type: RecordObjectType,
     record: dict[str, Any],
 ) -> dict[str, Any]:
-    if object_type == "accounts":
-        return {
-            "object_type": "accounts",
-            "id": record.get("accountId"),
-            "display_name": record.get("accountName"),
-            "website": record.get("website"),
-            "revenue": record.get("revenue"),
-            "health_flag": record.get("healthFlag"),
-            "customer_start_date": record.get("customerStartDate"),
-            "renewal_date": record.get("renewalDate"),
-            "owner_user_id": record.get("ownerUserId"),
-            "external_ids": record.get("externalIds"),
-            "custom_fields": record.get("customFields"),
-            "metrics": record.get("metrics"),
-            "updated_at": record.get("updatedAt"),
-        }
-
-    if object_type == "contacts":
-        return {
-            "object_type": "contacts",
-            "id": record.get("contactId"),
-            "display_name": _format_contact_display_name(record),
-            "first_name": record.get("firstName"),
-            "last_name": record.get("lastName"),
-            "email": record.get("email"),
-            "title": record.get("title"),
-            "phone": record.get("phone"),
-            "account_id": record.get("accountId"),
-            "external_ids": record.get("externalIds"),
-            "custom_fields": record.get("customFields"),
-            "metrics": record.get("metrics"),
-            "updated_at": record.get("updatedAt"),
-        }
-
-    return {
-        "object_type": "opportunities",
-        "id": record.get("opportunityId"),
-        "display_name": record.get("name"),
-        "name": record.get("name"),
-        "stage_name": record.get("stageName"),
-        "amount": record.get("amount"),
-        "close_date": record.get("closeDate"),
-        "account_id": record.get("accountId"),
-        "is_closed": record.get("isClosed"),
-        "is_won": record.get("isWon"),
-        "external_ids": record.get("externalIds"),
-        "custom_fields": record.get("customFields"),
-        "metrics": record.get("metrics"),
-        "updated_at": record.get("updatedAt"),
-    }
+    out: dict[str, Any] = {"object_type": object_type}
+    for out_key, src_key in _SEARCH_FIELDS[object_type]:
+        if src_key is None:
+            out[out_key] = _format_contact_display_name(record)
+        else:
+            out[out_key] = record.get(src_key)
+    for out_key, src_key in _COMMON_TAIL:
+        out[out_key] = record.get(src_key)
+    return out
 
 
 async def _search_object(
@@ -1102,60 +1105,54 @@ def _resolve_search_field(
     )
 
 
+_DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str]]] = {
+    "accounts": [
+        ("id", "id"),
+        ("name", "name"),
+        ("domain", "domain"),
+        ("owner_user_id", "ownerUserId"),
+    ],
+    "contacts": [
+        ("id", "id"),
+        ("first_name", "firstName"),
+        ("last_name", "lastName"),
+        ("email", "email"),
+        ("title", "title"),
+        ("phone", "phone"),
+        ("account_id", "accountId"),
+    ],
+    "opportunities": [
+        ("id", "id"),
+        ("name", "name"),
+        ("stage_name", "stageName"),
+        ("amount", "amount"),
+        ("close_date", "closeDate"),
+        ("account_id", "accountId"),
+        ("is_closed", "isClosed"),
+        ("is_won", "isWon"),
+    ],
+}
+
+_COMMON_DETAIL_TAIL = [
+    ("source_record", "sourceRecord"),
+    ("custom_fields", "customFields"),
+    ("metrics", "metrics"),
+    ("external_ids", "externalIds"),
+    ("created_at", "createdAt"),
+    ("updated_at", "updatedAt"),
+]
+
+
 def _compact_detail_record(
     object_type: RecordObjectType,
     detail: dict[str, Any],
 ) -> dict[str, Any]:
-    if object_type == "accounts":
-        return {
-            "object_type": "accounts",
-            "id": detail.get("id"),
-            "name": detail.get("name"),
-            "domain": detail.get("domain"),
-            "owner_user_id": detail.get("ownerUserId"),
-            "source_record": detail.get("sourceRecord"),
-            "custom_fields": detail.get("customFields"),
-            "metrics": detail.get("metrics"),
-            "external_ids": detail.get("externalIds"),
-            "created_at": detail.get("createdAt"),
-            "updated_at": detail.get("updatedAt"),
-        }
-
-    if object_type == "contacts":
-        return {
-            "object_type": "contacts",
-            "id": detail.get("id"),
-            "first_name": detail.get("firstName"),
-            "last_name": detail.get("lastName"),
-            "email": detail.get("email"),
-            "title": detail.get("title"),
-            "phone": detail.get("phone"),
-            "account_id": detail.get("accountId"),
-            "source_record": detail.get("sourceRecord"),
-            "custom_fields": detail.get("customFields"),
-            "metrics": detail.get("metrics"),
-            "external_ids": detail.get("externalIds"),
-            "created_at": detail.get("createdAt"),
-            "updated_at": detail.get("updatedAt"),
-        }
-
-    return {
-        "object_type": "opportunities",
-        "id": detail.get("id"),
-        "name": detail.get("name"),
-        "stage_name": detail.get("stageName"),
-        "amount": detail.get("amount"),
-        "close_date": detail.get("closeDate"),
-        "account_id": detail.get("accountId"),
-        "is_closed": detail.get("isClosed"),
-        "is_won": detail.get("isWon"),
-        "source_record": detail.get("sourceRecord"),
-        "custom_fields": detail.get("customFields"),
-        "metrics": detail.get("metrics"),
-        "external_ids": detail.get("externalIds"),
-        "created_at": detail.get("createdAt"),
-        "updated_at": detail.get("updatedAt"),
-    }
+    out: dict[str, Any] = {"object_type": object_type}
+    for out_key, src_key in _DETAIL_FIELDS[object_type]:
+        out[out_key] = detail.get(src_key)
+    for out_key, src_key in _COMMON_DETAIL_TAIL:
+        out[out_key] = detail.get(src_key)
+    return out
 
 
 async def _get_record_detail(

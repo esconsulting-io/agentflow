@@ -49,11 +49,7 @@ class ResultCache:
     ) -> str:
         """Store result in Postgres, return cache_id (format: cr_<uuid12>)."""
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
-        expires_at = (
-            datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
-            if ttl_seconds is not None
-            else None
-        )
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -117,21 +113,39 @@ class ResultCache:
             )
             await session.commit()
 
-    async def cleanup_expired(self) -> int:
-        """Delete all expired entries. Returns count of rows removed."""
+    async def cleanup_expired(self, *, batch_size: int = 1000) -> int:
+        """Delete expired entries in batches to avoid long-running locks."""
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.delete(CACHED_RESULTS_TABLE).where(
-                    CACHED_RESULTS_TABLE.c.expires_at.isnot(None),
-                    CACHED_RESULTS_TABLE.c.expires_at <= sa.func.now(),
+        total_deleted = 0
+        while True:
+            async with db.async_session_factory() as session:
+                # Select a batch of expired cache_ids, then delete them
+                expired_ids = (
+                    (
+                        await session.execute(
+                            sa.select(CACHED_RESULTS_TABLE.c.cache_id)
+                            .where(
+                                CACHED_RESULTS_TABLE.c.expires_at.isnot(None),
+                                CACHED_RESULTS_TABLE.c.expires_at <= sa.func.now(),
+                            )
+                            .limit(batch_size)
+                        )
+                    )
+                    .scalars()
+                    .all()
                 )
-            )
-            await session.commit()
-        deleted = result.rowcount or 0
-        if deleted:
-            logger.info("Cleaned up %d expired cached_results entries", deleted)
-        return deleted
+                if not expired_ids:
+                    break
+                await session.execute(
+                    sa.delete(CACHED_RESULTS_TABLE).where(
+                        CACHED_RESULTS_TABLE.c.cache_id.in_(expired_ids),
+                    )
+                )
+                await session.commit()
+            total_deleted += len(expired_ids)
+        if total_deleted:
+            logger.info("Cleaned up %d expired cached_results entries", total_deleted)
+        return total_deleted
 
 
 _cache = ResultCache()

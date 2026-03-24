@@ -136,7 +136,16 @@ class RetryManager:
             if retry_on_exceptions:
                 retry_config["retry"] = retry_if_exception_type(tuple(retry_on_exceptions))
             else:
-                # Default transient errors (generic network/timeout - LiteLLM handles LLM-specific errors)
+                # Default transient errors: network/timeout + LLM rate-limits
+                # Import litellm error types lazily to avoid hard dep at module level
+                _llm_retry_errors: tuple[type, ...] = ()
+                try:
+                    from litellm.exceptions import RateLimitError as LiteLLMRateLimitError
+                    from litellm.exceptions import ServiceUnavailableError as LiteLLMServiceUnavailableError
+
+                    _llm_retry_errors = (LiteLLMRateLimitError, LiteLLMServiceUnavailableError)
+                except ImportError:
+                    pass
                 default_retry_exceptions = (
                     httpx.TimeoutException,
                     httpx.NetworkError,
@@ -144,6 +153,7 @@ class RetryManager:
                     asyncio.TimeoutError,
                     ConnectionError,
                     IOError,
+                    *_llm_retry_errors,
                 )
                 retry_config["retry"] = retry_if_exception_type(default_retry_exceptions)
                 retry_config["retry_on_exceptions"] = default_retry_exceptions

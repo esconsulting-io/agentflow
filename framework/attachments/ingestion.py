@@ -150,8 +150,16 @@ async def ingest_file(
             "s3_key": s3_key,  # Store S3 key if available
         }
 
-        # Store metadata in database
-        await save_attachment_metadata(metadata, tenant=normalized_tenant)
+        # Store metadata in database — roll back S3 upload on failure
+        try:
+            await save_attachment_metadata(metadata, tenant=normalized_tenant)
+        except Exception:
+            logger.error("DB metadata insert failed for %s; deleting orphaned S3 object %s", file_id, s3_key)
+            try:
+                await s3_service.delete_file(s3_key)
+            except Exception:
+                logger.warning("Failed to clean up S3 object %s after DB failure", s3_key, exc_info=True)
+            raise
 
         logger.info(
             f"Ingested file: {original_filename} ({file_type.value}) "
@@ -281,17 +289,18 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
         # Download file from S3 to temp location
         temp_file_path = await s3_service.download_file(s3_key)
 
-        # Parse the downloaded file
-        parser = get_parser(temp_file_path)
-        content = await parser.parse(temp_file_path)
+        try:
+            # Parse the downloaded file
+            parser = get_parser(temp_file_path)
+            content = await parser.parse(temp_file_path)
+        finally:
+            # Always clean up temp file, even if parsing fails
+            try:
+                os.remove(temp_file_path)
+            except OSError:
+                logger.warning("Failed to cleanup temp attachment file %s", temp_file_path, exc_info=True)
 
         logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
-
-        # Clean up temp file
-        try:
-            os.remove(temp_file_path)
-        except OSError:
-            logger.warning("Failed to cleanup temp attachment file %s", temp_file_path, exc_info=True)
 
         return {"metadata": metadata, "content": content}
     except Exception as e:

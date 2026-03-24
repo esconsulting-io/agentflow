@@ -391,14 +391,22 @@ class ApprovalManager:
         await ArtifactService.update_approval_artifact_state(request.id, state)
 
     async def _resolve_request(self, request: ApprovalRequest, response: ApprovalResponse):
-        """Persist the terminal state and resolve any live waiter."""
-        await self._persist_response_state(request, response)
+        """Persist the terminal state and resolve any live waiter.
+
+        Guards against the race between timeout and user response: only the
+        first caller to set_result wins; the loser skips persistence so the
+        DB reflects the winner's response.
+        """
         future = self.response_futures.get(request.id)
+        if future and future.done():
+            logger.info("Approval %s already resolved, ignoring %s", request.id, response.status)
+            return
+        await self._persist_response_state(request, response)
         if future and not future.done():
             try:
                 future.set_result(response)
             except asyncio.InvalidStateError:
-                logger.info("Approval %s future already resolved (concurrent response race)", request.id)
+                logger.info("Approval %s future resolved concurrently", request.id)
             return  # waiter's finally block handles cleanup
         await self._cleanup_request(request.id)
 

@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator
 from config.settings import DEFAULT_REFLECTION_LLM_CONFIG
 from framework import tool
 from framework.llm.llm_protocol import LLMService
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionResult
 from framework.models.core_models import LLMParams
@@ -28,8 +29,7 @@ logger = get_logger()
     group="Agent Capabilities",
     icon="magnifying_glass",
     description=(
-        "Evaluate whether a draft response is adequate for the user query and "
-        "return critique when revision is needed."
+        "Evaluate whether a draft response is adequate for the user query and return critique when revision is needed."
     ),
 )
 async def reflection(
@@ -66,8 +66,11 @@ async def reflection(
         logger.debug(f"Applying LLM config override to reflection: {llm_config_override}")
         llm_config.update(llm_config_override)
 
-    # Add response format for JSON parsing
-    llm_config["response_format"] = {"type": "json_object"}
+    llm_config["response_format"] = strict_json_schema(
+        "reflection_result",
+        {"adequate": {"type": "boolean"}, "critique": {"type": "string"}},
+        ["adequate", "critique"],
+    )
 
     # Format the reflection prompt with actual content
     reflection_prompt = REFLECTION_PROMPT.format(
@@ -97,13 +100,16 @@ async def reflection(
     if completion and completion.choices:
         reflection_content = completion.choices[0].message.content or ""
 
-    # Parse reflection result
+    # Parse reflection result — default to inadequate on parse failure so broken
+    # reflection doesn't silently approve responses.
     fallback_result = {
-        "adequate": True,  # Default to adequate if parsing fails
-        "critique": "",
+        "adequate": False,
+        "critique": "Reflection produced invalid output; treating as inadequate.",
     }
 
     reflection_data = safe_json_loads(reflection_content, fallback=fallback_result, context="reflection_response")
+    if reflection_data is fallback_result:
+        logger.warning("Reflection returned unparseable JSON, defaulting to inadequate: %s", reflection_content[:200])
 
     is_adequate = reflection_data.get("adequate", True)
     critique = reflection_data.get("critique", "")
