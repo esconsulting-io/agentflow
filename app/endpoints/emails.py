@@ -464,6 +464,8 @@ async def query_emails(
             filter_groups.append({"senderEmails": sender_emails})
         if recipient_emails:
             filter_groups.append({"recipientEmails": recipient_emails})
+        if account_ids and filter_groups:
+            filter_groups.append({})
 
         bearer = credentials.credentials if credentials else None
 
