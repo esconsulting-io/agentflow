@@ -170,18 +170,24 @@ class ArtifactMiddleware:
                 tag_name = match.group(1)
                 cache_id = match.group(3)
 
-                items = await cache.get_items(self.conversation_id, cache_id)
-                if items is None:
-                    logger.warning("Cache ref %s not found for conversation %s", cache_id, self.conversation_id)
-                    parts.append(match.group(0))
-                else:
-                    data_json = json.dumps(items, default=str)
-                    other_attrs = f"{match.group(2)} {match.group(4)}".strip()
-                    attr_str = f" {other_attrs}" if other_attrs else ""
+                other_attrs = f"{match.group(2)} {match.group(4)}".strip()
+                attr_str = f" {other_attrs}" if other_attrs else ""
 
-                    if tag_name == "table":
-                        parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
+                if tag_name == "table":
+                    items = await cache.get_items(self.conversation_id, cache_id)
+                    if items is None:
+                        logger.warning("Cache ref %s not found for conversation %s", cache_id, self.conversation_id)
+                        parts.append(match.group(0))
                     else:
+                        data_json = json.dumps(items, default=str)
+                        parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
+                else:
+                    full_data = await cache.get(self.conversation_id, cache_id)
+                    if full_data is None:
+                        logger.warning("Cache ref %s not found for conversation %s", cache_id, self.conversation_id)
+                        parts.append(match.group(0))
+                    else:
+                        data_json = json.dumps(full_data, default=str)
                         parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")
 
             last_end = match.end()
