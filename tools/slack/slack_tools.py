@@ -103,6 +103,7 @@ query SlackChannelHistory(
       latest_reply
       files
       attachments
+      reactions
       blocks
     }
   }
@@ -142,6 +143,7 @@ query SlackThreadReplies(
       latest_reply
       files
       attachments
+      reactions
       blocks
     }
   }
