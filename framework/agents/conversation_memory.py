@@ -489,7 +489,7 @@ class ConversationMemoryManager:
                 count += 1
             # If the last "old" message is an assistant with tool_calls,
             # the tool result is the first recent msg — pull the call too.
-            if split > 0:
+            elif split > 0:
                 prev = messages[split - 1]
                 if prev.get("role") == "assistant" and prev.get("tool_calls"):
                     count += 1

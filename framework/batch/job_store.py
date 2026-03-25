@@ -600,19 +600,6 @@ async def recover_stale_async_jobs(
                     status = "cancelled"
                     error = "Recovered stale async job with cancelled item state"
                 else:
-                    await session.execute(
-                        sa.text(
-                            """
-                            UPDATE batch_job_items
-                            SET status = 'pending',
-                                result = NULL,
-                                error = NULL,
-                                processed_at = NULL
-                            WHERE job_id = :job_id
-                            """
-                        ),
-                        {"job_id": job_id},
-                    )
                     # CAS guard: only reset if started_at hasn't changed since our
                     # SELECT — prevents reclaiming a job whose worker is still alive
                     # and refreshed its lease after the cutoff check.
@@ -635,6 +622,19 @@ async def recover_stale_async_jobs(
                     if (cas_result.rowcount or 0) == 0:
                         logger.info("Skipping stale job %s — started_at changed (worker still alive?)", job_id)
                         continue
+                    await session.execute(
+                        sa.text(
+                            """
+                            UPDATE batch_job_items
+                            SET status = 'pending',
+                                result = NULL,
+                                error = NULL,
+                                processed_at = NULL
+                            WHERE job_id = :job_id
+                            """
+                        ),
+                        {"job_id": job_id},
+                    )
                     if isinstance(tool_call_id, str) and tool_call_id.strip():
                         await session.execute(
                             sa.text(
