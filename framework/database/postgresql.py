@@ -813,7 +813,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to search attachments: {e}")
             raise
 
-    async def update_attachment_part(self, attachment_id: str, part_id: str) -> bool:
+    async def update_attachment_part(
+        self, attachment_id: str, part_id: str, conversation_id: str | None = None
+    ) -> bool:
         """Link an attachment to a conversation part after the part is created."""
         try:
             async with self.async_session_factory() as session:
@@ -822,6 +824,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return False
 
                 db_attachment.part_id = part_id
+                if conversation_id and not db_attachment.conversation_id:
+                    db_attachment.conversation_id = conversation_id
                 await session.commit()
                 return True
 

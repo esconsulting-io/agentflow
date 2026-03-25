@@ -488,23 +488,22 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     return deleted_count
 
 
-async def link_attachment_to_part(file_id: str, part_id: str, tenant: str | None = None) -> bool:
+async def link_attachment_to_part(
+    file_id: str,
+    part_id: str,
+    conversation_id: str | None = None,
+    tenant: str | None = None,
+) -> bool:
     """
     Link an attachment to a conversation part after the part is created.
 
-    Args:
-        file_id: File ID to update
-        part_id: Conversation part ID to link to
-        tenant: Tenant name for database scoping (optional)
-
-    Returns:
-        True if updated successfully, False if not found
+    Also backfills conversation_id on the attachment when it was uploaded
+    without one (universal uploads).
     """
     from framework.database.connection import get_database, set_current_tenant
 
-    # Set tenant context if provided
     if tenant:
         set_current_tenant(tenant)
 
     db = await get_database()
-    return await db.update_attachment_part(file_id, part_id)
+    return await db.update_attachment_part(file_id, part_id, conversation_id)

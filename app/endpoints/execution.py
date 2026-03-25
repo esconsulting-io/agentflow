@@ -241,7 +241,10 @@ async def _persist_user_message(
             from framework.attachments import link_attachment_to_part
 
             results = await asyncio.gather(
-                *(link_attachment_to_part(file_id, message_id) for file_id in attachment_ids),
+                *(
+                    link_attachment_to_part(file_id, message_id, conversation_id=conversation_id)
+                    for file_id in attachment_ids
+                ),
                 return_exceptions=True,
             )
             for file_id, result in zip(attachment_ids, results):
