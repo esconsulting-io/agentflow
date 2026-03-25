@@ -24,7 +24,7 @@ python-docx
 numpy<2.0
 # rank-bm25  # Replaced with PostgreSQL FTS for persistent, scalable keyword search (migration 016)
 # tiktoken removed - using LiteLLM's optimized token counting instead for better performance
-litellm>=1.82.0  # Multi-provider LLM support (Responses API, GPT-5.2 reasoning fix)
+litellm>=1.82.0  # Multi-provider LLM support
 wasm_exec>=0.1.9
 RestrictedPython>=8.0
 # =============================================================================
