@@ -112,7 +112,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     created_at TIMESTAMPTZ DEFAULT NOW(),
                     updated_at TIMESTAMPTZ DEFAULT NOW(),
                     file_modified_at TIMESTAMPTZ,
-                    s3_etag TEXT
+                    s3_etag TEXT,
+                    content_tsvector TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', COALESCE(content, ''))) STORED
                 );
                 """
             )
@@ -129,6 +130,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta ON {self.table_name} USING GIN (chunk_metadata);"
             )
+            with contextlib.suppress(Exception):
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts ON {self.table_name} USING GIN (content_tsvector);"
+                )
 
             # Create vector index for ANN search
             await self._create_vector_index(conn)
@@ -171,7 +176,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 CREATE INDEX IF NOT EXISTS {index_name_hnsw}
                 ON {self.table_name}
                 USING hnsw (embedding vector_cosine_ops)
-                WITH (m = 16, ef_construction = 64);
+                WITH (m = 24, ef_construction = 200);
             """)
 
             if not index_exists:
@@ -894,7 +899,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
-        _ef_search: int = 40,  # HNSW query-time tuning parameter
+        _ef_search: int = 200,  # HNSW query-time tuning parameter
     ) -> list[tuple[Document, float]]:
         await self._bootstrap()
 
@@ -999,7 +1004,12 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 for name, pos in placeholder_positions.items():
                     sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
 
-                rows = await conn.fetch(sql_final, *bind_params)
+                # Use explicit transaction so SET LOCAL scopes correctly.
+                # SET LOCAL only persists for the duration of the current transaction;
+                # without this, asyncpg autocommit mode discards it before the fetch.
+                async with conn.transaction():
+                    await conn.execute(f"SET LOCAL hnsw.ef_search = {int(_ef_search)}")
+                    rows = await conn.fetch(sql_final, *bind_params)
                 unfiltered: list[tuple[Document, float]] = []
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
@@ -1069,29 +1079,24 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if not query or not query.strip():
             return []
 
-        # Prepare tsquery: convert multi-word queries to AND conjunction
-        # "customer success" → "customer & success" (both words must appear)
-        # This provides more precise matching than OR
-        query_words = query.strip().split()
-        tsquery_str = " & ".join(query_words)
-
-        # Build SQL with metadata filters
-        params: list[Any] = [tsquery_str]
-        where_parts: list[str] = ["content_tsvector @@ to_tsquery('english', $1)"]
+        # Use websearch_to_tsquery for robust parsing of natural language queries.
+        # Handles special characters, quoted phrases, and operators safely
+        # (PG 11+). No manual tsquery construction needed.
+        params: list[Any] = [query.strip()]
+        where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)"]
 
         # Add kb_id filter if present
         if self.kb_id:
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
 
-        # Apply metadata filters via Python-side filtering (for consistency)
         where_clause = " AND ".join(where_parts)
 
-        # Use ts_rank for relevance scoring
-        # ts_rank considers term frequency and document length
+        # Use ts_rank_cd (cover density) for better scoring of chunked documents.
+        # Flag 32 enables length normalization so scores are comparable across chunks.
         sql = f"""
             SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
-                   ts_rank(content_tsvector, to_tsquery('english', $1)) as rank
+                   ts_rank_cd(content_tsvector, websearch_to_tsquery('english', $1), 32) as rank
             FROM {self.table_name}
             WHERE {where_clause}
             ORDER BY rank DESC, id ASC
@@ -1105,12 +1110,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             try:
                 rows = await conn.fetch(sql, *params)
 
+                raw_results: list[tuple[Document, float]] = []
                 for row in rows:
                     rank = float(row["rank"]) if row["rank"] is not None else 0.0
-
-                    # Normalize ts_rank score to 0.0-1.0 range
-                    # ts_rank typically returns 0.0-1.0 but can exceed 1.0
-                    normalized_score = self._normalize_ts_rank_score(rank)
 
                     # Parse metadata
                     md_raw = row.get("chunk_metadata") or {}
@@ -1130,13 +1132,12 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                         continue
 
-                    # Enrich metadata with search source and scores
+                    # Enrich metadata with search source and raw scores
                     md_out = {
                         **md,
                         "source": "keyword",
                         "search_source": "keyword",
                         "ts_rank_score": rank,
-                        "ts_rank_normalized_score": normalized_score,
                     }
 
                     # Merge critical columns back into metadata
@@ -1152,7 +1153,15 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         content=row["content"],
                         metadata=md_out,
                     )
-                    results.append((doc, normalized_score))
+                    raw_results.append((doc, rank))
+
+                # Apply min-max normalization across the result set
+                results = self._normalize_ts_rank_scores(raw_results)
+
+                # Update normalized score in metadata
+                for doc, norm_score in results:
+                    if hasattr(doc.metadata, "__setitem__"):
+                        doc.metadata["ts_rank_normalized_score"] = norm_score
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
@@ -1160,32 +1169,33 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         return results
 
-    def _normalize_ts_rank_score(self, score: float) -> float:
+    @staticmethod
+    def _normalize_ts_rank_scores(results: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
         """
-        Normalize ts_rank score to 0.0-1.0 range for consistency with semantic search.
+        Normalize ts_rank_cd scores to 0.0-1.0 range using min-max normalization.
 
-        ts_rank typically returns values in 0.0-1.0 range but can exceed 1.0
-        for documents with very high term frequency. We apply a gentle normalization
-        using a sigmoid-like function to keep scores in the 0.0-1.0 range.
+        Min-max normalization preserves relative ordering within the result set
+        without compressing high-scoring results the way a fixed sigmoid does.
 
         Args:
-            score: Raw ts_rank score
+            results: List of (document, raw_score) tuples
 
         Returns:
-            Normalized score in 0.0-1.0 range
+            List of (document, normalized_score) tuples with scores in 0.0-1.0
         """
-        if score <= 0.0:
-            return 0.0
+        if not results:
+            return results
 
-        # For scores <= 1.0, return as-is
-        if score <= 1.0:
-            return score
+        scores = [s for _, s in results]
+        min_score = min(scores)
+        max_score = max(scores)
+        score_range = max_score - min_score
 
-        # For scores > 1.0, apply gentle compression
-        # This preserves relative ordering while keeping values < 1.0
-        # Formula: 1 - (1 / (1 + score))
-        # This maps: 2.0 -> 0.67, 5.0 -> 0.83, 10.0 -> 0.91
-        return 1.0 - (1.0 / (1.0 + score))
+        if score_range <= 0.0:
+            # All scores are equal — assign uniform score
+            return [(doc, 1.0 if max_score > 0 else 0.0) for doc, _ in results]
+
+        return [(doc, (s - min_score) / score_range) for doc, s in results]
 
     async def get_field_scores(
         self,

@@ -48,14 +48,29 @@ async def apply_maximal_marginal_relevance(
                 # Use cached embedding to avoid re-embedding overhead
                 doc_embeddings.append(cached_embedding)
             else:
-                # Fall back to re-embedding if no cached embedding available
-                try:
-                    emb = await embedder.embed_documents([doc.content[:10000]])
-                    doc_embeddings.append(emb[0] if emb else [0.0] * embedding_dim)
-                except Exception:
-                    doc_embeddings.append([0.0] * embedding_dim)
+                # Track docs needing re-embedding for batch processing below
+                doc_embeddings.append(None)
+
+        # Batch-embed all documents that lack cached embeddings in a single API call
+        docs_to_embed_indices = [i for i, emb in enumerate(doc_embeddings) if emb is None]
+        if docs_to_embed_indices:
+            try:
+                texts = [docs[i].content for i in docs_to_embed_indices]
+                batch_embeddings = await embedder.embed_documents(texts)
+                for idx, emb in zip(docs_to_embed_indices, batch_embeddings, strict=False):
+                    doc_embeddings[idx] = emb
+            except Exception as e:
+                logger.warning(f"Batch embedding for MMR failed, using zero vectors: {e}")
+            # Fill any remaining None entries with zero vectors
+            for i in range(len(doc_embeddings)):
+                if doc_embeddings[i] is None:
+                    doc_embeddings[i] = [0.0] * embedding_dim
 
         query_emb = np.array(query_embedding)
+        query_norm = np.linalg.norm(query_emb)
+        if query_norm == 0:
+            return results[:top_k] if top_k else results
+
         selected_docs = []
         remaining_indices = list(range(len(results)))
         mmr_scores = []
@@ -66,19 +81,18 @@ async def apply_maximal_marginal_relevance(
 
             for idx in remaining_indices:
                 doc_emb = np.array(doc_embeddings[idx])
-                relevance = np.dot(query_emb, doc_emb) / (np.linalg.norm(query_emb) * np.linalg.norm(doc_emb))
+                doc_norm = np.linalg.norm(doc_emb)
+                relevance = 0.0 if doc_norm == 0 else float(np.dot(query_emb, doc_emb) / (query_norm * doc_norm))
 
-                max_similarity = (
-                    max(
-                        (
-                            np.dot(doc_emb, np.array(doc_embeddings[s]))
-                            / (np.linalg.norm(doc_emb) * np.linalg.norm(doc_embeddings[s]))
-                        )
-                        for s in selected_docs
-                    )
-                    if selected_docs
-                    else 0.0
-                )
+                max_similarity = 0.0
+                if selected_docs:
+                    for s in selected_docs:
+                        s_emb = np.array(doc_embeddings[s])
+                        s_norm = np.linalg.norm(s_emb)
+                        if doc_norm > 0 and s_norm > 0:
+                            sim = float(np.dot(doc_emb, s_emb) / (doc_norm * s_norm))
+                            if sim > max_similarity:
+                                max_similarity = sim
 
                 mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
 
@@ -127,15 +141,18 @@ class ReciprocalRankFusion:
         rrf_scores: dict[str, float] = defaultdict(float)
         source_info: dict[str, list[str]] = defaultdict(list)
 
+        # RRF k should be a fixed constant — not dynamically adjusted based on
+        # result count, which destabilizes scores across queries. k=60 is the
+        # standard value (Cormack et al. 2009). Allow explicit override from
+        # config or caller, but never auto-derive from result sizes.
         explicit_k = kwargs.get("rrf_k")
-        if explicit_k:
+        if explicit_k is not None:
             try:
                 local_k = max(int(explicit_k), 1)
             except (ValueError, TypeError):
                 local_k = self.k or 60
         else:
-            max_results = max(len(semantic_results), len(keyword_results))
-            local_k = max(max_results, min(2 * max_results, 60)) if max_results > 0 else self.k or 60
+            local_k = self.k or 60
 
         alpha = kwargs.get("alpha")
         if alpha:
