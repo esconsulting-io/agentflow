@@ -491,7 +491,7 @@ class ConversationMemoryManager:
             # the tool result is the first recent msg — pull the call too.
             if split > 0:
                 prev = messages[split - 1]
-                if prev.get("tool_calls") or prev.get("role") in ("assistant",) and prev.get("tool_calls"):
+                if prev.get("role") == "assistant" and prev.get("tool_calls"):
                     count += 1
 
         return min(count, len(messages))
