@@ -71,6 +71,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "tool_guidance",
+        "available_skills",
         "artifact_draft_scheduled_task",
         "artifact_draft_task",
         "cached_results",
@@ -80,6 +81,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "tool_guidance",
+        "available_skills",
         "error_handling",
     ],
 }
