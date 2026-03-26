@@ -198,7 +198,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             Embedding vector
         """
         if not query or not query.strip():
-            raise ValueError("Cannot embed empty query — query text is required for vector search")
+            return []
 
         try:
             # Prepare kwargs
