@@ -29,9 +29,15 @@ class ConversationTitleService:
             if existing_title != "New Conversation":
                 return existing_title
 
-        # Deduplicate concurrent generation for the same conversation
         if conversation_id in self._inflight:
-            return await self._inflight[conversation_id]
+            task = self._inflight[conversation_id]
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._inflight.pop(conversation_id, None)
+                raise
 
         task = asyncio.ensure_future(self._do_generate_title(message, conversation_id, max_length))
         self._inflight[conversation_id] = task

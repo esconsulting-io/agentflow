@@ -393,21 +393,24 @@ class ApprovalManager:
     async def _resolve_request(self, request: ApprovalRequest, response: ApprovalResponse):
         """Persist the terminal state and resolve any live waiter.
 
-        Guards against the race between timeout and user response: only the
-        first caller to set_result wins; the loser skips persistence so the
-        DB reflects the winner's response.
+        Guards against the race between timeout and user response:
+        set_result is synchronous and atomic within the event loop, so we
+        attempt it first.  Only the caller that wins the set_result race
+        persists, preventing double-write of conflicting terminal states.
         """
         future = self.response_futures.get(request.id)
-        if future and future.done():
-            logger.info("Approval %s already resolved, ignoring %s", request.id, response.status)
-            return
-        await self._persist_response_state(request, response)
-        if future and not future.done():
+        if future is not None:
+            if future.done():
+                logger.info("Approval %s already resolved, ignoring %s", request.id, response.status)
+                return
             try:
                 future.set_result(response)
             except asyncio.InvalidStateError:
                 logger.info("Approval %s future resolved concurrently", request.id)
+                return
+            await self._persist_response_state(request, response)
             return  # waiter's finally block handles cleanup
+        await self._persist_response_state(request, response)
         await self._cleanup_request(request.id)
 
     async def _cleanup_request(self, request_id: str):

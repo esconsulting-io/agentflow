@@ -1172,19 +1172,23 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     @staticmethod
     def _normalize_ts_rank_scores(results: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
         """
-        Normalize ts_rank_cd scores to 0.0-1.0 range using min-max normalization.
+        Normalize ts_rank_cd scores to a floor..1.0 range using shifted min-max.
 
-        Min-max normalization preserves relative ordering within the result set
-        without compressing high-scoring results the way a fixed sigmoid does.
+        Pure min-max forces the lowest result to 0.0 regardless of its actual
+        relevance, which causes downstream RRF fusion to drop or under-weight
+        results that are still relevant.  A floor of 0.1 ensures every result
+        that made it past the database query retains a non-zero score.
 
         Args:
             results: List of (document, raw_score) tuples
 
         Returns:
-            List of (document, normalized_score) tuples with scores in 0.0-1.0
+            List of (document, normalized_score) tuples with scores in floor..1.0
         """
         if not results:
             return results
+
+        _FLOOR = 0.1
 
         scores = [s for _, s in results]
         min_score = min(scores)
@@ -1192,10 +1196,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         score_range = max_score - min_score
 
         if score_range <= 0.0:
-            # All scores are equal — assign uniform score
             return [(doc, 1.0 if max_score > 0 else 0.0) for doc, _ in results]
 
-        return [(doc, (s - min_score) / score_range) for doc, s in results]
+        return [(doc, _FLOOR + (1.0 - _FLOOR) * (s - min_score) / score_range) for doc, s in results]
 
     async def get_field_scores(
         self,
