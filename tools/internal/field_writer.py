@@ -1,4 +1,4 @@
-"""Shared utility for writing values to account custom fields via GQL."""
+"""Shared utility for reading and writing account custom field values via GQL."""
 
 from __future__ import annotations
 
@@ -24,7 +24,73 @@ query FieldByName($name: String!, $objectType: String!) {
   }
 }"""
 
+GET_FIELD_VALUE_QUERY = """\
+query GetFieldObjectValue($input: GetFieldObjectValueInput!) {
+  getFieldObjectValue(input: $input) {
+    value
+  }
+}"""
+
 _field_id_cache: dict[tuple[str, str], str] = {}
+
+
+async def _resolve_field_id(field_name: str, *, tool_name: str) -> str | None:
+    """Resolve a field name to its UUID, using in-process cache."""
+    tenant_id = get_tenant_id() or "_"
+    cache_key = (tenant_id, field_name)
+    field_id = _field_id_cache.get(cache_key)
+    if field_id:
+        return field_id
+
+    field_data = await execute_graphql(
+        "FieldByName",
+        FIELD_LOOKUP_QUERY,
+        {"name": field_name, "objectType": "accounts"},
+        tool_name=tool_name,
+    )
+    field = (field_data or {}).get("fieldByName")
+    if not field or not field.get("id"):
+        return None
+    field_id = str(field["id"])
+    _field_id_cache[cache_key] = field_id
+    return field_id
+
+
+async def read_account_field(
+    account_uuid: str,
+    field_name: str,
+    *,
+    tool_name: str = "field_reader",
+) -> str | None:
+    """Read a value from an account custom field via GQL.
+
+    Returns the string value, or None if the field or value does not exist.
+    Failures are logged and return None.
+    """
+    try:
+        field_id = await _resolve_field_id(field_name, tool_name=tool_name)
+        if not field_id:
+            return None
+
+        data = await execute_graphql(
+            "GetFieldObjectValue",
+            GET_FIELD_VALUE_QUERY,
+            {
+                "input": {
+                    "fieldUuid": field_id,
+                    "objectType": "accounts",
+                    "objectUuid": account_uuid,
+                }
+            },
+            tool_name=tool_name,
+        )
+        result = (data or {}).get("getFieldObjectValue")
+        if not result:
+            return None
+        return result.get("value")
+    except Exception as e:
+        logger.warning("Failed to read field %s for account %s: %s", field_name, account_uuid, e)
+        return None
 
 
 async def write_account_field(
@@ -40,22 +106,10 @@ async def write_account_field(
     Failures are logged and swallowed -- callers should not depend on success.
     """
     try:
-        tenant_id = get_tenant_id() or "_"
-        cache_key = (tenant_id, field_name)
-        field_id = _field_id_cache.get(cache_key)
+        field_id = await _resolve_field_id(field_name, tool_name=tool_name)
         if not field_id:
-            field_data = await execute_graphql(
-                "FieldByName",
-                FIELD_LOOKUP_QUERY,
-                {"name": field_name, "objectType": "accounts"},
-                tool_name=tool_name,
-            )
-            field = (field_data or {}).get("fieldByName")
-            if not field or not field.get("id"):
-                logger.warning("Field %s not found, skipping write", field_name)
-                return
-            field_id = str(field["id"])
-            _field_id_cache[cache_key] = field_id
+            logger.warning("Field %s not found, skipping write", field_name)
+            return
 
         await execute_graphql(
             "UpsertFieldObjectValue",

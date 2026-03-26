@@ -276,6 +276,7 @@ def tool(
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
+    show_in_panel: bool | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 
@@ -298,6 +299,7 @@ def tool(
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
+    show_in_panel: bool | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
     Decorator to create a Tool from a function.
@@ -446,6 +448,8 @@ def tool(
                     tool_instance.show_prompt_to_user = show_prompt_to_user
                 if show_in_timeline is not None:
                     tool_instance.show_in_timeline = show_in_timeline
+                if show_in_panel is not None:
+                    tool_instance.show_in_panel = show_in_panel
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
@@ -472,6 +476,7 @@ def tool(
                 source_type=source_type,
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
+                show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
             )
 
             # Register with global registry

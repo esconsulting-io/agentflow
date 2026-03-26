@@ -32,6 +32,7 @@ from app.endpoints import (
     tenant_router,
     tool_cache_router,
     universal_attachments_router,
+    vapi_webhook_router,
 )
 from app.endpoints import (
     kb_router as agent_kb_router,
@@ -150,6 +151,7 @@ app.include_router(subagents_router)
 app.include_router(tasks_router)
 app.include_router(tenant_router)
 app.include_router(meetings_router)
+app.include_router(vapi_webhook_router)
 
 
 @app.get("/", tags=["system"], summary="Health Check")

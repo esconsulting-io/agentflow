@@ -1015,7 +1015,11 @@ class LiteLLMService:
         )
 
         try:
-            raw_stream = await _litellm_any.aresponses(**params)
+            raw_stream = await _litellm_any.aresponses_with_retries(
+                **params,
+                num_retries=3,
+                retry_strategy="exponential_backoff_retry",
+            )
             request_duration = time.perf_counter() - request_start
             logger.info(
                 f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",

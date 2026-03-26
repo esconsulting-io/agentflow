@@ -2,11 +2,11 @@
 Account Research Tools Package
 
 Individual micro-tools for fetching company data from various sources:
-- News and announcements (NewsAPI, Google, Yahoo Finance, FMP)
-- Financial data and SEC filings (SEC EDGAR, FMP, Yahoo Finance)
+- News and announcements (NewsAPI, Google Custom Search)
+- Financial data and SEC filings (SEC EDGAR)
 - Company registry data (OpenCorporates)
-- Stock quotes and charts (Yahoo Finance, FMP)
-- Company news digest (LLM-powered, artifact-backed)
+- Social discussion and sentiment (Reddit)
+- Company news digest (multi-source orchestrator, LLM-synthesized, artifact-backed)
 
 All tools are automatically discovered via @tool decorators.
 """

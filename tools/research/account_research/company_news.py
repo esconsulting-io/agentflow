@@ -1,32 +1,33 @@
 """
 Company news tool for generating news digest artifacts.
 
-Uses LiteLLM web search grounding (Gemini) to find and summarize recent
-news about a company. Falls back to the existing NewsAPI + Google Search
-source tools if web search grounding is unavailable.
+Orchestrates multiple research sources (Perplexity web search, SEC filings)
+in parallel, then synthesizes results via LLM into a structured digest.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any
 
 import litellm
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.serialization import safe_json_loads
-from tools.internal.field_writer import write_account_field
+from tools.internal.field_writer import read_account_field, write_account_field
 from tools.internal.graphql_helper import execute_graphql
+from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
+from tools.research.search_web import search_web
 
 logger = get_logger()
 
 # ---------------------------------------------------------------------------
-# GQL query (reuse the lightweight account lookup)
+# GQL query
 # ---------------------------------------------------------------------------
 
 ACCOUNT_LOOKUP_QUERY = """\
@@ -43,32 +44,25 @@ query AccountLookup($accountId: String!) {
 # Prompts
 # ---------------------------------------------------------------------------
 
-NEWS_SYSTEM_PROMPT = """\
+SYNTHESIS_SYSTEM_PROMPT = """\
 You are a business news analyst providing concise, factual summaries about companies.
 
-Your task is to search for and summarize recent news about the requested company. Follow these guidelines:
+You will receive research data gathered from multiple sources (web search, SEC filings). \
+Synthesize this into a unified company news digest.
 
+Guidelines:
 1. Focus on factual, verifiable information from reputable sources
 2. Prioritize recent news (within the last 30 days when possible)
 3. Include specific dates when available
 4. Mention the source of key information
-5. Organize information by importance and recency
-6. If no recent news is found, state that clearly
-7. Avoid speculation or unverified claims
+5. Organize by importance and recency
+6. If SEC filings are available, highlight key financial disclosures
+7. If no recent news is found, state that clearly
 
-Keep your response professional, concise, and focused on business-relevant information.
-
-You MUST respond with valid JSON containing:
+Respond with valid JSON:
 - "summary": A 2-3 paragraph news digest
-- "sources": An array of source objects, each with "title", "url", "snippet", and optionally "published_date"
-
-Example:
-{
-  "summary": "...",
-  "sources": [
-    {"title": "Article Title", "url": "https://...", "snippet": "Brief excerpt", "published_date": "2026-01-15"}
-  ]
-}"""
+- "sources": Array of source objects with "title", "url", "snippet", and optionally "published_date"\
+"""
 
 
 def _build_search_query(company_name: str, domain: str | None = None) -> str:
@@ -103,21 +97,23 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 async def company_news(
     account_id: str,
     company_name: str | None = None,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """
     Search for and summarize recent news about a company.
 
-    Uses web search grounding to find real-time news, then returns a
-    structured digest. The result should be emitted as a ``<company_news>``
-    artifact tag.
+    Orchestrates multiple research sources in parallel (web search, SEC filings),
+    then synthesizes results via LLM into a structured digest.
+    The result should be emitted as a ``<company_news>`` artifact tag.
+
+    Returns cached results when available unless force_refresh is True.
 
     Args:
         account_id: The Salesforce/CRM account ID.
         company_name: Company name override. If omitted, looked up from the account record.
+        force_refresh: Skip cached results and regenerate.
     """
     domain: str | None = None
-
-    # Resolve company name if not provided
     account_uuid: str | None = None
 
     if not company_name:
@@ -138,52 +134,70 @@ async def company_news(
                 error_type="NOT_FOUND",
             )
 
+    if not force_refresh and account_uuid:
+        cached = await read_account_field(account_uuid, "ai_company_news", tool_name="company_news")
+        if cached:
+            try:
+                parsed = json.loads(cached)
+                if isinstance(parsed, dict) and parsed.get("summary"):
+                    generated_at = await read_account_field(
+                        account_uuid, "ai_company_news_generated_at", tool_name="company_news"
+                    )
+                    return {
+                        "account_id": account_id,
+                        "company_name": company_name,
+                        "domain": domain,
+                        "summary": parsed["summary"],
+                        "sources": parsed.get("sources", []),
+                        "sec_filings": parsed.get("sec_filings", []),
+                        "search_query": parsed.get("search_query", ""),
+                        "provider": parsed.get("provider", "perplexity"),
+                        "generated_at": generated_at or "",
+                        "cached": True,
+                    }
+            except (json.JSONDecodeError, TypeError):
+                pass
+
     search_query = _build_search_query(company_name, domain)
 
-    # Attempt web-search-grounded LLM call via LiteLLM
-    summary_text = ""
-    sources: list[dict[str, Any]] = []
-    provider = "unknown"
+    web_result, sec_result = await asyncio.gather(
+        search_web(query=search_query, num_results=5, include_metadata=True),
+        fetch_company_filings_sec(company_name=company_name),
+        return_exceptions=True,
+    )
 
-    try:
-        provider = "gemini"
-        response = await litellm.acompletion(
-            model="gemini/gemini-2.0-flash",
-            messages=[
-                {"role": "system", "content": NEWS_SYSTEM_PROMPT},
-                {"role": "user", "content": search_query},
-            ],
-            temperature=0.3,
-            max_tokens=2048,
-            response_format={"type": "json_object"},
-            web_search_options={"search_context_size": "high"},
-            drop_params=True,
-        )
+    if isinstance(web_result, BaseException):
+        raise web_result
 
-        content = ""
-        if hasattr(response, "choices") and response.choices:
-            content = response.choices[0].message.content or ""
+    sec_filings = _extract_sec_filings(sec_result)
 
-        parsed = safe_json_loads(content, fallback={})
-        if isinstance(parsed, dict):
-            summary_text = parsed.get("summary", content)
-            raw_sources = parsed.get("sources", [])
-            sources = raw_sources if isinstance(raw_sources, list) else []
-        else:
-            summary_text = content
-            sources = []
+    combined_text = _build_synthesis_input(company_name, web_result, sec_filings)
 
-    except Exception as e:
-        logger.warning(f"Web search grounding failed, falling back to research tools: {e}")
-        summary_text, sources, provider = await _fallback_research(company_name, domain)
+    response = await litellm.acompletion(
+        model=DEFAULT_TOOL_LLM_MODEL,
+        messages=[
+            {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+            {"role": "user", "content": combined_text},
+        ],
+        temperature=0.3,
+        max_tokens=2048,
+        response_format={"type": "json_object"},
+    )
+
+    content = ""
+    if hasattr(response, "choices") and response.choices:
+        content = response.choices[0].message.content or ""
+
+    summary_text, sources = _parse_synthesis_response(content)
 
     try:
         if account_uuid:
             payload = json.dumps({
                 "summary": summary_text,
                 "sources": sources,
+                "sec_filings": sec_filings,
                 "search_query": search_query,
-                "provider": provider,
+                "provider": "perplexity",
             })
             await write_account_field(account_uuid, "ai_company_news", payload, tool_name="company_news")
             await write_account_field(
@@ -203,138 +217,78 @@ async def company_news(
         "domain": domain,
         "summary": summary_text,
         "sources": sources,
+        "sec_filings": sec_filings,
         "search_query": search_query,
-        "provider": provider,
+        "provider": "perplexity",
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
 # ---------------------------------------------------------------------------
-# Fallback: use existing research source tools
+# Source data extraction
 # ---------------------------------------------------------------------------
 
 
-async def _fallback_research(
-    company_name: str, domain: str | None
-) -> tuple[str, list[dict[str, Any]], str]:
-    """
-    Gather news via NewsAPI + Google Search, then summarise with a plain
-    LLM call (no grounding needed since we supply the articles).
-    """
-    from tools.research.account_research.sources.google_search import fetch_company_web_results_google
-    from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
+def _extract_sec_filings(result: Any) -> list[dict[str, Any]]:
+    if isinstance(result, BaseException) or not isinstance(result, dict):
+        return []
+    if not result.get("success"):
+        return []
+    return result.get("filings", [])
 
-    articles: list[dict[str, Any]] = []
 
-    # Gather from multiple sources in parallel
-    import asyncio
+# ---------------------------------------------------------------------------
+# LLM synthesis helpers
+# ---------------------------------------------------------------------------
 
-    results = await asyncio.gather(
-        _safe_call(fetch_company_news_newsapi, company_name=company_name, lookback_days=30),
-        _safe_call(fetch_company_web_results_google, company_name=company_name, max_results=5),
-        return_exceptions=True,
-    )
 
-    for result in results:
-        if isinstance(result, dict) and result.get("success"):
-            for article in result.get("articles", result.get("results", [])):
-                articles.append(article)
+def _build_synthesis_input(
+    company_name: str,
+    web_result: dict[str, Any],
+    sec_filings: list[dict[str, Any]],
+) -> str:
+    sections: list[str] = [f"Research data for {company_name}:\n"]
 
-    if not articles:
-        return (
-            f"No recent news found for {company_name}.",
-            [],
-            "fallback",
-        )
+    web_results = web_result.get("results", [])
+    if web_results:
+        sections.append("## Web Search Results\n")
+        for item in web_results:
+            if isinstance(item, dict):
+                content = item.get("content", "")
+                metadata = item.get("metadata", {})
+                source_url = metadata.get("source_url", "")
+                source_title = metadata.get("source_title", "")
+                if content:
+                    entry = content
+                    if source_title and source_url:
+                        entry = f"[{source_title}]({source_url})\n{content}"
+                    elif source_title:
+                        entry = f"{source_title}\n{content}"
+                    sections.append(entry + "\n")
+            elif isinstance(item, str):
+                sections.append(item + "\n")
 
-    # Summarise the gathered articles with a plain LLM call
-    articles_text = "\n\n".join(
-        f"Title: {a.get('title', 'N/A')}\nSource: {_article_source(a)}\n"
-        f"Date: {a.get('publishedAt', a.get('published_date', a.get('published_at', 'N/A')))}\n"
-        f"Snippet: {a.get('description', a.get('snippet', a.get('content', 'N/A')))}"
-        for a in articles[:10]
-    )
+    if sec_filings:
+        sections.append("\n## SEC Filings\n")
+        for filing in sec_filings[:10]:
+            form = filing.get("form_type", "")
+            date = filing.get("filing_date", "")
+            url = filing.get("filing_url", "")
+            sections.append(f"- {form} filed {date}: {url}")
 
+    return "\n".join(sections)
+
+
+def _parse_synthesis_response(content: str) -> tuple[str, list[dict[str, Any]]]:
+    if not content.strip():
+        return "", []
     try:
-        response = await litellm.acompletion(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": NEWS_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": (
-                        f"Based on the following articles about {company_name}, "
-                        f"provide a news summary.\n\n{articles_text}"
-                    ),
-                },
-            ],
-            temperature=0.3,
-            max_tokens=2048,
-            response_format={"type": "json_object"},
-            drop_params=True,
-        )
-
-        content = ""
-        if hasattr(response, "choices") and response.choices:
-            content = response.choices[0].message.content or ""
-
-        parsed = safe_json_loads(content, fallback={})
-        if isinstance(parsed, dict):
-            summary = parsed.get("summary", content)
-            raw_sources = parsed.get("sources", [])
-            sources = raw_sources if isinstance(raw_sources, list) else []
-        else:
-            summary = content
-            sources = []
-
-        # Enrich sources from original articles if LLM didn't extract them
-        if not sources:
-            sources = [_normalize_source_article(a) for a in articles[:5]]
-            sources = [s for s in sources if s]
-
-        return summary, sources, "fallback"
-
-    except Exception as e:
-        logger.error(f"Fallback LLM summarisation failed: {e}")
-        return (
-            f"Found {len(articles)} articles about {company_name} but could not generate summary.",
-            [s for s in (_normalize_source_article(a) for a in articles[:5]) if s],
-            "fallback_raw",
-        )
-
-
-async def _safe_call(func, **kwargs) -> dict[str, Any]:
-    """Call a research tool, returning empty dict on failure."""
-    try:
-        return await func(**kwargs)
-    except Exception as e:
-        logger.warning(f"Research source {func.__name__} failed: {e}")
-        return {"success": False}
-
-
-def _article_source(article: dict[str, Any]) -> str:
-    source = article.get("source")
-    if isinstance(source, dict):
-        name = source.get("name")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    if isinstance(source, str) and source.strip():
-        return source.strip()
-    for key in ("display_link", "url", "link"):
-        value = article.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return "N/A"
-
-
-def _normalize_source_article(article: dict[str, Any]) -> dict[str, Any] | None:
-    url = article.get("url") or article.get("link")
-    if not isinstance(url, str) or not url.strip():
-        return None
-    return {
-        "title": article.get("title", "") or url,
-        "url": url.strip(),
-        "snippet": article.get("description", article.get("snippet", article.get("content", ""))),
-        "published_date": article.get("publishedAt", article.get("published_date", article.get("published_at"))),
-    }
-
+        parsed = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        return content, []
+    if not isinstance(parsed, dict):
+        return content, []
+    summary = parsed.get("summary", content)
+    raw_sources = parsed.get("sources", [])
+    sources = raw_sources if isinstance(raw_sources, list) else []
+    return summary, sources

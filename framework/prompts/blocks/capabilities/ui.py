@@ -98,7 +98,6 @@ ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
 `<account_summary>{"account_id":"001xxx"}</account_summary>`
 Required: account_id. The frontend automatically fetches and renders the full summary text, recommendations, and Save-as-Task buttons.
 Do NOT call the `account_summary` tool or generate content yourself — only emit the tag with account_id.
-When the user @-mentions an account, the account_id is in the `<ENTITY>` context tag's `id` attribute. Use it directly — do NOT call Records or any other tool to look it up.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_ACCOUNT_RECOMMENDATIONS = """**Account Recommendations:**

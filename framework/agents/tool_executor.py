@@ -200,6 +200,8 @@ class ToolExecutor:
                         content_type=(display_metadata or {}).get("content_type") or "json",
                         show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),
                         show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
+                        show_in_panel=(display_metadata or {}).get("show_in_panel", False),
+                        source_type=(display_metadata or {}).get("source_type"),
                         additional_data={
                             "non_blocking": True,
                             "execution_status": execution_status,
@@ -601,32 +603,39 @@ class ToolExecutor:
 
                         is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
 
-                        # Persist interaction events before call_id rewrite so they
-                        # store under the tool's original call_id. _tool_events in
-                        # conversations.py reconstructs them on refresh via this
-                        # same child-part structure used by _persist_background_interaction_event.
+                        # Persist interaction events in the background so the
+                        # approval/question event reaches the client immediately.
+                        # Uses the original call_id (before rewrite) so
+                        # _tool_events in conversations.py can reconstruct them.
                         if is_user_interaction_event and context.conversation_id and not is_sub_agent:
-                            try:
-                                payload = (
-                                    event_with_seq.content
-                                    if isinstance(event_with_seq.content, dict)
-                                    else {"value": event_with_seq.content}
-                                )
-                                await ExecutionService.record_text_segment(
-                                    conversation_id=context.conversation_id,
-                                    call_id=event_with_seq.call_id,
-                                    parent_call_id=event_with_seq.call_id,
-                                    root_call_id=context.root_call_id,
-                                    content="",
-                                    seq=event_with_seq.seq,
-                                    extra_metadata={
-                                        "interaction_event_type": event_with_seq.type.value,
-                                        "interaction_payload": payload,
-                                    },
-                                    part_id=f"fg_interaction_{event_with_seq.call_id}_{event_with_seq.seq}",
-                                )
-                            except Exception:
-                                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+                            _interaction_event = event_with_seq
+                            _interaction_conv_id = context.conversation_id
+                            _interaction_root_id = context.root_call_id
+
+                            async def _persist_interaction() -> None:
+                                try:
+                                    payload = (
+                                        _interaction_event.content
+                                        if isinstance(_interaction_event.content, dict)
+                                        else {"value": _interaction_event.content}
+                                    )
+                                    await ExecutionService.record_text_segment(
+                                        conversation_id=_interaction_conv_id,
+                                        call_id=_interaction_event.call_id,
+                                        parent_call_id=_interaction_event.call_id,
+                                        root_call_id=_interaction_root_id,
+                                        content="",
+                                        seq=_interaction_event.seq,
+                                        extra_metadata={
+                                            "interaction_event_type": _interaction_event.type.value,
+                                            "interaction_payload": payload,
+                                        },
+                                        part_id=f"fg_interaction_{_interaction_event.call_id}_{_interaction_event.seq}",
+                                    )
+                                except Exception:
+                                    logger.warning("Failed to persist foreground interaction event", exc_info=True)
+
+                            asyncio.create_task(_persist_interaction())
 
                         # When verbose=False, nested events are suppressed, but
                         # user-interaction events (approvals, questions) must

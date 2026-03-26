@@ -14,13 +14,13 @@ from typing import Any
 
 import litellm
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.serialization import safe_json_loads
-from tools.internal.field_writer import write_account_field
+from tools.internal.field_writer import read_account_field, write_account_field
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -83,6 +83,7 @@ Choose the most appropriate recommendation type from the list. Use "other" only 
 )
 async def account_summary(
     account_id: str,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """
     Generate a comprehensive account summary with actionable recommendations.
@@ -90,6 +91,12 @@ async def account_summary(
     Fetches a pre-built prompt containing CRM data (meetings, emails, Salesforce
     fields, initiatives) from the API, then passes it to the LLM for analysis.
     The result should be emitted as an ``<account_summary>`` artifact tag.
+
+    Returns cached results when available unless force_refresh is True.
+
+    Args:
+        account_id: The Salesforce/CRM account ID.
+        force_refresh: Skip cached results and regenerate.
     """
     gql_data = await execute_graphql(
         "AccountSummaryPrompt",
@@ -125,9 +132,26 @@ async def account_summary(
     account_name = prompt_data.get("accountName", "Unknown")
     account_uuid = prompt_data.get("accountUuid")
 
+    if not force_refresh and account_uuid:
+        cached = await read_account_field(account_uuid, "ai_account_summary", tool_name="account_summary")
+        if cached:
+            parsed = safe_json_loads(cached, fallback=None)
+            if isinstance(parsed, dict) and "summary" in parsed and "recommendations" in parsed:
+                generated_at = await read_account_field(
+                    account_uuid, "ai_account_summary_generated_at", tool_name="account_summary"
+                )
+                return {
+                    "account_id": account_id,
+                    "account_name": account_name,
+                    "summary": parsed["summary"],
+                    "recommendations": parsed["recommendations"],
+                    "generated_at": generated_at or "",
+                    "cached": True,
+                }
+
     try:
         response = await litellm.acompletion(
-            model="gpt-4o-mini",
+            model=DEFAULT_TOOL_LLM_MODEL,
             messages=[
                 {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},

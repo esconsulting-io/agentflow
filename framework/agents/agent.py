@@ -1221,23 +1221,26 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
             if turn_result.tool_calls:
-                # Persist this turn's text segment to conversation_parts.
                 text_parent = context.call_id if context.parent_call_id else None
-                await self._record_reasoning_segment_safe(
-                    context=context,
-                    parent_call_id=text_parent,
-                    content=turn_result.reasoning,
-                    seq=turn_result.reasoning_start_seq,
-                    fallback_content_seq=turn_result.content_start_seq,
-                    phase="pre-tool-reasoning",
-                )
-                if turn_result.content:
-                    await self._record_text_segment_safe(
+                asyncio.create_task(
+                    self._record_reasoning_segment_safe(
                         context=context,
                         parent_call_id=text_parent,
-                        content=turn_result.content,
-                        seq=turn_result.content_start_seq,
-                        phase="pre-tool",
+                        content=turn_result.reasoning,
+                        seq=turn_result.reasoning_start_seq,
+                        fallback_content_seq=turn_result.content_start_seq,
+                        phase="pre-tool-reasoning",
+                    )
+                )
+                if turn_result.content:
+                    asyncio.create_task(
+                        self._record_text_segment_safe(
+                            context=context,
+                            parent_call_id=text_parent,
+                            content=turn_result.content,
+                            seq=turn_result.content_start_seq,
+                            phase="pre-tool",
+                        )
                     )
 
                 async for tool_event in executor.execute(

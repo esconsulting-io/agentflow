@@ -48,9 +48,7 @@ class ApprovalManager:
         """Register a request as pending and return the future the caller should await."""
         config = config or self.default_config
         self.pending_requests[request.id] = request
-        await self._ensure_persisted_request(request)
-        if self.redis:
-            await self._store_request_in_redis(request)
+        asyncio.create_task(self._persist_request_background(request))
 
         loop = asyncio.get_running_loop()
         future = loop.create_future()
@@ -351,6 +349,18 @@ class ApprovalManager:
 
         if stats.success_rate < 0.9 and request.tool_id in self.auto_approval_cache:
             self.auto_approval_cache.remove(request.tool_id)
+
+    async def _persist_request_background(self, request: ApprovalRequest):
+        """Persist approval artifact and Redis state without blocking the caller."""
+        try:
+            await self._ensure_persisted_request(request)
+        except Exception:
+            logger.warning("Failed to persist approval artifact for %s", request.id, exc_info=True)
+        try:
+            if self.redis:
+                await self._store_request_in_redis(request)
+        except Exception:
+            logger.warning("Failed to store approval in Redis for %s", request.id, exc_info=True)
 
     async def _ensure_persisted_request(self, request: ApprovalRequest):
         """Ensure a conversation-scoped approval has a durable artifact row."""

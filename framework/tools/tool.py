@@ -132,6 +132,8 @@ class Tool(Executable):
         show_prompt_to_user: bool = False,
         # Control visibility of this tool's container in the timeline
         show_in_timeline: bool = True,
+        # Auto-open this tool's display in the sidebar panel on execution
+        show_in_panel: bool = False,
         **kwargs,
     ):
         """
@@ -210,6 +212,7 @@ class Tool(Executable):
 
         self.show_prompt_to_user = show_prompt_to_user
         self.show_in_timeline = show_in_timeline
+        self.show_in_panel = show_in_panel
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -496,8 +499,11 @@ class Tool(Executable):
                 description=self.description,
                 content_type=self.inferred_content_type,
                 icon_color=self.icon_color,
+                animation_type=self.animation_type,
                 show_prompt_to_user=self.show_prompt_to_user,
                 show_in_timeline=self.show_in_timeline,
+                show_in_panel=self.show_in_panel,
+                source_type=self.source_type,
             )
 
         # Ensure request-scoped user identity is available to tools that rely on
@@ -840,8 +846,12 @@ class Tool(Executable):
                 label=self.label or self.name,
                 description="Waiting for approval…",
                 content_type="approval",
+                icon_color=self.icon_color,
+                animation_type=self.animation_type,
                 show_prompt_to_user=self.show_prompt_to_user,
                 show_in_timeline=self.show_in_timeline,
+                show_in_panel=self.show_in_panel,
+                source_type=self.source_type,
             ),
             seq=context.next_seq(),
         )

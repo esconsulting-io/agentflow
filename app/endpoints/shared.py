@@ -87,11 +87,8 @@ class BaseAgentRequest(BaseModel):
     # Knowledge base integration
     knowledge_base_ids: list[str] | None = None  # List of knowledge base IDs to search
 
-    # Salesforce context integration
-    sfdc_context_ids: list[dict[str, str]] | None = None  # [{"type": "account", "id": "001xxx"}]
-
-    # Slack context integration
-    slack_context_ids: list[dict[str, str]] | None = None  # [{"type": "public_channel", "id": "C0123..."}]
+    # Unified context references (CRM records, Slack channels/users, future sources)
+    context_refs: list[dict[str, str]] | None = None  # [{"system": "crm", "type": "account", "id": "001xxx"}, {"system": "slack", "type": "public_channel", "id": "C0123..."}]
 
     # Execution control
     stream: bool = True
