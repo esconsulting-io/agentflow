@@ -113,7 +113,7 @@ async def reflection(
     if not isinstance(reflection_data, dict):
         reflection_data = fallback_result
 
-    is_adequate = reflection_data.get("adequate", True)
+    is_adequate = reflection_data.get("adequate", False)
     critique = reflection_data.get("critique", "")
 
     logger.info(

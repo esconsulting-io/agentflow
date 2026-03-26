@@ -8,6 +8,7 @@ These endpoints should be admin-only and typically called by:
 """
 
 import os
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Security
 from fastapi.security import APIKeyHeader
@@ -27,7 +28,7 @@ async def _require_admin_key(key: str | None = Security(_admin_key_header)) -> s
     expected = os.getenv("ADMIN_API_KEY")
     if not expected:
         raise HTTPException(status_code=503, detail="Admin endpoints not configured (ADMIN_API_KEY not set)")
-    if not key or key != expected:
+    if not key or not secrets.compare_digest(key, expected):
         raise HTTPException(status_code=403, detail="Invalid or missing admin API key")
     return key
 

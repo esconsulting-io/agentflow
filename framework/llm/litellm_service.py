@@ -1015,7 +1015,7 @@ class LiteLLMService:
         )
 
         try:
-            raw_stream = await _litellm_any.aresponses_with_retries(
+            raw_stream = await _litellm_any.aresponses(
                 **params,
                 num_retries=3,
                 retry_strategy="exponential_backoff_retry",

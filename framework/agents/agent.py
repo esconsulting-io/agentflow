@@ -29,7 +29,7 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
-from framework.agents.tool_executor import ToolExecutor, remap_history_seq_map
+from framework.agents.tool_executor import ToolExecutor, _background_tasks, remap_history_seq_map
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
@@ -1222,7 +1222,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
 
             if turn_result.tool_calls:
                 text_parent = context.call_id if context.parent_call_id else None
-                asyncio.create_task(
+                _t = asyncio.create_task(
                     self._record_reasoning_segment_safe(
                         context=context,
                         parent_call_id=text_parent,
@@ -1232,8 +1232,10 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                         phase="pre-tool-reasoning",
                     )
                 )
+                _background_tasks.add(_t)
+                _t.add_done_callback(_background_tasks.discard)
                 if turn_result.content:
-                    asyncio.create_task(
+                    _t = asyncio.create_task(
                         self._record_text_segment_safe(
                             context=context,
                             parent_call_id=text_parent,
@@ -1242,6 +1244,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             phase="pre-tool",
                         )
                     )
+                    _background_tasks.add(_t)
+                    _t.add_done_callback(_background_tasks.discard)
 
                 async for tool_event in executor.execute(
                     tool_calls=turn_result.tool_calls,

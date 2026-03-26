@@ -133,6 +133,8 @@ async def finalize_call(
     state.cost = cost
     if messages:
         await set_conversation(vapi_call_id, messages)
+    elif transcript:
+        state.transcript_messages = [{"role": "assistant", "content": transcript}]
     state.partial_transcript = None
     state.updated_at = time.monotonic()
 
