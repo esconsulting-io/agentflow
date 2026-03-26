@@ -442,7 +442,13 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def update_artifact_content(
-        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str
+        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
+        expected_version: int | None = None,
     ) -> Optional["ArtifactData"]:
-        """Update an artifact's content (agent updating an existing artifact)."""
+        """Update an artifact's content (agent updating an existing artifact).
+
+        Args:
+            expected_version: If set, reject when the stored content's ``version``
+                field doesn't match (optimistic locking within the same transaction).
+        """
         pass

@@ -930,7 +930,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def update_artifact_content(
-        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str
+        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
+        expected_version: int | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
@@ -938,6 +939,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_artifact = await session.get(Artifact, artifact_id)
                 if not db_artifact:
                     return None
+
+                if expected_version is not None:
+                    stored = db_artifact.content
+                    stored_ver = stored.get("version") if isinstance(stored, dict) else None
+                    if stored_ver is not None and stored_ver != expected_version:
+                        raise ValueError(
+                            f"Optimistic lock failed: artifact {artifact_id} version is "
+                            f"{stored_ver}, expected {expected_version} (concurrent update?)"
+                        )
 
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
