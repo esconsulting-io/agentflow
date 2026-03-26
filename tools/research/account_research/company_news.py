@@ -178,20 +178,22 @@ async def company_news(
         summary_text, sources, provider = await _fallback_research(company_name, domain)
 
     try:
-        payload = json.dumps({
-            "summary": summary_text,
-            "sources": sources,
-            "search_query": search_query,
-            "provider": provider,
-        })
-        write_uuid = account_uuid or account_id
-        await write_account_field(write_uuid, "ai_company_news", payload, tool_name="company_news")
-        await write_account_field(
-            write_uuid,
-            "ai_company_news_generated_at",
-            datetime.now(timezone.utc).isoformat(),
-            tool_name="company_news",
-        )
+        if account_uuid:
+            payload = json.dumps({
+                "summary": summary_text,
+                "sources": sources,
+                "search_query": search_query,
+                "provider": provider,
+            })
+            await write_account_field(account_uuid, "ai_company_news", payload, tool_name="company_news")
+            await write_account_field(
+                account_uuid,
+                "ai_company_news_generated_at",
+                datetime.now(timezone.utc).isoformat(),
+                tool_name="company_news",
+            )
+        else:
+            logger.info("Skipping field persistence: no Syncly UUID for account %s", account_id)
     except Exception as e:
         logger.warning("Failed to persist company news fields: %s", e)
 

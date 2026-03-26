@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
 
@@ -23,7 +24,7 @@ query FieldByName($name: String!, $objectType: String!) {
   }
 }"""
 
-_field_id_cache: dict[str, str] = {}
+_field_id_cache: dict[tuple[str, str], str] = {}
 
 
 async def write_account_field(
@@ -39,7 +40,9 @@ async def write_account_field(
     Failures are logged and swallowed -- callers should not depend on success.
     """
     try:
-        field_id = _field_id_cache.get(field_name)
+        tenant_id = get_tenant_id() or "_"
+        cache_key = (tenant_id, field_name)
+        field_id = _field_id_cache.get(cache_key)
         if not field_id:
             field_data = await execute_graphql(
                 "FieldByName",
@@ -52,7 +55,7 @@ async def write_account_field(
                 logger.warning("Field %s not found, skipping write", field_name)
                 return
             field_id = str(field["id"])
-            _field_id_cache[field_name] = field_id
+            _field_id_cache[cache_key] = field_id
 
         await execute_graphql(
             "UpsertFieldObjectValue",

@@ -31,10 +31,8 @@ query SynclyAccounts($accountIds: [String!]!) {
 }"""
 
 
-async def _resolve_syncly_uuids(crm_ids: list[str], bearer_token: str) -> dict[str, str]:
+async def _resolve_syncly_uuids(crm_ids: list[str]) -> dict[str, str]:
     """Resolve CRM IDs to Syncly UUIDs via GQL batch query. Returns {crm_id: uuid}."""
-    from framework.context.tool_context import get_bearer_token, set_full_context
-
     try:
         data = await execute_graphql(
             "SynclyAccounts",
@@ -283,7 +281,7 @@ async def search_sfdc_records(
                 + [o.id for o in opportunities]
                 + [c.id for c in contacts]
             )
-            uuid_map = await _resolve_syncly_uuids(all_crm_ids, credentials.credentials)
+            uuid_map = await _resolve_syncly_uuids(all_crm_ids)
             for record_list in (accounts, opportunities, contacts):
                 for rec in record_list:
                     rec.syncly_uuid = uuid_map.get(rec.id)

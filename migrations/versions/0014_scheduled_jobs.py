@@ -19,7 +19,7 @@ def upgrade() -> None:
     op.create_table(
         "scheduled_jobs",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
-        sa.Column("tenant_id", sa.String(255), nullable=False, index=True),
+        sa.Column("tenant_id", sa.String(255), nullable=False),
         sa.Column("job_type", sa.String(255), nullable=False),
         sa.Column("schedule", sa.String(255), nullable=False),
         sa.Column("timezone", sa.String(100), nullable=False, server_default="UTC"),
@@ -32,13 +32,14 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
     )
+    op.create_index("idx_scheduled_jobs_tenant_id", "scheduled_jobs", ["tenant_id"])
     op.create_index("idx_scheduled_jobs_active_next", "scheduled_jobs", ["active", "next_run_at"])
 
     op.create_table(
         "scheduled_job_executions",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
         sa.Column("job_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("scheduled_jobs.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("tenant_id", sa.String(255), nullable=False, index=True),
+        sa.Column("tenant_id", sa.String(255), nullable=False),
         sa.Column("execution_key", sa.String(500), nullable=False, unique=True),
         sa.Column("status", sa.String(50), nullable=False, server_default="queued"),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
@@ -46,6 +47,7 @@ def upgrade() -> None:
         sa.Column("error", sa.Text, nullable=True),
         sa.Column("result_json", postgresql.JSONB, nullable=True),
     )
+    op.create_index("idx_scheduled_job_executions_tenant_id", "scheduled_job_executions", ["tenant_id"])
 
 
 def downgrade() -> None:

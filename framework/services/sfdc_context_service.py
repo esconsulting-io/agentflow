@@ -81,6 +81,10 @@ async def _get_cached_runtime_block(*, cache_key: str, ttl_seconds: int, fetcher
         expired = [k for k, (exp, _) in _runtime_context_cache.items() if exp <= now]
         for k in expired:
             del _runtime_context_cache[k]
+        if len(_runtime_context_cache) > _MAX_CACHE_SIZE:
+            oldest = sorted(_runtime_context_cache, key=lambda k: _runtime_context_cache[k][0])
+            for k in oldest[: len(_runtime_context_cache) - _MAX_CACHE_SIZE]:
+                del _runtime_context_cache[k]
         _last_cache_eviction = now
 
     return normalized

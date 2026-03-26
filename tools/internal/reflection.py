@@ -110,6 +110,8 @@ async def reflection(
     reflection_data = safe_json_loads(reflection_content, fallback=fallback_result, context="reflection_response")
     if reflection_data is fallback_result:
         logger.warning("Reflection returned unparseable JSON, defaulting to inadequate: %s", reflection_content[:200])
+    if not isinstance(reflection_data, dict):
+        reflection_data = fallback_result
 
     is_adequate = reflection_data.get("adequate", True)
     critique = reflection_data.get("critique", "")

@@ -47,15 +47,17 @@ async def _get_due_jobs(tenant_id: str) -> list[dict[str, Any]]:
         return [dict(row) for row in rows]
 
 
-async def _create_execution(job_id: str, tenant_id: str, execution_key: str) -> str:
+async def _create_execution(job_id: str, tenant_id: str, execution_key: str) -> str | None:
+    """Insert an execution row and return its id, or None if the key already exists (duplicate)."""
     exec_id = str(uuid4())
     async with get_async_session() as session:
-        await session.execute(
+        result = await session.execute(
             text(
                 "INSERT INTO scheduled_job_executions "
                 "(id, job_id, tenant_id, execution_key, status, started_at) "
                 "VALUES (:id, :job_id, :tenant_id, :execution_key, 'running', now()) "
-                "ON CONFLICT (execution_key) DO NOTHING"
+                "ON CONFLICT (execution_key) DO NOTHING "
+                "RETURNING id"
             ),
             {
                 "id": exec_id,
@@ -64,8 +66,9 @@ async def _create_execution(job_id: str, tenant_id: str, execution_key: str) -> 
                 "execution_key": execution_key,
             },
         )
+        row = result.first()
         await session.commit()
-    return exec_id
+    return row[0] if row else None
 
 
 async def _complete_execution(
@@ -86,9 +89,12 @@ async def _complete_execution(
 async def _update_job_after_run(
     job_id: str, schedule: str, tz: str, duration_ms: int, error: str | None = None
 ) -> None:
-    now = datetime.now(timezone.utc)
-    cron = croniter(schedule, now)
-    next_run = cron.get_next(datetime)
+    from zoneinfo import ZoneInfo
+
+    local_tz = ZoneInfo(tz) if tz and tz != "UTC" else timezone.utc
+    now_local = datetime.now(local_tz)
+    cron = croniter(schedule, now_local)
+    next_run = cron.get_next(datetime).astimezone(timezone.utc)
 
     async with get_async_session() as session:
         await session.execute(
@@ -129,6 +135,9 @@ async def poll_tenant(tenant_id: str) -> None:
 
         execution_key = f"{job_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M')}"
         exec_id = await _create_execution(job_id, tenant_id, execution_key)
+        if exec_id is None:
+            logger.info("Skipping duplicate execution for job %s (key %s)", job_id, execution_key)
+            continue
 
         start_ms = time.monotonic_ns() // 1_000_000
         error_msg: str | None = None

@@ -131,32 +131,30 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         # Get class-level config from decorator (if any)
         class_config = getattr(self.__class__, "_agent_config", None)
 
-        # Build kwargs dict with only non-None values from constructor args + overrides
-        kwargs_config: dict[str, Any] = {
-            k: v
-            for k, v in {
-                "name": name,
-                "description": description,
-                "icon": icon,
-                "llm_config": llm_config,
-                "reasoning_effort": reasoning_effort,
-                "max_tokens": max_tokens,
-                "top_p": top_p,
-                "frequency_penalty": frequency_penalty,
-                "presence_penalty": presence_penalty,
-                "system_prompt": system_prompt,
-                "enable_retrieval": enable_retrieval,
-                "enable_planning": enable_planning,
-                "enable_reflection": enable_reflection,
-                "max_reflection_attempts": max_reflection_attempts,
-                "max_turns": max_turns,
-                "max_conversation_messages": max_conversation_messages,
-                "target_conversation_messages": target_conversation_messages,
-                "preserve_recent_turns": preserve_recent_turns,
-                **config_overrides,
-            }.items()
-            if v is not None
+        named_params: dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "icon": icon,
+            "llm_config": llm_config,
+            "reasoning_effort": reasoning_effort,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
+            "system_prompt": system_prompt,
+            "enable_retrieval": enable_retrieval,
+            "enable_planning": enable_planning,
+            "enable_reflection": enable_reflection,
+            "max_reflection_attempts": max_reflection_attempts,
+            "max_turns": max_turns,
+            "max_conversation_messages": max_conversation_messages,
+            "target_conversation_messages": target_conversation_messages,
+            "preserve_recent_turns": preserve_recent_turns,
         }
+        kwargs_config: dict[str, Any] = {k: v for k, v in named_params.items() if v is not None}
+        for k, v in config_overrides.items():
+            if v is not None:
+                kwargs_config[k] = v
 
         # Use class name as default only when name is absent across all inputs.
         # Explicit config from DB must remain authoritative.

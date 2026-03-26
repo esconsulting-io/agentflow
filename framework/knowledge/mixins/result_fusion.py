@@ -55,7 +55,7 @@ async def apply_maximal_marginal_relevance(
         docs_to_embed_indices = [i for i, emb in enumerate(doc_embeddings) if emb is None]
         if docs_to_embed_indices:
             try:
-                texts = [docs[i].content for i in docs_to_embed_indices]
+                texts = [docs[i].content[:10000] for i in docs_to_embed_indices]
                 batch_embeddings = await embedder.embed_documents(texts)
                 for idx, emb in zip(docs_to_embed_indices, batch_embeddings, strict=False):
                     doc_embeddings[idx] = emb

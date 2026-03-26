@@ -83,7 +83,6 @@ Choose the most appropriate recommendation type from the list. Use "other" only 
 )
 async def account_summary(
     account_id: str,
-    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """
     Generate a comprehensive account summary with actionable recommendations.
