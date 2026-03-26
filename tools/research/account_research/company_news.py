@@ -8,16 +8,19 @@ source tools if web search grounding is unavailable.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Any
 
 import litellm
 
+from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.serialization import safe_json_loads
+from tools.internal.field_writer import write_account_field
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -27,8 +30,10 @@ logger = get_logger()
 # ---------------------------------------------------------------------------
 
 ACCOUNT_LOOKUP_QUERY = """\
-query AccountLookup($id: ID!) {
-  integrationAccount(id: $id) {
+query AccountLookup($accountId: String!) {
+  synclyAccount(accountId: $accountId) {
+    id
+    uuid
     name
     domain
   }
@@ -113,16 +118,19 @@ async def company_news(
     domain: str | None = None
 
     # Resolve company name if not provided
+    account_uuid: str | None = None
+
     if not company_name:
         data = await execute_graphql(
             "AccountLookup",
             ACCOUNT_LOOKUP_QUERY,
-            {"id": account_id},
+            {"accountId": account_id},
             tool_name="company_news",
         )
-        account = (data or {}).get("integrationAccount") or {}
+        account = (data or {}).get("synclyAccount") or {}
         company_name = account.get("name")
         domain = account.get("domain")
+        account_uuid = account.get("uuid")
         if not company_name:
             raise ToolError(
                 f"Could not resolve company name for account {account_id}.",
@@ -168,6 +176,24 @@ async def company_news(
     except Exception as e:
         logger.warning(f"Web search grounding failed, falling back to research tools: {e}")
         summary_text, sources, provider = await _fallback_research(company_name, domain)
+
+    try:
+        payload = json.dumps({
+            "summary": summary_text,
+            "sources": sources,
+            "search_query": search_query,
+            "provider": provider,
+        })
+        write_uuid = account_uuid or account_id
+        await write_account_field(write_uuid, "ai_company_news", payload, tool_name="company_news")
+        await write_account_field(
+            write_uuid,
+            "ai_company_news_generated_at",
+            datetime.now(timezone.utc).isoformat(),
+            tool_name="company_news",
+        )
+    except Exception as e:
+        logger.warning("Failed to persist company news fields: %s", e)
 
     return {
         "account_id": account_id,

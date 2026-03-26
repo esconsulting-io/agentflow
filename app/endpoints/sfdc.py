@@ -18,7 +18,35 @@ from framework.utils.salesforce_links import build_salesforce_record_url
 from tools.salesforce.client_singleton import get_salesforce_client
 from tools.salesforce.salesforce_client import run_in_threadpool
 
+from tools.internal.graphql_helper import execute_graphql
+
 logger = get_logger()
+
+SYNCLY_UUID_BATCH_QUERY = """\
+query SynclyAccounts($accountIds: [String!]!) {
+  synclyAccountsByIds(accountIds: $accountIds) {
+    id
+    uuid
+  }
+}"""
+
+
+async def _resolve_syncly_uuids(crm_ids: list[str], bearer_token: str) -> dict[str, str]:
+    """Resolve CRM IDs to Syncly UUIDs via GQL batch query. Returns {crm_id: uuid}."""
+    from framework.context.tool_context import get_bearer_token, set_full_context
+
+    try:
+        data = await execute_graphql(
+            "SynclyAccounts",
+            SYNCLY_UUID_BATCH_QUERY,
+            {"accountIds": crm_ids},
+            tool_name="sfdc_search",
+        )
+        results = (data or {}).get("synclyAccountsByIds") or []
+        return {r["id"]: r["uuid"] for r in results if r.get("id") and r.get("uuid")}
+    except Exception:
+        return {}
+
 
 router = APIRouter(
     prefix="/sfdc",
@@ -32,6 +60,7 @@ class SfdcRecord(BaseModel):
     """A Salesforce record for the mention dropdown."""
 
     id: str
+    syncly_uuid: str | None = None
     name: str
     type: str  # account, opportunity, contact, or custom object types
     subtitle: str | None = None  # Secondary info like email or account name
@@ -245,5 +274,20 @@ async def search_sfdc_records(
             "Error searching Salesforce query=%s types=%s limit=%s", normalized_query, types, limit, exc_info=True
         )
         raise HTTPException(status_code=500, detail="Failed to search Salesforce") from None
+
+    # Enrich with Syncly UUIDs from the API's MySQL database via GQL
+    if accounts or opportunities or contacts:
+        try:
+            all_crm_ids = (
+                [a.id for a in accounts]
+                + [o.id for o in opportunities]
+                + [c.id for c in contacts]
+            )
+            uuid_map = await _resolve_syncly_uuids(all_crm_ids, credentials.credentials)
+            for record_list in (accounts, opportunities, contacts):
+                for rec in record_list:
+                    rec.syncly_uuid = uuid_map.get(rec.id)
+        except Exception as e:
+            logger.debug("Failed to resolve Syncly UUIDs (non-fatal): %s", e)
 
     return SfdcSearchResponse(accounts=accounts, opportunities=opportunities, contacts=contacts)

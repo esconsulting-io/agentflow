@@ -74,10 +74,6 @@ Use this when the user should review, edit, and save an agent scheduled task tha
 Use `<draft_scheduled_task>` instead of `<draft_task>` whenever the request is for a future conversation follow-up, a specific future run time, or a recurring cadence.
 To revise: add `id="art_xxx"` attribute."""
 
-ARTIFACT_DRAFT_ACCOUNT_SUMMARY = """**Account Summary Draft:**
-`<draft_account_summary>{"account_id":"...","account_name":"...","summary":"...","recommendations":[...],...}</draft_account_summary>`
-Emit after calling the `account_summary` tool. The user can review, edit, and save the summary.
-To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_CALENDAR = """**Calendar View:**
 `<calendar>{"start_date":"2026-03-15","end_date":"2026-03-21","view":"week"}</calendar>`
@@ -93,9 +89,23 @@ Optional fields for scoping the view:
 - `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches"""
 
 ARTIFACT_COMPANY_NEWS = """**Company News:**
-After calling the `company_news` tool, emit the full result as a `<company_news>` artifact.
-Wrap the tool's JSON output in the tag: `<company_news>{"company_name":"...","summary":"...","sources":[...],...}</company_news>`
-To refresh: `<company_news id="art_xxx">...updated data...</company_news>`"""
+`<company_news>{"account_id":"001xxx"}</company_news>`
+Required: account_id. The frontend automatically fetches and renders the news digest with source links.
+Do NOT include summary, sources, or any other data — only account_id.
+To revise: add `id="art_xxx"` attribute."""
+
+ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
+`<account_summary>{"account_id":"001xxx"}</account_summary>`
+Required: account_id. The frontend automatically fetches and renders the full summary text, recommendations, and Save-as-Task buttons.
+Do NOT call the `account_summary` tool or generate content yourself — only emit the tag with account_id.
+When the user @-mentions an account, the account_id is in the `<ENTITY>` context tag's `id` attribute. Use it directly — do NOT call Records or any other tool to look it up.
+To revise: add `id="art_xxx"` attribute."""
+
+ARTIFACT_ACCOUNT_RECOMMENDATIONS = """**Account Recommendations:**
+`<account_recommendations>{"account_id":"001xxx"}</account_recommendations>`
+Required: account_id. The frontend automatically fetches and renders recommendation cards with Save-as-Task buttons.
+Do NOT generate recommendations yourself — only emit the tag with account_id.
+To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_RECORDS_TABLE = """**Records Table:**
 `<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>`

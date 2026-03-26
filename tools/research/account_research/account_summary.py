@@ -1,0 +1,186 @@
+"""
+Account summary tool for generating structured account briefings.
+
+Fetches a pre-built prompt from the API (which gathers meetings, emails,
+Salesforce fields, and initiatives) and passes it to the LLM. This ensures
+the chat-based flow produces identical context to the account details page.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+import litellm
+
+from config.settings import MASTER_AGENT_NAME
+from framework import tool
+from framework.base_client import depends_on_client
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.serialization import safe_json_loads
+from tools.internal.field_writer import write_account_field
+from tools.internal.graphql_helper import execute_graphql
+
+logger = get_logger()
+
+SUMMARY_PROMPT_QUERY = """\
+query AccountSummaryPrompt($accountId: ID!) {
+  accountSummaryPrompt(accountId: $accountId)
+}"""
+
+SUMMARY_SYSTEM_PROMPT = """\
+You are a customer success manager giving a quick account briefing to a colleague.
+
+Guidelines:
+- Be concise and direct (2-3 short paragraphs max for the summary)
+- Focus on engagement trends and relationship health
+- Highlight anything notable (positive or concerning)
+- Provide 2-3 specific, actionable recommendations
+- Use a professional but friendly tone
+- Do not make up information not provided in the data
+
+Writing style:
+- Write naturally, as you would in a conversation with a colleague
+- Avoid technical jargon, system terminology, or internal configuration details
+- Never use terms like "compliant", "non-compliant", "threshold", "aggregation", or reference specific metric values
+- Frame recommendations around customer outcomes and relationship building, not system metrics
+- When discussing priorities/initiatives, describe what needs to happen in plain business terms
+
+Response Format:
+You must respond with a JSON object containing:
+- "summary": A brief 2-3 paragraph summary of the account's current status and engagement
+- "recommendations": An array of 2-3 actionable recommendations
+
+Each recommendation must include:
+- "title": A short, action-oriented name (e.g., "Schedule Executive Check-in")
+- "description": Why this matters and what to do (1-2 sentences)
+- "type": One of the following recommendation types:
+  - "get_wider": Target more contacts within the account to expand reach
+  - "get_higher": Engage more senior or executive-level contacts
+  - "increase_awareness": Share case study, recommend webinar, demo new features or product roadmap
+  - "increase_adoption": Drive product usage and feature adoption
+  - "escalate_issue": Escalate an issue to appropriate stakeholders
+  - "advocate_product_request": Advocate internally for a product feature request from this customer
+  - "schedule_qbr_ebr": Schedule or run a Quarterly/Executive Business Review
+  - "schedule_onboarding": Schedule an onboarding session for new users or features
+  - "plan_renewal": Plan for upcoming renewal conversation
+  - "other": Custom recommendation (provide customType field)
+- "customType": (only required if type is "other") A descriptive name for the custom action
+- "proposedAction": (optional) A specific next step to take (e.g., "Send calendar invite for next Tuesday")
+
+Choose the most appropriate recommendation type from the list. Use "other" only when none of the predefined types fit."""
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="ResearchAgent",
+    label="Get Account Summary",
+    tags=["account", "summary", "intelligence", "artifact"],
+    group="Account Intelligence",
+    icon="document_text",
+)
+async def account_summary(
+    account_id: str,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """
+    Generate a comprehensive account summary with actionable recommendations.
+
+    Fetches a pre-built prompt containing CRM data (meetings, emails, Salesforce
+    fields, initiatives) from the API, then passes it to the LLM for analysis.
+    The result should be emitted as an ``<account_summary>`` artifact tag.
+    """
+    gql_data = await execute_graphql(
+        "AccountSummaryPrompt",
+        SUMMARY_PROMPT_QUERY,
+        {"accountId": account_id},
+        tool_name="account_summary",
+    )
+
+    prompt_data = (gql_data or {}).get("accountSummaryPrompt")
+    if not prompt_data:
+        raise ToolError(
+            f"No prompt data returned for account {account_id}.",
+            tool_name="account_summary",
+            error_type="NOT_FOUND",
+        )
+    if isinstance(prompt_data, str):
+        prompt_data = safe_json_loads(prompt_data, fallback=None)
+        if not prompt_data:
+            raise ToolError(
+                f"Failed to parse prompt data for account {account_id}.",
+                tool_name="account_summary",
+                error_type="PARSE_ERROR",
+            )
+
+    user_prompt = prompt_data.get("prompt")
+    if not user_prompt:
+        raise ToolError(
+            f"Prompt text missing for account {account_id}.",
+            tool_name="account_summary",
+            error_type="NOT_FOUND",
+        )
+
+    account_name = prompt_data.get("accountName", "Unknown")
+    account_uuid = prompt_data.get("accountUuid")
+
+    try:
+        response = await litellm.acompletion(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.3,
+            max_tokens=1024,
+            response_format={"type": "json_object"},
+            drop_params=True,
+        )
+
+        content = ""
+        if hasattr(response, "choices") and response.choices:
+            content = response.choices[0].message.content or ""
+
+        parsed = safe_json_loads(content, fallback=None)
+        if not isinstance(parsed, dict) or "summary" not in parsed or "recommendations" not in parsed:
+            raise ToolError(
+                f"LLM returned invalid response for account {account_id}.",
+                tool_name="account_summary",
+                error_type="PARSE_ERROR",
+            )
+
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error("LLM call failed for account summary %s: %s", account_id, e)
+        raise ToolError(
+            f"Failed to generate account summary for {account_id}: {e}",
+            tool_name="account_summary",
+            error_type="LLM_ERROR",
+        ) from e
+
+    if account_uuid:
+        try:
+            payload = json.dumps({
+                "summary": parsed["summary"],
+                "recommendations": parsed["recommendations"],
+            })
+            await write_account_field(account_uuid, "ai_account_summary", payload, tool_name="account_summary")
+            await write_account_field(
+                account_uuid,
+                "ai_account_summary_generated_at",
+                datetime.now(timezone.utc).isoformat(),
+                tool_name="account_summary",
+            )
+        except Exception as e:
+            logger.warning("Failed to persist account summary fields: %s", e)
+
+    return {
+        "account_id": account_id,
+        "account_name": account_name,
+        "summary": parsed["summary"],
+        "recommendations": parsed["recommendations"],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }

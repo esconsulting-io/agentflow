@@ -23,8 +23,9 @@ from framework.prompts.blocks.capabilities.structured_output_enforcement import 
 from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import (
+    ARTIFACT_ACCOUNT_RECOMMENDATIONS,
+    ARTIFACT_ACCOUNT_SUMMARY,
     ARTIFACT_COMPANY_NEWS,
-    ARTIFACT_DRAFT_ACCOUNT_SUMMARY,
     ARTIFACT_DRAFT_EMAIL,
     ARTIFACT_DRAFT_MEETING_INVITE,
     ARTIFACT_DRAFT_SCHEDULED_TASK,
@@ -163,9 +164,10 @@ BLOCKS: dict[str, str] = {
     "artifact_draft_slack_message": ARTIFACT_DRAFT_SLACK_MESSAGE,
     "artifact_slack_channel_history": ARTIFACT_SLACK_CHANNEL_HISTORY,
     "artifact_slack_thread_history": ARTIFACT_SLACK_THREAD_HISTORY,
-    "artifact_draft_account_summary": ARTIFACT_DRAFT_ACCOUNT_SUMMARY,
     "artifact_records_table": ARTIFACT_RECORDS_TABLE,
     "artifact_company_news": ARTIFACT_COMPANY_NEWS,
+    "artifact_account_summary": ARTIFACT_ACCOUNT_SUMMARY,
+    "artifact_account_recommendations": ARTIFACT_ACCOUNT_RECOMMENDATIONS,
     "salesforce_operations": SALESFORCE_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
@@ -232,8 +234,9 @@ __all__ = [
     "UI_CORE",
     "CITATIONS",
     "MENTIONS",
+    "ARTIFACT_ACCOUNT_RECOMMENDATIONS",
+    "ARTIFACT_ACCOUNT_SUMMARY",
     "ARTIFACT_COMPANY_NEWS",
-    "ARTIFACT_DRAFT_ACCOUNT_SUMMARY",
     "ARTIFACT_DRAFT_EMAIL",
     "ARTIFACT_DRAFT_MEETING_INVITE",
     "ARTIFACT_DRAFT_SCHEDULED_TASK",

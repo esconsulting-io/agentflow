@@ -28,9 +28,10 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "artifact_draft_slack_message",
         "artifact_slack_channel_history",
         "artifact_slack_thread_history",
-        "artifact_draft_account_summary",
         "artifact_records_table",
         "artifact_company_news",
+        "artifact_account_summary",
+        "artifact_account_recommendations",
     ],
     "SalesforceAgent": [
         "role",
@@ -82,6 +83,9 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "sub_agent_context",
         "tool_guidance",
         "available_skills",
+        "artifact_company_news",
+        "artifact_account_summary",
+        "artifact_account_recommendations",
         "error_handling",
     ],
 }

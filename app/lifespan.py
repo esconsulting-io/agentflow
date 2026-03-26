@@ -14,6 +14,7 @@ logger = get_logger()
 _batch_worker_task: asyncio.Task | None = None
 _stale_calls_cleanup_task: asyncio.Task | None = None
 _expired_cache_cleanup_task: asyncio.Task | None = None
+_scheduled_job_worker_task: asyncio.Task | None = None
 
 
 @asynccontextmanager
@@ -42,7 +43,7 @@ async def lifespan(app: FastAPI):
     logger.info("Database-backed registry connected to endpoints")
 
     # Start in-process background batch worker
-    global _batch_worker_task, _stale_calls_cleanup_task, _expired_cache_cleanup_task
+    global _batch_worker_task, _stale_calls_cleanup_task, _expired_cache_cleanup_task, _scheduled_job_worker_task
     _batch_worker_task = asyncio.create_task(_run_batch_worker())
     logger.info("Background batch worker started")
 
@@ -53,6 +54,9 @@ async def lifespan(app: FastAPI):
     # Start periodic expired cache cleanup
     _expired_cache_cleanup_task = asyncio.create_task(_run_expired_cache_cleanup())
     logger.info("Expired cache cleanup task started")
+
+    _scheduled_job_worker_task = asyncio.create_task(_run_scheduled_job_worker())
+    logger.info("Scheduled job worker started")
 
     logger.info("Application startup complete.")
 
@@ -65,6 +69,7 @@ async def lifespan(app: FastAPI):
         for task, name in [
             (_expired_cache_cleanup_task, "Expired cache cleanup"),
             (_stale_calls_cleanup_task, "Stale calls cleanup"),
+            (_scheduled_job_worker_task, "Scheduled job worker"),
             (_batch_worker_task, "Background batch worker"),
         ]:
             if task and not task.done():
@@ -174,6 +179,34 @@ async def _run_expired_cache_cleanup() -> None:
             raise
         except Exception:
             logger.error("Expired cache cleanup error", exc_info=True)
+
+
+async def _run_scheduled_job_worker() -> None:
+    """Poll for due scheduled jobs across all tenants."""
+    from framework.database.connection import get_initialized_tenants, set_current_tenant
+    from framework.workers.scheduled_job_handlers import register_all_handlers
+    from framework.workers.scheduled_job_worker import poll_tenant
+
+    register_all_handlers()
+    POLL_INTERVAL = 60
+
+    while True:
+        try:
+            tenant_names = set(get_initialized_tenants())
+            for tenant_name in sorted(tenant_names):
+                set_current_tenant(tenant_name)
+                try:
+                    await asyncio.wait_for(poll_tenant(tenant_name), timeout=120)
+                except asyncio.TimeoutError:
+                    logger.warning("Scheduled job worker poll timed out for tenant %s", tenant_name)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Scheduled job worker poll error", exc_info=True)
+        finally:
+            set_current_tenant(None)
+
+        await asyncio.sleep(POLL_INTERVAL)
 
 
 async def _cleanup_services():
