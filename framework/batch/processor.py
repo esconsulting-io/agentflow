@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     pass
 
 logger = get_logger()
-BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 43200.0  # 12 hours
+BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 
 
 async def process_batch_job(
@@ -953,6 +953,7 @@ async def _execute_background_job(
             await save_results(job_id, _single_result(False, background_result))
         except Exception as e:
             logger.warning("Failed to save cancellation result for %s job %s: %s", role, job_id, e)
+        raise
     except Exception as exc:
         background_result = {
             "error_message": str(exc),
