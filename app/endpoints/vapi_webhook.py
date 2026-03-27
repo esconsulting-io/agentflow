@@ -26,16 +26,14 @@ from tools.calls.call_state import (
 logger = get_logger()
 router = APIRouter(tags=["vapi"])
 
-_VAPI_WEBHOOK_SECRET: str | None = os.getenv("VAPI_WEBHOOK_SECRET")
-
-
 def _verify_vapi_secret(request: Request) -> bool:
     """Verify the x-vapi-secret header matches the configured webhook secret."""
-    if not _VAPI_WEBHOOK_SECRET:
+    secret = os.getenv("VAPI_WEBHOOK_SECRET")
+    if not secret:
         return True
     return hmac.compare_digest(
         request.headers.get("x-vapi-secret", ""),
-        _VAPI_WEBHOOK_SECRET,
+        secret,
     )
 
 
