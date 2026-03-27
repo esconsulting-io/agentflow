@@ -687,7 +687,11 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
         artifact_middleware = None
         if context.conversation_id:
             msg_id_for_artifacts = f"msg_asst_{context.call_id}"
-            artifact_middleware = ArtifactMiddleware(context.conversation_id, msg_id_for_artifacts)
+            artifact_middleware = ArtifactMiddleware(
+                context.conversation_id,
+                msg_id_for_artifacts,
+                expand_cache_refs=(context.depth == 0),
+            )
 
         # Intentionally drain the full stream (no early break on finish_reason)
         # so LiteLLM can finalize primary_* custom metrics.
