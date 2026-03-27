@@ -15,7 +15,7 @@ from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILIT
 from framework.prompts.blocks.capabilities.citations import CITATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.mentions import MENTIONS
-from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
+from framework.prompts.blocks.capabilities.crm_operations import CRM_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
     STRUCTURED_OUTPUT_ENFORCEMENT,
     get_structured_output_enforcement,
@@ -42,12 +42,12 @@ from framework.prompts.blocks.context.custom import get_custom_context
 # Context blocks (dynamic)
 from framework.prompts.blocks.context.datetime import get_datetime_context
 from framework.prompts.blocks.context.examples import get_examples_context
-from framework.prompts.blocks.context.salesforce import (
-    get_salesforce_agent_context,
-    get_salesforce_fiscal_quarters_context,
-    get_salesforce_mappings_context,
-    get_salesforce_rep_hierarchy_context,
-    get_salesforce_user_summary_context,
+from framework.prompts.blocks.context.crm import (
+    get_crm_agent_context,
+    get_crm_fiscal_quarters_context,
+    get_crm_mappings_context,
+    get_crm_rep_hierarchy_context,
+    get_crm_user_summary_context,
 )
 
 # Core blocks
@@ -168,7 +168,7 @@ BLOCKS: dict[str, str] = {
     "artifact_company_news": ARTIFACT_COMPANY_NEWS,
     "artifact_account_summary": ARTIFACT_ACCOUNT_SUMMARY,
     "artifact_account_recommendations": ARTIFACT_ACCOUNT_RECOMMENDATIONS,
-    "salesforce_operations": SALESFORCE_OPERATIONS,
+    "crm_operations": CRM_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
 
@@ -177,11 +177,11 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
     "examples": get_examples_context,
     "custom": get_custom_context,
     "available_skills": get_available_skills_context,
-    "salesforce_mappings": get_salesforce_mappings_context,
-    "salesforce_user_summary": get_salesforce_user_summary_context,
-    "salesforce_fiscal_quarters": get_salesforce_fiscal_quarters_context,
-    "salesforce_rep_hierarchy": get_salesforce_rep_hierarchy_context,
-    "salesforce_context": get_salesforce_agent_context,
+    "crm_mappings": get_crm_mappings_context,
+    "crm_user_summary": get_crm_user_summary_context,
+    "crm_fiscal_quarters": get_crm_fiscal_quarters_context,
+    "crm_rep_hierarchy": get_crm_rep_hierarchy_context,
+    "crm_context": get_crm_agent_context,
 }
 
 # Block category definitions (single source of truth)
@@ -201,11 +201,11 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "examples": "context",
     "custom": "context",
     "available_skills": "context",
-    "salesforce_mappings": "context",
-    "salesforce_user_summary": "context",
-    "salesforce_fiscal_quarters": "context",
-    "salesforce_rep_hierarchy": "context",
-    "salesforce_context": "context",
+    "crm_mappings": "context",
+    "crm_user_summary": "context",
+    "crm_fiscal_quarters": "context",
+    "crm_rep_hierarchy": "context",
+    "crm_context": "context",
 }
 
 
@@ -245,7 +245,7 @@ __all__ = [
     "ARTIFACT_RECORDS_TABLE",
     "ARTIFACT_SLACK_CHANNEL_HISTORY",
     "ARTIFACT_SLACK_THREAD_HISTORY",
-    "SALESFORCE_OPERATIONS",
+    "CRM_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
     "get_datetime_context",
@@ -254,9 +254,9 @@ __all__ = [
     "get_knowledge_bases_context",
     "get_available_skills_context",
     "build_available_skills_runtime_block",
-    "get_salesforce_agent_context",
-    "get_salesforce_mappings_context",
-    "get_salesforce_user_summary_context",
-    "get_salesforce_fiscal_quarters_context",
-    "get_salesforce_rep_hierarchy_context",
+    "get_crm_agent_context",
+    "get_crm_mappings_context",
+    "get_crm_user_summary_context",
+    "get_crm_fiscal_quarters_context",
+    "get_crm_rep_hierarchy_context",
 ]

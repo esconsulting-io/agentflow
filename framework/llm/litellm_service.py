@@ -142,6 +142,7 @@ class LiteLLMService:
         _litellm_any.num_retries = retry_attempts
         _litellm_any.request_timeout = request_timeout
         _litellm_any.modify_params = True
+        _litellm_any.suppress_debug_info = True
 
         # Set budget limits to prevent runaway costs
         _litellm_any.max_budget = LITELLM_MAX_BUDGET

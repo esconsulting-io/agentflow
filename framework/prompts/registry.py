@@ -37,7 +37,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "sub_agent_context",
         "tool_guidance",
-        "salesforce_operations",
+        "crm_operations",
         "available_skills",
         "cached_results",
         "error_handling",

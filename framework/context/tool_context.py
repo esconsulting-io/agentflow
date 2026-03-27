@@ -16,6 +16,7 @@ current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", defa
 current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
 current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
+current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 
 
 def _normalize_optional_context_value(value: str | None, field_name: str) -> str | None:
@@ -155,6 +156,16 @@ def ensure_request_cache() -> dict[str, Any]:
     return cache
 
 
+def set_personalization(data: dict[str, Any] | None) -> None:
+    """Set personalization data for the current request."""
+    current_personalization.set(data)
+
+
+def get_personalization() -> dict[str, Any] | None:
+    """Get personalization data from the current request context."""
+    return current_personalization.get()
+
+
 def clear_context() -> None:
     """
     Clear all context variables (useful for testing).
@@ -166,6 +177,7 @@ def clear_context() -> None:
     current_user_id.set(None)
     current_agent_id.set(None)
     current_request_cache.set(None)
+    current_personalization.set(None)
 
 
 def set_full_context(

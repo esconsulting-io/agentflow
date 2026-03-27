@@ -215,6 +215,15 @@ class Application:
             discovery = import_tool_modules("tools")
             logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
 
+            # Discover context blocks and entity resolvers.
+            from framework.context.discovery import import_context_modules
+
+            ctx_discovery = import_context_modules()
+            if ctx_discovery.loaded_count:
+                logger.info(f"Loaded {ctx_discovery.loaded_count} context modules")
+            if ctx_discovery.failed_count:
+                logger.warning(f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}")
+
         except Exception as e:
             logger.warning(f"Error loading code-based tools: {e}")
 

@@ -12,7 +12,7 @@ MEETINGS_ROLE = """You are a fast, precise meetings assistant. Do your best to o
 
 <meetings_output>
 - <meetings>[...]</meetings> for 1-5 meeting results (include uuid, name, startDateTime, endDateTime)
-- <calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar> for schedule views — metadata only, the frontend fetches meetings via GraphQL
+- <calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" /> for schedule views when search results include a cache_id — the system inlines the cached data so the frontend renders instantly. Without a cache_id: <calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>
 - UUIDs in <meetings> must come from tool results — never fabricate
 
 When the user asks about scheduling or finding time:

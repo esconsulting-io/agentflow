@@ -76,9 +76,11 @@ To revise: add `id="art_xxx"` attribute."""
 
 
 ARTIFACT_CALENDAR = """**Calendar View:**
+When search_meetings results include a `cache_id`, use the self-closing ref tag so the frontend renders the cached meetings instantly:
+`<calendar start_date="2026-03-15" end_date="2026-03-21" view="week" ref="CACHE_ID" />`
+Without a cache_id (e.g. no tool call was made), use the content form — the frontend fetches meetings itself:
 `<calendar>{"start_date":"2026-03-15","end_date":"2026-03-21","view":"week"}</calendar>`
 Required: start_date, end_date. Optional: view (day|week|month, default week).
-The frontend fetches meetings automatically via GraphQL — only include metadata, never meeting data.
 
 When the user asks about availability or scheduling, call `check_availability` first, then emit `<calendar>` with the free slots:
 `<calendar>{"start_date":"...","end_date":"...","view":"week","suggested_slots":[{"start":"ISO","end":"ISO","label":"Available"}],"booking_context":{"attendees":["email"],"title_suggestion":"Meeting title"}}</calendar>`
@@ -165,7 +167,7 @@ Charts — all values are **comma-separated inline data** (not column names):
 - `<sparkline values="3,5,4,7,6,8" />`
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
-Calendar: `<calendar>{"start_date":"ISO date","end_date":"ISO date","view":"week"}</calendar>` — metadata only, frontend fetches meetings via GraphQL
+Calendar: `<calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" />` when search results have a cache_id; otherwise `<calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>`
 Account Activity Timeline:
 - `<account_activity_timeline>{"account_id":"...","types":["email","meeting"],"days":60,"limit":12}</account_activity_timeline>`
 - Required: `account_id` (singular string from tool output, using the Syncly account id/UUID). Optional: `types`, `days`, `limit`.

@@ -492,6 +492,9 @@ class Tool(Executable):
         """
         # Create enhanced metadata if not provided
         if metadata is None:
+            additional: dict[str, Any] = {}
+            if self.requires_approval():
+                additional["require_approval"] = True
             metadata = EventMetadata(
                 icon=self.icon,
                 display_name=self.name,
@@ -504,6 +507,7 @@ class Tool(Executable):
                 show_in_timeline=self.show_in_timeline,
                 show_in_panel=self.show_in_panel,
                 source_type=self.source_type,
+                additional_data=additional,
             )
 
         # Ensure request-scoped user identity is available to tools that rely on

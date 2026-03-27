@@ -548,7 +548,6 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
         return 0
 
-    sfdc_context_call = AsyncMock(side_effect=AssertionError("Endpoint must not name-branch Salesforce context"))
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -558,8 +557,6 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
     )
-    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", sfdc_context_call)
-
     NameOnlySalesforceSubAgent.captured_request_context = None
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -577,7 +574,6 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
         )
 
     assert resp.status_code == 200
-    assert sfdc_context_call.await_count == 0
     request_context = NameOnlySalesforceSubAgent.captured_request_context or {}
     assert "salesforce_context" not in request_context
     assert "salesforce_defaults" not in request_context
@@ -647,9 +643,6 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         access_checks.append((conversation_id, user_id))
         return None
 
-    async def _mock_sfdc_context_block():
-        return None
-
     async def _mock_generate_title_background(conversation_id: str, user_message: str):
         return None
 
@@ -702,7 +695,6 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         _mock_create_conversation,
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
@@ -748,9 +740,6 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
         return {"conversation_id": conversation_id}
 
     async def _mock_require_conversation_access(conversation_id: str, user_id: str):
-        return None
-
-    async def _mock_sfdc_context_block():
         return None
 
     async def _mock_generate_title_background(conversation_id: str, user_message: str):
@@ -814,7 +803,6 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
         execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
 
     transport = ASGITransport(app=app)
@@ -876,9 +864,6 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     async def _mock_require_conversation_access(conversation_id: str, user_id: str):
         return None
 
-    async def _mock_sfdc_context_block():
-        return None
-
     async def _mock_generate_title_background(conversation_id: str, user_message: str):
         return None
 
@@ -937,7 +922,6 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
 
     transport = ASGITransport(app=app)
@@ -974,9 +958,6 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         return {"conversation_id": conversation_id}
 
     async def _mock_require_conversation_access(conversation_id: str, user_id: str):
-        return None
-
-    async def _mock_sfdc_context_block():
         return None
 
     async def _mock_generate_title_background(conversation_id: str, user_message: str):
@@ -1062,7 +1043,6 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
 
     transport = ASGITransport(app=app)
@@ -1234,9 +1214,6 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_require_conversation_access(conversation_id: str, user_id: str):
         return None
 
-    async def _mock_sfdc_context_block():
-        return None
-
     async def _mock_generate_title_background(conversation_id: str, user_message: str):
         return None
 
@@ -1257,7 +1234,6 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "build_sfdc_user_context_block", _mock_sfdc_context_block)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.start_execution_part",

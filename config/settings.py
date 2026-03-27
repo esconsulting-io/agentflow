@@ -186,6 +186,14 @@ class Settings(BaseSettings):
     # Datadog
     DATADOG_API_KEY: str | None = None
 
+    # NewsAPI
+    NEWSAPI_API_KEY: str | None = None
+
+    # Vapi Voice Calling
+    VAPI_API_KEY: str | None = None
+    VAPI_PHONE_NUMBER_ID: str | None = None
+    VAPI_WEBHOOK_BASE_URL: str | None = None
+
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
     MASTER_AGENT_NAME: str = MASTER_AGENT_NAME

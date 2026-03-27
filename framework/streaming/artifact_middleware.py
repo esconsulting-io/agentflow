@@ -107,15 +107,26 @@ class ArtifactMiddleware:
             yield final
     """
 
-    def __init__(self, conversation_id: str, message_id: str):
+    def __init__(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        expand_cache_refs: bool = True,
+    ):
         """Initialize the middleware.
 
         Args:
             conversation_id: The conversation ID for artifact creation
             message_id: The assistant message ID that is creating artifacts
+            expand_cache_refs: Whether to expand ref="cr_..." tags inline.
+                Set to False for sub-agent streams so cache refs pass through
+                intact to the parent agent and are only expanded in the
+                client-facing stream.
         """
         self.conversation_id = conversation_id
         self.message_id = message_id
+        self.expand_cache_refs = expand_cache_refs
         self.buffer = ""
         self.in_tag = False  # True when buffering inside a tag
         self.tag_type: str | None = None  # The current tag type being buffered
@@ -235,8 +246,8 @@ class ArtifactMiddleware:
         3. Opening tags (start buffering until closing tag)
         4. Partial tags at buffer end (keep buffering)
         """
-        # Expand any cache ref tags before other processing
-        await self._expand_cache_refs()
+        if self.expand_cache_refs:
+            await self._expand_cache_refs()
 
         # First, check for complete self-closing tags and emit them
         # Process all self-closing tags in sequence

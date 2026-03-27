@@ -5,7 +5,6 @@ from framework.decorators import sub_agent
 from framework.prompts import build_prompt
 from framework.prompts.blocks import build_available_skills_runtime_block
 from framework.prompts.registry import get_agent_blocks
-from framework.services.sfdc_context_service import build_user_context_block
 
 _build_records_available_skills_block = partial(
     build_available_skills_runtime_block, "RecordsAgent"
@@ -87,5 +86,4 @@ class RecordsAgent(SubAgent):
 
     runtime_prompt_block_builders = {
         "available_skills": _build_records_available_skills_block,
-        "user_context": build_user_context_block,
     }

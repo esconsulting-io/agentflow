@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.emails import RelatedEmailRecipient
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from tools.graphql.client_singleton import get_graphql_client
+from tools.graphql.queries.contacts import SYNCLY_CONTACT as CONTACT_LOOKUP_QUERY
 
 logger = logging.getLogger(__name__)
 
@@ -76,15 +77,6 @@ query MeetingTimelineDetail($uuid: ID!) {
     attendees {
       email
     }
-  }
-}
-"""
-
-CONTACT_LOOKUP_QUERY = """
-query GetSynclyContact($contactId: String!) {
-  synclyContact(contactId: $contactId) {
-    email
-    accountId
   }
 }
 """
@@ -491,7 +483,7 @@ async def _resolve_contact(
 ) -> tuple[str, str]:
     """Return (contact_email, account_id) for a contact, or raise 400."""
     result = await client.execute(
-        "GetSynclyContact",
+        "SynclyContact",
         CONTACT_LOOKUP_QUERY,
         variables={"contactId": contact_id},
         profile="default",

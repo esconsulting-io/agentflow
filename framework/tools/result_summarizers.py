@@ -125,19 +125,23 @@ def _summarize_views(result: dict, _tool_name: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+ALWAYS_CACHE = 0
+
+
 class _CacheConfig(NamedTuple):
     summarizer: Callable
     items_key: str
     ttl_seconds: int = DEFAULT_TTL_SECONDS
+    cache_threshold: int | None = None
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
     "run_soql_query": _CacheConfig(_summarize_soql, "records", TTL_CRM),
     "list_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
     "search_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
-    "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS),
+    "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
     "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
-    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS),
+    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
     "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
@@ -156,15 +160,16 @@ async def cache_large_result(
     tool_name: str,
     conversation_id: str | None,
 ) -> dict | None:
-    """If tool is registered and result is large, cache and return summary dict. Else None."""
+    """If tool is registered and result exceeds its threshold, cache and return summary dict. Else None."""
     config = _REGISTRY.get(tool_name)
     if config is None or not conversation_id:
         return None
     if not isinstance(result, dict):
         return None
 
+    threshold = config.cache_threshold if config.cache_threshold is not None else CACHE_THRESHOLD
     serialized = json.dumps(result, default=str)
-    if len(serialized) < CACHE_THRESHOLD:
+    if len(serialized) < threshold:
         return None
 
     cache = get_result_cache()

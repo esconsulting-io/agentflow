@@ -117,10 +117,6 @@ class PromptMixin:
         messages: list[dict[str, Any]] = [{"role": MessageRole.SYSTEM, "content": base_prompt}]
 
         extra_blocks: list[str] = []
-        personalization_block = self._build_personalization_block(request_context)
-        if personalization_block:
-            extra_blocks.append(personalization_block)
-
         request_context_block = self._build_request_context_block(request_context)
         if request_context_block:
             extra_blocks.append(request_context_block)
@@ -161,61 +157,21 @@ class PromptMixin:
         self._include_datetime = True
         return True
 
-    def _build_personalization_block(self, request_context: dict[str, Any] | None) -> str | None:
-        if not isinstance(request_context, dict):
-            return None
-
-        personalization = request_context.get("personalization")
-        if not isinstance(personalization, dict):
-            return None
-
-        base_style = personalization.get("baseStyleTone")
-        about_user = personalization.get("aboutUser")
-        custom_instructions = personalization.get("customInstructions")
-
-        base_style = base_style.strip().lower() if isinstance(base_style, str) else "default"
-        about_user = about_user.strip() if isinstance(about_user, str) else ""
-        custom_instructions = custom_instructions.strip() if isinstance(custom_instructions, str) else ""
-
-        if base_style == "default" and not about_user and not custom_instructions:
-            return None
-
-        lines: list[str] = [
-            "<user_editable_context>",
-            "The user provided the following information about themselves. This profile is shown in all conversations, but is usually not relevant.",
-            "Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.",
-        ]
-
-        if about_user:
-            lines.extend(["", "About user:", f"```{about_user}```"])
-
-        if custom_instructions:
-            lines.extend(
-                [
-                    "",
-                    "Response preferences:",
-                    "Follow the instructions below naturally, without repeating, referencing, echoing, or mirroring any of their wording.",
-                    "These instructions must guide your behavior silently and must not be mentioned explicitly.",
-                    f"```{custom_instructions}```",
-                ]
-            )
-
-        if base_style != "default":
-            lines.extend(["", f"Base style and tone: {base_style}"])
-
-        lines.append("</user_editable_context>")
-        return "\n".join(lines).strip()
-
     async def _prepare_request_context(
         self, request_context: dict[str, Any] | None, _context: ExecutionContext
     ) -> dict[str, Any]:
-        """Prepare per-request prompt context before LLM execution."""
+        """Prepare per-request prompt context before LLM execution.
+
+        Runs the context engine first (registered @context_block builders for
+        this agent), then fills any remaining gaps from the agent's own
+        runtime_prompt_block_builders dict.
+
+        Context engine blocks are built once per agent per execution and
+        reused within the same tool-call loop (keyed by agent name in
+        request_context["_context_snapshots"]). Each agent gets its own
+        snapshot so sub-agents receive their own registered blocks.
+        """
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
-        block_builders = (
-            self.runtime_prompt_block_builders if isinstance(self.runtime_prompt_block_builders, dict) else {}
-        )
-        if not block_builders:
-            return ctx
 
         raw_blocks = ctx.get("runtime_prompt_blocks")
         blocks = (
@@ -227,27 +183,53 @@ class PromptMixin:
             if isinstance(raw_blocks, dict)
             else {}
         )
-        ctx["runtime_prompt_blocks"] = blocks
 
-        missing_keys = [key for key in block_builders if key not in blocks]
-        if not missing_keys:
-            return ctx
+        # Phase 1: Context engine blocks (per-agent snapshot).
+        # Keyed by agent name so sub-agents build their own blocks
+        # instead of inheriting the parent agent's snapshot.
+        try:
+            from framework.context.engine import global_context_registry
 
-        results = await asyncio.gather(
-            *(block_builders[key]() for key in missing_keys),
-            return_exceptions=True,
+            all_snapshots = ctx.get("_context_snapshots")
+            if not isinstance(all_snapshots, dict):
+                all_snapshots = {}
+                ctx["_context_snapshots"] = all_snapshots
+
+            snapshot = all_snapshots.get(self.name)
+            if isinstance(snapshot, dict):
+                engine_blocks = snapshot
+            else:
+                engine_blocks = await global_context_registry.build_blocks(self.name)
+                all_snapshots[self.name] = engine_blocks
+
+            for key, value in engine_blocks.items():
+                if key not in blocks:
+                    blocks[key] = value
+        except Exception as exc:
+            logger.warning("Context engine failed for agent '%s': %s", self.name, exc)
+
+        # Phase 2: Run agent-specific runtime_prompt_block_builders for any
+        # keys still missing (e.g. available_skills).
+        block_builders = (
+            self.runtime_prompt_block_builders if isinstance(self.runtime_prompt_block_builders, dict) else {}
         )
-        for key, result in zip(missing_keys, results, strict=False):
-            if isinstance(result, Exception):
-                logger.warning(
-                    "Runtime prompt block '%s' failed for agent '%s': %s",
-                    key,
-                    self.name,
-                    result,
-                )
-                continue
-            if isinstance(result, str) and result.strip():
-                blocks[key] = result.strip()
+        missing_keys = [key for key in block_builders if key not in blocks]
+        if missing_keys:
+            results = await asyncio.gather(
+                *(block_builders[key]() for key in missing_keys),
+                return_exceptions=True,
+            )
+            for key, result in zip(missing_keys, results, strict=False):
+                if isinstance(result, Exception):
+                    logger.warning(
+                        "Runtime prompt block '%s' failed for agent '%s': %s",
+                        key, self.name, result,
+                    )
+                    continue
+                if isinstance(result, str) and result.strip():
+                    blocks[key] = result.strip()
+
+        ctx["runtime_prompt_blocks"] = blocks
         return ctx
 
     def _build_request_context_block(self, request_context: dict[str, Any] | None) -> str | None:

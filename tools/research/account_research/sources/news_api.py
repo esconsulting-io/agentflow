@@ -8,12 +8,12 @@ Setup: Set NEWSAPI_API_KEY environment variable
 Get API key at: https://newsapi.org/register
 """
 
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 
+from config.settings import settings
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -54,13 +54,13 @@ async def fetch_company_news_newsapi(
     start_time = datetime.now(timezone.utc)
 
     try:
-        api_key = os.getenv("NEWSAPI_API_KEY")
-        if not api_key:
+        if not settings.NEWSAPI_API_KEY:
             return {
                 "success": False,
-                "error": "NEWSAPI_API_KEY not configured in environment",
+                "error": "NEWSAPI_API_KEY not configured in settings",
                 "source": "NewsAPI",
             }
+        api_key = settings.NEWSAPI_API_KEY
 
         logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
 

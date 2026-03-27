@@ -1,7 +1,7 @@
 """Capability-specific prompt blocks for features and behaviors."""
 
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
-from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
+from framework.prompts.blocks.capabilities.crm_operations import CRM_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
     STRUCTURED_OUTPUT_ENFORCEMENT,
     get_structured_output_enforcement,
@@ -14,7 +14,7 @@ __all__ = [
     "UI",
     "TOOL_GUIDANCE",
     "ERROR_HANDLING",
-    "SALESFORCE_OPERATIONS",
+    "CRM_OPERATIONS",
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
     "SUB_AGENT_CONTEXT",

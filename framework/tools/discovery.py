@@ -86,6 +86,7 @@ def import_internal_capability_modules() -> ToolDiscoveryResult:
         "tools.internal.plan_update",
         "tools.internal.ask_question",
         "tools.internal.load_skill",
+        "tools.internal.cached_result",
     ):
         try:
             importlib.import_module(module)
