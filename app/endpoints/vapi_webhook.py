@@ -9,10 +9,11 @@ import hmac
 import os
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from framework.logging.enhanced_logger import get_logger
+from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from tools.calls.call_state import (
     append_transcript,
     finalize_call,
@@ -111,7 +112,10 @@ async def vapi_webhook(request: Request) -> JSONResponse:
 
 
 @router.get("/api/calls/lookup/by-phone")
-async def lookup_call_by_phone(phone_number: str) -> JSONResponse:
+async def lookup_call_by_phone(
+    phone_number: str,
+    _user: Auth0User = Depends(get_current_user),
+) -> JSONResponse:
     """Find the most recent call to a phone number. Used by the frontend before vapi_call_id is known."""
     state = await find_active_by_phone(phone_number)
     if not state:
@@ -120,7 +124,10 @@ async def lookup_call_by_phone(phone_number: str) -> JSONResponse:
 
 
 @router.get("/api/calls/{vapi_call_id}")
-async def get_call_status(vapi_call_id: str) -> JSONResponse:
+async def get_call_status(
+    vapi_call_id: str,
+    _user: Auth0User = Depends(get_current_user),
+) -> JSONResponse:
     """Return current call state for frontend polling."""
     state = await get_call(vapi_call_id)
     if not state:
