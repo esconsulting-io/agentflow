@@ -234,7 +234,7 @@ except Exception as e:
     settings = Settings.model_construct()  # type: ignore
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
-_NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local"}
+_NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
 if settings.DEV_AUTH_BYPASS and settings.ENVIRONMENT not in _NON_PRODUCTION_ENVIRONMENTS:
     raise RuntimeError(
         f"DEV_AUTH_BYPASS=true is not allowed in ENVIRONMENT={settings.ENVIRONMENT!r}. "
