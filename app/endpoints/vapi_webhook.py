@@ -5,6 +5,8 @@ Vapi voice call webhook receiver and call status polling endpoint.
 - GET  /api/calls/{vapi_call_id} — returns current call state for frontend polling
 """
 
+import hmac
+import os
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -23,10 +25,25 @@ from tools.calls.call_state import (
 logger = get_logger()
 router = APIRouter(tags=["vapi"])
 
+_VAPI_WEBHOOK_SECRET: str | None = os.getenv("VAPI_WEBHOOK_SECRET")
+
+
+def _verify_vapi_secret(request: Request) -> bool:
+    """Verify the x-vapi-secret header matches the configured webhook secret."""
+    if not _VAPI_WEBHOOK_SECRET:
+        return True
+    return hmac.compare_digest(
+        request.headers.get("x-vapi-secret", ""),
+        _VAPI_WEBHOOK_SECRET,
+    )
+
 
 @router.post("/api/vapi/webhook")
 async def vapi_webhook(request: Request) -> JSONResponse:
     """Receive Vapi server events. Returns 200 immediately for all informational events."""
+    if not _verify_vapi_secret(request):
+        return JSONResponse(status_code=401, content={"error": "Invalid webhook secret"})
+
     body: dict[str, Any] = await request.json()
     message = body.get("message", {})
     event_type = message.get("type", "")

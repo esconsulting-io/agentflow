@@ -35,6 +35,7 @@ class ApprovalManager:
         self.pending_requests: dict[str, ApprovalRequest] = {}
         self.response_futures: dict[str, asyncio.Future] = {}
         self.timeout_tasks: dict[str, asyncio.Task] = {}
+        self._background_tasks: set[asyncio.Task] = set()
         self.approval_stats: dict[str, ApprovalStats] = {}
         self.auto_approval_cache: set[str] = set()
         self.default_config = ApprovalConfig()
@@ -48,7 +49,9 @@ class ApprovalManager:
         """Register a request as pending and return the future the caller should await."""
         config = config or self.default_config
         self.pending_requests[request.id] = request
-        asyncio.create_task(self._persist_request_background(request))
+        task = asyncio.create_task(self._persist_request_background(request))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
         loop = asyncio.get_running_loop()
         future = loop.create_future()
