@@ -298,7 +298,7 @@ class EnhancedLogger:
             if dd_api_key:
                 dd_handler = DatadogHandler(
                     api_key=dd_api_key,
-                    env=os.environ.get("ENVIRONMENT", "development"),
+                    env=os.environ.get("ENVIRONMENT", "dev"),
                 )
                 self.logger.addHandler(dd_handler)
 
