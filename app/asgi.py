@@ -86,12 +86,23 @@ app = FastAPI(
 )
 
 
-_cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:8080,http://localhost:3000")
+_cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "")
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+
+# Pattern-based matching for known deployment domains.
+# Mirrors api/src/utils/requestGuards.ts TENANT_ORIGIN_RULES exactly.
+_CORS_ORIGIN_REGEX = (
+    r"^https://[a-z0-9-]+(\.next)?\.syncly\.us$"
+    r"|^https?://[a-z0-9-]+(\.next)?\.(syncly-dev\.net|syncly-dev\.us)$"
+    r"|^https://[a-z0-9-]+\.syncly-staging\.us$"
+    r"|^http://(localhost|127\.0\.0\.1):\d+$"
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_credentials="*" not in _cors_origins,  # credentials forbidden with wildcard per spec
+    allow_origin_regex=_CORS_ORIGIN_REGEX,
+    allow_credentials="*" not in _cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -117,7 +128,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
-    return JSONResponse(status_code=500, content={"detail": str(exc)})
+    environment = os.getenv("ENVIRONMENT", "dev")
+    detail = str(exc) if environment in {"dev", "dev-next", "development", "test", "local"} else "Internal server error"
+    return JSONResponse(status_code=500, content={"detail": detail})
 
 
 # Include API routers

@@ -24,7 +24,7 @@ class SecretsManagerService:
 
     def __init__(self):
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.environment = os.getenv("ENVIRONMENT", "development")
+        self.environment = os.getenv("ENVIRONMENT", "dev")
         self.client = boto3.client("secretsmanager", region_name=self.region)
         self._cache = {}
 
