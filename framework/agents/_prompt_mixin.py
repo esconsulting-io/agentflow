@@ -157,51 +157,6 @@ class PromptMixin:
         self._include_datetime = True
         return True
 
-    def _build_personalization_block(self, request_context: dict[str, Any] | None) -> str | None:
-        if not isinstance(request_context, dict):
-            return None
-
-        personalization = request_context.get("personalization")
-        if not isinstance(personalization, dict):
-            return None
-
-        base_style = personalization.get("baseStyleTone")
-        about_user = personalization.get("aboutUser")
-        custom_instructions = personalization.get("customInstructions")
-
-        base_style = base_style.strip().lower() if isinstance(base_style, str) else "default"
-        about_user = about_user.strip() if isinstance(about_user, str) else ""
-        custom_instructions = custom_instructions.strip() if isinstance(custom_instructions, str) else ""
-
-        if base_style == "default" and not about_user and not custom_instructions:
-            return None
-
-        lines: list[str] = [
-            "<user_editable_context>",
-            "The user provided the following information about themselves. This profile is shown in all conversations, but is usually not relevant.",
-            "Before answering, silently decide if the request is directly related / related / tangentially related / not related to the profile. Only reference the profile when directly related.",
-        ]
-
-        if about_user:
-            lines.extend(["", "About user:", f"```{about_user}```"])
-
-        if custom_instructions:
-            lines.extend(
-                [
-                    "",
-                    "Response preferences:",
-                    "Follow the instructions below naturally, without repeating, referencing, echoing, or mirroring any of their wording.",
-                    "These instructions must guide your behavior silently and must not be mentioned explicitly.",
-                    f"```{custom_instructions}```",
-                ]
-            )
-
-        if base_style != "default":
-            lines.extend(["", f"Base style and tone: {base_style}"])
-
-        lines.append("</user_editable_context>")
-        return "\n".join(lines).strip()
-
     async def _prepare_request_context(
         self, request_context: dict[str, Any] | None, _context: ExecutionContext
     ) -> dict[str, Any]:
@@ -211,10 +166,11 @@ class PromptMixin:
         this agent), then fills any remaining gaps from the agent's own
         runtime_prompt_block_builders dict.
 
-        Context engine blocks are built once per conversation and reused on
-        subsequent turns (per-conversation snapshot). The snapshot is stored
-        on request_context["_context_snapshot"] so it persists across turns
-        within the same conversation.
+        Context engine blocks are built once per root execution and reused
+        within the same tool-call loop (snapshot stored on
+        request_context["_context_snapshot"]). The snapshot does not persist
+        across separate user turns since request_context is rebuilt per HTTP
+        request.
         """
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
 

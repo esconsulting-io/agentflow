@@ -45,8 +45,8 @@ def _strip_nulls(obj: Any) -> Any:
 
 @tool(
     agent=MASTER_AGENT_NAME,
-    name="search_records",
-    label="Search Records",
+    name="crm_search_records",
+    label="CRM Search Records",
     description="Search accounts, contacts, or opportunities with optional filters and pagination.",
     tags=["crm", "search", "records"],
     group="CRM",
@@ -86,7 +86,7 @@ async def search_records(
     if sorting:
         variables["sorting"] = sorting
 
-    data = await execute_graphql(op_name, query, variables=variables, tool_name="search_records")
+    data = await execute_graphql(op_name, query, variables=variables, tool_name="crm_search_records")
     payload = (data or {}).get(result_key, {})
     records = payload.get("data", [])
     pagination = payload.get("pagination", {})
@@ -101,8 +101,8 @@ async def search_records(
 
 @tool(
     agent=MASTER_AGENT_NAME,
-    name="get_record",
-    label="Get Record",
+    name="crm_get_record",
+    label="CRM Get Record",
     description="Get full detail for a single account, contact, or opportunity by ID.",
     tags=["crm", "record", "detail"],
     group="CRM",
@@ -126,7 +126,7 @@ async def get_record(
 
     op_name, query, var_name, result_key = entry
 
-    data = await execute_graphql(op_name, query, variables={var_name: record_id}, tool_name="get_record")
+    data = await execute_graphql(op_name, query, variables={var_name: record_id}, tool_name="crm_get_record")
     record = (data or {}).get(result_key)
     if not record:
         return {"error": f"Record not found: {object_type}/{record_id}"}
@@ -214,7 +214,7 @@ async def describe_picklist(
 
 @tool(
     agent=MASTER_AGENT_NAME,
-    name="update_record_field",
+    name="crm_update_record_field",
     label="Update Record Field",
     description=(
         "Update a field value on a CRM record. Writes to Syncly, reindexes search, "
@@ -250,7 +250,7 @@ async def update_record_field(
             "objectUuid": record_id,
             "value": value,
         },
-        tool_name="update_record_field",
+        tool_name="crm_update_record_field",
     )
     result = (data or {}).get("upsertFieldObjectValue", {})
     return {
@@ -262,8 +262,8 @@ async def update_record_field(
 
 @tool(
     agent=MASTER_AGENT_NAME,
-    name="create_record",
-    label="Create Record",
+    name="crm_create_record",
+    label="CRM Create Record",
     description="Create a new record in the CRM (account, contact, or opportunity).",
     tags=["crm", "create", "write"],
     group="CRM",
@@ -285,7 +285,7 @@ async def create_record(
     data = await execute_graphql(
         "CreateIntegrationRecord", CREATE_INTEGRATION_RECORD,
         variables={"objectType": object_type, "fields": fields},
-        tool_name="create_record",
+        tool_name="crm_create_record",
     )
     result = (data or {}).get("createIntegrationRecord", {})
     if not result.get("success"):
@@ -295,8 +295,8 @@ async def create_record(
 
 @tool(
     agent=MASTER_AGENT_NAME,
-    name="delete_record",
-    label="Delete Record",
+    name="crm_delete_record",
+    label="CRM Delete Record",
     description="Delete a CRM record by ID.",
     tags=["crm", "delete", "write"],
     group="CRM",
@@ -318,7 +318,7 @@ async def delete_record(
     data = await execute_graphql(
         "DeleteIntegrationRecord", DELETE_INTEGRATION_RECORD,
         variables={"objectType": object_type, "recordId": record_id},
-        tool_name="delete_record",
+        tool_name="crm_delete_record",
     )
     result = (data or {}).get("deleteIntegrationRecord", {})
     if not result.get("success"):
