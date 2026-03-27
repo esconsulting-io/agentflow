@@ -166,11 +166,10 @@ class PromptMixin:
         this agent), then fills any remaining gaps from the agent's own
         runtime_prompt_block_builders dict.
 
-        Context engine blocks are built once per root execution and reused
-        within the same tool-call loop (snapshot stored on
-        request_context["_context_snapshot"]). The snapshot does not persist
-        across separate user turns since request_context is rebuilt per HTTP
-        request.
+        Context engine blocks are built once per agent per execution and
+        reused within the same tool-call loop (keyed by agent name in
+        request_context["_context_snapshots"]). Each agent gets its own
+        snapshot so sub-agents receive their own registered blocks.
         """
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
 
@@ -185,18 +184,23 @@ class PromptMixin:
             else {}
         )
 
-        # Phase 1: Context engine blocks (per-conversation snapshot).
-        # If a snapshot already exists on the context, reuse it.
-        # Otherwise build fresh and store it for subsequent turns.
+        # Phase 1: Context engine blocks (per-agent snapshot).
+        # Keyed by agent name so sub-agents build their own blocks
+        # instead of inheriting the parent agent's snapshot.
         try:
             from framework.context.engine import global_context_registry
 
-            snapshot = ctx.get("_context_snapshot")
+            all_snapshots = ctx.get("_context_snapshots")
+            if not isinstance(all_snapshots, dict):
+                all_snapshots = {}
+                ctx["_context_snapshots"] = all_snapshots
+
+            snapshot = all_snapshots.get(self.name)
             if isinstance(snapshot, dict):
                 engine_blocks = snapshot
             else:
                 engine_blocks = await global_context_registry.build_blocks(self.name)
-                ctx["_context_snapshot"] = engine_blocks
+                all_snapshots[self.name] = engine_blocks
 
             for key, value in engine_blocks.items():
                 if key not in blocks:
