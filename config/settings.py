@@ -175,8 +175,10 @@ class Settings(BaseSettings):
     # Environment (dev, staging, prod) - used for S3 bucket naming
     ENVIRONMENT: str = "dev"
 
-    # CORS — comma-separated allowed origins. "*" permits all (dev only).
-    CORS_ALLOWED_ORIGINS: str = "http://localhost:8080,http://localhost:3000"
+    # CORS — extra explicit origins (comma-separated). "*" permits all (dev only).
+    # Deployment domains (syncly.us, syncly-dev.net, etc.) are covered by
+    # pattern matching in app/asgi.py — this is only for additional overrides.
+    CORS_ALLOWED_ORIGINS: str = ""
 
     # Logging
     LOG_LEVEL: str = "INFO"
