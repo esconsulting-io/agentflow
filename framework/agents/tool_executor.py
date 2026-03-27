@@ -181,7 +181,14 @@ class ToolExecutor:
             tool_args: dict[str, Any],
             display_metadata: dict[str, Any] | None,
             execution_status: str,
+            extra_additional_data: dict[str, Any] | None = None,
         ) -> None:
+            additional = {
+                "non_blocking": True,
+                "execution_status": execution_status,
+            }
+            if extra_additional_data:
+                additional.update(extra_additional_data)
             await event_queue.put(
                 Event.start(
                     call_id=tool_call_id,
@@ -202,10 +209,7 @@ class ToolExecutor:
                         show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
                         show_in_panel=(display_metadata or {}).get("show_in_panel", False),
                         source_type=(display_metadata or {}).get("source_type"),
-                        additional_data={
-                            "non_blocking": True,
-                            "execution_status": execution_status,
-                        },
+                        additional_data=additional,
                     ),
                     seq=context.next_seq(),
                 )
@@ -270,6 +274,7 @@ class ToolExecutor:
             raw_args: str,
             display_metadata: dict[str, Any] | None,
             extra_config: dict[str, Any] | None = None,
+            extra_additional_data: dict[str, Any] | None = None,
         ) -> dict[str, str]:
             """Shared non-blocking dispatch for tools and sub-agents."""
             job_id = f"{job_id_prefix}_{tool_call_id}"
@@ -283,6 +288,7 @@ class ToolExecutor:
                     tool_args=tool_args,
                     display_metadata=display_metadata,
                     execution_status=existing_status,
+                    extra_additional_data=extra_additional_data,
                 )
                 result = _build_non_blocking_result(status=existing_status, job_id=job_id, tool_call_id=tool_call_id)
                 tool_results[tool_call_id] = {
@@ -332,6 +338,7 @@ class ToolExecutor:
                 tool_args=tool_args,
                 display_metadata=display_metadata,
                 execution_status="queued",
+                extra_additional_data=extra_additional_data,
             )
             result = _build_non_blocking_result(status="queued", job_id=job_id, tool_call_id=tool_call_id)
             tool_results[tool_call_id] = {
@@ -544,6 +551,9 @@ class ToolExecutor:
                         )
                 elif tool_obj is not None:
                     if not tool_blocking:
+                        _extra_data: dict[str, Any] | None = None
+                        if getattr(tool_obj, "requires_approval", False):
+                            _extra_data = {"require_approval": True}
                         final_result = await _dispatch_non_blocking(
                             role="tool",
                             job_id_prefix="tool",
@@ -553,6 +563,7 @@ class ToolExecutor:
                             tool_args=tool_args,
                             raw_args=raw_args,
                             display_metadata=display_metadata,
+                            extra_additional_data=_extra_data,
                         )
                         return
                     else:

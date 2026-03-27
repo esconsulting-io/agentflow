@@ -9,6 +9,7 @@ Can be run as:
 Or deployed as an ECS task with TENANT environment override.
 """
 
+import asyncio
 import contextlib
 import json
 import os
@@ -26,14 +27,31 @@ from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
 
+_async_job_tasks: dict[str, asyncio.Task] = {}
+
+
+def _reap_finished_tasks() -> None:
+    finished = [jid for jid, t in _async_job_tasks.items() if t.done()]
+    for jid in finished:
+        task = _async_job_tasks.pop(jid)
+        if not task.cancelled() and task.exception():
+            logger.error(
+                "Async job task failed with unhandled exception",
+                extra={"job_id": jid, "error": str(task.exception())},
+            )
+
 
 class BatchJobWorker(PollingWorker):
     """
     Worker that processes batch jobs for a tenant.
 
-    Polls for pending batch jobs and processes them one at a time.
+    Polls for pending batch jobs and processes them.
     Uses the TENANT environment variable to connect to the correct
     tenant database.
+
+    Async tool/sub-agent jobs (tool_async, sub_agent_async) are dispatched as
+    fire-and-forget asyncio tasks so they can run for minutes without blocking
+    the poll loop. Regular batch completions are awaited inline.
 
     Usage:
         # Set environment and run
@@ -50,6 +68,8 @@ class BatchJobWorker(PollingWorker):
     async def poll(self) -> None:
         """Check for and process pending batch jobs."""
         try:
+            _reap_finished_tasks()
+
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
             if recovered_jobs:
                 logger.warning(
@@ -66,7 +86,6 @@ class BatchJobWorker(PollingWorker):
 
             logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
 
-            # Process each job
             for job in pending_jobs:
                 await self._process_job(job)
 
@@ -85,8 +104,6 @@ class BatchJobWorker(PollingWorker):
             logger.error("Job missing job_id, skipping")
             return
 
-        logger.info(f"Processing batch job {job_id} for tenant '{self.tenant}'")
-
         metadata = job.get("metadata")
         if isinstance(metadata, str):
             with contextlib.suppress(Exception):
@@ -96,13 +113,23 @@ class BatchJobWorker(PollingWorker):
         try:
             request_payload = job.get("request_payload", {})
             if operation in {"sub_agent_async", "tool_async"}:
+                if job_id in _async_job_tasks and not _async_job_tasks[job_id].done():
+                    return
                 async_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
                 async_request_payload["operation"] = operation
-                await process_async_job(
-                    job_id=job_id,
-                    request_payload=async_request_payload,
-                    tenant_id=self.tenant,
-                    user_id=job.get("created_by_user_id"),
+                task = asyncio.create_task(
+                    process_async_job(
+                        job_id=job_id,
+                        request_payload=async_request_payload,
+                        tenant_id=self.tenant,
+                        user_id=job.get("created_by_user_id"),
+                    ),
+                    name=f"async_job_{job_id}",
+                )
+                _async_job_tasks[job_id] = task
+                logger.info(
+                    "Dispatched async job as background task",
+                    extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                 )
             else:
                 await process_batch_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
@@ -114,7 +141,6 @@ class BatchJobWorker(PollingWorker):
             )
             failed = await mark_failed(job_id, str(exc))
             if not failed:
-                # Dispatch can fail before processor transitions queued->processing.
                 started = await mark_processing(job_id)
                 if started:
                     await mark_failed(job_id, str(exc))

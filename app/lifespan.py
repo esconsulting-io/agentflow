@@ -127,7 +127,6 @@ async def _run_batch_worker() -> None:
                     warned_missing_tenants = True
             else:
                 warned_missing_tenants = False
-                PER_TENANT_TIMEOUT = 30  # seconds — prevent one tenant from starving others
                 for tenant_name in sorted(tenant_names):
                     set_current_tenant(tenant_name)
                     worker = workers.get(tenant_name)
@@ -135,9 +134,9 @@ async def _run_batch_worker() -> None:
                         worker = BatchJobWorker(tenant=tenant_name)
                         workers[tenant_name] = worker
                     try:
-                        await asyncio.wait_for(worker.poll(), timeout=PER_TENANT_TIMEOUT)
-                    except asyncio.TimeoutError:
-                        logger.warning("Batch worker poll timed out for tenant %s", tenant_name)
+                        await worker.poll()
+                    except Exception:
+                        logger.error("Batch worker poll failed for tenant %s", tenant_name, exc_info=True)
         except asyncio.CancelledError:
             raise
         except Exception:
