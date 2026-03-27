@@ -80,14 +80,7 @@ query MeetingTimelineDetail($uuid: ID!) {
 }
 """
 
-CONTACT_LOOKUP_QUERY = """
-query GetSynclyContact($contactId: String!) {
-  synclyContact(contactId: $contactId) {
-    email
-    accountId
-  }
-}
-"""
+from tools.graphql.queries.contacts import SYNCLY_CONTACT as CONTACT_LOOKUP_QUERY  # noqa: E402
 
 ACCOUNT_ID_LOOKUP_QUERY = """
 query ResolveSynclyAccountId($input: SynclyAccountSearchInput!) {
@@ -491,7 +484,7 @@ async def _resolve_contact(
 ) -> tuple[str, str]:
     """Return (contact_email, account_id) for a contact, or raise 400."""
     result = await client.execute(
-        "GetSynclyContact",
+        "SynclyContact",
         CONTACT_LOOKUP_QUERY,
         variables={"contactId": contact_id},
         profile="default",

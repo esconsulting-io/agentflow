@@ -1,0 +1,199 @@
+"""
+CRM entity resolver — resolves @ mention refs via GraphQL.
+
+Uses synclyAccount / synclyContact / synclyOpportunity for record detail.
+All data sourced from the core API; agentflow is CRM-agnostic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from framework.context.entity_resolvers import entity_resolver
+from framework.logging.enhanced_logger import get_logger
+from tools.internal.graphql_helper import execute_graphql
+
+logger = get_logger()
+
+_SYNCLY_ACCOUNT_QUERY = """\
+query SynclyAccount($accountId: String!) {
+  synclyAccount(accountId: $accountId) {
+    id uuid name domain ownerUserId
+    sourceRecord customFields metrics externalIds
+    createdAt updatedAt
+  }
+}"""
+
+_SYNCLY_CONTACT_QUERY = """\
+query SynclyContact($contactId: String!) {
+  synclyContact(contactId: $contactId) {
+    id uuid name email accountId
+    sourceRecord customFields metrics externalIds
+    createdAt updatedAt
+  }
+}"""
+
+_SYNCLY_OPPORTUNITY_QUERY = """\
+query SynclyOpportunity($opportunityId: String!) {
+  synclyOpportunity(opportunityId: $opportunityId) {
+    id uuid name accountId
+    sourceRecord customFields metrics externalIds
+    createdAt updatedAt
+  }
+}"""
+
+
+def _format_account_context(data: dict[str, Any]) -> str:
+    """Format account data into a prompt-friendly string."""
+    name = data.get("name", "Unknown")
+    record_id = data.get("id") or data.get("uuid", "")
+    source = data.get("sourceRecord") or {}
+
+    lines = [f'<account_context id="{record_id}" name="{name}">']
+
+    if source.get("Industry"):
+        lines.append(f"- Industry: {source['Industry']}")
+    if source.get("Website") or data.get("domain"):
+        lines.append(f"- Website: {source.get('Website') or data.get('domain')}")
+    if source.get("Type"):
+        lines.append(f"- Type: {source['Type']}")
+    if source.get("AnnualRevenue"):
+        try:
+            lines.append(f"- Annual Revenue: ${float(source['AnnualRevenue']):,.0f}")
+        except (ValueError, TypeError):
+            lines.append(f"- Annual Revenue: {source['AnnualRevenue']}")
+    if source.get("Phone"):
+        lines.append(f"- Phone: {source['Phone']}")
+
+    location_parts = []
+    for key in ("BillingCity", "BillingState", "BillingCountry"):
+        if source.get(key):
+            location_parts.append(str(source[key]))
+    if location_parts:
+        lines.append(f"- Location: {', '.join(location_parts)}")
+
+    if source.get("Description"):
+        desc = str(source["Description"])
+        if len(desc) > 200:
+            desc = desc[:200] + "..."
+        lines.append(f"- Description: {desc}")
+
+    custom = data.get("customFields")
+    if isinstance(custom, dict) and custom:
+        non_null = {k: v for k, v in custom.items() if v is not None}
+        if non_null:
+            sample = dict(list(non_null.items())[:5])
+            lines.append(f"- Custom fields: {sample}")
+
+    lines.append("</account_context>")
+    return "\n".join(lines)
+
+
+def _format_contact_context(data: dict[str, Any]) -> str:
+    name = data.get("name", "Unknown")
+    record_id = data.get("id") or data.get("uuid", "")
+    source = data.get("sourceRecord") or {}
+
+    lines = [f'<contact_context id="{record_id}" name="{name}">']
+
+    if data.get("email") or source.get("Email"):
+        lines.append(f"- Email: {data.get('email') or source.get('Email')}")
+    if source.get("Title"):
+        lines.append(f"- Title: {source['Title']}")
+    if source.get("Phone"):
+        lines.append(f"- Phone: {source['Phone']}")
+
+    account_name = source.get("Account", {}).get("Name") if isinstance(source.get("Account"), dict) else None
+    if account_name:
+        lines.append(f"- Account: {account_name}")
+
+    location_parts = []
+    for key in ("MailingCity", "MailingState"):
+        if source.get(key):
+            location_parts.append(str(source[key]))
+    if location_parts:
+        lines.append(f"- Location: {', '.join(location_parts)}")
+
+    lines.append("</contact_context>")
+    return "\n".join(lines)
+
+
+def _format_opportunity_context(data: dict[str, Any]) -> str:
+    name = data.get("name", "Unknown")
+    record_id = data.get("id") or data.get("uuid", "")
+    source = data.get("sourceRecord") or {}
+
+    lines = [f'<opportunity_context id="{record_id}" name="{name}">']
+
+    account_name = source.get("Account", {}).get("Name") if isinstance(source.get("Account"), dict) else None
+    if account_name:
+        lines.append(f"- Account: {account_name}")
+    if source.get("StageName"):
+        lines.append(f"- Stage: {source['StageName']}")
+    if source.get("Amount"):
+        try:
+            lines.append(f"- Amount: ${float(source['Amount']):,.0f}")
+        except (ValueError, TypeError):
+            lines.append(f"- Amount: {source['Amount']}")
+    if source.get("CloseDate"):
+        lines.append(f"- Close Date: {source['CloseDate']}")
+    if source.get("Probability"):
+        lines.append(f"- Probability: {source['Probability']}%")
+    if source.get("Type"):
+        lines.append(f"- Type: {source['Type']}")
+
+    if source.get("Description"):
+        desc = str(source["Description"])
+        if len(desc) > 200:
+            desc = desc[:200] + "..."
+        lines.append(f"- Description: {desc}")
+
+    lines.append("</opportunity_context>")
+    return "\n".join(lines)
+
+
+_QUERY_MAP = {
+    "account": ("SynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
+    "opportunity": ("SynclyOpportunity", _SYNCLY_OPPORTUNITY_QUERY, "opportunityId", "synclyOpportunity", _format_opportunity_context),
+    "contact": ("SynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
+}
+
+
+async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
+    record_type = (ref.get("type") or "").lower()
+    record_id = ref.get("id", "")
+    if not record_type or not record_id:
+        return None
+
+    entry = _QUERY_MAP.get(record_type)
+    if not entry:
+        logger.warning("Unknown CRM entity type for context resolution: %s", record_type)
+        return None
+
+    op_name, query, var_name, result_key, formatter = entry
+
+    try:
+        data = await execute_graphql(op_name, query, variables={var_name: record_id}, tool_name="crm_entity_resolver")
+        record = (data or {}).get(result_key)
+        if not isinstance(record, dict):
+            return None
+
+        content = formatter(record)
+        return {
+            "system": "crm",
+            "type": record_type,
+            "id": record_id,
+            "name": ref.get("name", "") or record.get("name", ""),
+            "content": content,
+        }
+    except Exception as e:
+        logger.warning("Failed to resolve CRM entity %s %s: %s", record_type, record_id, e)
+        return None
+
+
+@entity_resolver("crm")
+async def resolve_crm_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resolve CRM entity @ mentions via GraphQL (synclyAccount, etc.)."""
+    results = await asyncio.gather(*(_resolve_single(ref) for ref in refs), return_exceptions=True)
+    return [r for r in results if isinstance(r, dict)]

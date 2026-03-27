@@ -416,15 +416,7 @@ query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
 """
 
 
-GET_FIELD_MAPPINGS_QUERY = """
-query GetFieldMappings($targetTableName: String!) {
-  getFieldMappings(targetTableName: $targetTableName) {
-    id
-    name
-    metadata
-  }
-}
-"""
+from tools.graphql.queries.fields import GET_FIELD_MAPPINGS as GET_FIELD_MAPPINGS_QUERY  # noqa: E402
 
 UPSERT_FIELD_OBJECT_VALUE_MUTATION = """
 mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {

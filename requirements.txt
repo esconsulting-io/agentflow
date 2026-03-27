@@ -5,8 +5,6 @@ python-dotenv>=1.0.0
 pydantic>=2.6.0
 PyJWT>=2.8.0  # JWT decoding for Auth0 token parsing (local decode without verification)
 # python-jose removed - using Auth0 /userinfo endpoint for validation (matches Syncly API pattern)
-simple-salesforce==1.12.5
-snowflake-connector-python>=3.13.0
 beautifulsoup4>=4.0.0
 requests
 httpx

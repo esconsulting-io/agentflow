@@ -51,11 +51,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.settings_service import get_settings_service
-from framework.services.sfdc_context_service import (
-    build_sfdc_user_context_block,
-    get_sfdc_entity_contexts,
-)
-from framework.services.slack_context_service import get_slack_entity_contexts
+from framework.context.entity_resolvers import resolve_entities
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
@@ -198,11 +194,14 @@ def _build_request_context(
 
     personalization = user_settings.get("personalization")
     if isinstance(personalization, dict):
-        request_context["personalization"] = {
+        personalization_data = {
             "baseStyleTone": personalization.get("baseStyleTone", "default"),
             "customInstructions": personalization.get("customInstructions", ""),
             "aboutUser": personalization.get("aboutUser", ""),
         }
+        request_context["personalization"] = personalization_data
+        from framework.context.tool_context import set_personalization
+        set_personalization(personalization_data)
 
     prompt_configurations = user_settings.get("prompt_configurations")
     if isinstance(prompt_configurations, dict):
@@ -515,32 +514,7 @@ async def chat_with_agent(
         async def _resolve_context_refs():
             if not request.context_refs:
                 return []
-            by_system: dict[str, list[dict[str, str]]] = {}
-            for ref in request.context_refs:
-                system = ref.get("system", "")
-                if system:
-                    by_system.setdefault(system, []).append(ref)
-
-            tasks = []
-            task_labels = []
-            if "crm" in by_system:
-                tasks.append(get_sfdc_entity_contexts(by_system["crm"]))
-                task_labels.append("crm")
-            if "slack" in by_system:
-                tasks.append(get_slack_entity_contexts(by_system["slack"]))
-                task_labels.append("slack")
-
-            if not tasks:
-                return []
-
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            all_entities: list = []
-            for label, result in zip(task_labels, results):
-                if isinstance(result, Exception):
-                    logger.warning("%s entity context fetch failed (non-fatal): %s", label, result)
-                else:
-                    all_entities.extend(result)
-            return all_entities
+            return await resolve_entities(request.context_refs)
 
         async def _search_kb():
             if not request.knowledge_base_ids:
@@ -572,14 +546,12 @@ async def chat_with_agent(
             all_entities,
             kb_results,
             user_profile,
-            sfdc_block,
         ) = await asyncio.gather(
             _ensure_and_rebuild_history(),
             _fetch_attachments(),
             _resolve_context_refs(),
             _search_kb(),
             _fetch_user_profile(),
-            build_sfdc_user_context_block(),
         )
 
         is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result
@@ -655,16 +627,6 @@ async def chat_with_agent(
             client_timezone=getattr(request, "client_timezone", None),
             user_profile=user_profile,
         )
-        from framework.prompts.blocks import get_knowledge_bases_context
-
-        runtime_blocks: dict[str, str] = request_context.get("runtime_prompt_blocks") or {}
-        if sfdc_block:
-            runtime_blocks["salesforce_context"] = sfdc_block
-        kb_context = await get_knowledge_bases_context()
-        if kb_context:
-            runtime_blocks["knowledge_bases"] = kb_context
-        if runtime_blocks:
-            request_context["runtime_prompt_blocks"] = runtime_blocks
 
         # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(

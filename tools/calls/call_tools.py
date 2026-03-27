@@ -1,10 +1,9 @@
 import asyncio
-import os
 from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MASTER_AGENT_NAME, settings
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -17,11 +16,10 @@ TOOL_TIMEOUT_SECONDS = POLL_TIMEOUT_SECONDS + 60
 
 
 def _vapi_headers() -> dict[str, str]:
-    api_key = os.getenv("VAPI_API_KEY")
-    if not api_key:
-        raise ValueError("VAPI_API_KEY not found in environment variables")
+    if not settings.VAPI_API_KEY:
+        raise ValueError("VAPI_API_KEY not configured in settings")
     return {
-        "Authorization": f"Bearer {api_key}",
+        "Authorization": f"Bearer {settings.VAPI_API_KEY}",
         "Content-Type": "application/json",
     }
 
@@ -49,9 +47,9 @@ async def _initiate_call(
     first_message: str | None,
     contact_name: str | None,
 ) -> dict[str, Any]:
-    phone_number_id = os.getenv("VAPI_PHONE_NUMBER_ID")
-    if not phone_number_id:
-        raise ValueError("VAPI_PHONE_NUMBER_ID not found in environment variables")
+    if not settings.VAPI_PHONE_NUMBER_ID:
+        raise ValueError("VAPI_PHONE_NUMBER_ID not configured in settings")
+    phone_number_id = settings.VAPI_PHONE_NUMBER_ID
 
     assistant_config: dict[str, Any] = {
         "transcriber": {"provider": "deepgram", "model": "nova-3"},
@@ -63,7 +61,7 @@ async def _initiate_call(
         "voice": {"provider": "11labs", "voiceId": "21m00Tcm4TlvDq8ikWAM"},
     }
 
-    webhook_base = os.getenv("VAPI_WEBHOOK_BASE_URL")
+    webhook_base = settings.VAPI_WEBHOOK_BASE_URL
     if webhook_base:
         assistant_config["serverUrl"] = f"{webhook_base.rstrip('/')}/api/vapi/webhook"
         assistant_config["serverMessages"] = [
