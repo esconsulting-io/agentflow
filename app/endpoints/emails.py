@@ -1247,7 +1247,8 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
             logger.debug("Failed to load user profile for draft-reply", exc_info=True)
             return {}
 
-    return await asyncio.gather(_load_settings(), _load_profile())
+    settings, profile = await asyncio.gather(_load_settings(), _load_profile())
+    return settings, profile
 
 
 @router.post("/draft-reply", response_model=DraftReplyResponse)
