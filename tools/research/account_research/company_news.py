@@ -12,9 +12,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-import litellm
-
-from config.settings import DEFAULT_TOOL_LLM_MODEL
+from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
@@ -135,13 +133,13 @@ async def company_news(
             )
 
     if not force_refresh and account_uuid:
-        cached = await read_account_field(account_uuid, "ai_company_news", tool_name="company_news")
+        cached = await read_account_field(account_uuid, "company_news", tool_name="company_news")
         if cached:
             try:
                 parsed = json.loads(cached)
                 if isinstance(parsed, dict) and parsed.get("summary"):
                     generated_at = await read_account_field(
-                        account_uuid, "ai_company_news_generated_at", tool_name="company_news"
+                        account_uuid, "company_news_generated_at", tool_name="company_news"
                     )
                     return {
                         "account_id": account_id,
@@ -173,15 +171,20 @@ async def company_news(
 
     combined_text = _build_synthesis_input(company_name, web_result, sec_filings)
 
-    response = await litellm.acompletion(
+    from framework.llm.llm_protocol import LLMService
+    from framework.services import ServiceRegistry
+
+    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    response = await llm_service.create_chat_completion(
         model=DEFAULT_TOOL_LLM_MODEL,
         messages=[
             {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
             {"role": "user", "content": combined_text},
         ],
-        temperature=0.3,
-        max_tokens=2048,
+        temperature=DEFAULT_TOOL_LLM_TEMPERATURE,
+        max_tokens=DEFAULT_TOOL_MAX_TOKENS,
         response_format={"type": "json_object"},
+        stream=False,
     )
 
     content = ""
@@ -199,10 +202,10 @@ async def company_news(
                 "search_query": search_query,
                 "provider": "perplexity",
             })
-            await write_account_field(account_uuid, "ai_company_news", payload, tool_name="company_news")
+            await write_account_field(account_uuid, "company_news", payload, tool_name="company_news")
             await write_account_field(
                 account_uuid,
-                "ai_company_news_generated_at",
+                "company_news_generated_at",
                 datetime.now(timezone.utc).isoformat(),
                 tool_name="company_news",
             )

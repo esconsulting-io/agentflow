@@ -12,9 +12,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-import litellm
-
-from config.settings import DEFAULT_TOOL_LLM_MODEL
+from config.settings import DEFAULT_TOOL_LLM_MODEL, DEFAULT_TOOL_LLM_TEMPERATURE, DEFAULT_TOOL_MAX_TOKENS
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
@@ -133,12 +131,12 @@ async def account_summary(
     account_uuid = prompt_data.get("accountUuid")
 
     if not force_refresh and account_uuid:
-        cached = await read_account_field(account_uuid, "ai_account_summary", tool_name="account_summary")
+        cached = await read_account_field(account_uuid, "account_summary", tool_name="account_summary")
         if cached:
             parsed = safe_json_loads(cached, fallback=None)
             if isinstance(parsed, dict) and "summary" in parsed and "recommendations" in parsed:
                 generated_at = await read_account_field(
-                    account_uuid, "ai_account_summary_generated_at", tool_name="account_summary"
+                    account_uuid, "account_summary_generated_at", tool_name="account_summary"
                 )
                 return {
                     "account_id": account_id,
@@ -150,16 +148,20 @@ async def account_summary(
                 }
 
     try:
-        response = await litellm.acompletion(
+        from framework.llm.llm_protocol import LLMService
+        from framework.services import ServiceRegistry
+
+        llm_service = ServiceRegistry.get("llm_service", LLMService)
+        response = await llm_service.create_chat_completion(
             model=DEFAULT_TOOL_LLM_MODEL,
             messages=[
                 {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
-            temperature=0.3,
-            max_tokens=1024,
+            temperature=DEFAULT_TOOL_LLM_TEMPERATURE,
+            max_tokens=DEFAULT_TOOL_MAX_TOKENS,
             response_format={"type": "json_object"},
-            drop_params=True,
+            stream=False,
         )
 
         content = ""
@@ -190,10 +192,10 @@ async def account_summary(
                 "summary": parsed["summary"],
                 "recommendations": parsed["recommendations"],
             })
-            await write_account_field(account_uuid, "ai_account_summary", payload, tool_name="account_summary")
+            await write_account_field(account_uuid, "account_summary", payload, tool_name="account_summary")
             await write_account_field(
                 account_uuid,
-                "ai_account_summary_generated_at",
+                "account_summary_generated_at",
                 datetime.now(timezone.utc).isoformat(),
                 tool_name="account_summary",
             )
