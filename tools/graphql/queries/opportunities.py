@@ -2,14 +2,14 @@
 
 SEARCH_SYNCLY_OPPORTUNITIES = """\
 query SearchSynclyOpportunities(
-  $search: String
+  $query: String
   $filters: JSON
   $sorting: JSON
   $offset: Int
   $limit: Int
 ) {
   searchSynclyOpportunities(input: {
-    search: $search
+    query: $query
     filters: $filters
     sorting: $sorting
     offset: $offset

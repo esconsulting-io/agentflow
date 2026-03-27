@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.emails import RelatedEmailRecipient
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from tools.graphql.client_singleton import get_graphql_client
+from tools.graphql.queries.contacts import SYNCLY_CONTACT as CONTACT_LOOKUP_QUERY
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +80,6 @@ query MeetingTimelineDetail($uuid: ID!) {
   }
 }
 """
-
-from tools.graphql.queries.contacts import SYNCLY_CONTACT as CONTACT_LOOKUP_QUERY  # noqa: E402
 
 ACCOUNT_ID_LOOKUP_QUERY = """
 query ResolveSynclyAccountId($input: SynclyAccountSearchInput!) {

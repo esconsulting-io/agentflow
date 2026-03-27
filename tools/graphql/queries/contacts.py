@@ -2,14 +2,14 @@
 
 SEARCH_SYNCLY_CONTACTS = """\
 query SearchSynclyContacts(
-  $search: String
+  $query: String
   $filters: JSON
   $sorting: JSON
   $offset: Int
   $limit: Int
 ) {
   searchSynclyContacts(input: {
-    search: $search
+    query: $query
     filters: $filters
     sorting: $sorting
     offset: $offset

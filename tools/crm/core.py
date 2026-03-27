@@ -80,7 +80,7 @@ async def search_records(
     op_name, query, result_key = entry
     variables: dict[str, Any] = {"offset": offset, "limit": min(limit, 100)}
     if search:
-        variables["search"] = search
+        variables["query"] = search
     if filters:
         variables["filters"] = filters
     if sorting:

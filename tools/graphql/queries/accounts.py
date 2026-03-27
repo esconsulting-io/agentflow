@@ -2,7 +2,7 @@
 
 SEARCH_SYNCLY_ACCOUNTS = """\
 query SearchSynclyAccounts(
-  $search: String
+  $query: String
   $filters: JSON
   $sorting: JSON
   $repIds: [String]
@@ -10,7 +10,7 @@ query SearchSynclyAccounts(
   $limit: Int
 ) {
   searchSynclyAccounts(input: {
-    search: $search
+    query: $query
     filters: $filters
     sorting: $sorting
     repIds: $repIds

@@ -8,6 +8,7 @@ from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from tools.graphql.queries.fields import GET_FIELD_MAPPINGS as GET_FIELD_MAPPINGS_QUERY
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -415,8 +416,6 @@ query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
 }
 """
 
-
-from tools.graphql.queries.fields import GET_FIELD_MAPPINGS as GET_FIELD_MAPPINGS_QUERY  # noqa: E402
 
 UPSERT_FIELD_OBJECT_VALUE_MUTATION = """
 mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
