@@ -1,5 +1,4 @@
 import asyncio
-import time
 from typing import Any
 
 from framework.knowledge.query_processors.base import BaseQueryProcessor, QueryProcessorResult
@@ -105,8 +104,6 @@ class QueryPipeline:
         Returns:
             List of QueryProcessorResult from all processors
         """
-        time.time()
-
         if not query or not query.strip():
             raise ValueError("Query cannot be empty")
 
@@ -163,8 +160,11 @@ class QueryPipeline:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         valid_results = []
-        for result in results:
-            if not isinstance(result, Exception) and result is not None:
+        for i, result in enumerate(results):
+            if isinstance(result, Exception):
+                processor_name = processors[i].__class__.__name__ if i < len(processors) else "unknown"
+                logger.warning(f"Query processor '{processor_name}' failed: {result}")
+            elif result is not None:
                 valid_results.append(result)
 
         return valid_results

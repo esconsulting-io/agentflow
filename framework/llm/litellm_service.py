@@ -62,9 +62,7 @@ def _litellm_cost_per_token(*, model: str, prompt_tokens: int, completion_tokens
     fn = getattr(_litellm_any, "cost_per_token", None)
     if not callable(fn):
         return 0.0
-    prompt_cost, completion_cost = fn(
-        model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
-    )
+    prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
     return float(prompt_cost + completion_cost)
 
 
@@ -516,7 +514,7 @@ class LiteLLMService:
 
         except Exception as e:
             logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
-            raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+            raise
 
     def _record_primary_metrics(
         self,
@@ -743,6 +741,23 @@ class LiteLLMService:
             # Skip other roles (e.g. function) -- not used in our codebase
         return items
 
+    @staticmethod
+    def _make_stream_chunk(
+        content=None,
+        tool_calls=None,
+        reasoning_content=None,
+        finish_reason=None,
+        **extra_delta_fields,
+    ):
+        """Build a chat-completion-compatible streaming chunk."""
+        delta = SimpleNamespace(
+            content=content,
+            tool_calls=tool_calls,
+            reasoning_content=reasoning_content,
+            **extra_delta_fields,
+        )
+        return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
+
     async def _adapt_responses_stream(
         self,
         stream,
@@ -772,48 +787,17 @@ class LiteLLMService:
                 )
                 if text_part_key != last_text_part_key:
                     if last_text_part_key is not None:
-                        yield SimpleNamespace(
-                            choices=[
-                                SimpleNamespace(
-                                    delta=SimpleNamespace(
-                                        content="\n\n",
-                                        tool_calls=None,
-                                        reasoning_content=None,
-                                    ),
-                                    finish_reason=None,
-                                )
-                            ]
-                        )
+                        yield self._make_stream_chunk(content="\n\n")
                     last_text_part_key = text_part_key
 
-                yield SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            delta=SimpleNamespace(
-                                content=event.delta,
-                                tool_calls=None,
-                                reasoning_content=None,
-                            ),
-                            finish_reason=None,
-                        )
-                    ]
-                )
+                yield self._make_stream_chunk(content=event.delta)
 
             # --- Reasoning summary deltas ---
             elif "reasoning_summary_text.delta" in et or "reasoning.delta" in et:
-                yield SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            delta=SimpleNamespace(
-                                content=None,
-                                tool_calls=None,
-                                reasoning_content=event.delta,
-                                reasoning_summary_index=getattr(event, "summary_index", None),
-                                reasoning_item_id=getattr(event, "item_id", None),
-                            ),
-                            finish_reason=None,
-                        )
-                    ]
+                yield self._make_stream_chunk(
+                    reasoning_content=event.delta,
+                    reasoning_summary_index=getattr(event, "summary_index", None),
+                    reasoning_item_id=getattr(event, "item_id", None),
                 )
 
             # --- Function-call argument deltas ---
@@ -884,14 +868,7 @@ class LiteLLMService:
                 )
                 for idx, tc in sorted(tool_calls_by_index.items())
             ]
-            yield SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        delta=SimpleNamespace(content=None, tool_calls=tc_list, reasoning_content=None),
-                        finish_reason="tool_calls",
-                    )
-                ]
-            )
+            yield self._make_stream_chunk(tool_calls=tc_list, finish_reason="tool_calls")
 
     @staticmethod
     def _extract_reasoning_from_output(
@@ -1038,7 +1015,11 @@ class LiteLLMService:
         )
 
         try:
-            raw_stream = await _litellm_any.aresponses(**params)
+            raw_stream = await _litellm_any.aresponses(
+                **params,
+                num_retries=3,
+                retry_strategy="exponential_backoff_retry",
+            )
             request_duration = time.perf_counter() - request_start
             logger.info(
                 f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",

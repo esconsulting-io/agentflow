@@ -241,7 +241,10 @@ async def _persist_user_message(
             from framework.attachments import link_attachment_to_part
 
             results = await asyncio.gather(
-                *(link_attachment_to_part(file_id, message_id) for file_id in attachment_ids),
+                *(
+                    link_attachment_to_part(file_id, message_id, conversation_id=conversation_id)
+                    for file_id in attachment_ids
+                ),
                 return_exceptions=True,
             )
             for file_id, result in zip(attachment_ids, results):
@@ -509,23 +512,35 @@ async def chat_with_agent(
                     )
             return is_new, [], None
 
-        async def _fetch_sfdc():
-            if not request.sfdc_context_ids:
+        async def _resolve_context_refs():
+            if not request.context_refs:
                 return []
-            try:
-                return await get_sfdc_entity_contexts(request.sfdc_context_ids)
-            except Exception as e:
-                logger.warning("SFDC entity context fetch failed (non-fatal): %s", e)
+            by_system: dict[str, list[dict[str, str]]] = {}
+            for ref in request.context_refs:
+                system = ref.get("system", "")
+                if system:
+                    by_system.setdefault(system, []).append(ref)
+
+            tasks = []
+            task_labels = []
+            if "crm" in by_system:
+                tasks.append(get_sfdc_entity_contexts(by_system["crm"]))
+                task_labels.append("crm")
+            if "slack" in by_system:
+                tasks.append(get_slack_entity_contexts(by_system["slack"]))
+                task_labels.append("slack")
+
+            if not tasks:
                 return []
 
-        async def _fetch_slack():
-            if not request.slack_context_ids:
-                return []
-            try:
-                return await get_slack_entity_contexts(request.slack_context_ids)
-            except Exception as e:
-                logger.warning("Slack entity context fetch failed (non-fatal): %s", e)
-                return []
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            all_entities: list = []
+            for label, result in zip(task_labels, results):
+                if isinstance(result, Exception):
+                    logger.warning("%s entity context fetch failed (non-fatal): %s", label, result)
+                else:
+                    all_entities.extend(result)
+            return all_entities
 
         async def _search_kb():
             if not request.knowledge_base_ids:
@@ -551,20 +566,17 @@ async def chat_with_agent(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        # Single gather for all independent operations
         (
             conv_history_result,
             file_contents,
-            sfdc_entities,
-            slack_entities,
+            all_entities,
             kb_results,
             user_profile,
             sfdc_block,
         ) = await asyncio.gather(
             _ensure_and_rebuild_history(),
             _fetch_attachments(),
-            _fetch_sfdc(),
-            _fetch_slack(),
+            _resolve_context_refs(),
             _search_kb(),
             _fetch_user_profile(),
             build_sfdc_user_context_block(),
@@ -593,8 +605,6 @@ async def chat_with_agent(
                 has_images=has_images,
             )
 
-        # Context aggregation (entities + KB + attachments) into final LLM input
-        all_entities = sfdc_entities + slack_entities
         enrichment_data: dict[str, Any] | None = None
         if kb_results or file_contents or all_entities:
             packed = add_prompt_context(

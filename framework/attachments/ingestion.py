@@ -150,8 +150,16 @@ async def ingest_file(
             "s3_key": s3_key,  # Store S3 key if available
         }
 
-        # Store metadata in database
-        await save_attachment_metadata(metadata, tenant=normalized_tenant)
+        # Store metadata in database — roll back S3 upload on failure
+        try:
+            await save_attachment_metadata(metadata, tenant=normalized_tenant)
+        except Exception:
+            logger.error("DB metadata insert failed for %s; deleting orphaned S3 object %s", file_id, s3_key)
+            try:
+                await s3_service.delete_file(s3_key)
+            except Exception:
+                logger.warning("Failed to clean up S3 object %s after DB failure", s3_key, exc_info=True)
+            raise
 
         logger.info(
             f"Ingested file: {original_filename} ({file_type.value}) "
@@ -281,17 +289,18 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
         # Download file from S3 to temp location
         temp_file_path = await s3_service.download_file(s3_key)
 
-        # Parse the downloaded file
-        parser = get_parser(temp_file_path)
-        content = await parser.parse(temp_file_path)
+        try:
+            # Parse the downloaded file
+            parser = get_parser(temp_file_path)
+            content = await parser.parse(temp_file_path)
+        finally:
+            # Always clean up temp file, even if parsing fails
+            try:
+                os.remove(temp_file_path)
+            except OSError:
+                logger.warning("Failed to cleanup temp attachment file %s", temp_file_path, exc_info=True)
 
         logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
-
-        # Clean up temp file
-        try:
-            os.remove(temp_file_path)
-        except OSError:
-            logger.warning("Failed to cleanup temp attachment file %s", temp_file_path, exc_info=True)
 
         return {"metadata": metadata, "content": content}
     except Exception as e:
@@ -479,23 +488,22 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     return deleted_count
 
 
-async def link_attachment_to_part(file_id: str, part_id: str, tenant: str | None = None) -> bool:
+async def link_attachment_to_part(
+    file_id: str,
+    part_id: str,
+    conversation_id: str | None = None,
+    tenant: str | None = None,
+) -> bool:
     """
     Link an attachment to a conversation part after the part is created.
 
-    Args:
-        file_id: File ID to update
-        part_id: Conversation part ID to link to
-        tenant: Tenant name for database scoping (optional)
-
-    Returns:
-        True if updated successfully, False if not found
+    Also backfills conversation_id on the attachment when it was uploaded
+    without one (universal uploads).
     """
     from framework.database.connection import get_database, set_current_tenant
 
-    # Set tenant context if provided
     if tenant:
         set_current_tenant(tenant)
 
     db = await get_database()
-    return await db.update_attachment_part(file_id, part_id)
+    return await db.update_attachment_part(file_id, part_id, conversation_id)

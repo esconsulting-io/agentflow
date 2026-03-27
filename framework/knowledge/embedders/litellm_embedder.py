@@ -111,15 +111,17 @@ class LiteLLMEmbedder(BaseEmbedder):
                 else:
                     self._embedding_dim = 768  # Reasonable default
 
-    async def embed_documents(self, documents: list[str]) -> list[list[float]]:
+    async def embed_documents(self, documents: list[str], batch_size: int = 256) -> list[list[float]]:
         """
-        Embed a list of documents using LiteLLM.
+        Embed a list of documents using LiteLLM with automatic batching.
 
         Uses input_type="search_document" for asymmetric embedding models (Cohere, Voyage).
-        This optimizes for passage/document embedding vs query embedding.
+        Large document lists are split into batches to avoid API payload limits
+        (OpenAI max: 2048 items per call).
 
         Args:
             documents: List of text documents to embed
+            batch_size: Max documents per API call (default: 256)
 
         Returns:
             List of embedding vectors
@@ -128,34 +130,31 @@ class LiteLLMEmbedder(BaseEmbedder):
             return []
 
         try:
-            # Prepare kwargs
-            kwargs = {
-                "model": self.model,
-                "input": documents,
-                "encoding_format": self.encoding_format,
-            }
+            # Split into batches to avoid API payload limits
+            batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
 
-            # Add dimensions if specified
-            if self.dimensions:
-                kwargs["dimensions"] = self.dimensions
+            if len(batches) == 1:
+                # Single batch — no concurrency overhead
+                return await self._embed_batch(batches[0])
 
-            # Add input_type for asymmetric models (improves recall 10-15%)
-            if self.supports_input_type:
-                # Use appropriate input_type based on provider
-                if "cohere" in self.model.lower():
-                    kwargs["input_type"] = "search_document"
-                elif "voyage" in self.model.lower():
-                    kwargs["input_type"] = "document"
+            # Multiple batches — run concurrently with semaphore for rate limiting
+            import asyncio
 
-            # Call LiteLLM embeddings API
-            response = await litellm.aembedding(**kwargs)
+            semaphore = asyncio.Semaphore(5)
 
-            # Extract embeddings from response
-            embeddings = [item["embedding"] for item in response.data]
+            async def embed_with_limit(batch: list[str]) -> list[list[float]]:
+                async with semaphore:
+                    return await self._embed_batch(batch)
+
+            batch_results = await asyncio.gather(*[embed_with_limit(b) for b in batches])
+
+            # Flatten results preserving order
+            embeddings = []
+            for batch_embs in batch_results:
+                embeddings.extend(batch_embs)
 
             logger.debug(
-                f"Embedded {len(documents)} documents via LiteLLM ({self.model})"
-                + (f" with input_type={kwargs.get('input_type')}" if self.supports_input_type else "")
+                f"Embedded {len(documents)} documents in {len(batches)} batches via LiteLLM ({self.model})"
             )
 
             return embeddings
@@ -163,6 +162,27 @@ class LiteLLMEmbedder(BaseEmbedder):
         except Exception as e:
             logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
             raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
+
+    async def _embed_batch(self, documents: list[str]) -> list[list[float]]:
+        """Embed a single batch of documents."""
+        kwargs = {
+            "model": self.model,
+            "input": documents,
+            "encoding_format": self.encoding_format,
+        }
+
+        if self.dimensions:
+            kwargs["dimensions"] = self.dimensions
+
+        # Add input_type for asymmetric models (improves recall 10-15%)
+        if self.supports_input_type:
+            if "cohere" in self.model.lower():
+                kwargs["input_type"] = "search_document"
+            elif "voyage" in self.model.lower():
+                kwargs["input_type"] = "document"
+
+        response = await litellm.aembedding(**kwargs)
+        return [item["embedding"] for item in response.data]
 
     async def embed_query(self, query: str) -> list[float]:
         """
@@ -177,7 +197,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         Returns:
             Embedding vector
         """
-        if not query:
+        if not query or not query.strip():
             return []
 
         try:

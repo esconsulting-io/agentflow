@@ -125,3 +125,9 @@ knowledge_bases/stratas_dsr_*.docx
 
 # Client env files
 clients/**/.env.*
+
+# Eval datasets and results (local, not tracked)
+eval_datasets/
+results.tsv
+scored_results.tsv
+results*.log

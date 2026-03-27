@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     # Environment (dev, staging, prod) - used for S3 bucket naming
     ENVIRONMENT: str = "dev"
 
+    # CORS — comma-separated allowed origins. "*" permits all (dev only).
+    CORS_ALLOWED_ORIGINS: str = "http://localhost:8080,http://localhost:3000"
+
     # Logging
     LOG_LEVEL: str = "INFO"
 
@@ -222,14 +225,21 @@ class Settings(BaseSettings):
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
 
 
-# Create settings instance — fail fast if configuration is broken
+# Create settings instance — fall back to defaults if validation fails
 try:
     settings = Settings()  # type: ignore
     logger.info("Settings loaded successfully")
 except Exception as e:
     logger.critical(f"Failed to load settings: {e}")
-    # Use defaults rather than None to prevent downstream AttributeError crashes
     settings = Settings.model_construct()  # type: ignore
+
+# Guard: DEV_AUTH_BYPASS must never be enabled in production
+_NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
+if settings.DEV_AUTH_BYPASS and settings.ENVIRONMENT not in _NON_PRODUCTION_ENVIRONMENTS:
+    raise RuntimeError(
+        f"DEV_AUTH_BYPASS=true is not allowed in ENVIRONMENT={settings.ENVIRONMENT!r}. "
+        "This setting bypasses authentication and must only be used in dev/test environments."
+    )
 
 # Export what's needed
 __all__ = [

@@ -41,6 +41,7 @@ def _normalize_scheduled_at(value: str, *, tool_name: str) -> str:
 
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
+
 # ---------- GraphQL Documents ----------
 
 SLACK_CHANNELS_QUERY = """
@@ -437,7 +438,7 @@ async def get_slack_channel_history(
 
     variables: dict[str, Any] = {
         "channel": channel_value,
-        "limit": limit,
+        "limit": min(limit, 1000),
     }
     if cursor and cursor.strip():
         variables["cursor"] = cursor.strip()
@@ -533,7 +534,7 @@ async def get_slack_thread_replies(
     variables: dict[str, Any] = {
         "channel": channel_value,
         "thread_ts": thread_ts.strip(),
-        "limit": limit,
+        "limit": min(limit, 1000),
     }
     if cursor and cursor.strip():
         variables["cursor"] = cursor.strip()
@@ -763,9 +764,7 @@ async def send_slack_message(
 
     thread_value = thread_ts.strip() if thread_ts and thread_ts.strip() else None
     scheduled_at_value = (
-        _normalize_scheduled_at(scheduled_at, tool_name="send_slack_message")
-        if scheduled_at is not None
-        else None
+        _normalize_scheduled_at(scheduled_at, tool_name="send_slack_message") if scheduled_at is not None else None
     )
     return await _send_slack_message_via_graphql(
         channel=channel_value,

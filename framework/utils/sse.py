@@ -50,6 +50,8 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
                 "description": (event.metadata.description if event.metadata else None),
                 "show_prompt_to_user": (event.metadata.show_prompt_to_user if event.metadata else False),
                 "show_in_timeline": (event.metadata.show_in_timeline if event.metadata else True),
+                "show_in_panel": (event.metadata.show_in_panel if event.metadata else False),
+                "source_type": (event.metadata.source_type if event.metadata else None),
                 # Include additional data (e.g., reflection metadata)
                 **(
                     event.metadata.additional_data

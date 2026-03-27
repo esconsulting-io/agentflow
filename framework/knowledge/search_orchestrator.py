@@ -242,6 +242,9 @@ class SearchExecutor:
         """
         Execute searches for all queries and collect results.
 
+        Includes semantic deduplication: near-duplicate queries (cosine > 0.95)
+        are collapsed to avoid redundant embedding and search calls.
+
         Args:
             queries: List of processed queries to search
             request: Search request with parameters
@@ -267,10 +270,66 @@ class SearchExecutor:
         max_concurrency = int(get_performance_constant("max_concurrent_searches", 5))
         semaphore = asyncio.Semaphore(max_concurrency)
 
+        # Pre-embed all queries concurrently for caching and deduplication.
+        # We use embed_query (not embed_documents) because asymmetric models
+        # (Cohere, Voyage) use different input_type for queries vs documents.
+        import numpy as np
+
+        async def _safe_embed_query(q: str) -> list[float] | None:
+            try:
+                return await self.kb.embedder.embed_query(q)
+            except Exception as e:
+                logger.warning(f"Failed to pre-embed query for deduplication: {e}")
+                return None
+
+        query_embeddings_list = await asyncio.gather(*[_safe_embed_query(q) for q in queries])
+
+        # Build embedding cache and semantically deduplicate queries (cosine > 0.95)
+        embedding_cache: dict[str, list[float]] = {}
+        deduplicated_queries: list[str] = []
+        deduplicated_embeddings: list[list[float]] = []
+
+        for i, query in enumerate(queries):
+            emb = query_embeddings_list[i] if i < len(query_embeddings_list) else None
+            if emb is None:
+                # Could not embed — include anyway, will be embedded in run_single
+                deduplicated_queries.append(query)
+                continue
+
+            embedding_cache[query] = emb
+
+            # Check if this query is a near-duplicate of an already-included query
+            is_duplicate = False
+            if deduplicated_embeddings:
+                query_arr = np.array(emb)
+                query_norm = np.linalg.norm(query_arr)
+                if query_norm > 0:
+                    for existing_emb in deduplicated_embeddings:
+                        existing_arr = np.array(existing_emb)
+                        existing_norm = np.linalg.norm(existing_arr)
+                        if existing_norm > 0:
+                            cosine_sim = np.dot(query_arr, existing_arr) / (query_norm * existing_norm)
+                            if cosine_sim > 0.95:
+                                is_duplicate = True
+                                break
+
+            if not is_duplicate:
+                deduplicated_queries.append(query)
+                deduplicated_embeddings.append(emb)
+
+        if len(deduplicated_queries) < len(queries):
+            logger.debug(
+                f"Deduplicated {len(queries)} queries to {len(deduplicated_queries)} "
+                f"(removed {len(queries) - len(deduplicated_queries)} near-duplicates)"
+            )
+
         async def run_single(query: str) -> list[SearchResult]:
             local_results: list[SearchResult] = []
             async with semaphore:
-                query_embedding = await self.kb.embedder.embed_query(query)
+                # Use cached embedding if available, otherwise embed
+                query_embedding = embedding_cache.get(query)
+                if query_embedding is None:
+                    query_embedding = await self.kb.embedder.embed_query(query)
 
                 query_results = await self._execute_single_search(
                     query,
@@ -290,7 +349,7 @@ class SearchExecutor:
                     local_results.append(result)
             return local_results
 
-        tasks = [run_single(q) for q in queries]
+        tasks = [run_single(q) for q in deduplicated_queries]
         per_query_results = await asyncio.gather(*tasks, return_exceptions=True)
 
         for result in per_query_results:

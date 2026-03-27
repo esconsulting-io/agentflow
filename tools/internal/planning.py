@@ -11,6 +11,7 @@ from typing import Any
 from config.settings import DEFAULT_PLANNING_LLM_CONFIG
 from framework import tool
 from framework.llm.llm_protocol import LLMService
+from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
 from framework.prompts.templates import PLANNING_PROMPT
@@ -74,7 +75,9 @@ async def planning(
                 plan_uuid = content.get("plan_uuid", artifact.artifact_id)
                 original_query = content.get("original_query", "")
                 steps = content.get("steps", [])
-                completed_steps = sum(1 for step in steps if isinstance(step, dict) and step.get("status") == "completed")
+                completed_steps = sum(
+                    1 for step in steps if isinstance(step, dict) and step.get("status") == "completed"
+                )
                 progress = (completed_steps / len(steps)) * 100.0 if steps else 0.0
 
                 plan_context += f"Plan UUID: {plan_uuid}\n"
@@ -95,8 +98,11 @@ async def planning(
         logger.debug(f"Applying LLM config override to planning: {llm_config_override}")
         llm_config.update(llm_config_override)
 
-    # Add response format for standard JSON parsing (not schema)
-    llm_config["response_format"] = {"type": "json_object"}
+    llm_config["response_format"] = strict_json_schema(
+        "planning_result",
+        {"plan_steps": {"type": "array", "items": {"type": "string"}}},
+        ["plan_steps"],
+    )
 
     # Prepare LLM messages
     planning_task_description = (

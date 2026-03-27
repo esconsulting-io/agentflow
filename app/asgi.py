@@ -29,19 +29,19 @@ from app.endpoints import (
     sfdc_router,
     subagents_router,
     tasks_router,
-    tenant_router,
     tool_cache_router,
     universal_attachments_router,
+    vapi_webhook_router,
 )
 from app.endpoints import (
     kb_router as agent_kb_router,
 )
 from app.endpoints.approval import router as approval_router
-from app.endpoints.meetings import router as meetings_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import doc_router
 from app.endpoints.knowledge_bases import router as kb_router
+from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import get_agent_registry
 from app.lifespan import lifespan
@@ -86,10 +86,12 @@ app = FastAPI(
 )
 
 
+_cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:8080,http://localhost:3000")
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,  # credentials forbidden with wildcard per spec
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -146,8 +148,8 @@ app.include_router(settings_router)
 app.include_router(sfdc_router)
 app.include_router(subagents_router)
 app.include_router(tasks_router)
-app.include_router(tenant_router)
 app.include_router(meetings_router)
+app.include_router(vapi_webhook_router)
 
 
 @app.get("/", tags=["system"], summary="Health Check")

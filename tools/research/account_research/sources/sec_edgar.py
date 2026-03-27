@@ -64,7 +64,11 @@ async def fetch_company_filings_sec(
             elif company_name:
                 cik = await _search_cik_by_name(company_name, timeout)
             else:
-                return {"success": False, "error": "Must provide company_name, stock_ticker, or cik", "source": "SEC EDGAR"}
+                return {
+                    "success": False,
+                    "error": "Must provide company_name, stock_ticker, or cik",
+                    "source": "SEC EDGAR",
+                }
 
         if not cik:
             return {
@@ -76,6 +80,7 @@ async def fetch_company_filings_sec(
         # Step 2: Fetch company submissions
         submissions_url = f"{SEC_BASE_URL}/submissions/CIK{cik.zfill(10)}.json"
 
+        await _rate_limit()
         async with httpx.AsyncClient(timeout=timeout) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(submissions_url, headers=headers)
@@ -128,6 +133,7 @@ async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:
     try:
         # Fixed: Use www.sec.gov instead of data.sec.gov
         url = "https://www.sec.gov/files/company_tickers.json"
+        await _rate_limit()
         async with httpx.AsyncClient(timeout=timeout) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(url, headers=headers)
@@ -152,6 +158,7 @@ async def _search_cik_by_name(company_name: str, timeout: float) -> str | None:
     try:
         # Fixed: Use www.sec.gov instead of data.sec.gov
         url = "https://www.sec.gov/files/company_tickers.json"
+        await _rate_limit()
         async with httpx.AsyncClient(timeout=timeout) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(url, headers=headers)
@@ -212,12 +219,14 @@ def _parse_sec_filings(data: dict[str, Any], filing_types: list[str], lookback_d
 
         filing_url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession_no_dashes}/{primary_doc}"
 
-        filings.append({
-            "form_type": form_type,
-            "filing_date": filing_date_str,
-            "accession_number": accession,
-            "filing_url": filing_url,
-        })
+        filings.append(
+            {
+                "form_type": form_type,
+                "filing_date": filing_date_str,
+                "accession_number": accession,
+                "filing_url": filing_url,
+            }
+        )
 
     # Sort by filing date (most recent first)
     filings.sort(key=lambda x: x.get("filing_date", ""), reverse=True)

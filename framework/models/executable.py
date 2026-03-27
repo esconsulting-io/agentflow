@@ -73,6 +73,8 @@ class EventMetadata:
     animation_type: str | None = None
     show_prompt_to_user: bool = False
     show_in_timeline: bool = True
+    show_in_panel: bool = False
+    source_type: str | None = None
     additional_data: dict[str, Any] = field(default_factory=dict)
 
     def with_content_type(self, content_type: str) -> "EventMetadata":
@@ -144,6 +146,7 @@ class ExecutionContext:
     )
     custom_metrics: dict[str, Any] = field(default_factory=dict)
     seq_counter: int = field(default=0)
+    depth: int = field(default=0)
     initial_seq: int | None = field(default=None)
     conversation_history_seq_map: list[int | None] | None = field(default=None)
 
@@ -418,6 +421,7 @@ class Executable(ABC):
                 "source_type": getattr(self, "source_type", None),
                 "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
                 "show_in_timeline": getattr(self, "show_in_timeline", True),
+                "show_in_panel": getattr(self, "show_in_panel", False),
             }
         return dict(self._display_metadata_cache)
 
@@ -497,6 +501,7 @@ class Executable(ABC):
             cancellation_token=cancellation_token,
             user_id=kwargs.get("user_id"),
             initial_seq=initial_seq,
+            depth=kwargs.get("depth", 0),
         )
 
         # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.

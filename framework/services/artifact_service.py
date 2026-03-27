@@ -141,6 +141,7 @@ class ArtifactService:
         artifact_id: str,
         content: dict[str, Any],
         updated_by_part_id: str,
+        expected_version: int | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact).
 
@@ -151,12 +152,17 @@ class ArtifactService:
             artifact_id: The artifact to update
             content: New content to replace existing content
             updated_by_part_id: The agent call_id / part that made this update
+            expected_version: If set, reject the update when the current content's
+                ``version`` field doesn't match (optimistic locking).
 
         Returns:
             Updated ArtifactData or None if artifact not found
+
+        Raises:
+            ValueError: if expected_version doesn't match the stored version
         """
         db = await get_database()
-        return await db.update_artifact_content(artifact_id, content, updated_by_part_id)
+        return await db.update_artifact_content(artifact_id, content, updated_by_part_id, expected_version)
 
     @staticmethod
     async def create_approval_artifact(request: ApprovalRequest) -> ArtifactData | None:

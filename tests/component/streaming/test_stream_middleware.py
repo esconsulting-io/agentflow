@@ -119,7 +119,6 @@ class TestTagRegistries:
             "draft_plan",
             "draft_task",
             "draft_scheduled_task",
-            "draft_account_summary",
             "account_summary",
             "company_news",
         } == STREAMING_ARTIFACT_TYPES

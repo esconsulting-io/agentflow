@@ -10,11 +10,19 @@ import json
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
+from framework.logging.enhanced_logger import get_logger
 from framework.tools.result_cache import get_result_cache
+
+logger = get_logger()
 
 CACHE_THRESHOLD = 10000  # chars of serialized JSON
 
-DEFAULT_TTL_SECONDS = 3600  # 1 hour
+TTL_REALTIME = 600  # 10 min – Slack messages change fast
+TTL_CRM = 1800  # 30 min – CRM records, tasks
+TTL_COMMS = 3600  # 1 hour – emails, meetings
+TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
+
+DEFAULT_TTL_SECONDS = TTL_COMMS
 
 
 # ---------------------------------------------------------------------------
@@ -69,11 +77,7 @@ def _summarize_meetings(result: dict, _tool_name: str) -> dict:
 def _summarize_tasks(result: dict, _tool_name: str) -> dict:
     tasks = result.get("tasks", {})
     data = tasks.get("data", []) if isinstance(tasks, dict) else []
-    total = (
-        tasks.get("pagination", {}).get("total", len(data))
-        if isinstance(tasks, dict)
-        else len(data)
-    )
+    total = tasks.get("pagination", {}).get("total", len(data)) if isinstance(tasks, dict) else len(data)
     return {
         "total": total,
         "fields": list(data[0].keys()) if data else [],
@@ -128,17 +132,17 @@ class _CacheConfig(NamedTuple):
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "run_soql_query": _CacheConfig(_summarize_soql, "records", 1800),
-    "list_records": _CacheConfig(_summarize_records, "records", 1800),
-    "search_records": _CacheConfig(_summarize_records, "records", 1800),
-    "emails": _CacheConfig(_summarize_emails, "emails", 3600),
-    "email_threads": _CacheConfig(_summarize_threads, "threads", 3600),
-    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", 3600),
-    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", 1800),
-    "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages", 600),
-    "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", 600),
-    "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", 86400),
-    "list_views": _CacheConfig(_summarize_views, "views", 86400),
+    "run_soql_query": _CacheConfig(_summarize_soql, "records", TTL_CRM),
+    "list_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
+    "search_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
+    "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS),
+    "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
+    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS),
+    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
+    "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
+    "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
+    "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
+    "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
 }
 
 
@@ -164,12 +168,16 @@ async def cache_large_result(
         return None
 
     cache = get_result_cache()
-    cache_id = await cache.store(
-        conversation_id,
-        result,
-        items_key=config.items_key,
-        ttl_seconds=config.ttl_seconds,
-    )
+    try:
+        cache_id = await cache.store(
+            conversation_id,
+            result,
+            items_key=config.items_key,
+            ttl_seconds=config.ttl_seconds,
+        )
+    except Exception:
+        logger.warning("Cache store failed for %s, skipping cache", tool_name, exc_info=True)
+        return None
     summary = config.summarizer(result, tool_name)
     return {
         "cache_id": cache_id,

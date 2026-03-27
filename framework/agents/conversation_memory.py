@@ -475,7 +475,26 @@ class ConversationMemoryManager:
                 if turn_count > self.config.preserve_recent_turns:
                     break
             msg_count += 1
-        return max(msg_count, self.config.target_conversation_messages)
+        count = max(msg_count, self.config.target_conversation_messages)
+
+        # Expand to include orphaned tool results: if the pruning boundary
+        # lands between a tool-call and its result, pull the pair into recent.
+        split = len(messages) - count
+        if 0 < split < len(messages):
+            boundary_msg = messages[split]
+            role = boundary_msg.get("role")
+            # If the first "old" message is a tool result, its preceding
+            # assistant tool_call is already in recent — pull the result too.
+            if role in ("tool", MessageRole.TOOL if hasattr(MessageRole, "TOOL") else "tool"):
+                count += 1
+            # If the last "old" message is an assistant with tool_calls,
+            # the tool result is the first recent msg — pull the call too.
+            elif split > 0:
+                prev = messages[split - 1]
+                if prev.get("role") == "assistant" and prev.get("tool_calls"):
+                    count += 1
+
+        return min(count, len(messages))
 
     async def _summarize_messages(
         self,

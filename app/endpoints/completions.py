@@ -33,6 +33,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.batch.models import OperationJobResponse
 from framework.batch.processor import process_batch_job
 from framework.knowledge.enrichment import EnrichmentSchema
+from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
@@ -46,6 +47,35 @@ logger = get_logger()
 # Constants
 MAX_SYNC_ITEMS = 50
 MAX_RESULTS_LIMIT = 10_000
+
+_MULTI_LABEL_SCHEMA = strict_json_schema(
+    "multi_label_classification",
+    {"labels": {"type": "array", "items": {"type": "string"}}, "confidence": {"type": "number"}},
+    ["labels", "confidence"],
+)
+_SINGLE_LABEL_SCHEMA = strict_json_schema(
+    "single_label_classification",
+    {"label": {"type": "string"}, "confidence": {"type": "number"}},
+    ["label", "confidence"],
+)
+
+
+def _classification_prompt(categories_str: str, *, multi_label: bool) -> str:
+    """Build the system prompt for classification (single source of truth)."""
+    if multi_label:
+        return (
+            "You are a classification assistant. "
+            f"Classify content into ALL applicable categories from this list: [{categories_str}]. "
+            "Content often belongs to multiple categories - assign all that apply, not just the primary one. "
+            "Return a json object with 'labels' (array of exact category names that apply) "
+            "and 'confidence' (0-1 for overall classification)."
+        )
+    return (
+        "You are a classification assistant. "
+        f"Classify content into EXACTLY ONE of these categories: [{categories_str}]. "
+        "Return a json object with 'label' (must be one of the exact category names) "
+        "and 'confidence' (0-1)."
+    )
 
 
 # =============================================================================
@@ -125,27 +155,20 @@ class CompletionRequest(BaseModel):
         # Classification with categories
         if self.categories and not system_prompt:
             categories_str = ", ".join(self.categories)
-            if self.multi_label:
-                system_prompt = (
-                    f"You are a classification assistant. Classify content into ALL applicable categories from this list: [{categories_str}]. "
-                    f"Content often belongs to multiple categories - assign all that apply, not just the primary one. "
-                    f"Return a json object with 'labels' (array of exact category names that apply) and 'confidence' (0-1 for overall classification)."
-                )
-            else:
-                system_prompt = (
-                    f"You are a classification assistant. Classify content into EXACTLY ONE of these categories: [{categories_str}]. "
-                    f"Return a json object with 'label' (must be one of the exact category names) and 'confidence' (0-1)."
-                )
+            system_prompt = _classification_prompt(categories_str, multi_label=self.multi_label)
+            if not response_format:
+                response_format = _MULTI_LABEL_SCHEMA if self.multi_label else _SINGLE_LABEL_SCHEMA
             if not user_template:
                 user_template = "Classify this content:\n\n{content}"
-            if not response_format:
-                response_format = {"type": "json_object"}
 
         # Summarization with instructions
         if self.summary_instructions and not system_prompt:
             system_prompt = "You are a concise summarization assistant."
             if not user_template:
-                user_template = f"{{content}}\n\nInstructions:\n{self.summary_instructions}\nReturn the summary as short paragraphs."
+                user_template = (
+                    f"{{content}}\n\nInstructions:\n{self.summary_instructions}\n"
+                    "Return the summary as short paragraphs."
+                )
 
         # Extraction with instructions
         if self.extraction_instructions and not system_prompt:
@@ -275,17 +298,7 @@ def _label_request_to_operation(request: LabelRequest) -> CompletionRequest:
     if not request.template and not system_prompt:
         if request.categories:
             categories_str = ", ".join(request.categories)
-            if request.multi_label:
-                system_prompt = (
-                    f"You are a classification assistant. Classify content into ALL applicable categories from this list: [{categories_str}]. "
-                    f"Content often belongs to multiple categories - assign all that apply, not just the primary one. "
-                    f"Return a json object with 'labels' (array of exact category names that apply) and 'confidence' (0-1 for overall classification)."
-                )
-            else:
-                system_prompt = (
-                    f"You are a classification assistant. Classify content into EXACTLY ONE of these categories: [{categories_str}]. "
-                    f"Return a json object with 'label' (must be one of the exact category names) and 'confidence' (0-1)."
-                )
+            system_prompt = _classification_prompt(categories_str, multi_label=request.multi_label)
         else:
             system_prompt = (
                 "You are a classification assistant. Analyze the provided content and return a label. "

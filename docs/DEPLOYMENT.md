@@ -25,25 +25,19 @@ When a new tenant signs up in Syncly, the following must happen:
 
 ## Provisioning Options
 
-### Option 1: API Endpoint (Recommended for Integration)
+### Option 1: CLI Script (Primary)
 
-Call the AgentFlow API from your main Syncly backend when a tenant signs up:
+For manual provisioning or CI/CD pipelines:
 
 ```bash
-curl -X POST https://agentflow.yourdomain.com/admin/tenant/provision \
-  -H "Content-Type: application/json" \
-  -d '{"tenant": "new-customer"}'
-```
+cd agentflow
+source .venv/bin/activate
+export DATABASE_URL="postgresql://user:pass@aurora-host:5432/postgres"
+export POSTGRES_HOST="aurora-host"
+export POSTGRES_USER="user"
+export POSTGRES_PASSWORD="pass"
 
-Response:
-```json
-{
-  "tenant": "new-customer",
-  "database_created": true,
-  "migrations_run": true,
-  "data_seeded": true,
-  "errors": []
-}
+python -m framework.database.tenant_provisioning new-tenant
 ```
 
 ### Option 2: AWS Lambda
@@ -56,7 +50,6 @@ import asyncio
 import os
 
 def handler(event, context):
-    # Set connection params from event or secrets
     os.environ["POSTGRES_HOST"] = event.get("db_host") or os.environ.get("AURORA_HOST")
     os.environ["POSTGRES_USER"] = event.get("db_user") or os.environ.get("AURORA_USER")
     os.environ["POSTGRES_PASSWORD"] = event.get("db_password") or os.environ.get("AURORA_PASSWORD")
@@ -71,26 +64,6 @@ def handler(event, context):
         "statusCode": 200 if not result["errors"] else 500,
         "body": result
     }
-```
-
-### Option 3: CLI Script
-
-For manual provisioning or CI/CD pipelines:
-
-```bash
-# From agentflow directory
-cd agentflow
-source .venv/bin/activate
-export DATABASE_URL="postgresql://user:pass@aurora-host:5432/postgres"
-export POSTGRES_HOST="aurora-host"
-export POSTGRES_USER="user"
-export POSTGRES_PASSWORD="pass"
-
-# Provision new tenant
-python -m framework.database.tenant_provisioning new-tenant
-
-# Check status
-curl http://localhost:8000/admin/tenant/status/new-tenant
 ```
 
 ## ECS/Terraform Integration
@@ -164,12 +137,6 @@ TENANT=$tenant python scripts/db_migrate.py
 # Option B: explicit two-step flow
 TENANT=$tenant alembic upgrade head
 TENANT=$tenant python scripts/sync_code_to_db.py
-```
-
-Or call the sync endpoint per tenant after migrations:
-
-```bash
-curl -X POST https://agentflow.domain.com/admin/tenant/sync/$tenant
 ```
 
 Direct calls to `seed_system_agents.py` and `seed_system_tools.py` are internal building blocks; use `sync_code_to_db.py` (or `db_migrate.py`) as the operational entry point.

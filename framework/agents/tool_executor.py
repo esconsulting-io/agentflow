@@ -33,6 +33,8 @@ logger = get_logger()
 # Strong references to fire-and-forget tasks to prevent GC before completion.
 _background_tasks: set[asyncio.Task] = set()
 
+MAX_SUB_AGENT_DEPTH = 10
+
 
 def remap_history_seq_map(
     *,
@@ -179,7 +181,14 @@ class ToolExecutor:
             tool_args: dict[str, Any],
             display_metadata: dict[str, Any] | None,
             execution_status: str,
+            extra_additional_data: dict[str, Any] | None = None,
         ) -> None:
+            additional = {
+                "non_blocking": True,
+                "execution_status": execution_status,
+            }
+            if extra_additional_data:
+                additional.update(extra_additional_data)
             await event_queue.put(
                 Event.start(
                     call_id=tool_call_id,
@@ -198,10 +207,9 @@ class ToolExecutor:
                         content_type=(display_metadata or {}).get("content_type") or "json",
                         show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),
                         show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
-                        additional_data={
-                            "non_blocking": True,
-                            "execution_status": execution_status,
-                        },
+                        show_in_panel=(display_metadata or {}).get("show_in_panel", False),
+                        source_type=(display_metadata or {}).get("source_type"),
+                        additional_data=additional,
                     ),
                     seq=context.next_seq(),
                 )
@@ -266,6 +274,7 @@ class ToolExecutor:
             raw_args: str,
             display_metadata: dict[str, Any] | None,
             extra_config: dict[str, Any] | None = None,
+            extra_additional_data: dict[str, Any] | None = None,
         ) -> dict[str, str]:
             """Shared non-blocking dispatch for tools and sub-agents."""
             job_id = f"{job_id_prefix}_{tool_call_id}"
@@ -279,6 +288,7 @@ class ToolExecutor:
                     tool_args=tool_args,
                     display_metadata=display_metadata,
                     execution_status=existing_status,
+                    extra_additional_data=extra_additional_data,
                 )
                 result = _build_non_blocking_result(status=existing_status, job_id=job_id, tool_call_id=tool_call_id)
                 tool_results[tool_call_id] = {
@@ -328,6 +338,7 @@ class ToolExecutor:
                 tool_args=tool_args,
                 display_metadata=display_metadata,
                 execution_status="queued",
+                extra_additional_data=extra_additional_data,
             )
             result = _build_non_blocking_result(status="queued", job_id=job_id, tool_call_id=tool_call_id)
             tool_results[tool_call_id] = {
@@ -424,6 +435,11 @@ class ToolExecutor:
                 # Sub-agents must run through the native sub-agent path to avoid
                 # duplicate lifecycle emission from wrapper-tool + sub-agent run.
                 if is_sub_agent:
+                    if context.depth >= MAX_SUB_AGENT_DEPTH:
+                        raise ValueError(
+                            f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
+                            f"possible recursive delegation cycle involving '{tool_name}'"
+                        )
                     sub_agent = self.sub_agents[tool_name]
                     # Write the delegated query as a user part inside the sub-agent scope
                     delegated_query = (
@@ -489,6 +505,12 @@ class ToolExecutor:
                             _record_context_error("sub-agent DB setup gather", e)
 
                     if not tool_blocking:
+                        logger.info(
+                            "Dispatching non-blocking sub-agent '%s' (call_id=%s, depth=%d)",
+                            tool_name,
+                            tool_call_id,
+                            context.depth,
+                        )
                         final_result = await _dispatch_non_blocking(
                             role="sub_agent",
                             job_id_prefix="sub_agent",
@@ -525,9 +547,13 @@ class ToolExecutor:
                             reasoning_effort=reasoning_effort,
                             request_context=request_context,
                             cancellation_token=context.cancellation_token,
+                            depth=context.depth + 1,
                         )
                 elif tool_obj is not None:
                     if not tool_blocking:
+                        _extra_data: dict[str, Any] | None = None
+                        if getattr(tool_obj, "requires_approval", False):
+                            _extra_data = {"require_approval": True}
                         final_result = await _dispatch_non_blocking(
                             role="tool",
                             job_id_prefix="tool",
@@ -537,6 +563,7 @@ class ToolExecutor:
                             tool_args=tool_args,
                             raw_args=raw_args,
                             display_metadata=display_metadata,
+                            extra_additional_data=_extra_data,
                         )
                         return
                     else:
@@ -587,32 +614,41 @@ class ToolExecutor:
 
                         is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
 
-                        # Persist interaction events before call_id rewrite so they
-                        # store under the tool's original call_id. _tool_events in
-                        # conversations.py reconstructs them on refresh via this
-                        # same child-part structure used by _persist_background_interaction_event.
+                        # Persist interaction events in the background so the
+                        # approval/question event reaches the client immediately.
+                        # Uses the original call_id (before rewrite) so
+                        # _tool_events in conversations.py can reconstruct them.
                         if is_user_interaction_event and context.conversation_id and not is_sub_agent:
-                            try:
-                                payload = (
-                                    event_with_seq.content
-                                    if isinstance(event_with_seq.content, dict)
-                                    else {"value": event_with_seq.content}
-                                )
-                                await ExecutionService.record_text_segment(
-                                    conversation_id=context.conversation_id,
-                                    call_id=event_with_seq.call_id,
-                                    parent_call_id=event_with_seq.call_id,
-                                    root_call_id=context.root_call_id,
-                                    content="",
-                                    seq=event_with_seq.seq,
-                                    extra_metadata={
-                                        "interaction_event_type": event_with_seq.type.value,
-                                        "interaction_payload": payload,
-                                    },
-                                    part_id=f"fg_interaction_{event_with_seq.call_id}_{event_with_seq.seq}",
-                                )
-                            except Exception:
-                                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+                            _ie = event_with_seq
+                            _ic = context.conversation_id
+                            _ir = context.root_call_id
+
+                            async def _persist_interaction(ie=_ie, ic=_ic, ir=_ir) -> None:
+                                try:
+                                    payload = (
+                                        ie.content
+                                        if isinstance(ie.content, dict)
+                                        else {"value": ie.content}
+                                    )
+                                    await ExecutionService.record_text_segment(
+                                        conversation_id=ic,
+                                        call_id=ie.call_id,
+                                        parent_call_id=ie.call_id,
+                                        root_call_id=ir,
+                                        content="",
+                                        seq=ie.seq,
+                                        extra_metadata={
+                                            "interaction_event_type": ie.type.value,
+                                            "interaction_payload": payload,
+                                        },
+                                        part_id=f"fg_interaction_{ie.call_id}_{ie.seq}",
+                                    )
+                                except Exception:
+                                    logger.warning("Failed to persist foreground interaction event", exc_info=True)
+
+                            _task = asyncio.create_task(_persist_interaction())
+                            _background_tasks.add(_task)
+                            _task.add_done_callback(_background_tasks.discard)
 
                         # When verbose=False, nested events are suppressed, but
                         # user-interaction events (approvals, questions) must

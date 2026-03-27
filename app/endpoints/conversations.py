@@ -315,6 +315,8 @@ def _build_timeline_from_parts(
                     "execution_status": execution_status,
                     "show_prompt_to_user": dm.get("show_prompt_to_user", False),
                     "show_in_timeline": dm.get("show_in_timeline", True),
+                    "show_in_panel": dm.get("show_in_panel", False),
+                    "source_type": dm.get("source_type"),
                 },
                 "timestamp": ep.started_at.isoformat() if ep.started_at else None,
                 "call_type": call_type,

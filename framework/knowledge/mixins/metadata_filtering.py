@@ -13,8 +13,10 @@ class MetadataFilterMixin:
     """Mixin for metadata filtering in vector search."""
 
     def matches_metadata_filters(self, metadata: dict[str, Any], filters: dict[str, Any] | None) -> bool:
-        if not filters or not metadata:
-            return False
+        if not filters:
+            return True  # No filters = match everything
+        if not metadata:
+            return False  # Has filters but no metadata = no match
 
         def eval_filter(obj: dict[str, Any], flt: Any) -> bool:
             if isinstance(flt, dict) and any(k in flt for k in ("$and", "$or", "$not")):

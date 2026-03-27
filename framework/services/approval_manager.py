@@ -35,6 +35,7 @@ class ApprovalManager:
         self.pending_requests: dict[str, ApprovalRequest] = {}
         self.response_futures: dict[str, asyncio.Future] = {}
         self.timeout_tasks: dict[str, asyncio.Task] = {}
+        self._background_tasks: set[asyncio.Task] = set()
         self.approval_stats: dict[str, ApprovalStats] = {}
         self.auto_approval_cache: set[str] = set()
         self.default_config = ApprovalConfig()
@@ -48,9 +49,9 @@ class ApprovalManager:
         """Register a request as pending and return the future the caller should await."""
         config = config or self.default_config
         self.pending_requests[request.id] = request
-        await self._ensure_persisted_request(request)
-        if self.redis:
-            await self._store_request_in_redis(request)
+        task = asyncio.create_task(self._persist_request_background(request))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
         loop = asyncio.get_running_loop()
         future = loop.create_future()
@@ -352,6 +353,18 @@ class ApprovalManager:
         if stats.success_rate < 0.9 and request.tool_id in self.auto_approval_cache:
             self.auto_approval_cache.remove(request.tool_id)
 
+    async def _persist_request_background(self, request: ApprovalRequest):
+        """Persist approval artifact and Redis state without blocking the caller."""
+        try:
+            await self._ensure_persisted_request(request)
+        except Exception:
+            logger.warning("Failed to persist approval artifact for %s", request.id, exc_info=True)
+        try:
+            if self.redis:
+                await self._store_request_in_redis(request)
+        except Exception:
+            logger.warning("Failed to store approval in Redis for %s", request.id, exc_info=True)
+
     async def _ensure_persisted_request(self, request: ApprovalRequest):
         """Ensure a conversation-scoped approval has a durable artifact row."""
         if not request.conversation_id:
@@ -391,15 +404,26 @@ class ApprovalManager:
         await ArtifactService.update_approval_artifact_state(request.id, state)
 
     async def _resolve_request(self, request: ApprovalRequest, response: ApprovalResponse):
-        """Persist the terminal state and resolve any live waiter."""
-        await self._persist_response_state(request, response)
+        """Persist the terminal state and resolve any live waiter.
+
+        Guards against the race between timeout and user response:
+        set_result is synchronous and atomic within the event loop, so we
+        attempt it first.  Only the caller that wins the set_result race
+        persists, preventing double-write of conflicting terminal states.
+        """
         future = self.response_futures.get(request.id)
-        if future and not future.done():
+        if future is not None:
+            if future.done():
+                logger.info("Approval %s already resolved, ignoring %s", request.id, response.status)
+                return
             try:
                 future.set_result(response)
             except asyncio.InvalidStateError:
-                logger.info("Approval %s future already resolved (concurrent response race)", request.id)
+                logger.info("Approval %s future resolved concurrently", request.id)
+                return
+            await self._persist_response_state(request, response)
             return  # waiter's finally block handles cleanup
+        await self._persist_response_state(request, response)
         await self._cleanup_request(request.id)
 
     async def _cleanup_request(self, request_id: str):

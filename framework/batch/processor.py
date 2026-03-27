@@ -907,6 +907,18 @@ async def _execute_background_job(
             timeout_seconds=timeout_seconds,
         )
         success = not (isinstance(background_result, dict) and "error_message" in background_result)
+        if not success:
+            logger.error(
+                "Background %s job failed via event stream",
+                role,
+                extra={
+                    "job_id": job_id,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "error_message": background_result.get("error_message") if isinstance(background_result, dict) else str(background_result),
+                    "error_type": background_result.get("error_type") if isinstance(background_result, dict) else None,
+                },
+            )
         await save_results(job_id, _single_result(success, background_result))
     except OperationCancelled:
         background_result = {
@@ -927,6 +939,21 @@ async def _execute_background_job(
             await save_results(job_id, _single_result(False, background_result))
         except Exception as e:
             logger.warning("Failed to save timeout result for %s job %s: %s", role, job_id, e)
+    except asyncio.CancelledError:
+        background_result = {
+            "error_message": "Background job was cancelled by the task scheduler",
+            "error_type": "CancelledError",
+        }
+        logger.warning(
+            "Background %s job cancelled externally (CancelledError)",
+            role,
+            extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
+        )
+        try:
+            await save_results(job_id, _single_result(False, background_result))
+        except Exception as e:
+            logger.warning("Failed to save cancellation result for %s job %s: %s", role, job_id, e)
+        raise
     except Exception as exc:
         background_result = {
             "error_message": str(exc),

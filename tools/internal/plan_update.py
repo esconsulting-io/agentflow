@@ -145,9 +145,7 @@ async def update_plan(
             (
                 int(sid.split("_", 1)[1])
                 for sid in (step.get("id", "") for step in normalized_steps)
-                if isinstance(sid, str)
-                and sid.startswith("step_")
-                and sid.split("_", 1)[1].isdigit()
+                if isinstance(sid, str) and sid.startswith("step_") and sid.split("_", 1)[1].isdigit()
             ),
             default=0,
         )
@@ -199,11 +197,15 @@ async def update_plan(
         "steps": normalized_steps,
     }
 
-    updated_artifact = await ArtifactService.update_artifact_content(
-        artifact_id=plan_artifact.artifact_id,
-        content=updated_content,
-        updated_by_part_id=message_id,
-    )
+    try:
+        updated_artifact = await ArtifactService.update_artifact_content(
+            artifact_id=plan_artifact.artifact_id,
+            content=updated_content,
+            updated_by_part_id=message_id,
+            expected_version=version,
+        )
+    except ValueError as e:
+        raise ToolError(tool_name="update_plan", message=str(e)) from e
     if not updated_artifact:
         raise ToolError(
             tool_name="update_plan",

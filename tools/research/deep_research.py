@@ -42,7 +42,12 @@ MAX_RECENT_QUERIES = 5
 
 
 # Utility functions to reduce code duplication
-async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[str, Any]) -> dict[str, Any]:
+async def _parse_llm_json_response(
+    llm_service: Any,
+    prompt: str,
+    config: dict[str, Any],
+    response_format: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Common function to handle LLM JSON responses with consistent error handling.
 
@@ -50,6 +55,7 @@ async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[s
         llm_service: The LLM service instance
         prompt: The prompt to send to the LLM
         config: LLM configuration dictionary (from config.py)
+        response_format: Optional response format override. Defaults to json_object mode.
 
     Returns:
         Parsed JSON response as dictionary
@@ -68,7 +74,7 @@ async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[s
             model=model,
             temperature=temperature,
             stream=False,
-            response_format={"type": "json_object"},
+            response_format=response_format or {"type": "json_object"},
         )
 
         content = response.choices[0].message.content

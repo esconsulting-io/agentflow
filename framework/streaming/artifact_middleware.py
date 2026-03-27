@@ -14,6 +14,7 @@ Two categories of tags are handled:
    pass through immediately.
 """
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -35,6 +36,11 @@ from framework.streaming.plan_payload import (
 )
 
 logger = get_logger()
+
+_EXPIRED_CACHE_MSG = (
+    "\n\n*The cached data ({cache_id}) is no longer available. "
+    "Please re-run the original query to get fresh results.*\n\n"
+)
 
 # Explicitly define buffered tags in middleware (unbuffered tags pass through).
 BUFFERED_TAGS = ALL_BUFFERED_TAGS - UNBUFFERED_UI_COMPONENT_TAGS
@@ -158,43 +164,62 @@ class ArtifactMiddleware:
         if not matches:
             return
 
+        # Collect cache lookups to run in parallel
+        fetch_tasks: list[tuple[int, str, str, re.Match, asyncio.Task]] = []
+        for i, match in enumerate(matches):
+            if self._is_position_inside_markdown_code(match.start()):
+                continue
+            tag_name = match.group(1)
+            cache_id = match.group(3)
+            if tag_name == "table":
+                task = asyncio.create_task(cache.get_items(self.conversation_id, cache_id))
+            else:
+                task = asyncio.create_task(cache.get(self.conversation_id, cache_id))
+            fetch_tasks.append((i, tag_name, cache_id, match, task))
+
+        # Await all DB lookups concurrently
+        if fetch_tasks:
+            await asyncio.gather(*(t[-1] for t in fetch_tasks), return_exceptions=True)
+
+        fetched: dict[int, Any] = {}
+        for i, _tag_name, cache_id, _match, task in fetch_tasks:
+            exc = task.exception() if task.done() else None
+            if exc is not None:
+                logger.warning("Cache lookup failed for %s: %s", cache_id, exc)
+                fetched[i] = None  # treat as expired
+            else:
+                fetched[i] = task.result()
+
+        # Build output
         parts: list[str] = []
         last_end = 0
 
-        for match in matches:
-            parts.append(self.buffer[last_end:match.start()])
+        for i, match in enumerate(matches):
+            parts.append(self.buffer[last_end : match.start()])
 
-            if self._is_position_inside_markdown_code(match.start()):
+            if i not in fetched:
                 parts.append(match.group(0))
             else:
                 tag_name = match.group(1)
                 cache_id = match.group(3)
+                data = fetched[i]
 
                 other_attrs = f"{match.group(2)} {match.group(4)}".strip()
                 attr_str = f" {other_attrs}" if other_attrs else ""
 
-                if tag_name == "table":
-                    items = await cache.get_items(self.conversation_id, cache_id)
-                    if items is None:
-                        logger.warning("Cache ref %s expired or missing for conversation %s", cache_id, self.conversation_id)
-                        parts.append(
-                            f"\n\n*The cached data ({cache_id}) is no longer available. "
-                            "Please re-run the original query to get fresh results.*\n\n"
-                        )
-                    else:
-                        data_json = json.dumps(items, default=str)
-                        parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
+                if data is None:
+                    logger.warning(
+                        "Cache ref %s expired or missing for conversation %s",
+                        cache_id,
+                        self.conversation_id,
+                    )
+                    parts.append(_EXPIRED_CACHE_MSG.format(cache_id=cache_id))
+                elif tag_name == "table":
+                    data_json = json.dumps(data, default=str)
+                    parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
                 else:
-                    full_data = await cache.get(self.conversation_id, cache_id)
-                    if full_data is None:
-                        logger.warning("Cache ref %s expired or missing for conversation %s", cache_id, self.conversation_id)
-                        parts.append(
-                            f"\n\n*The cached data ({cache_id}) is no longer available. "
-                            "Please re-run the original query to get fresh results.*\n\n"
-                        )
-                    else:
-                        data_json = json.dumps(full_data, default=str)
-                        parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")
+                    data_json = json.dumps(data, default=str)
+                    parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")
 
             last_end = match.end()
 
@@ -1021,10 +1046,16 @@ class ArtifactMiddleware:
             Any remaining buffer content
         """
         if self.in_tag:
-            # Stream ended with incomplete tag - emit raw
+            # Stream ended with incomplete tag — strip the opening tag to avoid
+            # sending malformed XML to the frontend.
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             await self._mark_incomplete_streaming_artifact_as_error("stream_end_with_incomplete_tag")
-            output = self.buffer
+            # Remove the leading <tag_type ...> so the client gets plain text, not broken XML
+            output = re.sub(
+                rf"^<{re.escape(self.tag_type)}[^>]*>",
+                "",
+                self.buffer,
+            )
             self.buffer = ""
             self._advance_markdown_code_context(output)
             self._reset_current_tag_state()

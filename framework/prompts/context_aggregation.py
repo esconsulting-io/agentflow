@@ -231,7 +231,7 @@ def _format_entity_tags(
     for ent in entities:
         if not isinstance(ent, dict):
             continue
-        system = _safe_str(ent.get("system") or "salesforce")
+        system = _safe_str(ent.get("system") or "crm")
         ent_type = _safe_str(ent.get("type") or "")
         ent_id = _safe_str(ent.get("id") or "")
         name = _safe_str(ent.get("name") or "")
@@ -330,7 +330,7 @@ def build_llm_input_with_context_tags(
     if entities:
         enrichment["entities"] = [
             {
-                "system": _safe_str(e.get("system") or "salesforce"),
+                "system": _safe_str(e.get("system") or "crm"),
                 "type": _safe_str(e.get("type") or ""),
                 "id": _safe_str(e.get("id") or ""),
                 "name": _safe_str(e.get("name") or ""),

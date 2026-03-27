@@ -12,6 +12,7 @@ each tenant gets their own PostgreSQL database. This means:
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -812,7 +813,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to search attachments: {e}")
             raise
 
-    async def update_attachment_part(self, attachment_id: str, part_id: str) -> bool:
+    async def update_attachment_part(
+        self, attachment_id: str, part_id: str, conversation_id: str | None = None
+    ) -> bool:
         """Link an attachment to a conversation part after the part is created."""
         try:
             async with self.async_session_factory() as session:
@@ -821,6 +824,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return False
 
                 db_attachment.part_id = part_id
+                if conversation_id and not db_attachment.conversation_id:
+                    db_attachment.conversation_id = conversation_id
                 await session.commit()
                 return True
 
@@ -925,7 +930,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def update_artifact_content(
-        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str
+        self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
+        expected_version: int | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
@@ -933,6 +939,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_artifact = await session.get(Artifact, artifact_id)
                 if not db_artifact:
                     return None
+
+                if expected_version is not None:
+                    stored = db_artifact.content
+                    stored_ver = stored.get("version") if isinstance(stored, dict) else None
+                    if stored_ver is not None and stored_ver != expected_version:
+                        raise ValueError(
+                            f"Optimistic lock failed: artifact {artifact_id} version is "
+                            f"{stored_ver}, expected {expected_version} (concurrent update?)"
+                        )
 
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
@@ -1173,7 +1188,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     logger.info(f"Updated agent '{db_agent.name}' (ID: {db_agent.agent_id})")
                 else:
                     # Create new agent
-                    import uuid
 
                     agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
                     normalized_name = str(agent_data.get("name") or "").strip()
@@ -1315,11 +1329,10 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def create_tool(self, tool_data: dict[str, Any]) -> dict[str, Any]:
         """Create a new tool."""
-        import uuid as uuid_module
 
         try:
             async with self.async_session_factory() as session:
-                tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
+                tool_id = tool_data.get("tool_id") or str(uuid.uuid4())
                 now = utc_now_naive()
 
                 db_tool = ToolModel(
@@ -1482,9 +1495,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     logger.info(f"Updated tool '{db_tool.name}' (ID: {db_tool.tool_id})")
                 else:
                     # Create new tool
-                    import uuid as uuid_module
 
-                    tool_id = tool_data.get("tool_id") or str(uuid_module.uuid4())
+                    tool_id = tool_data.get("tool_id") or str(uuid.uuid4())
 
                     db_tool = ToolModel(
                         tool_id=tool_id,
@@ -1534,12 +1546,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
         """Assign a tool to an agent in the agent_tools junction table."""
-        import json
 
         try:
             async with self.async_session_factory() as session:
-                from sqlalchemy import text
-
                 # Serialize config to JSON string for asyncpg
                 config_json = json.dumps(config or {})
                 await session.execute(
@@ -1564,8 +1573,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get all tool names assigned to an agent."""
         try:
             async with self.async_session_factory() as session:
-                from sqlalchemy import text
-
                 result = await session.execute(
                     text("SELECT tool_name FROM agent_tools WHERE agent_id = :agent_id AND is_active = true"),
                     {"agent_id": agent_id},
@@ -1581,12 +1588,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def assign_kb_to_agent(self, agent_id: str, kb_id: str, config: dict[str, Any] | None = None) -> bool:
         """Assign a knowledge base to an agent in the agent_kbs junction table."""
-        import json
 
         try:
             async with self.async_session_factory() as session:
-                from sqlalchemy import text
-
                 # Serialize config to JSON string for asyncpg
                 config_json = json.dumps(config or {})
                 await session.execute(
@@ -1611,8 +1615,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Remove a knowledge base assignment from an agent (sets is_active=false)."""
         try:
             async with self.async_session_factory() as session:
-                from sqlalchemy import text
-
                 result = await session.execute(
                     text("""
                         UPDATE agent_kbs
@@ -1634,8 +1636,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get all knowledge base IDs assigned to an agent."""
         try:
             async with self.async_session_factory() as session:
-                from sqlalchemy import text
-
                 result = await session.execute(
                     text("SELECT kb_id::text FROM agent_kbs WHERE agent_id = :agent_id AND is_active = true"),
                     {"agent_id": agent_id},
@@ -1657,6 +1657,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         name=agent.name,
                         description=agent.description,
                         icon=agent.icon,
+                        icon_type=getattr(agent, "icon_type", "heroicon"),
                         tool_count=agent.tool_count,
                         sub_agent_count=agent.sub_agent_count,
                         llm_config=agent.llm_config,
