@@ -1,33 +1,13 @@
 """
 Context writer for persisting ``system_context`` conversation parts.
 
-Provides a generic writer plus artifact-specific helpers that format the
-``<system_context>`` content and delegate to ``ConversationService``.
+Artifact-specific helpers that format ``<system_context>`` content and
+delegate to ``ConversationService.add_system_context_part``.
 """
 
 from __future__ import annotations
 
-from typing import Any
-
-from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-
-logger = get_logger()
-
-
-async def write_system_context_part(
-    conversation_id: str,
-    content: str,
-    part_id: str,
-    extra_metadata: dict[str, Any],
-) -> None:
-    """Persist a ``system_context`` part.  Generic entry point for any source."""
-    await ConversationService.add_system_context_part(
-        conversation_id=conversation_id,
-        content=content,
-        part_id=part_id,
-        extra_metadata=extra_metadata,
-    )
 
 
 async def write_artifact_summary_part(
@@ -48,7 +28,7 @@ async def write_artifact_summary_part(
         "</artifact_summary>\n"
         "</system_context>"
     )
-    await write_system_context_part(
+    await ConversationService.add_system_context_part(
         conversation_id=conversation_id,
         content=content,
         part_id=f"ctx_summary_{artifact_id}",
@@ -79,7 +59,7 @@ async def write_artifact_action_part(
         "</artifact_action>\n"
         "</system_context>"
     )
-    await write_system_context_part(
+    await ConversationService.add_system_context_part(
         conversation_id=conversation_id,
         content=content,
         part_id=f"ctx_action_{artifact_id}_{action_name}",

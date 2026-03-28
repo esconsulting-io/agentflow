@@ -464,9 +464,9 @@ class ConversationMemoryManager:
     @staticmethod
     async def _write_compaction_context(conversation_id: str, covered_until_seq: int) -> None:
         try:
-            from framework.artifacts.context_writer import write_system_context_part
+            from framework.services.conversation_service import ConversationService
 
-            await write_system_context_part(
+            await ConversationService.add_system_context_part(
                 conversation_id=conversation_id,
                 content=(
                     "<system_context>\n"
