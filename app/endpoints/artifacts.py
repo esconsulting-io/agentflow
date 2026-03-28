@@ -13,8 +13,8 @@ from pydantic import BaseModel
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
-from framework.artifacts import ARTIFACTS
-from framework.artifacts.context_writer import write_artifact_action_part
+from framework.artifacts import ARTIFACTS, derive_status
+from framework.artifacts.context_writer import write_artifact_action_part, write_artifact_summary_part
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
@@ -492,6 +492,29 @@ async def update_artifact_content(
     )
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    spec = ARTIFACTS.get(updated.artifact_type)
+    if spec:
+        try:
+            content_dict = updated.content if isinstance(updated.content, dict) else {}
+            state_dict = updated.state if isinstance(updated.state, dict) else {}
+            summary = spec.summary_fn(content_dict, state_dict)
+            if summary:
+                summary = (
+                    f'[artifact_id="{artifact_id}" — call get_artifact_content '
+                    f"for full content]\n{summary}"
+                )
+                await write_artifact_summary_part(
+                    conversation_id=updated.conversation_id,
+                    artifact_id=artifact_id,
+                    artifact_type=updated.artifact_type,
+                    label=spec.label,
+                    status=derive_status(spec, state_dict),
+                    summary=summary,
+                )
+        except Exception as e:
+            logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
+
     return _artifact_to_response(updated)
 
 
