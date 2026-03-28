@@ -434,7 +434,7 @@ class _HistoryRebuilder:
 
         extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
         cached = extra.get("cached_tool_result")
-        if cached:
+        if cached is not None:
             return serialize_tool_result(cached, source.tool_name)
 
         if source.output_data:

@@ -374,7 +374,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_part = await session.get(ConversationPart, part_id)
                 if not db_part:
-                    logger.error(f"Conversation part {part_id} not found")
+                    logger.debug(f"Conversation part {part_id} not found")
                     return None
 
                 for key, value in updates.items():

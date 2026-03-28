@@ -201,18 +201,17 @@ Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly`
 Never wrap XML in code fences.
 
 ## Runtime Context
-The runtime inserts `<system_context>` blocks into a subsequent user message in the conversation at three points:
+The runtime persists `<system_context>` blocks as separate conversation parts that appear as user-role messages at three points:
 
-1. After you render an artifact, a brief summary describes what was shown.
+1. After you render an artifact, a summary event describes what was shown.
    The user sees the full interactive artifact; you receive a compact summary.
    Use it to answer follow-up questions without making additional tool calls.
 
 2. When the user interacts with an artifact (sends an email, schedules a
-   meeting, creates a task, etc.), a notification describes the action and current state.
+   meeting, creates a task, etc.), a notification event describes the action and current state.
 
-3. When conversation history is compacted, a note appears after the summary
-   confirming what was summarized. Use `search_past_conversations` if you
-   need specific details the summary does not cover.
+3. When conversation history is compacted, a note event confirms what was summarized.
+   Use `search_past_conversations` if you need specific details the summary does not cover.
 
 Guidance:
 - For display-only requests: emit the artifact + a brief response.
