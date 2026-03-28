@@ -81,6 +81,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 )
 async def company_news(
     account_id: str,
+    company_name: str | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """
@@ -94,32 +95,38 @@ async def company_news(
 
     Args:
         account_id: The Syncly account ID.
+        company_name: Company name override. If omitted, looked up from the account record.
         force_refresh: Skip cached results and regenerate.
     """
-    data = await execute_graphql(
-        "SynclyAccount",
-        SYNCLY_ACCOUNT,
-        {"accountId": account_id},
-        tool_name="company_news",
-    )
-    account = (data or {}).get("synclyAccount") or {}
-    company_name = account.get("name")
-    domain: str | None = account.get("domain")
-    if not company_name:
-        raise ToolError(
-            f"Could not resolve company name for account {account_id}.",
-            tool_name="company_news",
-            error_type="NOT_FOUND",
-        )
+    domain: str | None = None
+    account_uuid: str | None = None
 
-    if not force_refresh:
-        cached = await read_account_field(account_id, "company_news", tool_name="company_news")
+    if not company_name:
+        data = await execute_graphql(
+            "SynclyAccount",
+            SYNCLY_ACCOUNT,
+            {"accountId": account_id},
+            tool_name="company_news",
+        )
+        account = (data or {}).get("synclyAccount") or {}
+        company_name = account.get("name")
+        domain = account.get("domain")
+        account_uuid = account.get("uuid")
+        if not company_name:
+            raise ToolError(
+                f"Could not resolve company name for account {account_id}.",
+                tool_name="company_news",
+                error_type="NOT_FOUND",
+            )
+
+    if not force_refresh and account_uuid:
+        cached = await read_account_field(account_uuid, "company_news", tool_name="company_news")
         if cached:
             try:
                 parsed = json.loads(cached)
                 if isinstance(parsed, dict) and parsed.get("summary"):
                     generated_at = await read_account_field(
-                        account_id, "company_news_generated_at", tool_name="company_news"
+                        account_uuid, "company_news_generated_at", tool_name="company_news"
                     )
                     return {
                         "account_id": account_id,
@@ -174,20 +181,23 @@ async def company_news(
     summary_text, sources = _parse_synthesis_response(content)
 
     try:
-        payload = json.dumps({
-            "summary": summary_text,
-            "sources": sources,
-            "sec_filings": sec_filings,
-            "search_query": search_query,
-            "provider": "perplexity",
-        })
-        await write_account_field(account_id, "company_news", payload, tool_name="company_news")
-        await write_account_field(
-            account_id,
-            "company_news_generated_at",
-            datetime.now(timezone.utc).isoformat(),
-            tool_name="company_news",
-        )
+        if account_uuid:
+            payload = json.dumps({
+                "summary": summary_text,
+                "sources": sources,
+                "sec_filings": sec_filings,
+                "search_query": search_query,
+                "provider": "perplexity",
+            })
+            await write_account_field(account_uuid, "company_news", payload, tool_name="company_news")
+            await write_account_field(
+                account_uuid,
+                "company_news_generated_at",
+                datetime.now(timezone.utc).isoformat(),
+                tool_name="company_news",
+            )
+        else:
+            logger.info("Skipping field persistence: no Syncly UUID for account %s", account_id)
     except Exception as e:
         logger.warning("Failed to persist company news fields: %s", e)
 
