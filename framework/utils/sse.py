@@ -219,6 +219,11 @@ def create_sse_response(
         # Lazy import to avoid circular import at module import time:
         # framework.models.executable -> framework.utils.serialization -> framework.utils.sse
         from framework.models.executable import Event
+        from framework.observability.metrics import MetricsClient as _SSEMetrics
+
+        _sse_metrics = _SSEMetrics.get()
+        _sse_start = time.perf_counter()
+        _sse_metrics.increment("sse.connections_opened")
 
         last_heartbeat = time.time()
         connection_start = time.monotonic()
@@ -356,16 +361,19 @@ def create_sse_response(
         except asyncio.CancelledError:
             # Client disconnected — cancel the agent so it stops consuming LLM tokens
             logger.debug("SSE stream cancelled (client disconnect, root_call_id=%s)", last_root_call_id)
+            _sse_metrics.increment("sse.disconnects", tags=["reason:cancelled"])
             await _cancel_agent_on_disconnect()
             raise
         except GeneratorExit:
             logger.debug("SSE generator exit (client disconnect, root_call_id=%s)", last_root_call_id)
+            _sse_metrics.increment("sse.disconnects", tags=["reason:generator_exit"])
             if last_root_call_id:
                 with contextlib.suppress(RuntimeError):
                     asyncio.get_running_loop().create_task(_cancel_agent_on_disconnect())
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)
+            _sse_metrics.increment("sse.disconnects", tags=["reason:error"])
 
             # Send standardized error event using the tracked root call_id so the
             # frontend can match it to the active operation and clear loading state.
@@ -374,6 +382,10 @@ def create_sse_response(
                 error_event["root_call_id"] = last_root_call_id
             error_event.setdefault("seq", seq)
             yield f"data: {json.dumps(error_event)}\n\n"
+        finally:
+            _sse_duration = time.perf_counter() - _sse_start
+            _sse_metrics.histogram("sse.duration_seconds", _sse_duration)
+            _sse_metrics.increment("sse.connections_closed")
 
     # Return StreamingResponse with proper SSE configuration
     return StreamingResponse(

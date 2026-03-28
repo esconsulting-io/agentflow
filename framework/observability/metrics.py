@@ -1,0 +1,47 @@
+"""DogStatsD client singleton for custom metrics emission."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+
+class MetricsClient:
+    """Singleton wrapper around DogStatsD.
+
+    All public methods are no-ops when DD_TRACE_ENABLED is not ``"true"``
+    or when the ``datadog`` package is not installed.
+    """
+
+    _instance: MetricsClient | None = None
+
+    @classmethod
+    def get(cls) -> MetricsClient:
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    def __init__(self) -> None:
+        self._enabled = os.environ.get("DD_TRACE_ENABLED", "").lower() == "true"
+        self._statsd: Any = None
+        if self._enabled:
+            try:
+                from datadog import DogStatsd
+
+                host = os.environ.get("DD_AGENT_HOST", "localhost")
+                port = int(os.environ.get("DD_DOGSTATSD_PORT", "8125"))
+                self._statsd = DogStatsd(host=host, port=port, namespace="agentflow")
+            except ImportError:
+                self._enabled = False
+
+    def increment(self, metric: str, value: int = 1, tags: list[str] | None = None) -> None:
+        if self._enabled and self._statsd is not None:
+            self._statsd.increment(metric, value, tags=tags)
+
+    def histogram(self, metric: str, value: float, tags: list[str] | None = None) -> None:
+        if self._enabled and self._statsd is not None:
+            self._statsd.histogram(metric, value, tags=tags)
+
+    def gauge(self, metric: str, value: float, tags: list[str] | None = None) -> None:
+        if self._enabled and self._statsd is not None:
+            self._statsd.gauge(metric, value, tags=tags)

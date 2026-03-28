@@ -1291,6 +1291,10 @@ class KnowledgeBase:
             # With default params
             results = await kb.search("my query")
         """
+        import time as _time
+
+        _kb_search_start = _time.perf_counter()
+
         # Use default params if none provided
         if params is None:
             params = SearchParams()
@@ -1329,7 +1333,18 @@ class KnowledgeBase:
                     lambda_param=params.mmr_lambda,
                     embedder=self.embedder,
                 )
-                return [doc for doc, _ in mmr_results]
+                final_documents = [doc for doc, _ in mmr_results]
+
+        _kb_search_duration = _time.perf_counter() - _kb_search_start
+        try:
+            from framework.observability.metrics import MetricsClient as _KBMetrics
+
+            _kb_m = _KBMetrics.get()
+            _kb_tags = [f"kb:{self.name}"]
+            _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
+            _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
+        except Exception:
+            pass
 
         return final_documents
 

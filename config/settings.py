@@ -185,6 +185,11 @@ class Settings(BaseSettings):
 
     # Datadog
     DATADOG_API_KEY: str | None = None
+    DD_TRACE_ENABLED: bool = False
+    DD_SERVICE: str = "agentflow"
+    DD_ENV: str = "dev"
+    DD_AGENT_HOST: str = "localhost"
+    DD_DOGSTATSD_PORT: int = 8125
 
     # NewsAPI
     NEWSAPI_API_KEY: str | None = None

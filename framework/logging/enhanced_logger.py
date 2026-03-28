@@ -128,6 +128,25 @@ class EnhancedJSONFormatter(logging.Formatter):
             if isinstance(record.data, dict) and "call_id" in record.data and not log_data.get("call_id"):
                 log_data["call_id"] = record.data["call_id"]
 
+        # Include request_id from ContextVar if set
+        rid = request_id_var.get(None)
+        if rid:
+            log_data["request_id"] = rid
+
+        # DataDog log-trace correlation fields
+        try:
+            import ddtrace
+
+            span = ddtrace.tracer.current_span()
+            if span:
+                log_data["dd.trace_id"] = str(span.trace_id)
+                log_data["dd.span_id"] = str(span.span_id)
+                log_data["dd.service"] = ddtrace.config.service or "agentflow"
+                log_data["dd.env"] = ddtrace.config.env or ""
+                log_data["dd.version"] = ddtrace.config.version or ""
+        except ImportError:
+            pass
+
         if record.exc_info:
             log_data["exception"] = self.formatException(record.exc_info)
 

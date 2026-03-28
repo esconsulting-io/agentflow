@@ -85,10 +85,14 @@ ENV LOG_LEVEL=INFO \
     PYTHONPATH=/app \
     HOST=0.0.0.0 \
     PORT=8000 \
-    DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
+    DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb \
+    DD_SERVICE=agentflow \
+    DD_VERSION=1.0.0 \
+    DD_TRACE_ENABLED=false
 
-# Run the application
-CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# Run the application via ddtrace-run for APM instrumentation.
+# ddtrace-run is a no-op when DD_TRACE_ENABLED is not set.
+CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
 
 # =============================================================================
 # Development stage (optional, for development use)
