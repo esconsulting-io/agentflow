@@ -16,9 +16,9 @@ from typing import Any
 from framework.artifacts.artifact import artifact
 
 
-def _format_content(content: dict[str, Any], exclude: set[str] | None = None) -> str:
+def _format_content(content: dict[str, Any]) -> str:
     """Format an artifact's content dict as a compact readable string."""
-    filtered = {k: v for k, v in content.items() if v is not None and k not in (exclude or set())}
+    filtered = {k: v for k, v in content.items() if v is not None}
     if not filtered:
         return ""
     return json.dumps(filtered, ensure_ascii=False, default=str)
