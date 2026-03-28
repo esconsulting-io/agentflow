@@ -21,7 +21,6 @@ class Artifact:
     summary_fn: Callable[[dict[str, Any], dict[str, Any]], str | None]
     actions: dict[str, str | None]
     default_status: str
-    enrichable: bool
 
 
 ARTIFACTS: dict[str, Artifact] = {}
@@ -32,7 +31,6 @@ def artifact(
     *,
     actions: dict[str, str | None] | None = None,
     default_status: str = "draft",
-    enrichable: bool = False,
 ) -> Callable:
     """Register an artifact lifecycle spec.
 
@@ -49,7 +47,6 @@ def artifact(
             summary_fn=fn,
             actions=actions or {},
             default_status=default_status,
-            enrichable=enrichable,
         )
         return fn
 

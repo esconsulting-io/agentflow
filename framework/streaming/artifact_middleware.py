@@ -39,80 +39,8 @@ from framework.streaming.plan_payload import (
 
 logger = get_logger()
 
-ENRICHABLE_ARTIFACT_TYPES = frozenset(
-    t for t, s in ARTIFACTS.items() if s.enrichable
-)
 
 
-async def _enrich_artifact_summary(
-    artifact_id: str,
-    artifact_type: str,
-    content: dict[str, Any],
-    conversation_id: str,
-) -> None:
-    """Fetch a micro-summary from the Core API and upsert the context part.
-
-    Runs as a fire-and-forget task after enrichable artifacts are created.
-    Failures are logged and silently ignored (the fallback summary remains).
-    """
-    try:
-        from framework.utils.serialization import safe_json_loads
-        from tools.internal.field_writer import read_account_field
-        from tools.internal.graphql_helper import execute_graphql
-
-        account_id = content.get("account_id")
-        if not account_id:
-            return
-
-        gql_data = await execute_graphql(
-            "AccountSummaryPrompt",
-            "query AccountSummaryPrompt($accountId: ID!) { accountSummaryPrompt(accountId: $accountId) }",
-            {"accountId": account_id},
-            tool_name="artifact_enrichment",
-        )
-        prompt_data = (gql_data or {}).get("accountSummaryPrompt")
-        if isinstance(prompt_data, str):
-            prompt_data = safe_json_loads(prompt_data, fallback=None)
-        if not isinstance(prompt_data, dict):
-            return
-
-        account_name = prompt_data.get("accountName", "")
-        runtime_summary: str | None = None
-
-        cached_raw = await read_account_field(
-            account_id, "account_summary", tool_name="artifact_enrichment",
-        )
-        if cached_raw:
-            cached = safe_json_loads(cached_raw, fallback=None)
-            if isinstance(cached, dict) and cached.get("summary"):
-                summary_text = str(cached["summary"])
-                runtime_summary = (
-                    summary_text[:200] if len(summary_text) > 200 else summary_text
-                )
-
-        if not runtime_summary and account_name:
-            runtime_summary = f"Account: {account_name}"
-
-        if not runtime_summary:
-            return
-
-        await ArtifactService.update_artifact_state(
-            artifact_id=artifact_id,
-            state={"runtime_summary": runtime_summary},
-        )
-
-        spec = ARTIFACTS.get(artifact_type)
-        if spec:
-            updated_state = {"runtime_summary": runtime_summary}
-            await write_artifact_summary_part(
-                conversation_id=conversation_id,
-                artifact_id=artifact_id,
-                artifact_type=artifact_type,
-                status=derive_status(spec, updated_state),
-                summary=runtime_summary,
-            )
-    except Exception as e:
-        logger.warning("Artifact enrichment failed for %s:%s: %s", artifact_type, artifact_id, e)
 
 
 _EXPIRED_CACHE_MSG = (
@@ -1004,11 +932,7 @@ class ArtifactMiddleware:
         content: dict[str, Any],
         state: dict[str, Any],
     ) -> None:
-        """Write a system_context summary part for a successfully persisted artifact.
-
-        For enrichable types, also fires an async task to fetch a richer summary
-        from the Core API and upsert the same context part with enriched content.
-        """
+        """Write a system_context summary part for a successfully persisted artifact."""
         spec = ARTIFACTS.get(artifact_type)
         if not spec:
             return
@@ -1026,11 +950,6 @@ class ArtifactMiddleware:
             )
         except Exception as e:
             logger.warning("Failed to write artifact context for %s:%s: %s", artifact_type, artifact_id, e)
-
-        if artifact_type in ENRICHABLE_ARTIFACT_TYPES:
-            asyncio.create_task(
-                _enrich_artifact_summary(artifact_id, artifact_type, content, self.conversation_id)
-            )
 
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         artifact_type = self.tag_type
