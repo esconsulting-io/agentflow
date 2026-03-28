@@ -290,7 +290,12 @@ async def create_record(
     result = (data or {}).get("createIntegrationRecord", {})
     if not result.get("success"):
         return {"error": result.get("error", "Record creation failed")}
-    return {"success": True, "record_id": result.get("recordId")}
+    return {
+        "success": True,
+        "record_id": result.get("recordId"),
+        "crm_writeback": result.get("crmWritebackSuccess"),
+        "es_reindex": result.get("esIndexSuccess"),
+    }
 
 
 @tool(
@@ -323,7 +328,12 @@ async def delete_record(
     result = (data or {}).get("deleteIntegrationRecord", {})
     if not result.get("success"):
         return {"error": result.get("error", "Record deletion failed")}
-    return {"success": True, "record_id": result.get("recordId")}
+    return {
+        "success": True,
+        "record_id": result.get("recordId"),
+        "crm_writeback": result.get("crmWritebackSuccess"),
+        "es_reindex": result.get("esIndexSuccess"),
+    }
 
 
 @tool(
