@@ -217,7 +217,8 @@ The runtime inserts `<system_context>` blocks into a subsequent user message in 
 Guidance:
 - For display-only requests: emit the artifact + a brief response.
 - For analytical follow-ups: reason over the summary without extra tool calls.
-- For deep analysis beyond what the summary provides: call the relevant tool.
+- For deep analysis beyond what the summary provides: call `get_artifact_content`
+  with the artifact ID included in the summary.
 - Do not emit `<system_context>`, `<artifact_summary>`, or `<artifact_action>` tags.
   These are runtime-provided only.
 </ui>"""

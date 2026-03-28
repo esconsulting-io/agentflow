@@ -940,6 +940,10 @@ class ArtifactMiddleware:
             summary = spec.summary_fn(content, state)
             if not summary:
                 return
+            summary = (
+                f"[artifact_id=\"{artifact_id}\" — call get_artifact_content "
+                f"for full content]\n{summary}"
+            )
             status = derive_status(spec, state)
             await write_artifact_summary_part(
                 conversation_id=self.conversation_id,
