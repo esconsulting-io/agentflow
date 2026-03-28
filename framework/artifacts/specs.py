@@ -30,7 +30,7 @@ def _format_content(content: dict[str, Any], exclude: set[str] | None = None) ->
 
 
 @artifact(type="draft_email", actions={"sent": "sent_at"})
-def summarize_draft_email(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _email(content: dict[str, Any], state: dict[str, Any]) -> str:
     to = content.get("to", "?")
     subject = content.get("subject", "?")
     body = content.get("body", "")
@@ -39,27 +39,27 @@ def summarize_draft_email(content: dict[str, Any], state: dict[str, Any]) -> str
 
 
 @artifact(type="draft_meeting_invite", actions={"scheduled": "scheduled_at"})
-def summarize_draft_meeting(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _meeting_invite(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="draft_slack_message", actions={"sent": "sent_at", "scheduled": "scheduled_at"})
-def summarize_draft_slack(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _slack_message(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="draft_task", actions={"created": "created_at"})
-def summarize_draft_task(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _task(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="draft_scheduled_task", actions={"scheduled": None, "deleted": None})
-def summarize_draft_scheduled_task(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _scheduled_task(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="draft_plan")
-def summarize_draft_plan(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _plan(content: dict[str, Any], state: dict[str, Any]) -> str:
     steps = content.get("steps", [])
     title = content.get("title") or (steps[0].get("name", "?") if steps else "?")
     step_names = [s.get("name", "?") for s in steps if isinstance(s, dict)]
@@ -72,14 +72,14 @@ def summarize_draft_plan(content: dict[str, Any], state: dict[str, Any]) -> str:
 
 
 @artifact(type="slack_channel_history", default_status="loaded")
-def summarize_slack_channel(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _slack_channel(content: dict[str, Any], state: dict[str, Any]) -> str:
     channel = content.get("channel_name") or content.get("channel_id", "?")
     messages = content.get("messages", [])
     return f"Slack history: #{channel} ({len(messages)} messages)"
 
 
 @artifact(type="slack_thread_history", default_status="loaded")
-def summarize_slack_thread(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _slack_thread(content: dict[str, Any], state: dict[str, Any]) -> str:
     channel = content.get("channel_name") or content.get("channel_id", "?")
     messages = content.get("messages", [])
     return f"Slack thread in #{channel} ({len(messages)} messages)"
@@ -91,22 +91,22 @@ def summarize_slack_thread(content: dict[str, Any], state: dict[str, Any]) -> st
 
 
 @artifact(type="account_summary", default_status="rendered")
-def summarize_account_summary(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _account_summary(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="account_health", default_status="rendered")
-def summarize_account_health(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _account_health(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="account_recommendations", default_status="rendered")
-def summarize_account_recommendations(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _account_recommendations(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
 @artifact(type="company_news", default_status="rendered")
-def summarize_company_news(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _company_news(content: dict[str, Any], state: dict[str, Any]) -> str:
     return _format_content(content)
 
 
@@ -116,7 +116,7 @@ def summarize_company_news(content: dict[str, Any], state: dict[str, Any]) -> st
 
 
 @artifact(type="records_table", default_status="loaded")
-def summarize_records_table(content: dict[str, Any], state: dict[str, Any]) -> str:
+def _records_table(content: dict[str, Any], state: dict[str, Any]) -> str:
     object_type = content.get("object_type", "?")
     records = content.get("records", [])
     return f"Records table: {object_type} ({len(records)} records)"
