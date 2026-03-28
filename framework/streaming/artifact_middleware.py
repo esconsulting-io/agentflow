@@ -76,21 +76,19 @@ async def _enrich_artifact_summary(
         if not isinstance(prompt_data, dict):
             return
 
-        account_uuid = prompt_data.get("accountUuid")
         account_name = prompt_data.get("accountName", "")
         runtime_summary: str | None = None
 
-        if account_uuid:
-            cached_raw = await read_account_field(
-                account_uuid, "account_summary", tool_name="artifact_enrichment",
-            )
-            if cached_raw:
-                cached = safe_json_loads(cached_raw, fallback=None)
-                if isinstance(cached, dict) and cached.get("summary"):
-                    summary_text = str(cached["summary"])
-                    runtime_summary = (
-                        summary_text[:200] if len(summary_text) > 200 else summary_text
-                    )
+        cached_raw = await read_account_field(
+            account_id, "account_summary", tool_name="artifact_enrichment",
+        )
+        if cached_raw:
+            cached = safe_json_loads(cached_raw, fallback=None)
+            if isinstance(cached, dict) and cached.get("summary"):
+                summary_text = str(cached["summary"])
+                runtime_summary = (
+                    summary_text[:200] if len(summary_text) > 200 else summary_text
+                )
 
         if not runtime_summary and account_name:
             runtime_summary = f"Account: {account_name}"

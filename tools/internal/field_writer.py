@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
@@ -57,7 +55,7 @@ async def _resolve_field_id(field_name: str, *, tool_name: str) -> str | None:
 
 
 async def read_account_field(
-    account_uuid: str,
+    account_id: str,
     field_name: str,
     *,
     tool_name: str = "field_reader",
@@ -79,7 +77,7 @@ async def read_account_field(
                 "input": {
                     "fieldUuid": field_id,
                     "objectType": "accounts",
-                    "objectUuid": account_uuid,
+                    "objectUuid": account_id,
                 }
             },
             tool_name=tool_name,
@@ -89,12 +87,12 @@ async def read_account_field(
             return None
         return result.get("value")
     except Exception as e:
-        logger.warning("Failed to read field %s for account %s: %s", field_name, account_uuid, e)
+        logger.warning("Failed to read field %s for account %s: %s", field_name, account_id, e)
         return None
 
 
 async def write_account_field(
-    account_uuid: str,
+    account_id: str,
     field_name: str,
     value: str,
     *,
@@ -118,11 +116,11 @@ async def write_account_field(
                 "input": {
                     "fieldUuid": field_id,
                     "objectType": "accounts",
-                    "objectUuid": account_uuid,
+                    "objectUuid": account_id,
                     "value": value,
                 }
             },
             tool_name=tool_name,
         )
     except Exception as e:
-        logger.warning("Failed to write field %s for account %s: %s", field_name, account_uuid, e)
+        logger.warning("Failed to write field %s for account %s: %s", field_name, account_id, e)
