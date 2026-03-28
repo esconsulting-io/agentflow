@@ -202,8 +202,7 @@ async def describe_picklist(
     if not field:
         return {"error": f"Field '{field_name}' not found on {object_type}"}
 
-    metadata = field.get("metadata") or {}
-    options = metadata.get("fieldOptions") or field.get("fieldOptions") or []
+    options = field.get("fieldOptions") or []
     return {
         "field": field.get("name"),
         "label": field.get("label"),
