@@ -93,7 +93,7 @@ async def account_summary(
     Returns cached results when available unless force_refresh is True.
 
     Args:
-        account_id: The Salesforce/CRM account ID.
+        account_id: The Syncly account ID.
         force_refresh: Skip cached results and regenerate.
     """
     gql_data = await execute_graphql(

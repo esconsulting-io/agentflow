@@ -20,23 +20,10 @@ from framework.logging.enhanced_logger import get_logger
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.internal.graphql_helper import execute_graphql
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
+from tools.graphql.queries.accounts import SYNCLY_ACCOUNT
 from tools.research.search_web import search_web
 
 logger = get_logger()
-
-# ---------------------------------------------------------------------------
-# GQL query
-# ---------------------------------------------------------------------------
-
-ACCOUNT_LOOKUP_QUERY = """\
-query AccountLookup($accountId: String!) {
-  synclyAccount(accountId: $accountId) {
-    id
-    uuid
-    name
-    domain
-  }
-}"""
 
 # ---------------------------------------------------------------------------
 # Prompts
@@ -107,7 +94,7 @@ async def company_news(
     Returns cached results when available unless force_refresh is True.
 
     Args:
-        account_id: The Salesforce/CRM account ID.
+        account_id: The Syncly account ID.
         company_name: Company name override. If omitted, looked up from the account record.
         force_refresh: Skip cached results and regenerate.
     """
@@ -116,8 +103,8 @@ async def company_news(
 
     if not company_name:
         data = await execute_graphql(
-            "AccountLookup",
-            ACCOUNT_LOOKUP_QUERY,
+            "SynclyAccount",
+            SYNCLY_ACCOUNT,
             {"accountId": account_id},
             tool_name="company_news",
         )
