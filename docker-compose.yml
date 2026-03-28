@@ -22,6 +22,11 @@ services:
       - DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
       # Database connection (only used when database profile is active)
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
+      # DataDog APM (requires observability profile for agent container)
+      - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
+      - DD_SERVICE=agentflow
+      - DD_AGENT_HOST=datadog-agent
+      - DD_ENV=local
     volumes:
       # Persistent storage for uploads and knowledge bases
       - agentflow_uploads:/app/uploads
@@ -72,6 +77,11 @@ services:
       - PORT=8000
       # Database connection (only used when database profile is active)
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
+      # DataDog APM (requires observability profile for agent container)
+      - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
+      - DD_SERVICE=agentflow
+      - DD_AGENT_HOST=datadog-agent
+      - DD_ENV=local
     volumes:
       # Mount source code for hot reload
       - .:/app
@@ -177,6 +187,26 @@ services:
       - proxy
     depends_on:
       - agentflow
+
+  # DataDog Agent for APM and metrics collection
+  datadog-agent:
+    image: public.ecr.aws/datadog/agent:7
+    container_name: agentflow-datadog-agent
+    environment:
+      - DD_API_KEY=${DD_API_KEY}
+      - DD_APM_ENABLED=true
+      - DD_DOGSTATSD_NON_LOCAL_TRAFFIC=true
+      - DD_APM_NON_LOCAL_TRAFFIC=true
+      - DD_SITE=datadoghq.com
+      - DD_LOG_LEVEL=warn
+      - DD_ENV=local
+    ports:
+      - "8126:8126"
+      - "8125:8125/udp"
+    networks:
+      - agentflow-network
+    profiles:
+      - observability
 
 volumes:
   # Production volumes

@@ -47,6 +47,7 @@ from app.lifespan import lifespan
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.middleware.tracing_middleware import TracingMiddleware
 from framework.services import ServiceRegistry
 
 logger = get_logger()
@@ -105,6 +106,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(TracingMiddleware)
 
 
 # Mount static files for custom SVG icons

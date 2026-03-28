@@ -299,6 +299,21 @@ class LiteLLMService:
             label="streaming",
         )
 
+            # Emit DD metrics for streaming completion
+            try:
+                from framework.observability.metrics import MetricsClient as _StreamMetrics
+
+                _sm = _StreamMetrics.get()
+                _sm_tags = [f"model:{model}"]
+                _sm.histogram("llm.input_tokens", input_tokens, tags=_sm_tags)
+                _sm.histogram("llm.output_tokens", output_tokens, tags=_sm_tags)
+                if total_cost is not None:
+                    _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
+                if first_token_time is not None:
+                    _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
+            except Exception:
+                pass
+
     async def create_chat_completion(
         self,
         messages: list[dict],
@@ -453,69 +468,97 @@ class LiteLLMService:
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
-        try:
-            result = await litellm.acompletion(**litellm_params)
+        from framework.observability.metrics import MetricsClient as _ObsMetricsClient
+        from framework.observability.tracing import start_span as _obs_start_span
 
-            request_end = time.perf_counter()
-            request_duration = request_end - request_start
-            logger.info(
-                f"Successfully created {operation_type} with LiteLLM in {request_duration:.3f}s (TTFT: {request_duration:.3f}s)"
-            )
+        with _obs_start_span(
+            "llm.completion",
+            resource=target_model,
+            tags={
+                "llm.model": target_model,
+                "llm.stream": str(stream),
+                "llm.operation": operation_type,
+            },
+        ) as _llm_span:
+            try:
+                result = await litellm.acompletion(**litellm_params)
 
-            # Add metrics to context if available (same as OpenAI service)
-            if stream:
-                # Always wrap streaming to support metrics and midstream fallback
-                return self._wrap_stream_with_metrics(
-                    result,
-                    messages,
-                    target_model,
-                    context,
-                    request_start,
-                    reasoning_effort=litellm_params.get("reasoning_effort"),
-                )
-            else:
-                if context and hasattr(context, "add_llm_metrics"):
-                    usage = getattr(result, "usage", None)
-                    input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
-                    output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
-                    total_tokens = input_tokens + output_tokens
+                request_end = time.perf_counter()
+                request_duration = request_end - request_start
 
-                    cost = 0.0
-                    if self.enable_cost_tracking and result:
-                        try:
-                            cost = _litellm_completion_cost(completion_response=result, model=target_model)
-                        except Exception as e:
-                            logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
-
-                    context_window = get_model_context_window(target_model) if self.enable_token_counting else None
-                    context_usage_pct = (
-                        (total_tokens / context_window * 100.0) if context_window and total_tokens else None
-                    )
-
-                    context.add_llm_metrics(
-                        input_tokens, output_tokens, cost, target_model, context_window, context_usage_pct
-                    )
-                    self._record_primary_metrics(
+                # Add metrics to context if available (same as OpenAI service)
+                if stream:
+                    # Always wrap streaming to support metrics and midstream fallback
+                    _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                    _obs_m = _ObsMetricsClient.get()
+                    _obs_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
+                    _obs_m.increment("llm.calls", tags=[f"model:{target_model}"])
+                    return self._wrap_stream_with_metrics(
+                        result,
+                        messages,
+                        target_model,
                         context,
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                        total_tokens=total_tokens,
-                        model=target_model,
-                        context_window_size=context_window,
-                        context_usage_percentage=context_usage_pct,
+                        request_start,
                         reasoning_effort=litellm_params.get("reasoning_effort"),
-                        label="non-stream",
                     )
+                else:
+                    if context and hasattr(context, "add_llm_metrics"):
+                        usage = getattr(result, "usage", None)
+                        input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+                        output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+                        total_tokens = input_tokens + output_tokens
 
-            # Monitor LiteLLM overhead from headers (conditionally)
-            if self.enable_overhead_monitoring:
-                self._monitor_overhead_header(result)
+                        cost = 0.0
+                        if self.enable_cost_tracking and result:
+                            try:
+                                cost = _litellm_completion_cost(completion_response=result, model=target_model)
+                            except Exception as e:
+                                logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
 
-            return result
+                        context_window = get_model_context_window(target_model) if self.enable_token_counting else None
+                        context_usage_pct = (
+                            (total_tokens / context_window * 100.0) if context_window and total_tokens else None
+                        )
 
-        except Exception as e:
-            logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
-            raise
+                        context.add_llm_metrics(
+                            input_tokens, output_tokens, cost, target_model, context_window, context_usage_pct
+                        )
+                        self._record_primary_metrics(
+                            context,
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            total_tokens=total_tokens,
+                            model=target_model,
+                            context_window_size=context_window,
+                            context_usage_percentage=context_usage_pct,
+                            reasoning_effort=litellm_params.get("reasoning_effort"),
+                            label="non-stream",
+                        )
+
+                    # Emit DD metrics for non-streaming completion
+                    _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                    _obs_m = _ObsMetricsClient.get()
+                    _m_tags = [f"model:{target_model}"]
+                    _obs_m.histogram("llm.ttft_seconds", request_duration, tags=_m_tags)
+                    _obs_m.increment("llm.calls", tags=_m_tags)
+                    if context and hasattr(context, "get_llm_metrics"):
+                        _ctx_llm = context.get_llm_metrics()
+                        _llm_span.set_tag("llm.input_tokens", _ctx_llm.get("input_tokens", 0))
+                        _llm_span.set_tag("llm.output_tokens", _ctx_llm.get("output_tokens", 0))
+                        _llm_span.set_tag("llm.total_cost", _ctx_llm.get("total_cost", 0.0))
+                        _obs_m.histogram("llm.input_tokens", _ctx_llm.get("input_tokens", 0), tags=_m_tags)
+                        _obs_m.histogram("llm.output_tokens", _ctx_llm.get("output_tokens", 0), tags=_m_tags)
+                        _obs_m.histogram("llm.cost", _ctx_llm.get("total_cost", 0.0), tags=_m_tags)
+
+                    # Monitor LiteLLM overhead from headers (conditionally)
+                    if self.enable_overhead_monitoring:
+                        self._monitor_overhead_header(result)
+
+                    return result
+
+            except Exception as e:
+                logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+                raise
 
     def _record_primary_metrics(
         self,

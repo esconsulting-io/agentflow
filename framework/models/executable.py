@@ -534,6 +534,22 @@ class Executable(ABC):
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
 
+        from framework.observability.metrics import MetricsClient
+        from framework.observability.tracing import start_span
+        from framework.observability.tracing import tag_span as _tag_span
+
+        _obs_span_cm = start_span(
+            f"{self.role.value}.execute",
+            resource=self.name,
+            tags={
+                "call_id": call_id,
+                "parent_call_id": parent_call_id or "",
+                "agent.name": self.name,
+                "agent.role": self.role.value,
+            },
+        )
+        _obs_span = _obs_span_cm.__enter__()
+
         try:
             full_result = []
 
@@ -689,6 +705,31 @@ class Executable(ABC):
             duration = time.perf_counter() - start_time
             self.request_count += 1
             self.total_duration += duration
+
+            # Close observability span and emit metrics
+            try:
+                _tag_span("success", success)
+                _tag_span("duration_ms", duration * 1000)
+                if not success and terminal_error_type:
+                    _tag_span("error.type", terminal_error_type)
+                    _tag_span("error.message", terminal_error_message or "")
+                _obs_span_cm.__exit__(None, None, None)
+            except Exception:
+                pass
+
+            try:
+                _obs_metrics = MetricsClient.get()
+                _obs_tags = [
+                    f"name:{self.name}",
+                    f"role:{self.role.value}",
+                    f"success:{success}",
+                ]
+                _obs_metrics.histogram("execution.duration_seconds", duration, tags=_obs_tags)
+                _obs_metrics.increment("execution.count", tags=_obs_tags)
+                if not success:
+                    _obs_metrics.increment("execution.errors", tags=_obs_tags)
+            except Exception:
+                pass
 
             # Failed/cancelled root agent runs: clear stale response chain and persist metrics.
             if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:

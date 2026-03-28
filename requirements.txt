@@ -110,3 +110,9 @@ xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
 # flashrank>=0.2.0  # Lightweight document reranking with cross-encoders
 xmltodict>=0.13.0  # Generic XML to dict parsing for artifacts
 croniter>=1.3.0  # Cron expression evaluation for scheduled jobs
+
+# =============================================================================
+# OBSERVABILITY - DataDog APM and metrics
+# =============================================================================
+ddtrace>=2.14.0  # DataDog APM tracing (no-op when DD_TRACE_ENABLED is not set)
+datadog>=0.49.0  # DogStatsD client for custom metrics
