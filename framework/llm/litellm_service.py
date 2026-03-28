@@ -299,20 +299,20 @@ class LiteLLMService:
             label="streaming",
         )
 
-            # Emit DD metrics for streaming completion
-            try:
-                from framework.observability.metrics import MetricsClient as _StreamMetrics
+        # Emit DD metrics for streaming completion
+        try:
+            from framework.observability.metrics import MetricsClient as _StreamMetrics
 
-                _sm = _StreamMetrics.get()
-                _sm_tags = [f"model:{model}"]
-                _sm.histogram("llm.input_tokens", input_tokens, tags=_sm_tags)
-                _sm.histogram("llm.output_tokens", output_tokens, tags=_sm_tags)
-                if total_cost is not None:
-                    _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
-                if first_token_time is not None:
-                    _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
-            except Exception:
-                pass
+            _sm = _StreamMetrics.get()
+            _sm_tags = [f"model:{model}"]
+            _sm.histogram("llm.input_tokens", input_tokens, tags=_sm_tags)
+            _sm.histogram("llm.output_tokens", output_tokens, tags=_sm_tags)
+            if total_cost is not None:
+                _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
+            if first_token_time is not None:
+                _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
+        except Exception:
+            pass
 
     async def create_chat_completion(
         self,
