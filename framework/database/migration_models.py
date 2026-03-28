@@ -239,7 +239,8 @@ class ConversationPart(Base):
             "'tool_request', "
             "'tool_response', "
             "'sub_agent_request', "
-            "'sub_agent_response'"
+            "'sub_agent_response', "
+            "'system_context'"
             ")",
             name="check_part_type",
         ),

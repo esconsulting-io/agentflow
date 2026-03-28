@@ -231,6 +231,44 @@ class ConversationService:
         )
 
     @staticmethod
+    async def add_system_context_part(
+        conversation_id: str,
+        content: str,
+        part_id: str,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConversationPartData:
+        """Add a system_context part with upsert semantics on part_id.
+
+        If a part with the same ``part_id`` already exists (e.g. enrichment
+        updating a creation-time summary), the content and extra_metadata are
+        replaced in-place while the original seq is preserved. A new seq is
+        only reserved when creating a new part.
+        """
+        db = await get_database()
+        existing = await db.update_conversation_part(
+            part_id,
+            {
+                "content": content,
+                "extra_metadata": extra_metadata,
+                "completed_at": utc_now_naive(),
+            },
+        )
+        if existing:
+            return existing
+        seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        return await db.create_conversation_part(
+            ConversationPartData(
+                part_id=part_id,
+                conversation_id=conversation_id,
+                part_type="system_context",
+                seq=seq,
+                content=content,
+                extra_metadata=extra_metadata,
+                started_at=utc_now_naive(),
+            )
+        )
+
+    @staticmethod
     async def get_conversation_parts(
         conversation_id: str,
         parent_call_id: str | None = "__unset__",

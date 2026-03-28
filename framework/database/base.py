@@ -52,7 +52,7 @@ class ConversationPartData(BaseModel):
 
     part_id: str
     conversation_id: str
-    part_type: str  # user, system, agent, tool, sub_agent
+    part_type: str  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response, system_context
     seq: int = 0
 
     content: str | None = None

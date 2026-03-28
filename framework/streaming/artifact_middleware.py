@@ -19,6 +19,8 @@ import json
 import re
 from typing import Any
 
+from framework.artifacts import ARTIFACTS, derive_status
+from framework.artifacts.context_writer import write_artifact_summary_part
 from framework.attachments import search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
@@ -36,6 +38,84 @@ from framework.streaming.plan_payload import (
 )
 
 logger = get_logger()
+
+ENRICHABLE_ARTIFACT_TYPES = frozenset(
+    t for t, s in ARTIFACTS.items() if s.enrichable
+)
+
+
+async def _enrich_artifact_summary(
+    artifact_id: str,
+    artifact_type: str,
+    content: dict[str, Any],
+    conversation_id: str,
+) -> None:
+    """Fetch a micro-summary from the Core API and upsert the context part.
+
+    Runs as a fire-and-forget task after enrichable artifacts are created.
+    Failures are logged and silently ignored (the fallback summary remains).
+    """
+    try:
+        from framework.utils.serialization import safe_json_loads
+        from tools.internal.field_writer import read_account_field
+        from tools.internal.graphql_helper import execute_graphql
+
+        account_id = content.get("account_id")
+        if not account_id:
+            return
+
+        gql_data = await execute_graphql(
+            "AccountSummaryPrompt",
+            "query AccountSummaryPrompt($accountId: ID!) { accountSummaryPrompt(accountId: $accountId) }",
+            {"accountId": account_id},
+            tool_name="artifact_enrichment",
+        )
+        prompt_data = (gql_data or {}).get("accountSummaryPrompt")
+        if isinstance(prompt_data, str):
+            prompt_data = safe_json_loads(prompt_data, fallback=None)
+        if not isinstance(prompt_data, dict):
+            return
+
+        account_uuid = prompt_data.get("accountUuid")
+        account_name = prompt_data.get("accountName", "")
+        runtime_summary: str | None = None
+
+        if account_uuid:
+            cached_raw = await read_account_field(
+                account_uuid, "account_summary", tool_name="artifact_enrichment",
+            )
+            if cached_raw:
+                cached = safe_json_loads(cached_raw, fallback=None)
+                if isinstance(cached, dict) and cached.get("summary"):
+                    summary_text = str(cached["summary"])
+                    runtime_summary = (
+                        summary_text[:200] if len(summary_text) > 200 else summary_text
+                    )
+
+        if not runtime_summary and account_name:
+            runtime_summary = f"Account: {account_name}"
+
+        if not runtime_summary:
+            return
+
+        await ArtifactService.update_artifact_state(
+            artifact_id=artifact_id,
+            state={"runtime_summary": runtime_summary},
+        )
+
+        spec = ARTIFACTS.get(artifact_type)
+        if spec:
+            updated_state = {"runtime_summary": runtime_summary}
+            await write_artifact_summary_part(
+                conversation_id=conversation_id,
+                artifact_id=artifact_id,
+                artifact_type=artifact_type,
+                status=derive_status(spec, updated_state),
+                summary=runtime_summary,
+            )
+    except Exception as e:
+        logger.warning("Artifact enrichment failed for %s:%s: %s", artifact_type, artifact_id, e)
+
 
 _EXPIRED_CACHE_MSG = (
     "\n\n*The cached data ({cache_id}) is no longer available. "
@@ -919,6 +999,41 @@ class ArtifactMiddleware:
             renderable_unit_type=renderable_unit_type,
         )
 
+    async def _write_artifact_context(
+        self,
+        artifact_type: str,
+        artifact_id: str,
+        content: dict[str, Any],
+        state: dict[str, Any],
+    ) -> None:
+        """Write a system_context summary part for a successfully persisted artifact.
+
+        For enrichable types, also fires an async task to fetch a richer summary
+        from the Core API and upsert the same context part with enriched content.
+        """
+        spec = ARTIFACTS.get(artifact_type)
+        if not spec:
+            return
+        try:
+            summary = spec.summary_fn(content, state)
+            if not summary:
+                return
+            status = derive_status(spec, state)
+            await write_artifact_summary_part(
+                conversation_id=self.conversation_id,
+                artifact_id=artifact_id,
+                artifact_type=artifact_type,
+                status=status,
+                summary=summary,
+            )
+        except Exception as e:
+            logger.warning("Failed to write artifact context for %s:%s: %s", artifact_type, artifact_id, e)
+
+        if artifact_type in ENRICHABLE_ARTIFACT_TYPES:
+            asyncio.create_task(
+                _enrich_artifact_summary(artifact_id, artifact_type, content, self.conversation_id)
+            )
+
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         artifact_type = self.tag_type
         if not artifact_type:
@@ -948,6 +1063,9 @@ class ArtifactMiddleware:
                 )
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
                     self._compute_artifact_render_meta(artifact_type, content)
+                )
+                await self._write_artifact_context(
+                    artifact_type, artifact.artifact_id, content, artifact.state or {},
                 )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=artifact_type,
@@ -1016,6 +1134,9 @@ class ArtifactMiddleware:
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
                     self._compute_artifact_render_meta(self.tag_type, content)
                 )
+                await self._write_artifact_context(
+                    self.tag_type, artifact.artifact_id, content, artifact.state or {},
+                )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=self.tag_type,
                     artifact_id=artifact.artifact_id,
@@ -1038,6 +1159,9 @@ class ArtifactMiddleware:
 
         has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
             self.tag_type, content
+        )
+        await self._write_artifact_context(
+            self.tag_type, artifact.artifact_id, content, artifact.state or {},
         )
         return self._emit_artifact_marker_if_changed(
             artifact_type=self.tag_type,

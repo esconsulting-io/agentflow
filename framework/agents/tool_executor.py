@@ -853,6 +853,20 @@ class ToolExecutor:
                     tool_name=tool_name,
                     conversation_id=context.conversation_id,
                 )
+                if cached is not None:
+                    response_part_id = f"{tool_call_id}__response"
+                    try:
+                        from framework.database.connection import get_database
+
+                        db = await get_database()
+                        await db.update_conversation_part(
+                            response_part_id,
+                            {"extra_metadata": {"cached_tool_result": cached}},
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Could not persist cached_tool_result on %s", response_part_id
+                        )
                 content_for_history = serialize_tool_result(
                     cached if cached is not None else llm_result,
                     tool_name,

@@ -142,10 +142,10 @@ UI_CORE = (
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 **When to use:**
-- Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
+- Tables → ONLY for 5+ rows of structured data. For 1-4 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
   `<mention type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group" />` — Account snapshot
-  `- **Owner:** Andy Swansburg`
+  `- **Owner:** Justin Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`
   `- **Created:** 2025-02-13`
@@ -199,6 +199,27 @@ Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly`
     + """
 
 Never wrap XML in code fences.
+
+## Runtime Context
+The runtime inserts `<system_context>` blocks into a subsequent user message in the conversation at three points:
+
+1. After you render an artifact, a brief summary describes what was shown.
+   The user sees the full interactive artifact; you receive a compact summary.
+   Use it to answer follow-up questions without making additional tool calls.
+
+2. When the user interacts with an artifact (sends an email, schedules a
+   meeting, creates a task, etc.), a notification describes the action and current state.
+
+3. When conversation history is compacted, a note appears after the summary
+   confirming what was summarized. Use `search_past_conversations` if you
+   need specific details the summary does not cover.
+
+Guidance:
+- For display-only requests: emit the artifact + a brief response.
+- For analytical follow-ups: reason over the summary without extra tool calls.
+- For deep analysis beyond what the summary provides: call the relevant tool.
+- Do not emit `<system_context>`, `<artifact_summary>`, or `<artifact_action>` tags.
+  These are runtime-provided only.
 </ui>"""
 )
 

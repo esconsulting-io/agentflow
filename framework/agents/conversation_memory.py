@@ -430,6 +430,7 @@ class ConversationMemoryManager:
         try:
             from framework.services.conversation_service import ConversationService
 
+            prior_covered_seq = previous.covered_until_seq if previous else -1
             expected_updated_at = previous.updated_at if previous else None
             for _attempt in range(self.MAX_CHECKPOINT_CAS_RETRIES):
                 updated = await ConversationService.compare_and_set_memory_checkpoint(
@@ -438,6 +439,10 @@ class ConversationMemoryManager:
                     expected_updated_at=expected_updated_at,
                 )
                 if updated:
+                    if checkpoint.covered_until_seq > prior_covered_seq:
+                        await self._write_compaction_context(
+                            conversation_id, checkpoint.covered_until_seq,
+                        )
                     return
 
                 latest = await self._load_checkpoint(conversation_id)
@@ -452,6 +457,35 @@ class ConversationMemoryManager:
         except Exception as e:
             logger.warning(
                 "Failed to persist memory checkpoint for conversation '%s': %s",
+                conversation_id,
+                e,
+            )
+
+    @staticmethod
+    async def _write_compaction_context(conversation_id: str, covered_until_seq: int) -> None:
+        try:
+            from framework.artifacts.context_writer import write_system_context_part
+
+            await write_system_context_part(
+                conversation_id=conversation_id,
+                content=(
+                    "<system_context>\n"
+                    "The conversation above this point was summarized to manage context "
+                    "length. The summary appears in the system prompt. If you need specific "
+                    "details from the earlier conversation that the summary does not cover, "
+                    "use the search_past_conversations tool.\n"
+                    "</system_context>"
+                ),
+                part_id=f"ctx_compaction_{conversation_id}_{covered_until_seq}",
+                extra_metadata={
+                    "trigger_type": "history_compaction",
+                    "trigger_display": "History summarized",
+                    "covered_until_seq": covered_until_seq,
+                },
+            )
+        except Exception as e:
+            logger.warning(
+                "Failed to write compaction context for conversation '%s': %s",
                 conversation_id,
                 e,
             )
