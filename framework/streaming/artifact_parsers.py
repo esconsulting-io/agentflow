@@ -30,6 +30,7 @@ ARTIFACT_TYPES: set[str] = {
     "company_news",
     "records_table",
     "account_recommendations",
+    "account_health",
 }
 
 # Artifact types that should be visible in-stream before the closing tag arrives.
@@ -47,6 +48,7 @@ STREAMING_ARTIFACT_TYPES: set[str] = {
     "company_news",
     "records_table",
     "account_recommendations",
+    "account_health",
 }
 
 # UI component tags that need buffering but NOT database storage

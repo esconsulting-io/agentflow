@@ -32,6 +32,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "artifact_company_news",
         "artifact_account_summary",
         "artifact_account_recommendations",
+        "artifact_account_health",
     ],
     "SalesforceAgent": [
         "role",
@@ -86,6 +87,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "artifact_company_news",
         "artifact_account_summary",
         "artifact_account_recommendations",
+        "artifact_account_health",
         "error_handling",
     ],
 }

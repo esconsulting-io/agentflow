@@ -23,6 +23,7 @@ from framework.prompts.blocks.capabilities.structured_output_enforcement import 
 from framework.prompts.blocks.capabilities.sub_agent_context import SUB_AGENT_CONTEXT
 from framework.prompts.blocks.capabilities.tool_guidance import TOOL_GUIDANCE
 from framework.prompts.blocks.capabilities.ui import (
+    ARTIFACT_ACCOUNT_HEALTH,
     ARTIFACT_ACCOUNT_RECOMMENDATIONS,
     ARTIFACT_ACCOUNT_SUMMARY,
     ARTIFACT_COMPANY_NEWS,
@@ -168,6 +169,7 @@ BLOCKS: dict[str, str] = {
     "artifact_company_news": ARTIFACT_COMPANY_NEWS,
     "artifact_account_summary": ARTIFACT_ACCOUNT_SUMMARY,
     "artifact_account_recommendations": ARTIFACT_ACCOUNT_RECOMMENDATIONS,
+    "artifact_account_health": ARTIFACT_ACCOUNT_HEALTH,
     "crm_operations": CRM_OPERATIONS,
     "structured_output_enforcement": STRUCTURED_OUTPUT_ENFORCEMENT,
 }
@@ -234,6 +236,7 @@ __all__ = [
     "UI_CORE",
     "CITATIONS",
     "MENTIONS",
+    "ARTIFACT_ACCOUNT_HEALTH",
     "ARTIFACT_ACCOUNT_RECOMMENDATIONS",
     "ARTIFACT_ACCOUNT_SUMMARY",
     "ARTIFACT_COMPANY_NEWS",

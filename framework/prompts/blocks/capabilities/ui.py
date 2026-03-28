@@ -108,6 +108,12 @@ Required: account_id. The frontend automatically fetches and renders recommendat
 Do NOT generate recommendations yourself — only emit the tag with account_id.
 To revise: add `id="art_xxx"` attribute."""
 
+ARTIFACT_ACCOUNT_HEALTH = """**Account Health:**
+`<account_health>{"account_id":"001xxx"}</account_health>`
+Required: account_id. The frontend automatically fetches and renders the health assessment card with risk level, signals, and risk factors.
+Do NOT generate health data yourself — only emit the tag with account_id.
+To revise: add `id="art_xxx"` attribute."""
+
 ARTIFACT_RECORDS_TABLE = """**Records Table:**
 `<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>`
 Required: `object_type` (`"accounts"`, `"opportunities"`, or `"contacts"`).
