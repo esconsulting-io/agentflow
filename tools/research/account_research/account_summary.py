@@ -130,13 +130,13 @@ async def account_summary(
     account_name = prompt_data.get("accountName", "Unknown")
     account_uuid = prompt_data.get("accountUuid")
 
-    if not force_refresh and account_uuid:
-        cached = await read_account_field(account_uuid, "account_summary", tool_name="account_summary")
+    if not force_refresh:
+        cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")
         if cached:
             parsed = safe_json_loads(cached, fallback=None)
             if isinstance(parsed, dict) and "summary" in parsed and "recommendations" in parsed:
                 generated_at = await read_account_field(
-                    account_uuid, "account_summary_generated_at", tool_name="account_summary"
+                    account_id, "account_summary_generated_at", tool_name="account_summary"
                 )
                 return {
                     "account_id": account_id,
@@ -186,21 +186,20 @@ async def account_summary(
             error_type="LLM_ERROR",
         ) from e
 
-    if account_uuid:
-        try:
-            payload = json.dumps({
-                "summary": parsed["summary"],
-                "recommendations": parsed["recommendations"],
-            })
-            await write_account_field(account_uuid, "account_summary", payload, tool_name="account_summary")
-            await write_account_field(
-                account_uuid,
-                "account_summary_generated_at",
-                datetime.now(timezone.utc).isoformat(),
-                tool_name="account_summary",
-            )
-        except Exception as e:
-            logger.warning("Failed to persist account summary fields: %s", e)
+    try:
+        payload = json.dumps({
+            "summary": parsed["summary"],
+            "recommendations": parsed["recommendations"],
+        })
+        await write_account_field(account_id, "account_summary", payload, tool_name="account_summary")
+        await write_account_field(
+            account_id,
+            "account_summary_generated_at",
+            datetime.now(timezone.utc).isoformat(),
+            tool_name="account_summary",
+        )
+    except Exception as e:
+        logger.warning("Failed to persist account summary fields: %s", e)
 
     return {
         "account_id": account_id,
