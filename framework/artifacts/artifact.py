@@ -18,6 +18,7 @@ class Artifact:
     """Lifecycle spec for a single artifact type."""
 
     type_name: str
+    label: str
     summary_fn: Callable[[dict[str, Any], dict[str, Any]], str | None]
     actions: dict[str, str | None]
     default_status: str
@@ -28,13 +29,14 @@ ARTIFACTS: dict[str, Artifact] = {}
 
 def artifact(
     type: str,
+    label: str,
     *,
     actions: dict[str, str | None] | None = None,
     default_status: str = "draft",
 ) -> Callable:
     """Register an artifact lifecycle spec.
 
-    The decorated function is the summary builder: ``(content, state) -> str``.
+    ``label`` is the human-readable name shown in context parts and the timeline.
 
     ``actions`` maps *action_name* → *timestamp_key*.  The action name doubles
     as the state key checked via ``state.get(action_name)``.  A ``None``
@@ -44,6 +46,7 @@ def artifact(
     def decorator(fn: Callable) -> Callable:
         ARTIFACTS[type] = Artifact(
             type_name=type,
+            label=label,
             summary_fn=fn,
             actions=actions or {},
             default_status=default_status,

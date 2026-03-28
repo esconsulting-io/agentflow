@@ -51,9 +51,10 @@ async def _write_action_context_if_transitioned(
                     conversation_id=artifact.conversation_id,
                     artifact_id=artifact.artifact_id,
                     artifact_type=artifact.artifact_type,
+                    label=spec.label,
                     action_name=action_name,
                     timestamp=str(timestamp) if timestamp else None,
-                    summary=summary or artifact.artifact_type,
+                    summary=summary or spec.label,
                 )
             except Exception as e:
                 logger.warning(

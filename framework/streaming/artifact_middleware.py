@@ -949,6 +949,7 @@ class ArtifactMiddleware:
                 conversation_id=self.conversation_id,
                 artifact_id=artifact_id,
                 artifact_type=artifact_type,
+                label=spec.label,
                 status=status,
                 summary=summary,
             )
