@@ -1,0 +1,1 @@
+../../.cursor/rules/05-testing-and-ops.mdc

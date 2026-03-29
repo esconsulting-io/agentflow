@@ -1,0 +1,219 @@
+---
+description: Testing standards, test runner profiles, dev workflow, Docker, and database operations
+alwaysApply: true
+---
+# Testing & Operations
+
+## Test Directory Structure
+```
+tests/
+  unit/              # Fast, isolated tests (framework/, tools/, utils/, context/)
+  component/         # Component tests with minimal deps (agents/, knowledge/, tools/, streaming/)
+  integration/       # Multi-component integration tests
+  api/               # HTTP endpoint tests (21+ files)
+  knowledge/         # Knowledge base-specific tests
+  core/              # Core conftest (minimal)
+  contract/          # API schema and data contract tests
+  e2e/               # End-to-end workflow tests
+  performance/       # Benchmarks
+  runners/           # Test runner scripts
+  fixtures/          # Test data and fixtures
+  utils/             # Test utilities (real_data_factory.py, etc.)
+  config/            # Test configuration
+  results/           # Test results output
+```
+
+## Unified Test Runner
+Primary runner: `tests/runners/unified_test_runner.py` (~1370 lines)
+
+### Profiles
+| Profile | Duration | Use Case |
+|---------|----------|----------|
+| `quick` | ~30s | Dev feedback loop |
+| `core` | ~2-3min | Default validation |
+| `ci` | ~10-15min | CI/CD pipelines |
+| `full` | ~20-30min | Pre-deployment (no real APIs) |
+| `real` | ~10-20min | Production validation (needs API keys) |
+| `smoke` | ~1min | Quick sanity check |
+
+### Common Commands
+```bash
+# Profiles
+python tests/runners/unified_test_runner.py                    # Default (core)
+python tests/runners/unified_test_runner.py --profile quick    # Fast feedback
+python tests/runners/unified_test_runner.py --profile ci       # Before merge
+
+# Categories
+python tests/runners/unified_test_runner.py --unit             # Unit only
+python tests/runners/unified_test_runner.py --core             # Core framework
+python tests/runners/unified_test_runner.py --api              # API endpoints
+python tests/runners/unified_test_runner.py --knowledge        # KB tests
+python tests/runners/unified_test_runner.py --integration      # Integration
+
+# Speed filters
+python tests/runners/unified_test_runner.py --fast             # < 10s each
+python tests/runners/unified_test_runner.py --slow             # 60-300s each
+
+# Options
+python tests/runners/unified_test_runner.py --parallel 4       # Parallel workers
+python tests/runners/unified_test_runner.py --verbose          # Detailed output
+python tests/runners/unified_test_runner.py --save-baseline    # Perf baseline
+python tests/runners/unified_test_runner.py --compare-baseline # Compare to baseline
+
+# Direct pytest
+pytest tests/unit/ -v
+pytest -m "unit and not slow"
+pytest -m "not real_api and not flaky"
+```
+
+### Pytest Markers (from pyproject.toml)
+**Categories**: `unit`, `core`, `integration`, `api`, `knowledge`, `evaluation`, `real_api`
+**Speed**: `fast`, `medium`, `slow`, `very_slow`
+**Features**: `streaming`, `sub_agents`, `smoke`, `critical`
+**Environment**: `mock_only`, `flaky`, `security`, `performance`, `regression`, `experimental`
+
+## Test Quality Standards
+
+### NEVER Write These Tests
+- **Ping tests**: only checking HTTP status codes
+- **Fake data tests**: hardcoded IDs like `"test-approval-123"`
+- **Trivial assertions**: `isinstance(data, dict)`
+- **Skip-heavy tests**: skip when services aren't configured
+
+### ALWAYS Write These Tests
+- **Business logic tests**: validate state changes and workflows
+- **Real data tests**: use `RealTestDataFactory` for UUIDs, timestamps, content
+- **Complete workflow tests**: end-to-end processes that catch regressions
+- **State validation tests**: verify operations actually change system state
+
+### Test Data Requirements
+```python
+from tests.utils.real_data_factory import RealTestDataFactory
+
+# REQUIRED: real data
+request = await RealTestDataFactory.create_real_approval_request()
+
+# FORBIDDEN: hardcoded fakes
+test_id = "test-approval-123"  # NEVER do this
+```
+
+Validate with `TestDataValidator.validate_*()` methods.
+Clean up test resources after completion.
+
+## Makefile (Docker-based)
+**Note**: `make format` runs `black` and `make lint` runs `flake8` inside Docker containers. For local development, use `ruff format .` and `ruff check . --fix` directly (these are the authoritative tools per pyproject.toml).
+
+```bash
+# Lifecycle
+make dev                  # Development with hot reload
+make start                # Production stack
+make stop                 # Stop all services
+make build                # Build images
+make clean                # Clean containers/volumes
+
+# Testing (runs in Docker container)
+make test                 # Core tests
+make test-quick           # Quick feedback
+make test-ci              # CI-safe tests
+make test-verbose         # Verbose output
+
+# Code Quality
+make format               # Format code (black in Docker — use ruff locally)
+make lint                 # Lint code (flake8 in Docker — use ruff locally)
+make type-check           # Type checking (mypy in Docker; pyrightconfig.json also exists)
+make security-scan        # Docker Scout image vulnerability scan
+
+# Database
+make db-setup             # Local PostgreSQL setup
+make db-migrate           # Run migrations (main DB)
+make db-migrate-all       # Migrate main + all tenant databases
+make db-check             # Health check
+make db-heads             # Check for migration conflicts
+make db-current           # Show current migration revision
+make db-history           # Show migration history
+make db-new-migration     # Create new numbered migration
+make db-shell             # psql shell (Docker)
+make db-shell-local       # psql shell (local, non-Docker)
+make db-seed              # Seed development data
+make db-reset             # Reset database (DESTRUCTIVE)
+
+# Agent/Tool Seeding
+make seed-agents          # Seed system agents to DB
+make seed-tools           # Seed system tools to DB
+make seed-all             # Seed agents + tools
+make sync-code            # Sync code-defined agents/tools to tenant DB
+
+# Utilities
+make shell                # Container shell
+make redis-shell          # Redis CLI
+make logs                 # View logs
+make logs-follow          # Follow logs
+make health               # Health check
+make status               # Service status
+make urls                 # Show service URLs
+make monitor              # Monitor container resources
+make debug                # Debug info
+```
+
+## Database Operations
+
+### Migrations (Alembic)
+Migrations are in `migrations/versions/`, starting from `0001_baseline_schema.py` (14 migrations total).
+
+```bash
+alembic upgrade head                # Apply all
+alembic downgrade -1                # Rollback one
+alembic revision --autogenerate -m "description"  # New migration
+alembic heads                       # Check for conflicts
+alembic merge -m "merge" rev1 rev2  # Resolve conflicts
+alembic current                     # Show current revision
+```
+
+### Multi-Tenant Migrations
+```bash
+# Run across all tenant databases
+scripts/migrate_all_databases.sh
+```
+
+### Before Creating Migrations
+1. `git pull origin main`
+2. `alembic heads` — must show single head
+3. If multiple heads, merge before creating new migration
+4. Always review auto-generated migrations
+5. Test both upgrade and downgrade paths locally
+
+## Pre-Commit Hooks
+Configured in `.pre-commit-config.yaml` (14+ hooks):
+- **ruff** — linting and formatting
+- **bandit** — security linting
+- **detect-private-key** — catches committed private keys
+- **markdown-lint** — documentation quality
+- **migration conflict detection** — prevents multi-head issues
+- **trailing whitespace / EOF / mixed line ending fixes**
+- **check-yaml, check-json, check-ast** — syntax validation
+- **check-added-large-files** (max 1000KB)
+- **check-case-conflict, check-merge-conflict**
+- **python-safety-dependencies-check** — vulnerable package detection
+- **validate-migration-syntax** — py_compile on migration files
+
+## Debugging
+```python
+# Logging
+from framework.logging.enhanced_logger import get_logger
+logger = get_logger(__name__)
+
+# Tool inspection
+from framework.tools.tool_manager import ToolManager
+tools = ToolManager.get_tools_for_agent("AgentName")
+
+# Agent factory
+from framework.agents.agent_factory import AgentFactory
+# Agents are registered in agents/__init__.py via AgentFactory.register_implementation()
+```
+
+## Troubleshooting
+- **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
+- **Tool not found**: Check `@tool(agent=...)` param and factory registration in `agents/__init__.py`
+- **KB issues**: Verify PostgreSQL running and PGVector extension installed
+- **Streaming**: Check CORS settings, use `framework/utils/sse.py` helper
+- **Migration conflicts**: `alembic heads` then merge if multiple

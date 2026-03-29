@@ -1,0 +1,93 @@
+---
+description: Code conventions, import strategy, formatting, naming, and security rules
+alwaysApply: true
+---
+# Code Conventions
+
+## Pre-Launch Codebase Policy
+**No backward compatibility code.** This codebase is pre-launch.
+- No legacy fallbacks or version guards for old data formats
+- Clean removal: update all producers and consumers in one pass when changing contracts
+- No dead code — remove anything that only supported a previous implementation
+- No speculative abstractions or feature flags
+
+## Import Strategy
+**Absolute imports only** — enforced by ruff TID rule (`ban-relative-imports = "all"`):
+```python
+# Correct
+from framework.agents.agent import Agent
+from app.endpoints.shared import get_agent_by_id
+from tools.crm.core import search_records
+
+# Banned — ruff will reject these
+from .agent import Agent
+from ..tools import something
+```
+
+**Import ordering**: stdlib -> third-party -> first-party (`framework`, `app`, `tools`, `agents`, `config`, `core`)
+Enforced by ruff isort with `known-first-party` in pyproject.toml.
+
+## Formatting & Linting
+**Formatter: ruff** (not black):
+```bash
+ruff format .                    # Format
+ruff check . --fix               # Lint + autofix
+ruff check . --fix && ruff format .  # Both
+```
+
+**Configuration** (from pyproject.toml):
+- Line length: **120** characters
+- Target: Python 3.10+ syntax (CI runs 3.12)
+- Lint rules: E, W, F, I, UP, B, C4, SIM, TID, ARG
+- `B008` ignored (FastAPI `Depends()` in defaults)
+- `ARG001` ignored in `app/endpoints/` (FastAPI auth injection)
+
+## Python Version
+- **Runtime**: Python 3.12 (CI/CD and Docker)
+- **Syntax target**: Python 3.10+ (ruff `target-version`)
+- **Minimum**: Python 3.11+ for local development
+
+## Data Architecture
+- **Pydantic models**: Request/response validation, API contracts
+- **Dataclasses**: Simple config structures, internal data
+- **Enums**: Type-safe constants in `framework/models/enums.py`
+- **Type hints**: Required on all public APIs
+- **Validation**: Input validation at boundaries with clear error messages
+
+## Agent & Tool Naming
+- Agent and tool names are user-facing — use clear, descriptive names
+- Agent names must match the `name` column in the `agents` database table
+- Agent UUIDs persist in the database (not in files)
+- Never rename agents without updating the database and factory registration
+
+## Environment & Configuration
+- All config via `.env` (create from `.env.sample`)
+- Never commit credentials or API keys
+- `config/settings.py` — centralized settings with env var support
+- Hierarchy: settings -> environment variables -> defaults
+
+## Security Notes
+- **litellm pinned to 1.82.6** — versions 1.82.7 and 1.82.8 were compromised in a supply chain attack (2026-03-24). Do not upgrade without verifying the package is safe.
+- `.secrets.baseline` exists for `detect-secrets` scanning (run manually, not in pre-commit)
+- `bandit` runs in pre-commit for security linting
+- `detect-private-key` hook in pre-commit catches committed private keys
+- Auth0 middleware in `framework/middleware/` handles authentication
+- File uploads validated and sandboxed in `uploads/`
+
+## Execution Protocol
+All `Agent` and `Tool` classes inherit from `Executable` (ABC, not Protocol) in `framework/models/executable.py`:
+```python
+async def run(
+    self, input: str, *, stream: bool = True, verbose: bool | None = None,
+    call_id: str | None = None, parent_call_id: str | None = None,
+    root_call_id: str | None = None, metadata: EventMetadata | None = None,
+    conversation_id: str | None = None, message_id: str | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
+    initial_seq: int | None = None, cancellation_token: asyncio.Event | None = None,
+    **kwargs
+) -> AsyncGenerator[Event, None]:
+```
+- Streaming by default via async generators
+- Always handle `asyncio.CancelledError` in long operations
+- Proper `call_id` / `parent_call_id` / `root_call_id` propagation for request lifecycle tracking
+- `cancellation_token` for cooperative cancellation via `asyncio.Event`

@@ -1,0 +1,100 @@
+---
+description: Knowledge base system, RAG pipeline, vector storage, and document processing
+alwaysApply: true
+---
+# Knowledge Bases
+
+## Architecture
+Advanced RAG system under `framework/knowledge/` (~57 Python files across subdirectories).
+
+### Core Components
+- `knowledge_base.py` — core KB implementation (~1748 lines)
+- `search_orchestrator.py` — advanced search coordination
+- `multi_kb_search.py` — multi-KB search coordination
+- `search_config.py` / `search_models.py` — search configuration and models
+- `kb_config.py` — KB configuration
+- `chunking.py` — intelligent text segmentation
+- `metadata_extractor.py` — rich metadata generation
+- `kb_persistence.py` — KB manifest persistence
+- `constants.py` / `distance.py` / `utils.py` — shared utilities
+- `exceptions.py` — KB-specific exceptions
+
+### Processing Pipeline
+```
+Document -> Source Parser -> Chunker -> Embedder -> VectorDB (PGVector)
+                                          |
+Query -> Query Processor -> Search Orchestrator -> Result Fusion -> Response
+```
+
+### Subdirectories
+```
+framework/knowledge/
+  base/           # Document model, base processor
+  embedders/      # Multi-model embedding support
+  enrichment/     # Content enrichment models
+  internals/      # Internal utilities, resource management
+  mixins/         # Hybrid search, result fusion, metadata filtering
+  ml/             # Layout recognition, table extraction
+  processors/     # Document processors
+  query_processors/  # Query enhancement
+  query_rewriters/   # Query rewriting
+  rerankers/      # Result reranking
+  sources/        # Document format parsers
+  vectordb/       # Vector database backends (PGVector only)
+```
+
+## Vector Database
+**PGVector only** — the sole production vector store:
+- `framework/knowledge/vectordb/pgvector_db.py` (~1525 lines)
+- PostgreSQL with PGVector extension
+- ACID compliance, integrated with tenant databases
+- FAISS is in requirements as a fallback dependency but has no vectordb backend implementation
+- Chroma is not implemented
+
+## Document Sources
+- **PDF**: `sources/pdf.py` — enhanced PDF parsing
+- **Office**: `sources/docx.py`, `sources/xlsx.py`, `sources/pptx.py`
+- **Web**: `sources/url.py`, `sources/website.py`, `sources/url_metadata_extractor.py`
+- **Generic**: `sources/file.py` — universal file handling
+
+## Search Features
+- **Hybrid retrieval**: semantic + keyword search with configurable alpha weighting
+- **BM25**: PostgreSQL full-text search (replaced rank-bm25 library)
+- **Result fusion**: RRF, alpha blending, multiple ranking strategies
+- **Freshness scoring**: time-based relevance boosting
+- **Metadata filtering**: by document type, date, source, etc.
+- **Query processing**: query enhancement and rewriting
+
+## API Endpoints
+
+### Knowledge Base Sub-Package (`app/endpoints/knowledge_bases/`)
+20 specialized endpoint files:
+- **CRUD**: list, create, delete, details, get
+- **Content**: update files, browse, files listing
+- **Search**: search (hybrid), preview (with streaming)
+- **Analytics**: summary, chunk details, refresh
+- **Config**: filter, settings
+
+### Agent-Scoped
+- `app/endpoints/kb.py` — `/agent/{agent_id}/kb/*` operations
+
+### Key Search Endpoint
+```
+POST /knowledge-bases/{kb_id}/search
+Body: { query, alpha, rrf_k, freshness, mode, ... }
+Response: { results: [{ content, score, metadata: { source, similarity, bm25_score } }] }
+```
+
+## Storage
+- **Runtime**: `uploads/knowledge_bases/` — persistent KB data and artifacts
+- **Global KBs**: auto-initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES`
+- **Manifest**: `framework/knowledge/kb_persistence.py`
+
+## Configuration
+- `config/search_defaults.yaml` — default search parameters
+- `config/chunking_defaults.yaml` — text segmentation settings
+
+## Query Processing
+- **Query enhancement**: `query_processors/` — pre-search query modification
+- **Query rewriting**: `query_rewriters/` — query reformulation for better recall
+- **Reranking**: `rerankers/` — post-search result reranking
