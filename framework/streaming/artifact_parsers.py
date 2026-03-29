@@ -94,8 +94,7 @@ class _LazySet:
         resolved = self._resolver()
         return resolved == (other._resolver() if isinstance(other, _LazySet) else other)
 
-    def __hash__(self):
-        return hash(frozenset(self._resolver()))
+    __hash__ = None
 
     def __bool__(self):
         return bool(self._resolver())
