@@ -131,9 +131,10 @@ class TenantToolState:
         Decorators (@tool) are the source of truth for system tools. This:
         1. Upserts tool metadata (description, tags, icons) into the tools table
         2. Upserts tool-agent assignments into the agent_tools table
+        3. Deactivates system tools removed from code (is_system_tool=true only)
 
-        Runs once per tenant on first access. Replaces the need to manually
-        run seed_system_tools.py after code changes.
+        User-created tools (is_system_tool=false) are never touched.
+        Runs once per tenant on first access.
         """
         from framework.registry import global_tool_registry
 
@@ -149,8 +150,10 @@ class TenantToolState:
 
             from sqlalchemy import text
 
+            active_tool_names = set(all_tools.keys())
+
             async with db.async_session_factory() as session:
-                # --- Sync tool metadata to tools table ---
+                # --- Upsert tool metadata ---
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
                     target_agents = sorted(all_targets.get(tool_name, set()))
@@ -182,7 +185,7 @@ class TenantToolState:
                     )
                     tools_synced += result.rowcount or 0
 
-                # --- Sync agent_tools assignments ---
+                # --- Upsert agent_tools assignments ---
                 result = await session.execute(
                     text("SELECT agent_id, name FROM agents WHERE is_active = true")
                 )
@@ -204,6 +207,39 @@ class TenantToolState:
                         )
                         assignments_synced += result.rowcount or 0
 
+                # --- Prune system tools removed from code ---
+                tools_pruned = 0
+                assignments_pruned = 0
+                stale_rows = await session.execute(
+                    text("""
+                        SELECT name FROM tools
+                        WHERE is_system_tool = true AND is_active = true
+                          AND NOT (name = ANY(:active_names))
+                    """),
+                    {"active_names": list(active_tool_names)},
+                )
+                stale_names = [row.name for row in stale_rows.fetchall()]
+
+                if stale_names:
+                    result = await session.execute(
+                        text("""
+                            UPDATE tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                            WHERE is_system_tool = true AND is_active = true
+                              AND name = ANY(:stale_names)
+                        """),
+                        {"stale_names": stale_names},
+                    )
+                    tools_pruned = result.rowcount or 0
+
+                    result = await session.execute(
+                        text("""
+                            UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                            WHERE is_active = true AND tool_name = ANY(:stale_names)
+                        """),
+                        {"stale_names": stale_names},
+                    )
+                    assignments_pruned = result.rowcount or 0
+
                 await session.commit()
 
                 # Update in-memory state
@@ -212,11 +248,17 @@ class TenantToolState:
                         if agent_name in agent_name_to_id:
                             self._tool_target_agents[tool_name].add(agent_name)
 
-                if tools_synced or assignments_synced:
-                    logger.info(
-                        f"Auto-synced tools to DB: {tools_synced} tool definitions, "
-                        f"{assignments_synced} new agent assignments"
-                    )
+                parts = []
+                if tools_synced:
+                    parts.append(f"{tools_synced} tool definitions")
+                if assignments_synced:
+                    parts.append(f"{assignments_synced} new agent assignments")
+                if tools_pruned:
+                    parts.append(f"{tools_pruned} stale tools deactivated")
+                if assignments_pruned:
+                    parts.append(f"{assignments_pruned} stale assignments deactivated")
+                if parts:
+                    logger.info(f"Auto-synced tools to DB: {', '.join(parts)}")
         except Exception as e:
             logger.warning(f"Failed to sync decorator tools to DB: {e}")
 
