@@ -167,6 +167,7 @@ class ExecutionService:
         error_info: dict[str, Any] | None = None,
         status: str = "completed",
         seq: int | None = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData | None:
         """Finalize an execution request row and persist a terminal response row."""
         db = await get_database()
@@ -197,7 +198,7 @@ class ExecutionService:
             },
         )
 
-        response_updates = {
+        response_updates: dict[str, Any] = {
             "seq": response_seq,
             "output_data": output_data,
             "error_info": error_info,
@@ -205,6 +206,9 @@ class ExecutionService:
             "completed_at": completed_at,
             "duration_ms": duration_ms,
         }
+        if extra_metadata is not None:
+            response_updates["extra_metadata"] = extra_metadata
+
         existing_response = next((p for p in parts if p.part_id == response_part_id), None)
         if existing_response is not None:
             return await db.update_conversation_part(response_part_id, response_updates)
@@ -222,6 +226,7 @@ class ExecutionService:
                 output_data=output_data,
                 error_info=error_info,
                 status=status,
+                extra_metadata=extra_metadata,
                 started_at=completed_at,
                 completed_at=completed_at,
                 duration_ms=duration_ms,

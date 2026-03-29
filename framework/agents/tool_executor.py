@@ -673,10 +673,21 @@ class ToolExecutor:
 
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
+                llm_result = final_result if final_result is not None else ""
+
+                cached_summary = None
+                if not is_error_result and isinstance(llm_result, dict):
+                    cached_summary = await cache_large_result(
+                        result=llm_result,
+                        tool_name=tool_name,
+                        conversation_id=context.conversation_id,
+                    )
+
                 tool_results[tool_call_id] = {
                     "tool_name": tool_name,
-                    "result": final_result if final_result is not None else "",
+                    "result": llm_result,
                     "success": not is_error_result,
+                    "cached_summary": cached_summary,
                 }
 
             except Exception as e:
@@ -770,12 +781,16 @@ class ToolExecutor:
                                 terminal_part_seq = context.next_seq()
                             if tool_call_id in tool_request_part_seqs:
                                 tool_response_part_seqs[tool_call_id] = terminal_part_seq
+                            cached_meta = None
+                            if cached_summary is not None:
+                                cached_meta = {"cached_tool_result": cached_summary}
                             await ExecutionService.complete_execution_part(
                                 part_id=tool_call_id,
                                 output_data=output_data,
                                 error_info=exec_error,
                                 status=exec_status,
                                 seq=terminal_part_seq,
+                                extra_metadata=cached_meta,
                             )
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
@@ -839,8 +854,7 @@ class ToolExecutor:
             if result:
                 llm_result = result["result"]
                 tool_name = result.get("tool_name")
-                # Keep artifact IDs out of planning tool history so the model
-                # cannot emit artifact passthrough markers for plans.
+                cached = result.get("cached_summary")
                 if (
                     tool_name in {"planning", "update_plan"}
                     and isinstance(llm_result, dict)
@@ -848,25 +862,6 @@ class ToolExecutor:
                 ):
                     llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
 
-                cached = await cache_large_result(
-                    result=llm_result,
-                    tool_name=tool_name,
-                    conversation_id=context.conversation_id,
-                )
-                if cached is not None:
-                    response_part_id = f"{tool_call_id}__response"
-                    try:
-                        from framework.database.connection import get_database
-
-                        db = await get_database()
-                        await db.update_conversation_part(
-                            response_part_id,
-                            {"extra_metadata": {"cached_tool_result": cached}},
-                        )
-                    except Exception:
-                        logger.warning(
-                            "Could not persist cached_tool_result on %s", response_part_id
-                        )
                 content_for_history = serialize_tool_result(
                     cached if cached is not None else llm_result,
                     tool_name,
