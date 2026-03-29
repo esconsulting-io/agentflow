@@ -577,6 +577,8 @@ def _register_cache_ref_artifact(
             streaming_status="Analyzing",
             supports_streaming=False,
         )
+        from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+        invalidate_artifact_type_caches()
 
 
 # === Convenience Functions ===
