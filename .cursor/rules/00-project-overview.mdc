@@ -1,0 +1,141 @@
+---
+description: AgentFlow project structure, architecture, infrastructure, and deployment
+alwaysApply: true
+---
+# AgentFlow Project Overview
+
+## What This Is
+Production AI agent framework: FastAPI backend with modular agents, tool-sharing, knowledge base integration, and real-time streaming. No frontend in this repo.
+
+## Directory Structure
+
+```
+main.py                    # Entry point (thin shim, imports app from app/asgi.py)
+app/asgi.py                # Actual FastAPI app creation, CORS, middleware, router mounting
+app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
+agents/                    # Agent implementations (8 agents)
+  main_agent.py            # MainAgent — central orchestrator
+  salesforce_agent.py      # SalesforceAgent — CRM integration
+  meetings_agent.py        # MeetingsAgent — scheduling
+  emails_agent.py          # EmailsAgent — email workflows
+  records_agent.py         # RecordsAgent — record management
+  research_agent.py        # ResearchAgent — research tasks
+  tasks_agent.py           # TasksAgent — task management
+  secret_agent.py          # SecretAgent (DB name: WordOfTheDayAgent)
+
+framework/                 # Core framework
+  agents/                  # Base Agent, SubAgent, AgentFactory, conversation memory
+  models/                  # Pydantic models: agent, approval, core, enums, executable
+  tools/                   # Tool registration, manager, lifecycle, discovery, caching, secure execution
+  decorators/              # @tool, @sub_agent, @agent decorators
+  registry.py              # Global tool registry (singleton)
+  knowledge/               # RAG: chunking, embedders, search, PGVector, processors
+  llm/                     # Multi-provider LLM via LiteLLM (model registry, retry, batch, protocols)
+  prompts/                 # Prompt engineering: blocks, builders, templates, registry
+  database/                # PostgreSQL layer (base, connection, postgresql, tenant_database, tenant_provisioning, migration_models)
+  services/                # Service registry, approval manager, conversation/agent persistence
+  streaming/               # Artifact middleware, parsers, context builder, plan payloads
+  middleware/              # Auth0 authentication, tracing
+  observability/           # DataDog APM metrics and tracing
+  workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_wake_worker, scheduled_job_handlers
+  batch/                   # Batch processing: job store, processor
+  context/                 # Context assembly: CRM, knowledge, personalization, Slack resolvers
+  vision/                  # Image analysis and processing
+  attachments/             # Document parsing
+  skills/                  # Skills framework registry
+  logging/                 # Enhanced structured logging
+  scheduling/              # Scheduled job management
+  cancellation.py          # Cooperative cancellation manager
+  base_client.py           # Client singleton pattern
+  client_registry.py       # Centralized client initialization
+  exceptions.py            # Framework-wide exception hierarchy
+  utils/                   # SSE helpers, file utils
+
+tools/                     # Tool implementations by domain
+  basic/                   # Common utilities
+  calls/                   # Call management
+  conversations/           # Conversation tools
+  crm/                     # CRM integration (formerly salesforce/)
+  data/                    # Data analysis
+  emails/                  # Email tools
+  graphql/                 # GraphQL tools
+  internal/                # Reasoning, planning, retrieval
+  meetings/                # Meeting tools
+  records/                 # Record management
+  reminders/               # Reminder tools
+  research/                # Research tools
+  scheduling/              # Scheduling tools
+  slack/                   # Slack integration
+  tasks/                   # Task management tools
+  youtube/                 # YouTube tools
+
+app/endpoints/             # FastAPI route handlers (30+ files)
+  knowledge_bases/         # KB sub-package (20 files)
+app/execution/             # Execution attachments
+skills/                    # Prompt-based agent playbooks (11 playbook dirs)
+agentflow/                 # Python SDK client library
+examples/                  # SDK usage examples
+clients/                   # Client-specific integrations
+config/                    # Settings, search/chunking defaults
+scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
+migrations/versions/       # Alembic: 0001_baseline_schema through 0014_scheduled_jobs
+docker/                    # Docker startup scripts
+sql/                       # SQL init scripts (extensions, tenant DB creation)
+docs/                      # DEPLOYMENT.md and other documentation
+assets/icons/              # Provider and tool icons (SVG)
+credentials/               # Service account credentials (SHOULD be gitignored)
+knowledge_bases/           # Top-level KB data files
+```
+
+## Architecture
+
+### Multi-Tenant Database
+**Database-per-tenant architecture** — not single database:
+- `framework/database/tenant_database.py` — tenant DB management
+- `framework/database/tenant_provisioning.py` — provisioning flow
+- `scripts/migrate_all_databases.sh` — runs Alembic across all tenants
+- `sql/02_create_tenant_databases.sh` — init-time tenant DB creation
+- Migrations reset to `0001_baseline_schema.py` (old migration 002 no longer exists)
+
+### Agent Registration
+**Factory pattern** — agents register via `AgentFactory.register_implementation()` in `agents/__init__.py`. This replaces the old decorator-based registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities) but NOT for registration.
+
+### Deployment (Production)
+- **AWS ECS** — two services: API + Scheduled Wake Worker
+- **Aurora PostgreSQL** with PGVector extension
+- **Redis** — caching and pub/sub
+- **DataDog** — APM tracing and metrics (`framework/observability/`)
+- **Auth0** — authentication middleware (`framework/middleware/`)
+- **Nginx** — reverse proxy (Docker profiles)
+- **CI**: GitHub Actions, Python 3.12
+
+### Docker Compose Services
+```
+agentflow       # Production API server (no profile required)
+agentflow-dev   # Development with hot reload (profile: development)
+redis           # Cache (no profile required)
+postgres        # PostgreSQL 16 + PGVector (profile: database)
+db-migrate      # Migration runner (profile: database/migrate)
+nginx           # Reverse proxy (profile: production)
+datadog-agent   # APM (profile: observability)
+```
+
+### Quick Start
+```bash
+# Local development (no Docker)
+source venv/bin/activate
+uvicorn main:app --reload --port 8000
+
+# Docker development
+make dev
+
+# Docker production
+make start
+```
+
+### Key URLs
+- API: http://localhost:8000
+- Swagger: http://localhost:8000/docs
+- ReDoc: http://localhost:8000/redoc
+- PostgreSQL: postgresql://postgres:postgres@localhost:5432/agentflow
+- Redis: redis://localhost:6379

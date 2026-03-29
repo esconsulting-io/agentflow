@@ -1,69 +1,98 @@
 ---
+description: FastAPI endpoint routing, SSE streaming, and API conventions
 alwaysApply: true
 ---
-# API Endpoints & Streaming Rules
+# API Endpoints & Streaming
 
 ## Routing Structure
-- **FastAPI app**: [main.py](mdc:main.py) mounts comprehensive router suite from [app/endpoints/__init__.py](mdc:app/endpoints/__init__.py)
-- **Router organization**: Specialized routers for different functional areas
+`main.py` is a thin shim — actual FastAPI app is created in `app/asgi.py`, which sets up CORS, middleware, and mounts routers. Most routers come from `app/endpoints/__init__.py`, but some are imported directly in `app/asgi.py`: **approval, questions, meetings, conversations, artifacts, knowledge_bases** (router + doc_router).
 
-## Router Categories
-
-### Core Agent Management
-- **Management router**: [app/endpoints/management.py](mdc:app/endpoints/management.py) - Agent lifecycle and configuration
-- **Execution router**: [app/endpoints/execution.py](mdc:app/endpoints/execution.py) - Agent execution and chat
-- **Capabilities router**: [app/endpoints/capabilities.py](mdc:app/endpoints/capabilities.py) - Capability overrides and configuration
-
-### Agent Ecosystem
-- **KB router**: [app/endpoints/kb.py](mdc:app/endpoints/kb.py) - Agent-scoped knowledge base operations
-- **Cancellation router**: [app/endpoints/cancellation.py](mdc:app/endpoints/cancellation.py) - Request cancellation support
-
-### Specialized Services
-- **LLM router**: [app/endpoints/llm.py](mdc:app/endpoints/llm.py) - Direct LLM service access
-- **Prompts router**: [app/endpoints/prompts.py](mdc:app/endpoints/prompts.py) - Prompt configuration and management
-- **RAG Analytics router**: [app/endpoints/rag_analytics.py](mdc:app/endpoints/rag_analytics.py) - RAG evaluation and analytics
-- **RAG Evaluation Dev router**: [app/endpoints/rag_evaluation_dev.py](mdc:app/endpoints/rag_evaluation_dev.py) - Development evaluation tools
-
-### Content & Attachments
-- **Attachments router**: [app/endpoints/attachments.py](mdc:app/endpoints/attachments.py) - File attachment handling
-- **Universal Attachments router**: [app/endpoints/attachments.py](mdc:app/endpoints/attachments.py) - Universal attachment support
-- **Approval router**: [app/endpoints/approval.py](mdc:app/endpoints/approval.py) - Tool approval workflows
-
-### Infrastructure
-- **S3 Management router**: [app/endpoints/s3_management.py](mdc:app/endpoints/s3_management.py) - S3 storage operations
-- **Tracked Data Points router**: [app/endpoints/tracked_data_points.py](mdc:app/endpoints/tracked_data_points.py) - Data tracking and analytics
-
-### Legacy Knowledge Base Routes
-- **Knowledge Bases router**: [app/endpoints/knowledge_bases/](mdc:app/endpoints/knowledge_bases/) - Comprehensive KB management with 13 specialized endpoints
+### Endpoint Files
+```
+app/endpoints/
+  management.py          # Agent lifecycle and configuration
+  execution.py           # Agent execution and chat
+  capabilities.py        # Capability overrides
+  conversations.py       # Conversation management
+  kb.py                  # Agent-scoped KB operations
+  cancellation.py        # Request cancellation
+  llm.py                 # Direct LLM service access
+  prompts.py             # Prompt configuration
+  attachments.py         # File attachment handling
+  approval.py            # Tool approval workflows
+  s3_management.py       # S3 storage operations
+  emails.py              # Email endpoints (~1530 lines)
+  meetings.py            # Meeting endpoints
+  tasks.py               # Task endpoints
+  questions.py           # Question endpoints
+  settings.py            # Settings endpoints
+  subagents.py           # Sub-agent management
+  system.py              # System endpoints (currently unmounted — root/health defined directly in asgi.py)
+  activity.py            # Activity tracking
+  artifacts.py           # Artifact streaming
+  batches.py             # Batch job endpoints
+  completions.py         # OpenAI-compatible completions
+  files.py               # File management
+  tool_cache.py          # Tool result caching
+  vapi_webhook.py        # VAPI voice AI webhook
+  journey_webhook.py     # Customer journey webhook
+  knowledge_bases/       # KB sub-package (20 files: browse, create, delete, filter, preview, search, etc.)
+  shared.py              # Shared helpers (get_agent_by_id, etc.)
+  request_context.py     # Request context middleware
+```
 
 ## URL Patterns
-Following established conventions:
-- **Agents**: `/agent/{agent_id}/*` (management), `/agents` (list/create)
+Three prefix groups:
+
+**Agent-scoped (no `/api/` prefix):**
+- **Agents**: `/agents` (list — defined in `asgi.py`), `/agent/{agent_id}/*` (management)
+- **Execution**: `/agent/{agent_id}/execute`, `/agent/{agent_id}/chat`
 - **Tools**: `/agent/{agent_id}/tools/{tool_name}/*`
 - **Sub-agents**: `/agent/{agent_id}/subagents/{subagent_id}/*`
-- **Knowledge bases**: `/knowledge-bases/*` and `/agent/{agent_id}/kb/*`
-- **Cancellation**: `/cancel/*`
-- **LLM service**: `/models/*` and direct model access endpoints
-- **Prompts**: `/prompts/*` for prompt management
-- **Attachments**: `/attachments/*` for file handling
+- **Agent KB**: `/agent/{agent_id}/kb/*`
+- **Prompts**: `/agent/{agent_id}/prompts/*`
+- **Capabilities**: `/agent/{agent_id}/capabilities/*`
 
-## Models & Validation
-- **Pydantic models**: Comprehensive request/response validation across all endpoints
-- **Consistent parameters**: `agent_id`, `tool_name`, `subagent_id`, `kb_id`, `call_id`
-- **Streaming support**: Built-in SSE streaming with proper event normalization
+**Service routes (`/api/` prefix):**
+- **Knowledge bases**: `/api/knowledge-bases/*`
+- **Attachments**: `/api/attachments/*`
+- **Approvals**: `/api/approvals/*`
+- **LLM**: `/api/llm/*`
+- **Conversations**: `/api/conversations/*`
+- **Meetings**: `/api/meetings/*`
+- **Emails**: `/api/emails/*`
+- **Questions**: `/api/questions/*`
+- **S3**: `/api/s3/*`
+- **Activity**: `/api/activity/*`
+- **Completions**: `/api/completions/*`
+- **Batches**: `/api/batches/*`
+- **Files**: `/api/files/*`
+- **Tool cache**: `/api/agents/{id}/warm-tools`, `/api/agents/{id}/invalidate-cache`
+- **VAPI webhook**: `/api/vapi/webhook`, `/api/calls/*`
+- **Journey webhook**: `/internal/journey/*`
+- **KB docs**: `/knowledge/*`
+
+**Root-level (no prefix):**
+- `/models`, `/cancel/*`, `/health`, `/`, `/artifacts/*`, `/settings/*`, `/tasks/*`
 
 ## SSE Streaming
-- **Centralized SSE**: Via [framework/utils/sse.py](mdc:framework/utils/sse.py): `create_sse_response(async_gen)`
-- **Event normalization**: All generators yield events with `type`, `content`, and optional `metadata`
-- **Preview streaming**: KB preview supports `stream=true` with events: `header`, `file`, `suggestions`, `done`
-- **Headers**: Automatic `X-Accel-Buffering: no` and correct `text/event-stream` media type
+- **Helper**: `framework/utils/sse.py` — `create_sse_response(async_gen)`
+- **Events**: All generators yield events with `type`, `content`, optional `metadata`
+- **Headers**: Automatic `X-Accel-Buffering: no` and `text/event-stream` media type
+- **KB preview**: Supports `stream=true` with events: `header`, `file`, `suggestions`, `done`
+- **Artifact streaming**: Middleware in `app/endpoints/artifacts.py`
+
+## Models & Validation
+- Pydantic models for all request/response validation
+- Consistent parameter names: `agent_id`, `tool_name`, `subagent_id`, `kb_id`, `call_id`
+- OpenAPI docs at `/docs` (Swagger) and `/redoc`
 
 ## Cancellation
-- **Cooperative cancellation**: Full support with call ID propagation and endpoint wiring
-- **Request tracking**: All long-running operations support cancellation via `/cancel/*` endpoints
-- **Graceful shutdown**: Proper cleanup on cancellation with `asyncio.CancelledError` handling
+- Cooperative cancellation with `call_id` propagation
+- All long-running operations support `/cancel/*` endpoints
+- Proper `asyncio.CancelledError` cleanup
 
-## Documentation
-- **Auto-generated docs**: Available at `/docs` (Swagger) and `/redoc`
-- **Enhanced documentation**: Extended via [docs/api_docs.py](mdc:docs/api_docs.py) when available
-- **OpenAPI compliance**: Full OpenAPI 3.0 specification with comprehensive tagging and examples
+## Auth
+- Auth0 middleware in `framework/middleware/`
+- Public routes excluded from auth
+- FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)

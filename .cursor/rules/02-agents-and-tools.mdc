@@ -1,0 +1,197 @@
+---
+description: Agent framework, tool system, decorator patterns, LLM integration, and skills
+alwaysApply: true
+---
+# Agents & Tools
+
+## Agent Registration (Factory Pattern)
+
+Agents register via `AgentFactory.register_implementation()` in `agents/__init__.py`:
+```python
+from framework.agents.agent_factory import AgentFactory
+AgentFactory.register_implementation("MainAgent", MainAgent)
+```
+
+This runs at import time and **replaces** the old decorator-based registration.
+Agent names here must match the `name` column in the `agents` database table.
+
+### Current Agent Roster
+| File | Registered Name | Role |
+|---|---|---|
+| `agents/main_agent.py` | MainAgent | Central orchestrator |
+| `agents/salesforce_agent.py` | SalesforceAgent | CRM integration |
+| `agents/meetings_agent.py` | MeetingsAgent | Scheduling |
+| `agents/emails_agent.py` | EmailsAgent | Email workflows |
+| `agents/records_agent.py` | RecordsAgent | Record management |
+| `agents/tasks_agent.py` | TasksAgent | Task management |
+| `agents/research_agent.py` | ResearchAgent | Research tasks |
+| `agents/secret_agent.py` | WordOfTheDayAgent | Secret agent (legacy DB name) |
+
+## Agent Class Hierarchy
+- `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
+- `Agent` (`framework/agents/agent.py`) — full-featured base class (~1500 lines)
+- `SubAgent` (`framework/agents/sub_agent.py`) — extends Agent for sub-agent behavior
+
+Supporting modules (split from the original monolithic agent.py):
+- `agent_factory.py` — factory pattern for agent instantiation
+- `conversation_memory.py` — persistent conversation state
+- `history_rebuilder.py` — conversation history reconstruction
+- `response_chain.py` — response processing pipeline
+- `tool_executor.py` — tool execution logic
+- `database_registry.py` — database-backed agent registry
+- `_capability_mixin.py`, `_persistence_mixin.py`, `_prompt_mixin.py` — internal mixins
+- `_models.py` — internal agent models
+
+## @agent Decorator
+
+Configures the main Agent class (used by MainAgent):
+```python
+from framework.decorators import agent
+
+@agent(name="MainAgent", description="Central orchestrator", ...)
+class MainAgent(Agent):
+    pass
+```
+Defined in `framework/decorators/agent.py`. Like `@sub_agent`, this configures but does NOT register — registration is in `agents/__init__.py`.
+
+## @sub_agent Decorator
+
+Configures SubAgent classes. **Does NOT register them** — registration is in `agents/__init__.py`.
+
+```python
+from framework.decorators import sub_agent
+
+@sub_agent(
+    name="ResearchAgent",
+    master_agents=["MainAgent"],       # str | list[str] | None (NOT "master=")
+    description="Performs research tasks",
+    system_prompt="You are a research agent...",
+    enable_planning=False,
+    enable_reflection=False,
+    enable_retrieval=False,
+)
+class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
+    pass
+```
+
+Key parameters: `name`, `label`, `description`, `master_agents`, `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `enable_retrieval`, `knowledge_bases`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `sub_agent_tool_context_description`.
+
+## @tool Decorator
+
+Registers tool functions with agents:
+```python
+from framework import tool
+# or: from framework.decorators import tool
+
+@tool(
+    name="search_records",
+    label="Search Records",
+    description="Search CRM records by query",
+    agent="RecordsAgent",              # str | list[str] | None
+    tags=["crm", "search"],
+    group="records",
+    icon="search",
+    icon_type="lucide",
+)
+async def search_records(query: str, limit: int = 10) -> dict:
+    ...
+```
+
+Supports bare usage (`@tool` with no args) for simple cases.
+Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`.
+
+## Tool Organization
+Tools live in `tools/` organized by domain:
+```
+tools/basic/         # Common utilities
+tools/calls/         # Call management
+tools/conversations/ # Conversation tools
+tools/crm/           # CRM integration (Salesforce)
+tools/data/          # Data analysis
+tools/emails/        # Email tools
+tools/graphql/       # GraphQL tools
+tools/internal/      # Reasoning, planning, retrieval
+tools/meetings/      # Meeting tools
+tools/records/       # Record management (largest: 2543 lines)
+tools/reminders/     # Reminder tools
+tools/research/      # Research tools
+tools/scheduling/    # Scheduling tools
+tools/slack/         # Slack integration
+tools/tasks/         # Task management
+tools/youtube/       # YouTube tools
+```
+
+## LLM Integration
+Multi-provider abstraction via LiteLLM in `framework/llm/`:
+- `litellm_service.py` — multi-provider LLM calls (OpenAI, Anthropic, xAI, Google, etc.)
+- `llm_protocol.py` — LLM service protocol definition
+- `model_registry.py` — available model management
+- `retry_manager.py` — intelligent retry with backoff
+- `batch_service.py` — batch LLM call processing
+- `task_executor.py` — LLM task execution
+- `response_formats.py` — structured response formatting
+
+**Critical**: litellm is pinned to 1.82.6 due to supply chain compromise in 1.82.7/1.82.8.
+
+## Skills System
+Prompt-based playbooks in `skills/` directory:
+```
+skills/email-composition/
+skills/emails-agent-playbook/
+skills/meetings-agent-playbook/
+skills/records-agent-playbook/
+skills/research-agent-playbook/
+skills/salesforce-agent-playbook/
+skills/tasks-agent-playbook/
+skills/syncly-application-context/
+skills/customer-communications-playbook/
+skills/email-reply-drafting/
+skills/example-skill/
+```
+Registry: `framework/skills/`
+
+## Prompt Engineering
+`framework/prompts/` — structured prompt system:
+- `blocks/` — composable prompt blocks (capabilities, context)
+- `builder/` — core prompt builder (`prompt_builder.py`, `prompt.py`)
+- `builders/` — higher-level prompt assembly
+- `templates.py` — prompt templates
+- `labeling_templates.py` — labeling-specific templates
+- `models/` — domain-specific prompt models (meetings, salesforce)
+- `kb_prompts.py` — knowledge base prompt integration
+- `registry.py` — prompt registry
+- `context_aggregation.py` — context assembly
+- `formatters.py` — output formatting
+
+## AgentFlow SDK
+`agentflow/` — Python client library for programmatic access:
+- `client.py` — HTTP client
+- `agent.py` — agent management
+- `tool.py` — tool management
+- `knowledge_base.py` — KB management
+- `conversation.py` — conversation management
+- `system.py` — system-level operations
+- Examples in `examples/` (15 .py files + docs)
+
+## Services (`framework/services/`)
+16 service modules including:
+- `approval_manager.py` — tool execution approval workflows
+- `service_registry.py` — service lifecycle management
+- `execution_service.py` — agent execution orchestration
+- `conversation_service.py` / `conversation_title_service.py` — conversation management
+- `subagent_service.py` — sub-agent management
+- `tool_service.py` — tool lifecycle
+- `s3_service.py` — S3 storage operations
+- `secrets_manager.py` — credential management
+- `settings_service.py` — settings management
+- `access_control_service.py` — access control
+- `slack_context_service.py` — Slack context integration
+- `tenant_llm_service.py` — per-tenant LLM configuration
+- `question_manager.py` — question workflows
+- `artifact_service.py` — artifact management
+- `bypass_manager.py` — bypass management
+
+## Cancellation
+- `framework/cancellation.py` — central cancellation manager
+- Cooperative cancellation via `asyncio.Event` (`cancellation_token`)
+- Full `call_id` / `parent_call_id` / `root_call_id` propagation throughout
