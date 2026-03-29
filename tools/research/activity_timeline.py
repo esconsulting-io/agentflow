@@ -150,7 +150,7 @@ def _summarize_activity_timeline(result: dict, _tool_name: str) -> dict:
     label="Get Account Activity Timeline",
     tags=["account", "activity", "timeline", "artifact"],
     group="Account Intelligence",
-    icon="timeline",
+    icon="calendar_days",
     cache_ref=True,
     summarizer=_summarize_activity_timeline,
 )
@@ -183,7 +183,7 @@ async def get_account_activity_timeline(
     label="Get Contact Activity Timeline",
     tags=["contact", "activity", "timeline", "artifact"],
     group="Account Intelligence",
-    icon="timeline",
+    icon="calendar_days",
     cache_ref=True,
     summarizer=_summarize_activity_timeline,
 )

@@ -676,6 +676,13 @@ class ToolExecutor:
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
                 llm_result = final_result if final_result is not None else ""
 
+                if (
+                    tool_name in {"planning", "update_plan"}
+                    and isinstance(llm_result, dict)
+                    and "artifact_id" in llm_result
+                ):
+                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
+
                 cached_summary = None
                 if not is_error_result and isinstance(llm_result, dict):
                     cached_summary = await cache_large_result(
@@ -856,12 +863,6 @@ class ToolExecutor:
                 llm_result = result["result"]
                 tool_name = result.get("tool_name")
                 cached = result.get("cached_summary")
-                if (
-                    tool_name in {"planning", "update_plan"}
-                    and isinstance(llm_result, dict)
-                    and "artifact_id" in llm_result
-                ):
-                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
 
                 content_for_history = serialize_tool_result(
                     cached if cached is not None else llm_result,
