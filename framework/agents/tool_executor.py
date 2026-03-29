@@ -359,6 +359,7 @@ class ToolExecutor:
             runner = None
             display_metadata: dict[str, Any] | None = None
             terminal_part_seq: int | None = None
+            cached_summary: dict | None = None
 
             try:
                 if not tool_name or not tool_call_id:
