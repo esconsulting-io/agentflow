@@ -75,12 +75,10 @@ def _summarize_draft_scheduled_task(content: dict[str, Any], _type: str) -> dict
 
 def _summarize_draft_plan(content: dict[str, Any], _type: str) -> dict[str, Any]:
     steps = content.get("steps", [])
-    first_step = steps[0] if steps and isinstance(steps[0], dict) else {}
-    title = content.get("title") or content.get("original_query") or first_step.get("name") or first_step.get("content") or "?"
     return {
-        "title": title,
+        "title": content.get("title") or content.get("original_query", "?"),
         "step_count": len(steps),
-        "step_names": [s.get("name") or s.get("content", "?") for s in steps if isinstance(s, dict)][:5],
+        "step_names": [s.get("content", "?") for s in steps if isinstance(s, dict)][:5],
     }
 
 
