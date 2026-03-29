@@ -950,7 +950,17 @@ class ArtifactMiddleware:
         state: dict[str, Any],
         cache_id: str | None = None,
     ) -> None:
-        """Write a system_context summary part for a successfully persisted artifact."""
+        """Write a system_context summary part for a successfully persisted artifact.
+
+        Skipped for cache-ref artifacts — the agent already has the data
+        summary from the tool response, and the frontend has the artifact_id
+        from the stream marker. New data = new tool call = new artifact
+        (standard chat behavior). The refresh button on the card handles
+        in-place updates without agent involvement.
+        """
+        if cache_id:
+            return
+
         from framework.artifacts.context_writer import write_artifact_context
 
         try:
@@ -960,7 +970,6 @@ class ArtifactMiddleware:
                 artifact_type=artifact_type,
                 content=content,
                 state=state,
-                cache_id=cache_id,
             )
         except Exception as e:
             logger.warning("Failed to write artifact context for %s:%s: %s", artifact_type, artifact_id, e)

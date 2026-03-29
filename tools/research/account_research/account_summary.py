@@ -73,7 +73,7 @@ Choose the most appropriate recommendation type from the list. Use "other" only 
 
 @depends_on_client("graphql")
 @tool(
-    agent="ResearchAgent",
+    agent="MainAgent",
     label="Get Account Summary",
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",
