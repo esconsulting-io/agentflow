@@ -37,7 +37,7 @@ echo ""
 
 # Step 1: Run eval against live server
 echo "--- Step 1: Run ---"
-python -m scripts.eval.run --dataset "$DATASET" --tag "$TAG" --output "$RESULTS"
+python3 -m scripts.eval.run --dataset "$DATASET" --tag "$TAG" --output "$RESULTS"
 RUN_EXIT=$?
 if [ $RUN_EXIT -ne 0 ]; then
     echo "DISCARD — run failed (exit $RUN_EXIT)"
@@ -47,7 +47,7 @@ echo ""
 
 # Step 2: Judge responses
 echo "--- Step 2: Judge ---"
-python -m scripts.eval.judge --dataset "$DATASET" --results "$RESULTS" --output "$SCORED"
+python3 -m scripts.eval.judge --dataset "$DATASET" --results "$RESULTS" --output "$SCORED"
 JUDGE_EXIT=$?
 if [ $JUDGE_EXIT -ne 0 ]; then
     echo "DISCARD — judge failed (exit $JUDGE_EXIT)"
@@ -62,7 +62,7 @@ tail -n+2 "$SCORED" >> "$COMBINED"
 
 # Step 4: Report + verdict + history
 echo "--- Step 3: Report ---"
-REPORT_OUTPUT=$(python -m scripts.eval.report --results "$COMBINED" --compare baseline "$TAG" --history "$HISTORY" --commit "$COMMIT" --description "$DESC" 2>&1)
+REPORT_OUTPUT=$(python3 -m scripts.eval.report --results "$COMBINED" --compare baseline "$TAG" --history "$HISTORY" --commit "$COMMIT" --description "$DESC" 2>&1)
 VERDICT=$?
 echo "$REPORT_OUTPUT"
 

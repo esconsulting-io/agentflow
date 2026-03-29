@@ -173,24 +173,17 @@ async def _replay_turn(
 
 
 async def _resolve_agent_id(client: httpx.AsyncClient, base_url: str, agent_name: str) -> str:
-    """Look up the agent_id by name from the database."""
-    from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    db_url = os.environ.get("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/syncly")
-    engine = create_async_engine(db_url)
-    try:
-        async with engine.connect() as conn:
-            result = await conn.execute(
-                text("SELECT agent_id FROM agents WHERE name = :name LIMIT 1"),
-                {"name": agent_name},
-            )
-            row = result.first()
-            if row:
-                return row[0]
-    finally:
-        await engine.dispose()
-    raise ValueError(f"Agent '{agent_name}' not found in database")
+    """Look up the agent_id by name via the HTTP API (GET /agents)."""
+    resp = await client.get(f"{base_url}/agents", timeout=30.0)
+    if resp.status_code != 200:
+        raise ValueError(f"Failed to list agents: HTTP {resp.status_code}")
+    agents = resp.json()
+    if isinstance(agents, dict):
+        agents = agents.get("agents", agents.get("data", []))
+    for agent in agents:
+        if agent.get("name") == agent_name:
+            return agent["id"] if "id" in agent else agent["agent_id"]
+    raise ValueError(f"Agent '{agent_name}' not found via {base_url}/agents")
 
 
 async def main():
