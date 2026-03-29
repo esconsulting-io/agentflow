@@ -312,7 +312,7 @@ jobs:
           aws ecs describe-tasks \
             --cluster ${{ steps.meta.outputs.cluster }} \
             --tasks $TASK_ARN \
-            --query 'tasks[0].[lastStatus,healthStatus,containers[*].name]' \
+            --query 'tasks[0].{Status:lastStatus,Health:healthStatus,Containers:containers[*].{Name:name,Status:lastStatus,Health:healthStatus}}' \
             --output table
 
       - name: Deployment summary
