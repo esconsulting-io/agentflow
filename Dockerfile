@@ -87,7 +87,8 @@ ENV LOG_LEVEL=INFO \
     PORT=8000 \
     DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb \
     DD_SERVICE=agentflow \
-    DD_VERSION=1.0.0 \
+    DD_VERSION=unknown \
+    DD_RUNTIME_METRICS_ENABLED=true \
     DD_TRACE_ENABLED=false
 
 # Run the application via ddtrace-run for APM instrumentation.

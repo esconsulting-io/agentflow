@@ -7,6 +7,7 @@ Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 import warnings
@@ -196,6 +197,8 @@ class LiteLLMService:
         request_start=None,
         reasoning_effort: str | None = None,
         response_metadata: dict | None = None,
+        span: Any | None = None,
+        span_cm: Any | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -311,6 +314,19 @@ class LiteLLMService:
                 _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
             if first_token_time is not None:
                 _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
+        except Exception:
+            pass
+
+        # Close the LLM span after the stream is fully consumed
+        try:
+            if span is not None:
+                span.set_tag("llm.input_tokens", input_tokens)
+                span.set_tag("llm.output_tokens", output_tokens)
+                span.set_tag("llm.cost", total_cost)
+                if first_token_time is not None:
+                    span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
+            if span_cm is not None:
+                span_cm.__exit__(None, None, None)
         except Exception:
             pass
 
@@ -468,40 +484,57 @@ class LiteLLMService:
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
+        import sys as _sys
+
         from framework.observability.metrics import MetricsClient as _ObsMetricsClient
         from framework.observability.tracing import start_span as _obs_start_span
 
-        with _obs_start_span(
-            "llm.completion",
-            resource=target_model,
-            tags={
-                "llm.model": target_model,
-                "llm.stream": str(stream),
-                "llm.operation": operation_type,
-            },
-        ) as _llm_span:
+        _llm_span_tags = {
+            "llm.model": target_model,
+            "llm.stream": str(stream),
+            "llm.operation": operation_type,
+        }
+
+        if stream:
+            # For streaming: manually manage the span so it stays open until
+            # the stream is fully consumed in _wrap_stream_with_metrics.
+            _llm_span_cm = _obs_start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
+            _llm_span = _llm_span_cm.__enter__()
             try:
                 result = await litellm.acompletion(**litellm_params)
 
                 request_end = time.perf_counter()
                 request_duration = request_end - request_start
 
-                # Add metrics to context if available (same as OpenAI service)
-                if stream:
-                    # Always wrap streaming to support metrics and midstream fallback
-                    _llm_span.set_tag("llm.ttft_seconds", request_duration)
-                    _obs_m = _ObsMetricsClient.get()
-                    _obs_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
-                    _obs_m.increment("llm.calls", tags=[f"model:{target_model}"])
-                    return self._wrap_stream_with_metrics(
-                        result,
-                        messages,
-                        target_model,
-                        context,
-                        request_start,
-                        reasoning_effort=litellm_params.get("reasoning_effort"),
-                    )
-                else:
+                _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                _obs_m = _ObsMetricsClient.get()
+                _obs_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
+                _obs_m.increment("llm.calls", tags=[f"model:{target_model}"])
+                return self._wrap_stream_with_metrics(
+                    result,
+                    messages,
+                    target_model,
+                    context,
+                    request_start,
+                    reasoning_effort=litellm_params.get("reasoning_effort"),
+                    span=_llm_span,
+                    span_cm=_llm_span_cm,
+                )
+            except Exception as e:
+                with contextlib.suppress(Exception):
+                    _llm_span_cm.__exit__(*_sys.exc_info())
+                logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+                raise
+        else:
+            # For non-streaming: use a normal context manager -- the response
+            # is fully available when the block exits.
+            with _obs_start_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
+                try:
+                    result = await litellm.acompletion(**litellm_params)
+
+                    request_end = time.perf_counter()
+                    request_duration = request_end - request_start
+
                     if context and hasattr(context, "add_llm_metrics"):
                         usage = getattr(result, "usage", None)
                         input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
@@ -556,9 +589,9 @@ class LiteLLMService:
 
                     return result
 
-            except Exception as e:
-                logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
-                raise
+                except Exception as e:
+                    logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+                    raise
 
     def _record_primary_metrics(
         self,
@@ -1058,6 +1091,20 @@ class LiteLLMService:
             f"reasoning={reasoning_param})",
         )
 
+        from framework.observability.metrics import MetricsClient as _RespMetricsClient
+        from framework.observability.tracing import start_span as _resp_start_span
+
+        _resp_span_cm = _resp_start_span(
+            "llm.response",
+            resource=target_model,
+            tags={
+                "llm.model": target_model,
+                "llm.stream": str(stream),
+                "llm.operation": "responses_api",
+            },
+        )
+        _resp_span = _resp_span_cm.__enter__()
+
         try:
             raw_stream = await _litellm_any.aresponses(
                 **params,
@@ -1069,6 +1116,14 @@ class LiteLLMService:
                 f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
             )
 
+            _resp_span.set_tag("llm.ttft_seconds", request_duration)
+            try:
+                _resp_m = _RespMetricsClient.get()
+                _resp_m.histogram("llm.ttft_seconds", request_duration, tags=[f"model:{target_model}"])
+                _resp_m.increment("llm.calls", tags=[f"model:{target_model}"])
+            except Exception:
+                pass
+
             adapted = self._adapt_responses_stream(raw_stream, response_metadata)
             return self._wrap_stream_with_metrics(
                 adapted,
@@ -1078,8 +1133,14 @@ class LiteLLMService:
                 request_start,
                 reasoning_effort=reasoning_effort,
                 response_metadata=response_metadata,
+                span=_resp_span,
+                span_cm=_resp_span_cm,
             )
         except Exception as e:
+            import sys as _sys
+
+            with contextlib.suppress(Exception):
+                _resp_span_cm.__exit__(*_sys.exc_info())
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                 logger.warning(
                     "Responses API previous_response_id '%s' was not found for '%s'",

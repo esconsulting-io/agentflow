@@ -217,7 +217,7 @@ class DatadogHandler(logging.Handler):
             "logger": record.name,
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "ddsource": "python",
-            "service": "agentflow",
+            "service": os.environ.get("DD_SERVICE", "agentflow"),
             "env": self._env,
         }
 
@@ -317,7 +317,7 @@ class EnhancedLogger:
             if dd_api_key:
                 dd_handler = DatadogHandler(
                     api_key=dd_api_key,
-                    env=os.environ.get("ENVIRONMENT", "dev"),
+                    env=os.environ.get("DD_ENV", os.environ.get("ENVIRONMENT", "dev")),
                 )
                 self.logger.addHandler(dd_handler)
 

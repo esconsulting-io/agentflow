@@ -625,11 +625,7 @@ class ToolExecutor:
 
                             async def _persist_interaction(ie=_ie, ic=_ic, ir=_ir) -> None:
                                 try:
-                                    payload = (
-                                        ie.content
-                                        if isinstance(ie.content, dict)
-                                        else {"value": ie.content}
-                                    )
+                                    payload = ie.content if isinstance(ie.content, dict) else {"value": ie.content}
                                     await ExecutionService.record_text_segment(
                                         conversation_id=ic,
                                         call_id=ie.call_id,
@@ -786,6 +782,14 @@ class ToolExecutor:
                         await event_queue.put(None)
 
         # Execute all tools concurrently
+        from framework.observability.tracing import start_span as _te_start_span
+
+        _te_dispatch_cm = _te_start_span(
+            "tool_executor.dispatch",
+            resource=f"{len(tool_calls)}_tools",
+            tags={"concurrent_calls": len(tool_calls), "agent.name": self.agent_name},
+        )
+        _te_dispatch_span = _te_dispatch_cm.__enter__()
         try:
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(execute_single_tool(tool_call)))
@@ -819,6 +823,11 @@ class ToolExecutor:
             for t in spawned_tasks:
                 if not t.done():
                     t.cancel()
+            try:
+                _te_dispatch_span.set_tag("tools.completed", completed_count)
+                _te_dispatch_cm.__exit__(None, None, None)
+            except Exception:
+                pass
 
         # Update conversation history with tool results
         def _tool_history_seq(tool_call_id: str) -> int | None:
