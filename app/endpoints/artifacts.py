@@ -3,6 +3,7 @@ Artifact Endpoints for managing interactive UI component artifacts.
 """
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,8 +14,8 @@ from pydantic import BaseModel
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
-from framework.artifacts import ARTIFACTS, derive_status
-from framework.artifacts.context_writer import write_artifact_action_part, write_artifact_summary_part
+from framework.artifacts import ARTIFACTS
+from framework.artifacts.context_writer import write_artifact_action_part
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
@@ -38,14 +39,12 @@ async def _write_action_context_if_transitioned(
     spec = ARTIFACTS.get(artifact.artifact_type)
     if not spec or not spec.actions:
         return
-    merged_state = {**old_state, **new_state}
     for action_name, timestamp_key in spec.actions.items():
         if new_state.get(action_name) and not old_state.get(action_name):
             try:
-                summary = spec.summary_fn(
-                    artifact.content if isinstance(artifact.content, dict) else {},
-                    merged_state,
-                )
+                content_dict = artifact.content if isinstance(artifact.content, dict) else {}
+                summary_dict = spec.summarizer(content_dict, artifact.artifact_type)
+                summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
                 timestamp = new_state.get(timestamp_key) if timestamp_key else None
                 await write_artifact_action_part(
                     conversation_id=artifact.conversation_id,
@@ -54,7 +53,7 @@ async def _write_action_context_if_transitioned(
                     label=spec.label,
                     action_name=action_name,
                     timestamp=str(timestamp) if timestamp else None,
-                    summary=summary or spec.label,
+                    summary=summary,
                 )
             except Exception as e:
                 logger.warning(
@@ -418,6 +417,22 @@ def _build_scheduled_task_input(
     return input_payload
 
 
+@router.get("/types")
+async def list_artifact_types() -> list[dict]:
+    """Return artifact type specs for frontend rendering config."""
+    return [
+        {
+            "type": spec.type_name,
+            "label": spec.label,
+            "inlineTitle": spec.inline_title,
+            "icon": spec.icon,
+            "streamingStatus": spec.streaming_status,
+            "defaultStatus": spec.default_status,
+        }
+        for spec in ARTIFACTS.values()
+    ]
+
+
 @router.get("/{artifact_id}", response_model=ArtifactResponse)
 async def get_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -493,27 +508,20 @@ async def update_artifact_content(
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
-    spec = ARTIFACTS.get(updated.artifact_type)
-    if spec:
-        try:
-            content_dict = updated.content if isinstance(updated.content, dict) else {}
-            state_dict = updated.state if isinstance(updated.state, dict) else {}
-            summary = spec.summary_fn(content_dict, state_dict)
-            if summary:
-                summary = (
-                    f'[artifact_id="{artifact_id}" — call get_artifact_content '
-                    f"for full content]\n{summary}"
-                )
-                await write_artifact_summary_part(
-                    conversation_id=updated.conversation_id,
-                    artifact_id=artifact_id,
-                    artifact_type=updated.artifact_type,
-                    label=spec.label,
-                    status=derive_status(spec, state_dict),
-                    summary=summary,
-                )
-        except Exception as e:
-            logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
+    try:
+        from framework.artifacts.context_writer import write_artifact_context
+
+        content_dict = updated.content if isinstance(updated.content, dict) else {}
+        state_dict = updated.state if isinstance(updated.state, dict) else {}
+        await write_artifact_context(
+            conversation_id=updated.conversation_id,
+            artifact_id=artifact_id,
+            artifact_type=updated.artifact_type,
+            content=content_dict,
+            state=state_dict,
+        )
+    except Exception as e:
+        logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
 
     return _artifact_to_response(updated)
 

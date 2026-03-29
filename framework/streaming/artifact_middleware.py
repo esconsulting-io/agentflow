@@ -19,17 +19,16 @@ import json
 import re
 from typing import Any
 
-from framework.artifacts import ARTIFACTS, derive_status
-from framework.artifacts.context_writer import write_artifact_summary_part
+from framework.artifacts import ARTIFACTS
 from framework.attachments import search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import (
-    ALL_BUFFERED_TAGS,
     ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
     STREAMING_ARTIFACT_TYPES,
     UNBUFFERED_UI_COMPONENT_TAGS,
+    get_artifact_types,
     parse_artifact_xml,
 )
 from framework.streaming.plan_payload import (
@@ -41,22 +40,35 @@ logger = get_logger()
 
 
 
-
-
 _EXPIRED_CACHE_MSG = (
     "\n\n*The cached data ({cache_id}) is no longer available. "
     "Please re-run the original query to get fresh results.*\n\n"
 )
 
-# Explicitly define buffered tags in middleware (unbuffered tags pass through).
-BUFFERED_TAGS = ALL_BUFFERED_TAGS - UNBUFFERED_UI_COMPONENT_TAGS
-
-# Pattern to detect opening tags for all buffered tag types
-# Matches: <draft_email id="...">, <timeline ...>, <task_list ...>, etc.
-TAG_OPEN_PATTERN = re.compile(r"<(" + "|".join(sorted(BUFFERED_TAGS)) + r")(?:\s+[^>]*)?>")
-
-# Pattern to detect self-closing tags: <sparkline ... />, <badge ... />
+# Self-closing tags use a static set (badge, cite) — safe to compile at import.
 SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>")
+
+# TAG_OPEN_PATTERN and BUFFERED_TAGS depend on ARTIFACT_TYPES which is
+# lazily derived from the ARTIFACTS registry.  Compile once on first use.
+_tag_open_pattern_cache: re.Pattern | None = None
+_buffered_tags_cache: set[str] | None = None
+
+from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS
+
+
+def _get_buffered_tags() -> set[str]:
+    global _buffered_tags_cache
+    if _buffered_tags_cache is None:
+        _buffered_tags_cache = (get_artifact_types() | _UI_COMPONENT_TAGS) - UNBUFFERED_UI_COMPONENT_TAGS
+    return _buffered_tags_cache
+
+
+def _get_tag_open_pattern() -> re.Pattern:
+    global _tag_open_pattern_cache
+    if _tag_open_pattern_cache is None:
+        buffered = _get_buffered_tags()
+        _tag_open_pattern_cache = re.compile(r"<(" + "|".join(sorted(buffered)) + r")(?:\s+[^>]*)?>")
+    return _tag_open_pattern_cache
 
 # Pattern to detect potential partial opening tags at end of buffer.
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
@@ -187,6 +199,9 @@ class ArtifactMiddleware:
             if self._is_position_inside_markdown_code(match.start()):
                 continue
             tag_name = match.group(1)
+            is_artifact_type = tag_name in ARTIFACT_TYPES
+            if not is_artifact_type and not self.expand_cache_refs:
+                continue
             cache_id = match.group(3)
             if tag_name == "table":
                 task = asyncio.create_task(cache.get_items(self.conversation_id, cache_id))
@@ -235,6 +250,9 @@ class ArtifactMiddleware:
                     data_json = json.dumps(data, default=str)
                     parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
                 else:
+                    is_artifact_type = tag_name in ARTIFACT_TYPES
+                    if is_artifact_type and isinstance(data, dict):
+                        data = {**data, "_cache_id": cache_id}
                     data_json = json.dumps(data, default=str)
                     parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")
 
@@ -252,8 +270,7 @@ class ArtifactMiddleware:
         3. Opening tags (start buffering until closing tag)
         4. Partial tags at buffer end (keep buffering)
         """
-        if self.expand_cache_refs:
-            await self._expand_cache_refs()
+        await self._expand_cache_refs()
 
         # First, check for complete self-closing tags and emit them
         # Process all self-closing tags in sequence
@@ -276,7 +293,7 @@ class ArtifactMiddleware:
             return before + tag + remaining
 
         # Check if we have an opening tag for content-bearing tags
-        match = self._find_first_match_outside_markdown_code(TAG_OPEN_PATTERN)
+        match = self._find_first_match_outside_markdown_code(_get_tag_open_pattern())
 
         if match:
             tag_type = match.group(1)
@@ -400,7 +417,7 @@ class ArtifactMiddleware:
         if not name_match:
             return False
         partial_name = name_match.group(0)
-        return any(tag.startswith(partial_name) for tag in BUFFERED_TAGS)
+        return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.
@@ -931,27 +948,19 @@ class ArtifactMiddleware:
         artifact_id: str,
         content: dict[str, Any],
         state: dict[str, Any],
+        cache_id: str | None = None,
     ) -> None:
         """Write a system_context summary part for a successfully persisted artifact."""
-        spec = ARTIFACTS.get(artifact_type)
-        if not spec:
-            return
+        from framework.artifacts.context_writer import write_artifact_context
+
         try:
-            summary = spec.summary_fn(content, state)
-            if not summary:
-                return
-            summary = (
-                f"[artifact_id=\"{artifact_id}\" — call get_artifact_content "
-                f"for full content]\n{summary}"
-            )
-            status = derive_status(spec, state)
-            await write_artifact_summary_part(
+            await write_artifact_context(
                 conversation_id=self.conversation_id,
                 artifact_id=artifact_id,
                 artifact_type=artifact_type,
-                label=spec.label,
-                status=status,
-                summary=summary,
+                content=content,
+                state=state,
+                cache_id=cache_id,
             )
         except Exception as e:
             logger.warning("Failed to write artifact context for %s:%s: %s", artifact_type, artifact_id, e)
@@ -969,6 +978,8 @@ class ArtifactMiddleware:
             content = parse_artifact_xml(artifact_type, artifact_xml)
         if artifact_type == "draft_email":
             content = self._enrich_email_attachments(content)
+
+        cache_id = content.pop("_cache_id", None)
 
         artifact_id = self.active_artifact_id
         if artifact_id:
@@ -988,6 +999,7 @@ class ArtifactMiddleware:
                 )
                 await self._write_artifact_context(
                     artifact_type, artifact.artifact_id, content, artifact.state or {},
+                    cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=artifact_type,
@@ -1040,6 +1052,8 @@ class ArtifactMiddleware:
         if self.tag_type == "draft_email":
             content = self._enrich_email_attachments(content)
 
+        cache_id = content.pop("_cache_id", None)
+
         if existing_id:
             # Agent is updating an existing artifact
             artifact = await ArtifactService.update_artifact_content(
@@ -1058,6 +1072,7 @@ class ArtifactMiddleware:
                 )
                 await self._write_artifact_context(
                     self.tag_type, artifact.artifact_id, content, artifact.state or {},
+                    cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=self.tag_type,
@@ -1084,6 +1099,7 @@ class ArtifactMiddleware:
         )
         await self._write_artifact_context(
             self.tag_type, artifact.artifact_id, content, artifact.state or {},
+            cache_id=cache_id,
         )
         return self._emit_artifact_marker_if_changed(
             artifact_type=self.tag_type,

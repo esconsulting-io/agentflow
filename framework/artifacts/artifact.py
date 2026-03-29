@@ -1,16 +1,17 @@
 """
-Artifact lifecycle decorator and registry.
+Artifact lifecycle registry.
 
-Mirrors ``@tool`` and ``@context_block``: each artifact type is registered
-at import time via the ``@artifact`` decorator wrapping a summary-builder
-function.  The registry is consumed by the context writer to produce
-``system_context`` conversation parts.
+Each artifact type is registered at import time via ``artifact()``.
+The registry is consumed by the context writer, streaming middleware,
+and the ``/artifact-types`` API endpoint.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
+
+Summarizer = Callable[[dict[str, Any], str], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -19,9 +20,13 @@ class Artifact:
 
     type_name: str
     label: str
-    summary_fn: Callable[[dict[str, Any], dict[str, Any]], str | None]
-    actions: dict[str, str | None]
+    inline_title: str
+    icon: str
+    summarizer: Summarizer
     default_status: str
+    streaming_status: str
+    actions: dict[str, str | None] = field(default_factory=dict)
+    supports_streaming: bool = True
 
 
 ARTIFACTS: dict[str, Artifact] = {}
@@ -31,29 +36,35 @@ def artifact(
     type: str,
     label: str,
     *,
+    inline_title: str,
+    icon: str,
+    summarizer: Summarizer,
+    default_status: str = "Draft",
+    streaming_status: str = "",
     actions: dict[str, str | None] | None = None,
-    default_status: str = "draft",
-) -> Callable:
+    supports_streaming: bool = True,
+) -> None:
     """Register an artifact lifecycle spec.
 
-    ``label`` is the human-readable name shown in context parts and the timeline.
-
-    ``actions`` maps *action_name* → *timestamp_key*.  The action name doubles
-    as the state key checked via ``state.get(action_name)``.  A ``None``
-    timestamp key means the action has no ``_at`` field (e.g. ``deleted``).
+    ``label`` is the human-readable name shown in context parts and panels.
+    ``inline_title`` is the chat-stream inline card title (e.g. "Email draft").
+    ``icon`` is the material icon name (e.g. "email", "trending_up").
+    ``summarizer`` follows the same ``(dict, str) -> dict`` interface as
+    ``_REGISTRY`` summarizers in ``result_summarizers.py``.
+    ``actions`` maps *action_name* → *timestamp_key* for user-initiated
+    state transitions (e.g. ``{"sent": "sent_at"}``).
     """
-
-    def decorator(fn: Callable) -> Callable:
-        ARTIFACTS[type] = Artifact(
-            type_name=type,
-            label=label,
-            summary_fn=fn,
-            actions=actions or {},
-            default_status=default_status,
-        )
-        return fn
-
-    return decorator
+    ARTIFACTS[type] = Artifact(
+        type_name=type,
+        label=label,
+        inline_title=inline_title,
+        icon=icon,
+        summarizer=summarizer,
+        default_status=default_status,
+        streaming_status=streaming_status,
+        actions=actions or {},
+        supports_streaming=supports_streaming,
+    )
 
 
 def derive_status(spec: Artifact, state: dict[str, Any]) -> str:

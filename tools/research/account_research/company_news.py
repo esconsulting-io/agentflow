@@ -88,7 +88,7 @@ async def company_news(
 
     Orchestrates multiple research sources in parallel (web search, SEC filings),
     then synthesizes results via LLM into a structured digest.
-    The result should be emitted as a ``<company_news>`` artifact tag.
+    Emit the result as a ``<company_news ref="CACHE_ID" />`` artifact tag.
 
     Returns cached results when available unless force_refresh is True.
 

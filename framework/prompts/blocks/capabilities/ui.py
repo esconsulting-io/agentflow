@@ -91,40 +91,29 @@ Optional fields for scoping the view:
 - `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches"""
 
 ARTIFACT_COMPANY_NEWS = """**Company News:**
-`<company_news>{"account_id":"001xxx"}</company_news>`
-Required: account_id. The frontend automatically fetches and renders the news digest with source links.
-Do NOT include summary, sources, or any other data — only account_id.
+Call `company_news(account_id=...)` first. When the tool result includes a `cache_id`, emit `<company_news ref="CACHE_ID" />`.
+This runs web search + LLM synthesis — takes several seconds.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
-`<account_summary>{"account_id":"001xxx"}</account_summary>`
-Required: account_id. The frontend automatically fetches and renders the full summary text, recommendations, and Save-as-Task buttons.
-Do NOT call the `account_summary` tool or generate content yourself — only emit the tag with account_id.
+Call `account_summary(account_id=...)` first. When the tool result includes a `cache_id`, emit `<account_summary ref="CACHE_ID" />`.
+This runs LLM analysis — takes several seconds.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_ACCOUNT_RECOMMENDATIONS = """**Account Recommendations:**
-`<account_recommendations>{"account_id":"001xxx"}</account_recommendations>`
-Required: account_id. The frontend automatically fetches and renders recommendation cards with Save-as-Task buttons.
-Do NOT generate recommendations yourself — only emit the tag with account_id.
+Call `get_account_recommendations(account_id=...)` first. When the tool result includes a `cache_id`, emit `<account_recommendations ref="CACHE_ID" />`.
+For fresh recommendations, call `account_summary` instead.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_ACCOUNT_HEALTH = """**Account Health:**
-`<account_health>{"account_id":"001xxx"}</account_health>`
-Required: account_id. The frontend automatically fetches and renders the health assessment card with risk level, signals, and risk factors.
-Do NOT generate health data yourself — only emit the tag with account_id.
+Call `get_account_health(account_id=...)` first. When the tool result includes a `cache_id`, emit `<account_health ref="CACHE_ID" />`.
+For quick display only — use `get_account_health` for cached health data.
 To revise: add `id="art_xxx"` attribute."""
 
 ARTIFACT_RECORDS_TABLE = """**Records Table:**
-`<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>`
-Required: `object_type` (`"accounts"`, `"opportunities"`, or `"contacts"`).
-Optional: `view_id` (UUID of a saved view — call `list_views` first to discover available views).
-The frontend renders the full interactive records table and fetches all data itself — do NOT call record lookup tools before emitting this artifact.
-When the user asks to see records, a named view, or browse a table:
-1. Call `list_views(object_type=...)` to discover saved views and their UUIDs.
-2. Pick the best matching view (or omit `view_id` for the default view).
-3. Emit the `<records_table>` artifact with the chosen `view_id`.
-IMPORTANT: Do NOT display the `list_views` result as a `<table>` or any other UI component. The views data is for your decision-making only — use it to select the right `view_id`, then emit `<records_table>`.
-Do not emit for single-record lookups or questions answerable in text — delegate to RecordsAgent for those."""
+Call `list_records(...)` or `search_records(...)` first. When the tool result includes a `cache_id`, emit `<records_table ref="CACHE_ID" />`.
+Optional: call `list_views` first to discover saved views and their UUIDs.
+The frontend renders initial data instantly from the cache and retains full interactivity (pagination, sorting, filtering)."""
 
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
 When a sub-agent tool result contains an artifact marker like
@@ -174,13 +163,8 @@ Charts — all values are **comma-separated inline data** (not column names):
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" />` when search results have a cache_id; otherwise `<calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>`
-Account Activity Timeline:
-- `<account_activity_timeline>{"account_id":"...","types":["email","meeting"],"days":60,"limit":12}</account_activity_timeline>`
-- Required: `account_id` (singular string from tool output, using the Syncly account id/UUID). Optional: `types`, `days`, `limit`.
-Contact Activity Timeline:
-- `<contact_activity_timeline>{"contact_id":"...","types":["email","meeting"],"days":60,"limit":12}</contact_activity_timeline>`
-- Required: `contact_id` (singular string from tool output, using the Syncly contact id/UUID). Optional: `types`, `days`, `limit`.
-- `types` controls whether the UI shows `email`, `meeting`, or both.
+Account Activity Timeline: Call `get_account_activity_timeline(account_id=..., types=["email","meeting"], days=60, limit=12)`, then emit `<account_activity_timeline ref="CACHE_ID" />`.
+Contact Activity Timeline: Call `get_contact_activity_timeline(contact_id=..., types=["email","meeting"], days=60, limit=12)`, then emit `<contact_activity_timeline ref="CACHE_ID" />`.
 Meeting fields required in `<meetings>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
@@ -216,8 +200,8 @@ The runtime persists `<system_context>` blocks as separate conversation parts th
 Guidance:
 - For display-only requests: emit the artifact + a brief response.
 - For analytical follow-ups: reason over the summary without extra tool calls.
-- For deep analysis beyond what the summary provides: call `get_artifact_content`
-  with the artifact ID included in the summary.
+- For deep analysis beyond what the summary provides: call `get_cached_result`
+  with either the `cache_id` from the tool result or the `artifact_id` from the summary.
 - Do not emit `<system_context>`, `<artifact_summary>`, or `<artifact_action>` tags.
   These are runtime-provided only.
 </ui>"""

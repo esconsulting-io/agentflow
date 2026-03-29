@@ -88,7 +88,7 @@ async def account_summary(
 
     Fetches a pre-built prompt containing CRM data (meetings, emails, Salesforce
     fields, initiatives) from the API, then passes it to the LLM for analysis.
-    The result should be emitted as an ``<account_summary>`` artifact tag.
+    Emit the result as an ``<account_summary ref="CACHE_ID" />`` artifact tag.
 
     Returns cached results when available unless force_refresh is True.
 

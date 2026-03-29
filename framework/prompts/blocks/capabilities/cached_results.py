@@ -19,6 +19,13 @@ CACHED_RESULTS = (
     '  - `<calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" />` — calendar views\n'
     '  - `<slack_channel_history ref="CACHE_ID" />` — Slack channel history\n'
     '  - `<slack_thread_history ref="CACHE_ID" />` — Slack thread replies\n'
+    '  - `<account_health ref="CACHE_ID" />` — account health assessment\n'
+    '  - `<account_summary ref="CACHE_ID" />` — account summary\n'
+    '  - `<account_recommendations ref="CACHE_ID" />` — account recommendations\n'
+    '  - `<company_news ref="CACHE_ID" />` — company news digest\n'
+    '  - `<account_activity_timeline ref="CACHE_ID" />` — account activity timeline\n'
+    '  - `<contact_activity_timeline ref="CACHE_ID" />` — contact activity timeline\n'
+    '  - `<records_table ref="CACHE_ID" />` — records table\n'
     "  The pattern works for any artifact tag, not just these examples.\n\n"
     "**Reading cached data for analysis:** if the summary preview is "
     "insufficient and you need the complete dataset to reason about "
