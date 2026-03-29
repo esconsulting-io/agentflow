@@ -44,8 +44,12 @@ async def _write_action_context_if_transitioned(
             try:
                 content_dict = artifact.content if isinstance(artifact.content, dict) else {}
                 summary_dict = spec.summarizer(content_dict, artifact.artifact_type)
-                summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
                 timestamp = new_state.get(timestamp_key) if timestamp_key else None
+                if summary_dict and isinstance(summary_dict, dict):
+                    summary_dict["action"] = action_name
+                    if timestamp:
+                        summary_dict["at"] = str(timestamp)
+                summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
                 await write_artifact_action_part(
                     conversation_id=artifact.conversation_id,
                     artifact_id=artifact.artifact_id,
