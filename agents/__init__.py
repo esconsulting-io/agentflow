@@ -1,10 +1,7 @@
 """
 Agent module initialization.
 
-This module provides explicit registration of agent implementations with the AgentFactory.
-This replaces the old decorator-based registration system.
-
-All agent implementations must be registered here during application startup.
+This module bootstraps AgentFactory registrations from decorator metadata.
 """
 
 # Import all agent implementation classes
@@ -19,28 +16,36 @@ from agents.secret_agent import SecretAgent
 from agents.tasks_agent import TasksAgent
 from framework.agents.agent_factory import AgentFactory
 
+_AGENT_IMPLEMENTATIONS = (
+    MainAgent,
+    GeneralSubAgent,
+    SalesforceAgent,
+    MeetingsAgent,
+    EmailsAgent,
+    RecordsAgent,
+    TasksAgent,
+    ResearchAgent,
+    SecretAgent,
+)
+
+
+def _decorated_agent_name(agent_class: type) -> str:
+    config = getattr(agent_class, "_agent_config", None)
+    agent_name = getattr(config, "name", None)
+    if not isinstance(agent_name, str) or not agent_name:
+        raise ValueError(f"Agent class {agent_class.__name__} is missing decorator configuration")
+    return agent_name
+
 
 def register_agent_implementations() -> None:
     """
-    Register all agent implementations with the factory.
-
-    This replaces the decorator-based registration (@agent, @sub_agent).
-    MUST be called during application startup before any agents are created.
-
-    Agent names registered here must match the 'name' column in the agents table.
+    Register all agent implementations with the factory from decorator config.
     """
-    # Register main agent
-    AgentFactory.register_implementation("MainAgent", MainAgent)
-
-    # Register sub-agents
-    AgentFactory.register_implementation("SubAgent", GeneralSubAgent)  # GeneralSubAgent is stored as SubAgent in DB
-    AgentFactory.register_implementation("SalesforceAgent", SalesforceAgent)
-    AgentFactory.register_implementation("MeetingsAgent", MeetingsAgent)
-    AgentFactory.register_implementation("EmailsAgent", EmailsAgent)
-    AgentFactory.register_implementation("RecordsAgent", RecordsAgent)
-    AgentFactory.register_implementation("TasksAgent", TasksAgent)
-    AgentFactory.register_implementation("ResearchAgent", ResearchAgent)
-    AgentFactory.register_implementation("WordOfTheDayAgent", SecretAgent)  # SecretAgent is stored as WordOfTheDayAgent in DB
+    for agent_class in _AGENT_IMPLEMENTATIONS:
+        AgentFactory.register_implementation(
+            _decorated_agent_name(agent_class),
+            agent_class,
+        )
 
 
 register_agent_implementations()

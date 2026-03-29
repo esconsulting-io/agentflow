@@ -143,6 +143,39 @@ def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_a
     assert authorized_update_mock.await_args.kwargs["user_id"] == "auth0|user_123"
 
 
+def test_update_artifact_state_uses_atomic_previous_state_for_action_context():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    updated = _artifact(
+        artifact_id="art_state_sent",
+        content={"subject": "Hello"},
+        state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+    )
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state_for_user_with_previous",
+        new=AsyncMock(return_value=(updated, {"sent": False})),
+    ) as update_mock, patch.object(
+        artifacts,
+        "_write_action_context_if_transitioned",
+        new=AsyncMock(),
+    ) as write_context_mock:
+        response = client.patch(
+            "/artifacts/art_state_sent/state",
+            json={"state": {"sent": True, "sent_at": "2026-03-29T12:00:00Z"}},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["state"] == {"sent": True, "sent_at": "2026-03-29T12:00:00Z"}
+    update_mock.assert_awaited_once_with(
+        artifact_id="art_state_sent",
+        state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+        user_id="auth0|user_123",
+    )
+    write_context_mock.assert_awaited_once_with(updated, {"sent": False}, updated.state)
+
+
 def test_create_task_from_artifact_is_one_shot_when_already_created():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -264,6 +297,12 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
         content={"name": "Follow up"},
         state={},
     )
+    created = _artifact(
+        artifact_id="art_task_new",
+        artifact_type="draft_task",
+        content={"name": "Follow up"},
+        state={"created": True, "task_uuid": "task_abc123", "creating": False},
+    )
 
     with patch.object(
         artifacts.ArtifactService,
@@ -278,6 +317,10 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
         "update_artifact_state",
         new=AsyncMock(return_value=draft),
     ) as update_state_mock, patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state_with_previous",
+        new=AsyncMock(return_value=(created, {})),
+    ) as update_state_with_previous_mock, patch.object(
         artifacts,
         "execute_graphql",
         new=AsyncMock(
@@ -320,12 +363,12 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
 
     state_updates = [call.args[1] for call in update_state_mock.await_args_list]
     assert any(update.get("creating") is True for update in state_updates)
-    assert any(
-        update.get("created") is True
-        and update.get("task_uuid") == "task_abc123"
-        and update.get("creating") is False
-        for update in state_updates
-    )
+    update_state_with_previous_mock.assert_awaited_once()
+    created_call = update_state_with_previous_mock.await_args.args
+    assert created_call[0] == "art_task_new"
+    assert created_call[1]["created"] is True
+    assert created_call[1]["task_uuid"] == "task_abc123"
+    assert created_call[1]["creating"] is False
 
 
 def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
@@ -348,8 +391,8 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
         new=AsyncMock(return_value=None),
     ), patch.object(
         artifacts.ArtifactService,
-        "update_artifact_state",
-        new=AsyncMock(return_value=draft),
+        "update_artifact_state_with_previous",
+        new=AsyncMock(return_value=(draft, {})),
     ) as update_state_mock, patch.object(
         artifacts,
         "execute_graphql",
@@ -432,8 +475,8 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
         new=AsyncMock(return_value=None),
     ), patch.object(
         artifacts.ArtifactService,
-        "update_artifact_state",
-        new=AsyncMock(return_value=draft),
+        "update_artifact_state_with_previous",
+        new=AsyncMock(return_value=(draft, {})),
     ) as update_state_mock, patch.object(
         artifacts,
         "execute_graphql",
@@ -494,8 +537,8 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
         new=AsyncMock(return_value=None),
     ), patch.object(
         artifacts.ArtifactService,
-        "update_artifact_state",
-        new=AsyncMock(return_value=draft),
+        "update_artifact_state_with_previous",
+        new=AsyncMock(return_value=(draft, {})),
     ) as update_state_mock, patch.object(
         artifacts,
         "execute_graphql",

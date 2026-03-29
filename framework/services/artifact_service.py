@@ -114,6 +114,15 @@ class ArtifactService:
         return await db.update_artifact_state(artifact_id, state)
 
     @staticmethod
+    async def update_artifact_state_with_previous(
+        artifact_id: str,
+        state: dict[str, Any],
+    ) -> tuple[ArtifactData | None, dict[str, Any]]:
+        """Update artifact state and return the pre-update state snapshot."""
+        db = await get_database()
+        return await db.update_artifact_state_with_previous(artifact_id, state)
+
+    @staticmethod
     async def update_artifact_state_for_user(
         artifact_id: str,
         state: dict[str, Any],
@@ -123,18 +132,32 @@ class ArtifactService:
 
         Returns None when the artifact does not exist or is not accessible.
         """
+        artifact, _previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
+            artifact_id,
+            state,
+            user_id,
+        )
+        return artifact
+
+    @staticmethod
+    async def update_artifact_state_for_user_with_previous(
+        artifact_id: str,
+        state: dict[str, Any],
+        user_id: str,
+    ) -> tuple[ArtifactData | None, dict[str, Any]]:
+        """Update artifact state for an authorized user and return the prior state."""
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
         if not artifact:
-            return None
+            return None, {}
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-            return None
+            return None, {}
 
         has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
         if not has_access:
-            return None
+            return None, {}
 
-        return await db.update_artifact_state(artifact_id, state)
+        return await db.update_artifact_state_with_previous(artifact_id, state)
 
     @staticmethod
     async def update_artifact_content(

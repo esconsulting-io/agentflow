@@ -441,6 +441,15 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def update_artifact_state_with_previous(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+    ) -> tuple[Optional["ArtifactData"], dict[str, Any]]:
+        """Update artifact state and return the pre-update state snapshot."""
+        pass
+
+    @abstractmethod
     async def update_artifact_content(
         self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
         expected_version: int | None = None,

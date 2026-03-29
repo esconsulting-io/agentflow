@@ -476,10 +476,7 @@ async def update_artifact_state(
     - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z", "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
-    pre_update = await ArtifactService.get_artifact(artifact_id)
-    old_state = (pre_update.state if pre_update and isinstance(pre_update.state, dict) else {}) if pre_update else {}
-
-    artifact = await ArtifactService.update_artifact_state_for_user(
+    artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
         artifact_id=artifact_id,
         state=body.state,
         user_id=current_user.auth0_user_id,
@@ -488,7 +485,7 @@ async def update_artifact_state(
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
-    await _write_action_context_if_transitioned(artifact, old_state, body.state)
+    await _write_action_context_if_transitioned(artifact, previous_state, artifact.state)
 
     return _artifact_to_response(artifact)
 
@@ -584,7 +581,6 @@ async def create_task_from_artifact(
                 raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
             artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
-            old_state = dict(artifact_state)
             if artifact_state.get("created"):
                 return CreateTaskFromArtifactResponse(
                     success=False,
@@ -701,14 +697,16 @@ async def create_task_from_artifact(
                     "task_uuid": created_task_uuid,
                     "creating": False,
                 }
-                created_state = await ArtifactService.update_artifact_state(
+                created_state, previous_state = await ArtifactService.update_artifact_state_with_previous(
                     artifact_id, new_task_state,
                 )
                 if created_state is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
                 await _write_action_context_if_transitioned(
-                    created_state, old_state, new_task_state,
+                    created_state,
+                    previous_state,
+                    created_state.state,
                 )
 
                 return CreateTaskFromArtifactResponse(
@@ -784,9 +782,17 @@ async def upsert_scheduled_task_from_artifact(
             )
 
         scheduled_delta = _scheduled_task_state_update(task)
-        old_state = dict(artifact.state) if isinstance(artifact.state, dict) else {}
-        await ArtifactService.update_artifact_state(artifact_id, scheduled_delta)
-        await _write_action_context_if_transitioned(artifact, old_state, scheduled_delta)
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+            artifact_id,
+            scheduled_delta,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
+        )
         return _scheduled_task_response(
             success=True,
             message="Scheduled task saved successfully",
@@ -852,9 +858,17 @@ async def toggle_scheduled_task_from_artifact(
             )
 
         toggle_delta = _scheduled_task_state_update(task)
-        old_state = dict(artifact.state) if isinstance(artifact.state, dict) else {}
-        await ArtifactService.update_artifact_state(artifact_id, toggle_delta)
-        await _write_action_context_if_transitioned(artifact, old_state, toggle_delta)
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+            artifact_id,
+            toggle_delta,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
+        )
         return _scheduled_task_response(
             success=True,
             message="Scheduled task updated successfully",
@@ -892,7 +906,6 @@ async def delete_scheduled_task_from_artifact(
     )
     _require_draft_scheduled_task_artifact(artifact, artifact_id)
 
-    old_state = dict(artifact.state) if isinstance(artifact.state, dict) else {}
     scheduled_task_uuid = _artifact_scheduled_task_uuid(artifact)
     if scheduled_task_uuid is None:
         delete_delta: dict[str, Any] = {
@@ -904,8 +917,17 @@ async def delete_scheduled_task_from_artifact(
             "next_run_at": None,
             "last_error": None,
         }
-        await ArtifactService.update_artifact_state(artifact_id, delete_delta)
-        await _write_action_context_if_transitioned(artifact, old_state, delete_delta)
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+            artifact_id,
+            delete_delta,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
+        )
         return _scheduled_task_response(
             success=True,
             message="Scheduled task already deleted",
@@ -938,8 +960,17 @@ async def delete_scheduled_task_from_artifact(
             "next_run_at": None,
             "last_error": None,
         }
-        await ArtifactService.update_artifact_state(artifact_id, delete_delta_confirmed)
-        await _write_action_context_if_transitioned(artifact, old_state, delete_delta_confirmed)
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+            artifact_id,
+            delete_delta_confirmed,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
+        )
         return _scheduled_task_response(
             success=True,
             message="Scheduled task deleted successfully",
@@ -1041,11 +1072,15 @@ async def schedule_meeting_from_artifact(
                 "meeting_uuid": meeting_uuid,
                 "meeting_link": meeting_link,
             }
-            await ArtifactService.update_artifact_state(
+            updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
                 artifact_id, new_meeting_state,
             )
+            if updated_artifact is None:
+                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
             await _write_action_context_if_transitioned(
-                artifact, artifact_state, new_meeting_state,
+                updated_artifact,
+                previous_state,
+                updated_artifact.state,
             )
 
             return ScheduleMeetingResponse(

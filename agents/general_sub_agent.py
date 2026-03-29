@@ -31,6 +31,7 @@ SUB_AGENT_PROMPT = _prompt_result.prompt
 
 
 @sub_agent(
+    name="SubAgent",
     master_agents=["MainAgent"],
     description=(
         "General-purpose autonomous agent for independent tasks. "
