@@ -266,6 +266,7 @@ jobs:
           # Add deployment-specific variables
           echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
           echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
           echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
           echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
 

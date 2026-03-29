@@ -1302,49 +1302,63 @@ class KnowledgeBase:
         # Set the query on params (SearchParams now includes query field)
         params.query = query
 
-        # Apply KB-level defaults for title_alpha and field_alphas if not set
-        if params.title_alpha is None and self.default_title_alpha is not None:
-            params.additional_params["title_alpha"] = self.default_title_alpha
-        if params.field_alphas is None and self.default_field_alphas:
-            params.additional_params["field_alphas"] = self.default_field_alphas
+        _kb_search_type = params.search_type or "default"
 
-        from framework.knowledge.search_orchestrator import SearchOrchestrator
+        from framework.observability.tracing import start_span as _kb_start_span
 
-        orchestrator = SearchOrchestrator(self)
-        response = await orchestrator.search(params)
-        final_documents = response.results
+        with _kb_start_span(
+            "kb.search",
+            resource=self.name or "unknown",
+            tags={"search_type": _kb_search_type, "kb.name": self.name or "unknown"},
+        ) as _kb_span:
+            # Apply KB-level defaults for title_alpha and field_alphas if not set
+            if params.title_alpha is None and self.default_title_alpha is not None:
+                params.additional_params["title_alpha"] = self.default_title_alpha
+            if params.field_alphas is None and self.default_field_alphas:
+                params.additional_params["field_alphas"] = self.default_field_alphas
 
-        if params.enable_mmr and final_documents:
-            from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
+            from framework.knowledge.search_orchestrator import SearchOrchestrator
 
-            query_embedding = await self.embedder.embed_query(query)
-            if query_embedding:
-                document_score_tuples = []
-                for doc in final_documents:
-                    score = doc.metadata.get("score")
-                    if score is None:
-                        raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
-                    document_score_tuples.append((doc, score))
+            orchestrator = SearchOrchestrator(self)
+            response = await orchestrator.search(params)
+            final_documents = response.results
 
-                mmr_results = await apply_maximal_marginal_relevance(
-                    document_score_tuples,
-                    query_embedding,
-                    top_k=params.top_k,
-                    lambda_param=params.mmr_lambda,
-                    embedder=self.embedder,
-                )
-                final_documents = [doc for doc, _ in mmr_results]
+            if params.enable_mmr and final_documents:
+                from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 
-        _kb_search_duration = _time.perf_counter() - _kb_search_start
-        try:
-            from framework.observability.metrics import MetricsClient as _KBMetrics
+                query_embedding = await self.embedder.embed_query(query)
+                if query_embedding:
+                    document_score_tuples = []
+                    for doc in final_documents:
+                        score = doc.metadata.get("score")
+                        if score is None:
+                            raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
+                        document_score_tuples.append((doc, score))
 
-            _kb_m = _KBMetrics.get()
-            _kb_tags = [f"kb:{self.name}"]
-            _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
-            _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
-        except Exception:
-            pass
+                    mmr_results = await apply_maximal_marginal_relevance(
+                        document_score_tuples,
+                        query_embedding,
+                        top_k=params.top_k,
+                        lambda_param=params.mmr_lambda,
+                        embedder=self.embedder,
+                    )
+                    final_documents = [doc for doc, _ in mmr_results]
+
+            _kb_search_duration = _time.perf_counter() - _kb_search_start
+            try:
+                _kb_span.set_tag("kb.results_count", len(final_documents))
+                _kb_span.set_metric("kb.search_duration_seconds", _kb_search_duration)
+            except Exception:
+                pass
+            try:
+                from framework.observability.metrics import MetricsClient as _KBMetrics
+
+                _kb_m = _KBMetrics.get()
+                _kb_tags = [f"kb:{self.name}"]
+                _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
+                _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
+            except Exception:
+                pass
 
         return final_documents
 

@@ -1209,18 +1209,25 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             "tools": cached_tools,
         }
 
+        from framework.observability.tracing import start_span as _agent_start_span
+
         while turn < max_turns:
             turn += 1
 
             turn_result: ChatTurnResult | None = None
-            async for event, result in self._process_chat_turn(
-                context,
-                **chat_kwargs,
+            with _agent_start_span(
+                "agent.turn",
+                resource=self.name,
+                tags={"turn": turn, "agent.name": self.name},
             ):
-                if event is not None:
-                    yield event
-                if result is not None:
-                    turn_result = result
+                async for event, result in self._process_chat_turn(
+                    context,
+                    **chat_kwargs,
+                ):
+                    if event is not None:
+                        yield event
+                    if result is not None:
+                        turn_result = result
             if turn_result is None:
                 raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 

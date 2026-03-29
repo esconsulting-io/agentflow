@@ -6,6 +6,7 @@ LLM features and retry logic handled by dedicated modules.
 """
 
 import asyncio
+import sys
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -549,6 +550,7 @@ class Executable(ABC):
             },
         )
         _obs_span = _obs_span_cm.__enter__()
+        _obs_span_closed = False
 
         try:
             full_result = []
@@ -598,6 +600,12 @@ class Executable(ABC):
             terminal_error_type = "OperationCancelled"
             terminal_error_message = "Operation cancelled by user request"
 
+            try:
+                _obs_span_cm.__exit__(*sys.exc_info())
+                _obs_span_closed = True
+            except Exception:
+                pass
+
             # Persist a root-level cancelled assistant segment so timeline reconstruction
             # preserves the assistant turn across page refreshes.
             if context.conversation_id and self.role == ExecutionType.AGENT and parent_call_id is None:
@@ -639,6 +647,12 @@ class Executable(ABC):
             self.error_count += 1
             terminal_error_type = type(e).__name__
             terminal_error_message = str(e)
+
+            try:
+                _obs_span_cm.__exit__(*sys.exc_info())
+                _obs_span_closed = True
+            except Exception:
+                pass
 
             error_info = None
             if isinstance(e, FrameworkError):
@@ -709,11 +723,15 @@ class Executable(ABC):
             # Close observability span and emit metrics
             try:
                 _tag_span("success", success)
-                _tag_span("duration_ms", duration * 1000)
+                if hasattr(_obs_span, "set_metric"):
+                    _obs_span.set_metric("duration_ms", duration * 1000)
+                else:
+                    _tag_span("duration_ms", duration * 1000)
                 if not success and terminal_error_type:
                     _tag_span("error.type", terminal_error_type)
-                    _tag_span("error.message", terminal_error_message or "")
-                _obs_span_cm.__exit__(None, None, None)
+                    _tag_span("error.msg", terminal_error_message or "")
+                if not _obs_span_closed:
+                    _obs_span_cm.__exit__(None, None, None)
             except Exception:
                 pass
 
@@ -722,7 +740,7 @@ class Executable(ABC):
                 _obs_tags = [
                     f"name:{self.name}",
                     f"role:{self.role.value}",
-                    f"success:{success}",
+                    f"success:{str(success).lower()}",
                 ]
                 _obs_metrics.histogram("execution.duration_seconds", duration, tags=_obs_tags)
                 _obs_metrics.increment("execution.count", tags=_obs_tags)

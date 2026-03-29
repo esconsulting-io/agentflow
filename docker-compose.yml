@@ -27,6 +27,7 @@ services:
       - DD_SERVICE=agentflow
       - DD_AGENT_HOST=datadog-agent
       - DD_ENV=local
+      - DD_RUNTIME_METRICS_ENABLED=true
     volumes:
       # Persistent storage for uploads and knowledge bases
       - agentflow_uploads:/app/uploads
@@ -82,6 +83,7 @@ services:
       - DD_SERVICE=agentflow
       - DD_AGENT_HOST=datadog-agent
       - DD_ENV=local
+      - DD_RUNTIME_METRICS_ENABLED=true
     volumes:
       # Mount source code for hot reload
       - .:/app
