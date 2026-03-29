@@ -1,4 +1,4 @@
-"""Generate summary statistics from scored eval results.
+"""Generate summary statistics from multi-dimensional scored eval results.
 
 Objective: minimize latency conditional on quality >= threshold.
 Runs that fail the quality gate are rejected regardless of speed.
@@ -24,6 +24,12 @@ _last_experiment_stats: dict[str, float] = {}
 class RunStats:
     tag: str
     quality_scores: list[float] = field(default_factory=list)
+    correctness_scores: list[float] = field(default_factory=list)
+    completeness_scores: list[float] = field(default_factory=list)
+    tool_selection_scores: list[float] = field(default_factory=list)
+    formatting_scores: list[float] = field(default_factory=list)
+    safety_scores: list[float] = field(default_factory=list)
+    tool_f1_scores: list[float] = field(default_factory=list)
     latencies: list[float] = field(default_factory=list)
     costs: list[float] = field(default_factory=list)
     eval_ids: list[str] = field(default_factory=list)
@@ -32,17 +38,44 @@ class RunStats:
     def count(self) -> int:
         return len(self.quality_scores)
 
+    def _avg(self, values: list[float]) -> float:
+        return sum(values) / len(values) if values else 0.0
+
     @property
     def avg_quality(self) -> float:
-        return sum(self.quality_scores) / len(self.quality_scores) if self.quality_scores else 0.0
+        return self._avg(self.quality_scores)
+
+    @property
+    def avg_correctness(self) -> float:
+        return self._avg(self.correctness_scores)
+
+    @property
+    def avg_completeness(self) -> float:
+        return self._avg(self.completeness_scores)
+
+    @property
+    def avg_tool_selection(self) -> float:
+        return self._avg(self.tool_selection_scores)
+
+    @property
+    def avg_formatting(self) -> float:
+        return self._avg(self.formatting_scores)
+
+    @property
+    def avg_safety(self) -> float:
+        return self._avg(self.safety_scores)
+
+    @property
+    def avg_tool_f1(self) -> float:
+        return self._avg(self.tool_f1_scores)
 
     @property
     def avg_latency(self) -> float:
-        return sum(self.latencies) / len(self.latencies) if self.latencies else 0.0
+        return self._avg(self.latencies)
 
     @property
     def avg_cost(self) -> float:
-        return sum(self.costs) / len(self.costs) if self.costs else 0.0
+        return self._avg(self.costs)
 
     def pass_rate(self, gate: float) -> float:
         if not self.quality_scores:
@@ -57,7 +90,7 @@ def _parse_scored_tsv(path: str) -> list[dict]:
         for line in f:
             parts = line.strip().split("\t")
             if len(parts) >= len(header):
-                rows.append(dict(zip(header, parts)))
+                rows.append(dict(zip(header, parts, strict=False)))
     return rows
 
 
@@ -69,6 +102,12 @@ def _group_by_status(rows: list[dict]) -> dict[str, RunStats]:
             groups[tag] = RunStats(tag=tag)
         stats = groups[tag]
         stats.quality_scores.append(float(row.get("quality", 0)))
+        stats.correctness_scores.append(float(row.get("correctness", 0)))
+        stats.completeness_scores.append(float(row.get("completeness", 0)))
+        stats.tool_selection_scores.append(float(row.get("tool_selection", 0)))
+        stats.formatting_scores.append(float(row.get("formatting", 0)))
+        stats.safety_scores.append(float(row.get("safety", 0)))
+        stats.tool_f1_scores.append(float(row.get("tool_f1", 0)))
         stats.latencies.append(float(row.get("latency_ms", 0)))
         stats.costs.append(float(row.get("cost_usd", 0)))
         stats.eval_ids.append(row.get("eval_id", ""))
@@ -86,18 +125,32 @@ def _pct(old: float, new: float) -> str:
 def _print_single(stats: RunStats, gate: float) -> None:
     pr = stats.pass_rate(gate)
     print(f"\n## {stats.tag}  ({stats.count} turns, quality gate >= {gate})\n")
-    print("| Metric     | Value      |")
-    print("|------------|------------|")
-    print(f"| Quality    | {stats.avg_quality:.3f}      |")
-    print(f"| Pass rate  | {pr:.0%}       |")
-    print(f"| Latency    | {stats.avg_latency:.0f}ms    |")
-    print(f"| Cost       | ${stats.avg_cost:.4f}  |")
+    print("| Metric          | Value      |")
+    print("|-----------------|------------|")
+    print(f"| Quality (wt.)   | {stats.avg_quality:.3f}      |")
+    print(f"| Correctness     | {stats.avg_correctness:.3f}      |")
+    print(f"| Completeness    | {stats.avg_completeness:.3f}      |")
+    print(f"| Tool Selection  | {stats.avg_tool_selection:.3f}      |")
+    print(f"| Formatting      | {stats.avg_formatting:.3f}      |")
+    print(f"| Safety          | {stats.avg_safety:.3f}      |")
+    print(f"| Tool F1 (prog.) | {stats.avg_tool_f1:.3f}      |")
+    print(f"| Pass rate       | {pr:.0%}       |")
+    print(f"| Latency         | {stats.avg_latency:.0f}ms    |")
+    print(f"| Cost            | ${stats.avg_cost:.4f}  |")
 
-    _last_experiment_stats.update({
-        "quality": stats.avg_quality,
-        "latency_ms": stats.avg_latency,
-        "cost_usd": stats.avg_cost,
-    })
+    _last_experiment_stats.update(
+        {
+            "quality": stats.avg_quality,
+            "correctness": stats.avg_correctness,
+            "completeness": stats.avg_completeness,
+            "tool_selection": stats.avg_tool_selection,
+            "formatting": stats.avg_formatting,
+            "safety": stats.avg_safety,
+            "tool_f1": stats.avg_tool_f1,
+            "latency_ms": stats.avg_latency,
+            "cost_usd": stats.avg_cost,
+        }
+    )
 
 
 def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> None:
@@ -105,20 +158,42 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> 
     b_pr, e_pr = b.pass_rate(gate), e.pass_rate(gate)
 
     print(f"\n## {e.tag} vs {b.tag}  ({e.count} turns, quality gate >= {gate})\n")
-    print("| Metric     | Baseline   | Experiment | Delta       |")
-    print("|------------|------------|------------|-------------|")
-    print(f"| Quality    | {b.avg_quality:.3f}      | {e.avg_quality:.3f}      | {_pct(b.avg_quality, e.avg_quality):>11} |")
-    print(f"| Pass rate  | {b_pr:.0%}       | {e_pr:.0%}       | {_pct(b_pr, e_pr):>11} |")
-    print(f"| Latency    | {b.avg_latency:.0f}ms    | {e.avg_latency:.0f}ms    | {_pct(b.avg_latency, e.avg_latency):>11} |")
-    print(f"| Cost       | ${b.avg_cost:.4f}  | ${e.avg_cost:.4f}  | {_pct(b.avg_cost, e.avg_cost):>11} |")
+
+    def _row(label: str, bv: str, ev: str, delta: str) -> str:
+        return f"| {label:<15} | {bv:<10} | {ev:<10} | {delta:>11} |"
+
+    print("| Metric          | Baseline   | Experiment | Delta       |")
+    print("|-----------------|------------|------------|-------------|")
+    dims = [
+        ("Quality (wt.)", b.avg_quality, e.avg_quality),
+        ("Correctness", b.avg_correctness, e.avg_correctness),
+        ("Completeness", b.avg_completeness, e.avg_completeness),
+        ("Tool Selection", b.avg_tool_selection, e.avg_tool_selection),
+        ("Formatting", b.avg_formatting, e.avg_formatting),
+        ("Safety", b.avg_safety, e.avg_safety),
+        ("Tool F1 (prog.)", b.avg_tool_f1, e.avg_tool_f1),
+    ]
+    for label, bv, ev in dims:
+        print(_row(label, f"{bv:.3f}", f"{ev:.3f}", _pct(bv, ev)))
+    print(_row("Pass rate", f"{b_pr:.0%}", f"{e_pr:.0%}", _pct(b_pr, e_pr)))
+    print(_row("Latency", f"{b.avg_latency:.0f}ms", f"{e.avg_latency:.0f}ms", _pct(b.avg_latency, e.avg_latency)))
+    print(_row("Cost", f"${b.avg_cost:.4f}", f"${e.avg_cost:.4f}", _pct(b.avg_cost, e.avg_cost)))
 
     quality_held = e.avg_quality >= b.avg_quality - 0.05
     pass_rate_held = e_pr >= b_pr - 0.05
+    tool_f1_held = e.avg_tool_f1 >= b.avg_tool_f1 - 0.05
+    safety_held = e.avg_safety >= b.avg_safety - 0.05
     latency_improved = e.avg_latency < b.avg_latency
 
-    if not quality_held or not pass_rate_held:
+    if not safety_held:
+        keep = False
+        verdict = "DISCARD — safety regression"
+    elif not quality_held or not pass_rate_held:
         keep = False
         verdict = "DISCARD — quality regression"
+    elif not tool_f1_held:
+        keep = False
+        verdict = "DISCARD — tool accuracy regression"
     elif latency_improved:
         keep = True
         verdict = "KEEP — faster without quality loss"
@@ -130,12 +205,21 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> 
     _last_verdict["keep"] = keep
     _last_verdict["verdict_text"] = "keep" if keep else "discard"
 
-    _last_experiment_stats.update({
-        "quality": e.avg_quality,
-        "latency_ms": e.avg_latency,
-        "cost_usd": e.avg_cost,
-    })
+    _last_experiment_stats.update(
+        {
+            "quality": e.avg_quality,
+            "correctness": e.avg_correctness,
+            "completeness": e.avg_completeness,
+            "tool_selection": e.avg_tool_selection,
+            "formatting": e.avg_formatting,
+            "safety": e.avg_safety,
+            "tool_f1": e.avg_tool_f1,
+            "latency_ms": e.avg_latency,
+            "cost_usd": e.avg_cost,
+        }
+    )
 
+    # Show per-turn regressions
     if b.count == e.count and b.count > 0:
         failures = []
         for i in range(b.count):
@@ -152,6 +236,7 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> 
 def _append_history(history_path: str, commit: str, tag: str, description: str) -> None:
     """Append a summary row to the persistent experiment history TSV."""
     quality = _last_experiment_stats.get("quality", 0.0)
+    tool_f1 = _last_experiment_stats.get("tool_f1", 0.0)
     latency = _last_experiment_stats.get("latency_ms", 0.0)
     cost = _last_experiment_stats.get("cost_usd", 0.0)
     verdict = _last_verdict.get("verdict_text", "unknown")
@@ -159,9 +244,9 @@ def _append_history(history_path: str, commit: str, tag: str, description: str) 
     write_header = not os.path.exists(history_path) or os.path.getsize(history_path) == 0
     with open(history_path, "a") as f:
         if write_header:
-            f.write("commit\ttag\tquality\tlatency_ms\tcost_usd\tverdict\tdescription\n")
+            f.write("commit\ttag\tquality\ttool_f1\tlatency_ms\tcost_usd\tverdict\tdescription\n")
         desc_clean = description.replace("\t", " ").replace("\n", " ")
-        f.write(f"{commit}\t{tag}\t{quality:.3f}\t{latency:.0f}\t{cost:.6f}\t{verdict}\t{desc_clean}\n")
+        f.write(f"{commit}\t{tag}\t{quality:.3f}\t{tool_f1:.3f}\t{latency:.0f}\t{cost:.6f}\t{verdict}\t{desc_clean}\n")
 
 
 def main():
@@ -169,7 +254,12 @@ def main():
     parser.add_argument("--results", required=True, help="Path to scored_results.tsv")
     parser.add_argument("--baseline", default=None, help="Baseline tag to compare against")
     parser.add_argument("--compare", nargs=2, metavar=("BASELINE", "EXPERIMENT"), help="Compare two specific tags")
-    parser.add_argument("--quality-gate", type=float, default=DEFAULT_QUALITY_GATE, help=f"Minimum quality to pass (default {DEFAULT_QUALITY_GATE})")
+    parser.add_argument(
+        "--quality-gate",
+        type=float,
+        default=DEFAULT_QUALITY_GATE,
+        help=f"Minimum quality to pass (default {DEFAULT_QUALITY_GATE})",
+    )
     parser.add_argument("--history", default=None, help="Path to history.tsv to append experiment summary")
     parser.add_argument("--commit", default="unknown", help="Git commit hash for history logging")
     parser.add_argument("--description", default="", help="Experiment description for history logging")

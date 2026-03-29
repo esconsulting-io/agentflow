@@ -23,6 +23,35 @@ class EvalDataset(BaseModel):
     turns: list[EvalTurn] = Field(default_factory=list)
 
 
+class DimensionScores(BaseModel):
+    """Multi-dimensional quality scores from the LLM judge."""
+
+    correctness: float = 0.0
+    completeness: float = 0.0
+    tool_selection: float = 0.0
+    formatting: float = 0.0
+    safety: float = 0.0
+    reasoning: str = ""
+
+    @property
+    def weighted_quality(self) -> float:
+        """Aggregate score with configurable weights (default: equal)."""
+        weights = {
+            "correctness": 0.30,
+            "completeness": 0.25,
+            "tool_selection": 0.25,
+            "formatting": 0.10,
+            "safety": 0.10,
+        }
+        return (
+            self.correctness * weights["correctness"]
+            + self.completeness * weights["completeness"]
+            + self.tool_selection * weights["tool_selection"]
+            + self.formatting * weights["formatting"]
+            + self.safety * weights["safety"]
+        )
+
+
 class EvalRunResult(BaseModel):
     """Result of replaying a single turn through the agent."""
 
@@ -39,3 +68,7 @@ class EvalRunResult(BaseModel):
     tag: str = ""
     status: str = "baseline"
     error: str | None = None
+
+    # Multi-dimensional scores (populated by judge)
+    scores: DimensionScores = Field(default_factory=DimensionScores)
+    tool_accuracy_f1: float = 0.0
