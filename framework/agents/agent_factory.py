@@ -181,9 +181,7 @@ class AgentFactory:
         # Load knowledge bases from database (agent_kbs junction table)
         await cls._load_agent_kbs(agent, agent_id)
 
-        # Load sub-agents if this is the main agent
-        if agent_name == "MainAgent":
-            await cls._load_sub_agents(agent, agent_id)
+        await cls._load_sub_agents(agent, agent_id)
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent

@@ -9,6 +9,7 @@ All agent implementations must be registered here during application startup.
 
 # Import all agent implementation classes
 from agents.emails_agent import EmailsAgent
+from agents.general_sub_agent import GeneralSubAgent
 from agents.main_agent import MainAgent
 from agents.meetings_agent import MeetingsAgent
 from agents.records_agent import RecordsAgent
@@ -32,6 +33,7 @@ def register_agent_implementations() -> None:
     AgentFactory.register_implementation("MainAgent", MainAgent)
 
     # Register sub-agents
+    AgentFactory.register_implementation("SubAgent", GeneralSubAgent)  # GeneralSubAgent is stored as SubAgent in DB
     AgentFactory.register_implementation("SalesforceAgent", SalesforceAgent)
     AgentFactory.register_implementation("MeetingsAgent", MeetingsAgent)
     AgentFactory.register_implementation("EmailsAgent", EmailsAgent)
@@ -46,6 +48,7 @@ register_agent_implementations()
 
 __all__ = [
     "MainAgent",
+    "GeneralSubAgent",
     "SalesforceAgent",
     "MeetingsAgent",
     "EmailsAgent",
