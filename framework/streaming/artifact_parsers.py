@@ -87,6 +87,13 @@ class _LazySet:
     def __rand__(self, other):
         return (other._resolver() if isinstance(other, _LazySet) else other) & self._resolver()
 
+    def __eq__(self, other):
+        resolved = self._resolver()
+        return resolved == (other._resolver() if isinstance(other, _LazySet) else other)
+
+    def __hash__(self):
+        return hash(frozenset(self._resolver()))
+
     def __bool__(self):
         return bool(self._resolver())
 

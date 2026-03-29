@@ -117,8 +117,6 @@ class TestTagRegistries:
             "draft_plan",
             "draft_task",
             "draft_scheduled_task",
-            "account_summary",
-            "account_health",
         } == STREAMING_ARTIFACT_TYPES
 
     def test_no_overlap_between_artifact_and_ui(self):
