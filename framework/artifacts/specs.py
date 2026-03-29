@@ -1,13 +1,12 @@
 """
 Artifact type registrations.
 
-Each ``artifact()`` call registers one artifact type with its summarizer,
-display metadata, and optional actions. Importing this module triggers
-registration in ``ARTIFACTS``.
+Draft and Slack artifact types are registered here. Cache-ref artifact
+types (health, summary, recommendations, news, timelines, records_table)
+auto-register via ``@tool(cache_ref=True, summarizer=...)`` — no entry
+needed in this file.
 
-Summarizers follow the ``(dict, str) -> dict`` interface shared with
-``result_summarizers._REGISTRY``. Cache-ref types reference the same
-function object used for tool caching. Draft types define their own.
+Summarizers follow the ``(dict, str) -> dict`` interface.
 """
 
 from __future__ import annotations
@@ -15,15 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from framework.artifacts.artifact import artifact
-from framework.tools.result_summarizers import (
-    _summarize_account_health,
-    _summarize_account_recommendations,
-    _summarize_account_summary,
-    _summarize_activity_timeline,
-    _summarize_company_news,
-    _summarize_records,
-    _summarize_slack_messages,
-)
+from framework.tools.result_summarizers import _summarize_records, _summarize_slack_messages
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +127,7 @@ artifact(
 )
 
 # ---------------------------------------------------------------------------
-# Communication history (already uses cache-ref pattern)
+# Communication history
 # ---------------------------------------------------------------------------
 
 artifact(
@@ -152,37 +143,8 @@ artifact(
 )
 
 # ---------------------------------------------------------------------------
-# Account intelligence (cache-ref types — summarizer shared with _REGISTRY)
-# ---------------------------------------------------------------------------
-
-artifact(
-    type="account_summary", label="Account Summary", inline_title="Account summary",
-    icon="article", summarizer=_summarize_account_summary,
-    default_status="Done", streaming_status="Analyzing",
-)
-
-artifact(
-    type="account_health", label="Account Health", inline_title="Account health",
-    icon="trending_up", summarizer=_summarize_account_health,
-    default_status="Done", streaming_status="Analyzing",
-)
-
-artifact(
-    type="account_recommendations", label="Recommendations", inline_title="Account recommendations",
-    icon="lightbulb", summarizer=_summarize_account_recommendations,
-    default_status="Done", streaming_status="Analyzing",
-    supports_streaming=False,
-)
-
-artifact(
-    type="company_news", label="Company News", inline_title="Company news",
-    icon="public", summarizer=_summarize_company_news,
-    default_status="Done", streaming_status="Researching",
-    supports_streaming=False,
-)
-
-# ---------------------------------------------------------------------------
-# Data display
+# Data display (records_table uses general-purpose list_records/search_records
+# tools, not a dedicated @tool(cache_ref=True), so it stays here)
 # ---------------------------------------------------------------------------
 
 artifact(
@@ -192,22 +154,6 @@ artifact(
     supports_streaming=False,
 )
 
-# ---------------------------------------------------------------------------
-# Activity timelines (new — moved from UNBUFFERED_UI_COMPONENT_TAGS)
-# ---------------------------------------------------------------------------
-
-artifact(
-    type="account_activity_timeline", label="Account Activity Timeline",
-    inline_title="Account activity",
-    icon="timeline", summarizer=_summarize_activity_timeline,
-    default_status="Loaded", streaming_status="Loading",
-    supports_streaming=False,
-)
-
-artifact(
-    type="contact_activity_timeline", label="Contact Activity Timeline",
-    inline_title="Contact activity",
-    icon="timeline", summarizer=_summarize_activity_timeline,
-    default_status="Loaded", streaming_status="Loading",
-    supports_streaming=False,
-)
+# Other cache-ref types (account_health, account_summary, company_news,
+# account_recommendations, account_activity_timeline, contact_activity_timeline)
+# auto-register via @tool(cache_ref=True) — no entries needed here.

@@ -129,6 +129,21 @@ async def _fetch_timeline(
     }
 
 
+def _summarize_activity_timeline(result: dict, _tool_name: str) -> dict:
+    items = result.get("items", [])
+    return {
+        "scope": result.get("scope"),
+        "scope_id": result.get("scope_id"),
+        "total": result.get("total", len(items)),
+        "types": result.get("types", []),
+        "preview": [
+            {"type": it.get("type"), "title": it.get("title"), "timestamp": it.get("timestamp")}
+            for it in items[:3]
+            if isinstance(it, dict)
+        ],
+    }
+
+
 @depends_on_client("graphql")
 @tool(
     agent="MainAgent",
@@ -136,6 +151,8 @@ async def _fetch_timeline(
     tags=["account", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="timeline",
+    cache_ref=True,
+    summarizer=_summarize_activity_timeline,
 )
 async def get_account_activity_timeline(
     account_id: str,
@@ -167,6 +184,8 @@ async def get_account_activity_timeline(
     tags=["contact", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="timeline",
+    cache_ref=True,
+    summarizer=_summarize_activity_timeline,
 )
 async def get_contact_activity_timeline(
     contact_id: str,

@@ -71,6 +71,18 @@ Each recommendation must include:
 Choose the most appropriate recommendation type from the list. Use "other" only when none of the predefined types fit."""
 
 
+def _summarize_account_summary(result: dict, _tool_name: str) -> dict:
+    recs = result.get("recommendations", [])
+    summary_text = result.get("summary", "")
+    return {
+        "account_id": result.get("account_id"),
+        "account_name": result.get("account_name"),
+        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
+        "recommendation_count": len(recs),
+        "recommendation_types": [r.get("type") for r in recs if isinstance(r, dict) and r.get("type")],
+    }
+
+
 @depends_on_client("graphql")
 @tool(
     agent="MainAgent",
@@ -78,6 +90,8 @@ Choose the most appropriate recommendation type from the list. Use "other" only 
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="document_text",
+    cache_ref=True,
+    summarizer=_summarize_account_summary,
 )
 async def account_summary(
     account_id: str,

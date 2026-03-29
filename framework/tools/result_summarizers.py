@@ -121,72 +121,10 @@ def _summarize_views(result: dict, _tool_name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Artifact tool summarizers
-# ---------------------------------------------------------------------------
-
-
-def _summarize_account_health(result: dict, _tool_name: str) -> dict:
-    return {
-        "account_id": result.get("account_id"),
-        "risk_level": result.get("risk_level"),
-        "health_score": result.get("health_score"),
-        "signal_count": len(result.get("signals", [])),
-        "risk_factor_count": len(result.get("risk_factors", [])),
-    }
-
-
-def _summarize_account_summary(result: dict, _tool_name: str) -> dict:
-    recs = result.get("recommendations", [])
-    summary_text = result.get("summary", "")
-    return {
-        "account_id": result.get("account_id"),
-        "account_name": result.get("account_name"),
-        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
-        "recommendation_count": len(recs),
-        "recommendation_types": [r.get("type") for r in recs if isinstance(r, dict) and r.get("type")],
-    }
-
-
-def _summarize_company_news(result: dict, _tool_name: str) -> dict:
-    summary_text = result.get("summary", "")
-    return {
-        "account_id": result.get("account_id"),
-        "company_name": result.get("company_name"),
-        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
-        "source_count": len(result.get("sources", [])),
-    }
-
-
-def _summarize_account_recommendations(result: dict, _tool_name: str) -> dict:
-    recs = result.get("recommendations", [])
-    return {
-        "account_id": result.get("account_id"),
-        "total": len(recs),
-        "preview": [
-            {"title": r.get("title"), "type": r.get("type"), "description": r.get("description")}
-            for r in recs[:2]
-            if isinstance(r, dict)
-        ],
-    }
-
-
-def _summarize_activity_timeline(result: dict, _tool_name: str) -> dict:
-    items = result.get("items", [])
-    return {
-        "scope": result.get("scope"),
-        "scope_id": result.get("scope_id"),
-        "total": result.get("total", len(items)),
-        "types": result.get("types", []),
-        "preview": [
-            {"type": it.get("type"), "title": it.get("title"), "timestamp": it.get("timestamp")}
-            for it in items[:3]
-            if isinstance(it, dict)
-        ],
-    }
-
-
-# ---------------------------------------------------------------------------
 # Registry: tool_name → (summarizer, items_key, ttl_seconds)
+#
+# Cache-ref artifact tools auto-register via @tool(cache_ref=True,
+# summarizer=...) — their summarizers live next to the tool, not here.
 # ---------------------------------------------------------------------------
 
 
@@ -212,13 +150,6 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
     "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
     "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
-    # Artifact tools — always cache (agent needs cache_id for ref tags)
-    "account_summary": _CacheConfig(_summarize_account_summary, "", TTL_CRM, cache_threshold=ALWAYS_CACHE),
-    "company_news": _CacheConfig(_summarize_company_news, "", TTL_CRM, cache_threshold=ALWAYS_CACHE),
-    "get_account_health": _CacheConfig(_summarize_account_health, "", TTL_CRM, cache_threshold=ALWAYS_CACHE),
-    "get_account_recommendations": _CacheConfig(_summarize_account_recommendations, "recommendations", TTL_CRM, cache_threshold=ALWAYS_CACHE),
-    "get_account_activity_timeline": _CacheConfig(_summarize_activity_timeline, "items", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
-    "get_contact_activity_timeline": _CacheConfig(_summarize_activity_timeline, "items", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
 }
 
 
