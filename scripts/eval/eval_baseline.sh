@@ -23,15 +23,15 @@ echo "=== Capturing Baseline ==="
 echo ""
 
 echo "--- Step 1: Run ---"
-python -m scripts.eval.run --dataset "$DATASET" --tag baseline --output "$RESULTS"
+python3 -m scripts.eval.run --dataset "$DATASET" --tag baseline --output "$RESULTS"
 echo ""
 
 echo "--- Step 2: Judge ---"
-python -m scripts.eval.judge --dataset "$DATASET" --results "$RESULTS" --output "$SCORED"
+python3 -m scripts.eval.judge --dataset "$DATASET" --results "$RESULTS" --output "$SCORED"
 echo ""
 
 echo "--- Step 3: Report ---"
-python -m scripts.eval.report --results "$SCORED" --history "$HISTORY" --commit "$COMMIT" --description "initial baseline"
+python3 -m scripts.eval.report --results "$SCORED" --history "$HISTORY" --commit "$COMMIT" --description "initial baseline"
 echo ""
 
 echo "Baseline saved to $SCORED"
