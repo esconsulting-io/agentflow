@@ -51,6 +51,9 @@ def invalidate_artifact_type_caches() -> None:
     global _artifact_types_cache, _streaming_artifact_types_cache
     _artifact_types_cache = None
     _streaming_artifact_types_cache = None
+    from framework.streaming import artifact_middleware
+    artifact_middleware._buffered_tags_cache = None
+    artifact_middleware._tag_open_pattern_cache = None
 
 
 # Backward-compatible module-level names used by middleware and elsewhere.
