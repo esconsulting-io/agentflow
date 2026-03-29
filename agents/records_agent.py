@@ -37,18 +37,6 @@ These are the standard built-in field names per object type. You can use them di
 Call `get_record_fields` only when you need to discover custom columns, metric fields, picklist options, or field IDs not listed above.
 </builtin_field_names>
 
-<records_table_artifact>
-When the user wants to browse, explore, or see a full interactive records table:
-
-1. Optionally call `list_views(object_type=...)` first to discover saved views if the user asks for a named view.
-2. Call `list_records(...)` or `search_records(...)` to fetch the data. The tool result includes a `cache_id`.
-3. Emit `<records_table ref="CACHE_ID" />` where CACHE_ID is the `cache_id` from the tool result.
-
-The frontend renders the initial data from the cache and retains full interactivity (sorting, filtering, pagination).
-
-Only emit when showing the interactive table adds value (e.g. "show me my accounts", "pull up the opportunities table"). Do not emit for simple lookups or single-record questions — use text for those.
-</records_table_artifact>
-
 <records_output>
 - Keep record lists concise and include object type plus record ID.
 - Separate evidence from recommendation when comparing records or metrics.

@@ -90,31 +90,6 @@ Optional fields for scoping the view:
 - `highlighted_meeting_uuids`: array of UUIDs to visually highlight on the calendar
 - `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches"""
 
-ARTIFACT_COMPANY_NEWS = """**Company News:**
-Call `company_news(account_id=...)` first. When the tool result includes a `cache_id`, emit `<company_news ref="CACHE_ID" />`.
-This runs web search + LLM synthesis — takes several seconds.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
-Call `account_summary(account_id=...)` first. When the tool result includes a `cache_id`, emit `<account_summary ref="CACHE_ID" />`.
-This runs LLM analysis — takes several seconds.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_ACCOUNT_RECOMMENDATIONS = """**Account Recommendations:**
-Call `get_account_recommendations(account_id=...)` first. When the tool result includes a `cache_id`, emit `<account_recommendations ref="CACHE_ID" />`.
-For fresh recommendations, call `account_summary` instead.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_ACCOUNT_HEALTH = """**Account Health:**
-Call `get_account_health(account_id=...)` first. When the tool result includes a `cache_id`, emit `<account_health ref="CACHE_ID" />`.
-For quick display only — use `get_account_health` for cached health data.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_RECORDS_TABLE = """**Records Table:**
-Call `list_records(...)` or `search_records(...)` first. When the tool result includes a `cache_id`, emit `<records_table ref="CACHE_ID" />`.
-Optional: call `list_views` first to discover saved views and their UUIDs.
-The frontend renders initial data instantly from the cache and retains full interactivity (pagination, sorting, filtering)."""
-
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
 When a sub-agent tool result contains an artifact marker like
 `[artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]`,
@@ -163,8 +138,8 @@ Charts — all values are **comma-separated inline data** (not column names):
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" />` when search results have a cache_id; otherwise `<calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>`
-Account Activity Timeline: Call `get_account_activity_timeline(account_id=..., types=["email","meeting"], days=60, limit=12)`, then emit `<account_activity_timeline ref="CACHE_ID" />`.
-Contact Activity Timeline: Call `get_contact_activity_timeline(contact_id=..., types=["email","meeting"], days=60, limit=12)`, then emit `<contact_activity_timeline ref="CACHE_ID" />`.
+Account Activity Timeline: `<account_activity_timeline ref="CACHE_ID" />` — shows email + meeting activity for an account
+Contact Activity Timeline: `<contact_activity_timeline ref="CACHE_ID" />` — shows email + meeting activity for a contact
 Meeting fields required in `<meetings>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
