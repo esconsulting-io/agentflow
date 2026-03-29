@@ -64,7 +64,6 @@ async def write_artifact_summary_part(
     """Persist a ``system_context`` part with an artifact summary."""
     part_content = (
         "<system_context>\n"
-        f"The following {label} artifact was rendered for the user:\n\n"
         f'<artifact_summary id="{artifact_id}" type="{artifact_type}" '
         f'status="{status}">\n'
         f"{summary}\n"
@@ -93,19 +92,17 @@ async def write_artifact_action_part(
 ) -> None:
     """Persist a ``system_context`` part with an artifact user-action."""
     at_attr = f' at="{timestamp}"' if timestamp else ""
-    content = (
+    part_content = (
         "<system_context>\n"
-        f"The user {action_name} the {label} artifact:\n\n"
         f'<artifact_action id="{artifact_id}" type="{artifact_type}" '
         f'action="{action_name}"{at_attr}>\n'
-        f"User {action_name} the {label}. "
-        f"Current state: {summary}\n"
+        f"{summary}\n"
         "</artifact_action>\n"
         "</system_context>"
     )
     await ConversationService.add_system_context_part(
         conversation_id=conversation_id,
-        content=content,
+        content=part_content,
         part_id=f"ctx_action_{artifact_id}_{action_name}",
         extra_metadata={
             "trigger_type": "artifact_action",

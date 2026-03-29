@@ -34,17 +34,20 @@ from framework.tools.result_summarizers import (
 def _summarize_draft_email(content: dict[str, Any], _type: str) -> dict[str, Any]:
     return {
         "to": content.get("to", "?"),
+        "cc": content.get("cc") or None,
+        "bcc": content.get("bcc") or None,
         "subject": content.get("subject", "?"),
         "body_preview": (content.get("body") or "")[:200],
     }
 
 
 def _summarize_draft_meeting_invite(content: dict[str, Any], _type: str) -> dict[str, Any]:
-    attendees = content.get("attendees", "")
     return {
         "name": content.get("name", "?"),
         "start": content.get("startDateTime", "?"),
-        "attendee_count": len(attendees.split(",")) if isinstance(attendees, str) and attendees else 0,
+        "end": content.get("endDateTime"),
+        "attendees": content.get("attendees"),
+        "description_preview": (content.get("description") or "")[:200] or None,
     }
 
 
@@ -52,15 +55,19 @@ def _summarize_draft_slack_message(content: dict[str, Any], _type: str) -> dict[
     text = content.get("text") or ""
     return {
         "channel": content.get("channel", "?"),
+        "thread_ts": content.get("thread_ts") or None,
+        "scheduled_at": content.get("scheduled_at") or None,
         "text_preview": text[:200] if isinstance(text, str) else "",
     }
 
 
 def _summarize_draft_task(content: dict[str, Any], _type: str) -> dict[str, Any]:
-    desc = content.get("description") or ""
+    assignees = content.get("assignees") or []
     return {
         "name": content.get("name", "?"),
-        "description_preview": desc[:200] if isinstance(desc, str) else "",
+        "due_at": content.get("dueAt") or None,
+        "assignee_count": len(assignees) if isinstance(assignees, list) else 0,
+        "description_preview": (content.get("description") or "")[:200] or None,
     }
 
 
@@ -70,6 +77,7 @@ def _summarize_draft_scheduled_task(content: dict[str, Any], _type: str) -> dict
         "schedule_kind": content.get("scheduleKind", "?"),
         "run_at": content.get("runAt"),
         "schedule": content.get("schedule"),
+        "timezone": content.get("timezone"),
     }
 
 
