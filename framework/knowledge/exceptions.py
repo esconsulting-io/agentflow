@@ -218,10 +218,7 @@ class VectorDBError(KnowledgeBaseError):
 
         if self.db_type == "chroma":
             suggestions.append("Check ChromaDB installation and version")
-            suggestions.append("Try FAISS as alternative vector database")
-        elif self.db_type == "faiss":
-            suggestions.append("Check FAISS installation")
-            suggestions.append("Try ChromaDB as alternative vector database")
+            suggestions.append("Try PGVector as alternative vector database")
 
         suggestions.append("Check available disk space and memory")
         return suggestions

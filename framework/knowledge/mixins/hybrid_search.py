@@ -20,11 +20,9 @@ from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 from framework.knowledge.mixins.scoring import (
     apply_freshness_boost,
     blend_field_scores,
-    blend_title_scores,
     enrich_with_source_metadata,
     normalize_field_alphas,
 )
-from framework.knowledge.search_config import distance_to_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +85,8 @@ class HybridSearchMixin(MetadataFilterMixin):
         rrf_k: int | None = None,
         freshness_boost: bool | None = None,
         freshness_half_life_days: float | None = None,
-        title_alpha: float | None = None,
-        query_title_embedding: list[float] | None = None,
+        title_alpha: float | None = None,  # noqa: ARG002 – public search API; handled by PGVector in SQL
+        query_title_embedding: list[float] | None = None,  # noqa: ARG002 – public search API; handled by PGVector in SQL
         field_alphas: dict[str, float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
     ) -> list[tuple[Document, float]]:
@@ -107,8 +105,8 @@ class HybridSearchMixin(MetadataFilterMixin):
             rrf_k: RRF k parameter
             freshness_boost: Enable freshness boosting
             freshness_half_life_days: Half-life for freshness decay
-            title_alpha: Weight for title embeddings
-            query_title_embedding: Embedding for title search
+            title_alpha: Weight for title embeddings (handled by PGVector in SQL)
+            query_title_embedding: Embedding for title search (handled by PGVector in SQL)
             field_alphas: Weights for field embeddings
             query_field_embeddings: Embeddings for field search
 
@@ -134,8 +132,6 @@ class HybridSearchMixin(MetadataFilterMixin):
                 filters_sql=filters_sql,
                 alpha=alpha,
                 rrf_k=rrf_k,
-                title_alpha=title_alpha,
-                query_title_embedding=query_title_embedding,
                 field_alphas=field_alphas,
                 query_field_embeddings=query_field_embeddings,
             )
@@ -172,8 +168,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         filters_sql: str | None,
         alpha: float | None,
         rrf_k: int | None,
-        title_alpha: float | None,
-        query_title_embedding: list[float] | None,
         field_alphas: dict[str, float] | None,
         query_field_embeddings: dict[str, list[float]] | None,
     ) -> list[tuple[Document, float]]:
@@ -184,12 +178,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         )
         keyword_task = self._keyword_search(query, top_k, metadata_filters)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
-
-        # Apply title embedding blending if configured
-        if title_alpha is not None:
-            semantic_results = self._apply_title_blending(
-                semantic_results, query_embedding, query_title_embedding, title_alpha, top_k
-            )
 
         # Apply per-field embedding blending if configured
         if field_alphas:
@@ -220,40 +208,6 @@ class HybridSearchMixin(MetadataFilterMixin):
 
         return results
 
-    def _apply_title_blending(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        query_embedding: list[float],
-        query_title_embedding: list[float] | None,
-        title_alpha: float,
-        top_k: int,
-    ) -> list[tuple[Document, float]]:
-        """Apply title embedding blending to semantic results."""
-        if not hasattr(self, "title_index") or self.title_index is None:
-            return semantic_results
-
-        try:
-            import numpy as np
-
-            query_title_emb = query_title_embedding or query_embedding
-            q_arr = np.array([query_title_emb], dtype=np.float32)
-            distances, faiss_ids = self.title_index.search(q_arr, top_k * 2)
-
-            title_scores = {}
-            for fid, dist in zip(faiss_ids[0], distances[0], strict=False):
-                if fid != -1:
-                    doc = self.doc_map.get(int(fid)) if hasattr(self, "doc_map") else None
-                    if doc is not None:
-                        title_scores[doc.id] = max(
-                            title_scores.get(doc.id, 0.0),
-                            distance_to_similarity(dist),
-                        )
-
-            return blend_title_scores(semantic_results, title_scores, title_alpha)
-        except Exception as e:
-            logger.warning(f"Title alpha blending failed: {e}")
-            return semantic_results
-
     async def _apply_field_blending(
         self,
         semantic_results: list[tuple[Document, float]],
@@ -268,13 +222,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         # Normalize alphas
         field_alphas = normalize_field_alphas(field_alphas)
 
-        # Try FAISS indices path
-        if hasattr(self, "field_indices") and isinstance(self.field_indices, dict):
-            return self._apply_faiss_field_blending(
-                semantic_results, query_embedding, field_alphas, query_field_embeddings, top_k
-            )
-
-        # Try PGVector field scores path
+        # PGVector field scores path
         if hasattr(self, "get_field_scores") and callable(self.get_field_scores):
             return await self._apply_pgvector_field_blending(
                 semantic_results,
@@ -285,48 +233,6 @@ class HybridSearchMixin(MetadataFilterMixin):
                 metadata_filters,
                 filters_sql,
             )
-
-        return semantic_results
-
-    def _apply_faiss_field_blending(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        query_embedding: list[float],
-        field_alphas: dict[str, float],
-        query_field_embeddings: dict[str, list[float]] | None,
-        top_k: int,
-    ) -> list[tuple[Document, float]]:
-        """Apply field blending using FAISS indices."""
-        try:
-            import numpy as np
-
-            for field, alpha_field in field_alphas.items():
-                idx = self.field_indices.get(field)
-                if not idx:
-                    continue
-
-                q_emb = None
-                if query_field_embeddings and field in query_field_embeddings:
-                    q_emb = query_field_embeddings[field]
-                if q_emb is None:
-                    q_emb = query_embedding
-
-                q_arr = np.array([q_emb], dtype=np.float32)
-                distances, faiss_ids = idx.search(q_arr, top_k * 2)
-
-                field_scores = {}
-                for fid, dist in zip(faiss_ids[0], distances[0], strict=False):
-                    if fid != -1:
-                        doc = self.doc_map.get(int(fid)) if hasattr(self, "doc_map") else None
-                        if doc is not None:
-                            field_scores[doc.id] = max(
-                                field_scores.get(doc.id, 0.0),
-                                distance_to_similarity(dist),
-                            )
-
-                semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
-        except Exception as e:
-            logger.warning(f"FAISS field blending failed: {e}")
 
         return semantic_results
 
