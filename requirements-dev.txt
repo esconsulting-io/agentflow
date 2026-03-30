@@ -2,7 +2,9 @@
 ruff>=0.6.0  # Fast Python linter and formatter (replaces flake8, isort, black)
 pre-commit>=3.0.0  # Pre-commit hooks framework
 
-# Testing tools (additional to requirements.txt)
+# Testing tools
+pytest>=7.0.0  # Testing framework (moved from requirements.txt)
+pytest-asyncio>=1.2.0  # Async test support (moved from requirements.txt)
 pytest-xdist>=3.0.0  # Parallel test execution
 pytest-cov>=4.0.0  # Coverage reporting
 
