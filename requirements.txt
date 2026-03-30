@@ -11,13 +11,11 @@ httpx
 pydantic-settings>=2.0.0
 tenacity>=8.2.3
 aiohttp
-nest_asyncio>=1.5.0  # Allow nested event loops for sync/async bridge
 python-multipart
 langchain_text_splitters
 langchain-experimental>=0.0.57
 langchain-community>=0.2.0
 pypdf
-pytest-asyncio>=1.2.0
 python-docx
 numpy<2.0
 # rank-bm25  # Replaced with PostgreSQL FTS for persistent, scalable keyword search (migration 016)
@@ -45,9 +43,6 @@ alembic>=1.13.0  # Database migration tool for SQLAlchemy
 # - Docker: Use pgvector/pgvector:pg16 image
 # - AWS RDS: Enable pgvector extension in your RDS PostgreSQL instance
 
-# FAISS backend - high-performance in-memory fallback (CPU-only)
-faiss-cpu>=1.7.0  # CPU-only FAISS for in-memory testing/fallback (avoids CUDA dependencies)
-
 # AWS SDK for S3 storage and DynamoDB caching (matches Syncly API pattern)
 boto3>=1.28.0
 
@@ -61,8 +56,6 @@ google-auth-oauthlib>=1.2.0  # For future end-user OAuth flows
 duckdb>=0.10.0  # Fast analytical database for SQL queries
 pandas>=2.0.0  # Data manipulation and analysis
 tabulate>=0.9.0  # Markdown table rendering for pandas DataFrame.to_markdown()
-pytest>=7.0.0  # Testing framework
-rich>=13.0.0  # Rich text and beautiful formatting for terminal output
 docstring_parser>=0.15  # Robust docstring parsing
 typing_extensions>=4.0.0  # Backport typing features for Python < 3.10
 psutil>=5.9.0  # System and process monitoring for health checks
@@ -80,12 +73,13 @@ PyMuPDF>=1.23.0  # PDF text extraction
 
 # Core Document Processing
 unstructured>=0.10.0  # Universal document element extraction (PDF, Office, HTML, text)
-pdfplumber>=0.9.0  # Superior PDF table extraction and structure analysis
 
 # Office Document Support
 python-pptx>=0.6.21  # PowerPoint (.pptx, .ppt) slide and table extraction
 openpyxl>=3.0.10  # Modern Excel (.xlsx) file processing via pandas
-xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
+
+# Legacy Excel (.xls) file support — required by pd.read_excel() for .xls format
+xlrd>=2.0.1
 
 # Additional Format Support (automatically supported by unstructured)
 # - Word documents (.docx, .doc): Layout + table extraction
