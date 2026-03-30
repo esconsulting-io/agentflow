@@ -8,8 +8,22 @@ from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from tools.graphql.queries.fields import GET_FIELD_MAPPINGS as GET_FIELD_MAPPINGS_QUERY
 from tools.internal.graphql_helper import execute_graphql
+
+GET_FIELD_MAPPINGS_QUERY = """
+query GetFieldMappings($targetTableName: String!) {
+  getFieldMappings(targetTableName: $targetTableName) {
+    id
+    name
+    label
+    type
+    crmApiFieldName
+    sourceFieldPath
+    metadata
+    readonly
+  }
+}
+"""
 
 logger = get_logger()
 
@@ -295,6 +309,7 @@ query SearchSynclyMeetings($input: SynclyMeetingSearchInput!) {
     data {
       meetingId uuid name startDateTime endDateTime timezone
       source isRecurring isFullDay
+      customFields
       accounts { accountId accountName }
     }
     pagination { total }
