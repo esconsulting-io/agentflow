@@ -16,7 +16,7 @@ NC := \033[0m
 
 # Variables
 DOCKER_COMPOSE := docker-compose
-SCRIPT_DIR := ./scripts
+SCRIPT_DIR := ./docker
 # When running scripts in Docker, force DB host to the compose service name
 DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
 
@@ -100,17 +100,17 @@ test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
-format: ## Format code with black
+format: ## Format code with ruff
 	@echo -e "$(BLUE)Formatting code...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev black . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev ruff format . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
-lint: ## Run linter (flake8)
+lint: ## Run linter (ruff)
 	@echo -e "$(BLUE)Running linter...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev flake8 . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev ruff check . --fix || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
-type-check: ## Run type checker (mypy)
+type-check: ## Run type checker (pyright)
 	@echo -e "$(BLUE)Running type checker...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev mypy . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev pyright || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 # Database commands
 db-setup: ## Set up local PostgreSQL database (non-Docker)
@@ -251,7 +251,7 @@ security-scan: ## Scan Docker images for vulnerabilities
 # Maintenance commands
 update: ## Pull latest base images and rebuild
 	@echo -e "$(BLUE)Updating base images and rebuilding...$(NC)"
-	@docker pull python:3.11-slim
+	@docker pull python:3.12-slim
 	@docker pull redis:7-alpine
 	@docker pull postgres:15-alpine
 	@$(MAKE) build
