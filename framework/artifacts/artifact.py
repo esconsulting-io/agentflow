@@ -27,6 +27,7 @@ class Artifact:
     streaming_status: str
     actions: dict[str, str | None] = field(default_factory=dict)
     supports_streaming: bool = True
+    display_mode: str = "panel"
 
 
 ARTIFACTS: dict[str, Artifact] = {}
@@ -43,6 +44,7 @@ def artifact(
     streaming_status: str = "",
     actions: dict[str, str | None] | None = None,
     supports_streaming: bool = True,
+    display_mode: str = "panel",
 ) -> None:
     """Register an artifact lifecycle spec.
 
@@ -53,6 +55,9 @@ def artifact(
     ``_REGISTRY`` summarizers in ``result_summarizers.py``.
     ``actions`` maps *action_name* → *timestamp_key* for user-initiated
     state transitions (e.g. ``{"sent": "sent_at"}``).
+    ``display_mode`` controls frontend rendering: ``"panel"`` shows a compact
+    card that opens the right panel; ``"inline"`` renders the full component
+    directly in the chat.
     """
     ARTIFACTS[type] = Artifact(
         type_name=type,
@@ -64,6 +69,7 @@ def artifact(
         streaming_status=streaming_status,
         actions=actions or {},
         supports_streaming=supports_streaming,
+        display_mode=display_mode,
     )
 
 

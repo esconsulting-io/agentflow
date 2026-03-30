@@ -169,6 +169,7 @@ GET_ACCOUNT_QUERY = """
 query GetSynclyAccount($accountId: String!) {
   synclyAccount(accountId: $accountId) {
     id
+    uuid
     name
     domain
     ownerUserId
@@ -186,6 +187,8 @@ GET_CONTACT_QUERY = """
 query GetSynclyContact($contactId: String!) {
   synclyContact(contactId: $contactId) {
     id
+    uuid
+    name
     firstName
     lastName
     email
@@ -206,6 +209,7 @@ GET_OPPORTUNITY_QUERY = """
 query GetSynclyOpportunity($opportunityId: String!) {
   synclyOpportunity(opportunityId: $opportunityId) {
     id
+    uuid
     name
     stageName
     amount
@@ -314,6 +318,61 @@ mutation NewContact($input: NewContactInput!) {
       title
       accountId
       updatedAt
+    }
+  }
+}
+"""
+
+FIELD_BY_NAME_QUERY = """
+query FieldByName($name: String!, $objectType: String!) {
+  fieldByName(name: $name, objectType: $objectType) {
+    id
+    name
+    label
+    type
+    metadata
+    fieldOptions {
+      id
+      name
+      label
+    }
+  }
+}
+"""
+
+ENTITY_UPLOADS_QUERY = """
+query EntityUploads(
+  $entityUuid: String!
+  $parentId: String
+  $accountUuid: String
+  $filters: JSON
+  $sorting: JSON
+  $offset: Int
+  $limit: Int
+  $fetchChildSchema: Boolean
+) {
+  entityUploads(
+    entityUuid: $entityUuid
+    parentId: $parentId
+    accountUuid: $accountUuid
+    filters: $filters
+    sorting: $sorting
+    offset: $offset
+    limit: $limit
+    fetchChildSchema: $fetchChildSchema
+  ) {
+    status
+    data {
+      uuid
+      schemaUuid
+      primaryId
+      parentId
+      data
+    }
+    pagination {
+      offset
+      limit
+      total
     }
   }
 }
@@ -2210,334 +2269,141 @@ async def create_contact(
     }
 
 
-# ─── Entity Information Tools ───
-
-ENTITY_INFO_AGENT_NAMES = [RECORDS_AGENT_NAME, "EmailsAgent", "MeetingsAgent"]
-
-CONTACT_INFORMATION_QUERY = """
-query ContactInformation($contactId: String!) {
-  contactInformation(contactId: $contactId) {
-    contact {
-      id
-      name
-      first_name
-      last_name
-      email
-      title
-      phone
-      custom_fields
-      external_ids
-    }
-    account {
-      id
-      name
-      domain
-      owner_name
-    }
-    engagement {
-      emails {
-        sent_last_30d
-        received_last_30d
-        recent {
-          subject
-          date
-          direction
-          recipients
-          body_preview
-        }
-      }
-      meetings {
-        count_last_30d
-        recent {
-          title
-          date
-          attendees {
-            name
-            email
-            title
-          }
-          purpose
-          transcriptSummary
-          transcriptActionItems
-          transcriptRisks
-        }
-        upcoming {
-          title
-          date
-          attendees {
-            name
-            email
-            title
-          }
-          purpose
-        }
-      }
-    }
-  }
-}
-"""
-
-ACCOUNT_INFORMATION_QUERY = """
-query AccountInformation($accountId: String!) {
-  accountInformation(accountId: $accountId) {
-    account {
-      id
-      name
-      domain
-      owner_user_id
-      owner_name
-      revenue
-      health_flag
-      customer_start_date
-      renewal_date
-      custom_fields
-      external_ids
-    }
-    key_contacts {
-      id
-      name
-      email
-      title
-    }
-    open_opportunities {
-      id
-      name
-      stage
-      amount
-      close_date
-    }
-    engagement {
-      emails {
-        sent_last_30d
-        received_last_30d
-        recent {
-          subject
-          date
-          direction
-          recipients
-          body_preview
-        }
-      }
-      meetings {
-        count_last_30d
-        unique_attendees_last_30d
-        recent_meeting {
-          title
-          date
-          attendees {
-            name
-            email
-            title
-          }
-          purpose
-        }
-        next_meeting {
-          title
-          date
-          attendees {
-            name
-            email
-            title
-          }
-          purpose
-        }
-      }
-    }
-    support {
-      open_ticket_count
-      recent_tickets {
-        id
-        title
-        status
-        priority
-        created_at
-      }
-    }
-    segments {
-      id
-      name
-      group_name
-    }
-  }
-}
-"""
-
-OPPORTUNITY_INFORMATION_QUERY = """
-query OpportunityInformation($opportunityId: String!) {
-  opportunityInformation(opportunityId: $opportunityId) {
-    opportunity {
-      id
-      name
-      stage
-      amount
-      close_date
-      is_closed
-      is_won
-      custom_fields
-      external_ids
-    }
-    account {
-      id
-      name
-      domain
-      owner_name
-    }
-    contacts {
-      id
-      name
-      email
-      title
-    }
-    engagement {
-      emails {
-        sent_last_30d
-        received_last_30d
-        recent {
-          subject
-          date
-          direction
-          recipients
-          body_preview
-        }
-      }
-      meetings {
-        count_last_30d
-        recent_meeting {
-          title
-          date
-          attendees {
-            name
-            email
-            title
-          }
-          purpose
-        }
-        next_meeting {
-          title
-          date
-          attendees {
-            name
-            email
-            title
-          }
-          purpose
-        }
-      }
-    }
-  }
-}
-"""
-
-
-async def _get_entity_information(
-    *,
-    entity_id: str,
-    id_field_name: str,
-    operation_name: str,
-    query: str,
-    variable_name: str,
-    payload_key: str,
-    entity_label: str,
-    tool_name: str,
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="describe_picklist",
+    label="Describe Picklist",
+    description="Get picklist/dropdown values for a specific field.",
+    tags=["records", "fields", "picklist", "graphql"],
+    group="Records",
+    icon="list_bullet",
+    icon_type="heroicon",
+    source_type="records",
+)
+async def describe_picklist(
+    field_name: str,
+    object_type: str,
 ) -> dict[str, Any]:
-    normalized = _require_non_empty_string(entity_id, field_name=id_field_name, tool_name=tool_name)
+    """
+    Get active picklist values for a field.
+
+    Args:
+        field_name: The field name.
+        object_type: The object type (e.g. 'accounts', 'contacts', 'opportunities').
+    """
+    normalized_field_name = _require_non_empty_string(
+        field_name, field_name="field_name", tool_name="describe_picklist"
+    )
+    normalized_object_type = _require_non_empty_string(
+        object_type, field_name="object_type", tool_name="describe_picklist"
+    )
     response = await execute_graphql(
-        operation_name,
-        query,
-        {variable_name: normalized},
-        tool_name=tool_name,
+        "FieldByName",
+        FIELD_BY_NAME_QUERY,
+        {"name": normalized_field_name, "objectType": normalized_object_type},
+        tool_name="describe_picklist",
     )
-    payload = _extract_required_payload(response, payload_key, tool_name=tool_name)
-    if payload is None:
-        raise ToolError(f"No {entity_label} found for {id_field_name} `{normalized}`", tool_name=tool_name)
-    return payload
+    field = _extract_required_payload(response, "fieldByName", tool_name="describe_picklist")
+    if field is None:
+        raise ToolError(
+            f"Field '{normalized_field_name}' not found on {normalized_object_type}",
+            tool_name="describe_picklist",
+        )
+
+    options = field.get("fieldOptions") or []
+    return {
+        "field": field.get("name"),
+        "label": field.get("label"),
+        "type": field.get("type"),
+        "values": [
+            {
+                "label": o.get("label") or o.get("name"),
+                "value": o.get("name") or o.get("id"),
+            }
+            for o in options
+            if isinstance(o, dict)
+        ],
+    }
 
 
 @depends_on_client("graphql")
 @tool(
-    agent=ENTITY_INFO_AGENT_NAMES,
-    name="get_contact_information",
-    label="Get Contact Information",
-    description="Get comprehensive information about a contact including profile details, associated account, and recent engagement (emails, meetings). Requires a contact UUID — use search_records to resolve a name or email first. Returns {contact, account, emails, meetings, ...}.",
-    tags=["records", "contacts", "information", "graphql"],
+    agent=RECORDS_AGENT_NAME,
+    name="search_custom_objects",
+    label="Search Custom Objects",
+    description=(
+        "Search custom entity data such as Intercom conversations, Hotglue objects, "
+        "or any zero-copy entity uploads. Requires the entity schema UUID."
+    ),
+    tags=["records", "entities", "custom", "graphql"],
     group="Records",
-    icon="user",
+    icon="table_cells",
+    icon_type="heroicon",
     source_type="records",
 )
-async def get_contact_information(contact_id: str) -> dict[str, Any]:
+async def search_custom_objects(
+    entity_uuid: str,
+    account_uuid: str | None = None,
+    parent_id: str | None = None,
+    filters: dict[str, Any] | None = None,
+    sorting: dict[str, Any] | None = None,
+    offset: int = 0,
+    limit: int = 20,
+) -> dict[str, Any]:
     """
-    Get rich context about a contact for agent decision-making.
+    Query custom/zero-copy entity data (Intercom conversations, Hotglue objects, etc.).
 
     Args:
-        contact_id: Contact UUID from the warehouse. Use search_records to resolve a name or email first.
+        entity_uuid: The entity schema UUID (identifies which custom object type to query).
+        account_uuid: Optional account UUID to scope results to a specific account.
+        parent_id: Optional parent record ID for child entity lookups.
+        filters: Optional ES filter JSON.
+        sorting: Optional sorting specification.
+        offset: Pagination offset.
+        limit: Max results (capped at 100).
     """
-    return await _get_entity_information(
-        entity_id=contact_id,
-        id_field_name="contact_id",
-        operation_name="ContactInformation",
-        query=CONTACT_INFORMATION_QUERY,
-        variable_name="contactId",
-        payload_key="contactInformation",
-        entity_label="contact",
-        tool_name="get_contact_information",
+    normalized_entity_uuid = _require_non_empty_string(
+        entity_uuid, field_name="entity_uuid", tool_name="search_custom_objects"
     )
+    normalized_limit = _normalize_limit(limit, tool_name="search_custom_objects", max_limit=100)
+    normalized_offset = _normalize_offset(offset, tool_name="search_custom_objects")
 
+    variables: dict[str, Any] = {
+        "entityUuid": normalized_entity_uuid,
+        "offset": normalized_offset,
+        "limit": normalized_limit,
+    }
+    if account_uuid is not None:
+        variables["accountUuid"] = _require_non_empty_string(
+            account_uuid, field_name="account_uuid", tool_name="search_custom_objects"
+        )
+    if parent_id is not None:
+        variables["parentId"] = _require_non_empty_string(
+            parent_id, field_name="parent_id", tool_name="search_custom_objects"
+        )
+    if filters is not None:
+        variables["filters"] = filters
+    if sorting is not None:
+        variables["sorting"] = sorting
 
-@depends_on_client("graphql")
-@tool(
-    agent=ENTITY_INFO_AGENT_NAMES,
-    name="get_account_information",
-    label="Get Account Information",
-    description="Get comprehensive information about an account including profile, key contacts, open opportunities, engagement data (emails, meetings), support tickets, and segments. Requires an account UUID — use search_records to resolve a name or domain first. Returns {account, contacts, opportunities, emails, meetings, ...}.",
-    tags=["records", "accounts", "information", "graphql"],
-    group="Records",
-    icon="building_office",
-    source_type="records",
-)
-async def get_account_information(account_id: str) -> dict[str, Any]:
-    """
-    Get rich context about an account for agent decision-making.
-
-    Args:
-        account_id: Account UUID from the warehouse. Use search_records to resolve a name or domain first.
-    """
-    return await _get_entity_information(
-        entity_id=account_id,
-        id_field_name="account_id",
-        operation_name="AccountInformation",
-        query=ACCOUNT_INFORMATION_QUERY,
-        variable_name="accountId",
-        payload_key="accountInformation",
-        entity_label="account",
-        tool_name="get_account_information",
+    response = await execute_graphql(
+        "EntityUploads",
+        ENTITY_UPLOADS_QUERY,
+        variables,
+        tool_name="search_custom_objects",
     )
+    payload = _extract_required_payload(response, "entityUploads", tool_name="search_custom_objects")
+    if not isinstance(payload, dict):
+        raise ToolError("Expected entityUploads to return an object", tool_name="search_custom_objects")
 
+    records = payload.get("data") or []
+    pagination = payload.get("pagination") or {}
 
-@depends_on_client("graphql")
-@tool(
-    agent=ENTITY_INFO_AGENT_NAMES,
-    name="get_opportunity_information",
-    label="Get Opportunity Information",
-    description="Get comprehensive information about an opportunity including deal details, associated account, contacts, and engagement data (emails, meetings). Requires an opportunity UUID — use search_records to resolve a name first. Returns {opportunity, account, contacts, emails, meetings, ...}.",
-    tags=["records", "opportunities", "information", "graphql"],
-    group="Records",
-    icon="currency_dollar",
-    source_type="records",
-)
-async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
-    """
-    Get rich context about an opportunity for agent decision-making.
-
-    Args:
-        opportunity_id: Opportunity UUID from the warehouse. Use search_records to resolve a name first.
-    """
-    return await _get_entity_information(
-        entity_id=opportunity_id,
-        id_field_name="opportunity_id",
-        operation_name="OpportunityInformation",
-        query=OPPORTUNITY_INFORMATION_QUERY,
-        variable_name="opportunityId",
-        payload_key="opportunityInformation",
-        entity_label="opportunity",
-        tool_name="get_opportunity_information",
-    )
+    return {
+        "records": records,
+        "total": pagination.get("total", 0),
+        "offset": pagination.get("offset", normalized_offset),
+        "limit": pagination.get("limit", normalized_limit),
+        "status": payload.get("status"),
+    }

@@ -131,7 +131,6 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "bar_chart",
     "donut_chart",
     "sparkline",
-    "calendar",
     "meetings",
 }
 

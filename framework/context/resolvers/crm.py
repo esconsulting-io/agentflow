@@ -12,9 +12,9 @@ from typing import Any
 
 from framework.context.entity_resolvers import entity_resolver
 from framework.logging.enhanced_logger import get_logger
-from tools.graphql.queries.accounts import SYNCLY_ACCOUNT as _SYNCLY_ACCOUNT_QUERY
-from tools.graphql.queries.contacts import SYNCLY_CONTACT as _SYNCLY_CONTACT_QUERY
-from tools.graphql.queries.opportunities import SYNCLY_OPPORTUNITY as _SYNCLY_OPPORTUNITY_QUERY
+from tools.records.records_tools import GET_ACCOUNT_QUERY as _SYNCLY_ACCOUNT_QUERY
+from tools.records.records_tools import GET_CONTACT_QUERY as _SYNCLY_CONTACT_QUERY
+from tools.records.records_tools import GET_OPPORTUNITY_QUERY as _SYNCLY_OPPORTUNITY_QUERY
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -130,9 +130,9 @@ def _format_opportunity_context(data: dict[str, Any]) -> str:
 
 
 _QUERY_MAP = {
-    "account": ("SynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
-    "opportunity": ("SynclyOpportunity", _SYNCLY_OPPORTUNITY_QUERY, "opportunityId", "synclyOpportunity", _format_opportunity_context),
-    "contact": ("SynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
+    "account": ("GetSynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
+    "opportunity": ("GetSynclyOpportunity", _SYNCLY_OPPORTUNITY_QUERY, "opportunityId", "synclyOpportunity", _format_opportunity_context),
+    "contact": ("GetSynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
 }
 
 

@@ -746,26 +746,6 @@ MAX_RECENT_FULL_BODY_EMAILS = 8
 MAX_OLDER_EMAIL_PREVIEW_CHARS = 300
 
 
-ACCOUNT_INFORMATION_QUERY = """
-query AccountInformation($accountId: String!) {
-  accountInformation(accountId: $accountId) {
-    account {
-      id name domain owner_name revenue health_flag
-      customer_start_date renewal_date
-    }
-    key_contacts { id name email title }
-    open_opportunities { id name stage amount close_date }
-    engagement {
-      emails { sent_last_30d received_last_30d }
-      meetings { count_last_30d recent_meeting { title date } next_meeting { title date } }
-    }
-    support { open_ticket_count recent_tickets { title status priority created_at } }
-    segments { name group_name }
-  }
-}
-"""
-
-
 async def _gather_recipient_context(
     recipient_email: str | None,
     credentials: HTTPAuthorizationCredentials | None,
@@ -774,8 +754,10 @@ async def _gather_recipient_context(
         return ""
 
     from tools.records.records_tools import (
-        CONTACT_INFORMATION_QUERY,
+        GET_CONTACT_QUERY,
+        GET_ACCOUNT_QUERY,
         SEARCH_SYNCLY_CONTACTS_QUERY,
+        SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
     )
 
     client = await get_graphql_client()
@@ -803,176 +785,165 @@ async def _gather_recipient_context(
         if not contact_id:
             return f"<recipient_context>\nRecipient: {recipient_email} (no contact record found)\n</recipient_context>"
 
-        async def _fetch_contact_info() -> dict[str, Any] | None:
+        async def _fetch_contact() -> dict[str, Any] | None:
             try:
                 result = await client.execute(
-                    "ContactInformation",
-                    CONTACT_INFORMATION_QUERY,
+                    "GetSynclyContact",
+                    GET_CONTACT_QUERY,
                     variables={"contactId": contact_id},
                     profile="default",
                     bearer_token_override=bearer,
                 )
-                return (result or {}).get("contactInformation")
+                return (result or {}).get("synclyContact")
             except Exception:
-                logger.debug("Failed to fetch contact information for %s", contact_id, exc_info=True)
+                logger.debug("Failed to fetch contact for %s", contact_id, exc_info=True)
                 return None
 
-        async def _fetch_account_info() -> dict[str, Any] | None:
+        async def _fetch_account() -> dict[str, Any] | None:
             if not account_id:
                 return None
             try:
                 result = await client.execute(
-                    "AccountInformation",
-                    ACCOUNT_INFORMATION_QUERY,
+                    "GetSynclyAccount",
+                    GET_ACCOUNT_QUERY,
                     variables={"accountId": account_id},
                     profile="default",
                     bearer_token_override=bearer,
                 )
-                return (result or {}).get("accountInformation")
+                return (result or {}).get("synclyAccount")
             except Exception:
-                logger.debug("Failed to fetch account information for %s", account_id, exc_info=True)
+                logger.debug("Failed to fetch account for %s", account_id, exc_info=True)
                 return None
 
-        contact_info, account_info = await asyncio.gather(
-            _fetch_contact_info(),
-            _fetch_account_info(),
+        async def _fetch_open_opps() -> list[dict[str, Any]]:
+            if not account_id:
+                return []
+            try:
+                result = await client.execute(
+                    "SearchSynclyOpportunities",
+                    SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
+                    variables={"input": {
+                        "filters": {"bool": {"must": [
+                            {"term": {"accountId": account_id}},
+                            {"term": {"isClosed": False}},
+                        ]}},
+                        "limit": 5,
+                    }},
+                    profile="default",
+                    bearer_token_override=bearer,
+                )
+                return ((result or {}).get("searchSynclyOpportunities") or {}).get("data") or []
+            except Exception:
+                logger.debug("Failed to fetch opportunities for account %s", account_id, exc_info=True)
+                return []
+
+        async def _fetch_other_contacts() -> list[dict[str, Any]]:
+            if not account_id:
+                return []
+            try:
+                result = await client.execute(
+                    "SearchSynclyContacts",
+                    SEARCH_SYNCLY_CONTACTS_QUERY,
+                    variables={"input": {
+                        "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
+                        "limit": 10,
+                    }},
+                    profile="default",
+                    bearer_token_override=bearer,
+                )
+                return ((result or {}).get("searchSynclyContacts") or {}).get("data") or []
+            except Exception:
+                logger.debug("Failed to fetch contacts for account %s", account_id, exc_info=True)
+                return []
+
+        contact_detail, account_detail, open_opps, other_contacts = await asyncio.gather(
+            _fetch_contact(),
+            _fetch_account(),
+            _fetch_open_opps(),
+            _fetch_other_contacts(),
         )
 
-        if not contact_info:
+        if not contact_detail:
             name = f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip()
             return f"<recipient_context>\nContact: {name or recipient_email} ({recipient_email})\n</recipient_context>"
 
-        return _format_recipient_context(contact_info, account_info, recipient_email)
+        return _format_recipient_context(contact_detail, account_detail, open_opps, other_contacts, recipient_email)
     except Exception:
         logger.warning("Failed to gather recipient context for %s", recipient_email, exc_info=True)
         return ""
 
 
-def _format_attendee(a: dict[str, Any]) -> str:
-    name = a.get("name", "")
-    title = a.get("title")
+def _format_contact_name(c: dict[str, Any]) -> str:
+    name = f"{c.get('firstName', '')} {c.get('lastName', '')}".strip()
+    title = c.get("title")
     return f"{name} ({title})" if title else name
 
 
-def _format_meeting(meeting: dict[str, Any]) -> str:
-    attendees = [_format_attendee(a) for a in (meeting.get("attendees") or []) if a and a.get("name")]
-    line = f'"{meeting.get("title", "Untitled")}" on {meeting.get("date") or "unknown date"}'
-    if attendees:
-        line += f" with {', '.join(attendees[:5])}"
-    if meeting.get("purpose"):
-        line += f" — {meeting['purpose']}"
-    if meeting.get("transcriptSummary"):
-        line += f"\n  Transcript summary: {meeting['transcriptSummary']}"
-    return line
-
-
 def _format_recipient_context(
-    contact_info: dict[str, Any],
-    account_info: dict[str, Any] | None,
+    contact: dict[str, Any],
+    account: dict[str, Any] | None,
+    open_opps: list[dict[str, Any]],
+    other_contacts: list[dict[str, Any]],
     recipient_email: str,
 ) -> str:
     lines: list[str] = ["<recipient_context>"]
 
-    contact = contact_info.get("contact") or {}
-    name = contact.get("name") or f"{contact.get('first_name', '')} {contact.get('last_name', '')}".strip()
+    name = f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip()
     title = contact.get("title")
     contact_line = f"Contact: {name or recipient_email} ({contact.get('email') or recipient_email})"
     if title:
         contact_line += f", {title}"
     lines.append(contact_line)
 
-    account = contact_info.get("account") or {}
-    if account.get("name"):
+    if account and account.get("name"):
         acct_line = f"Account: {account['name']}"
         if account.get("domain"):
             acct_line += f" ({account['domain']})"
-        if account.get("owner_name"):
-            acct_line += f", owned by {account['owner_name']}"
         lines.append(acct_line)
 
-    engagement = contact_info.get("engagement") or {}
-    emails_eng = engagement.get("emails") or {}
-    meetings_eng = engagement.get("meetings") or {}
+        sr = account.get("sourceRecord") or {}
+        if isinstance(sr, str):
+            import json as _json
+            try:
+                sr = _json.loads(sr)
+            except (ValueError, TypeError):
+                sr = {}
 
-    sent = emails_eng.get("sent_last_30d", 0)
-    received = emails_eng.get("received_last_30d", 0)
-    if sent or received:
-        lines.append(f"Email activity (last 30 days): {sent} sent, {received} received")
+        health = sr.get("health_flag") or sr.get("Health_Flag__c")
+        if health:
+            lines.append(f"Account health: {health}")
 
-    recent_emails = emails_eng.get("recent") or []
-    if recent_emails:
-        lines.append("Recent emails:")
-        for e in recent_emails[:5]:
-            subj = e.get("subject") or "(no subject)"
-            direction = e.get("direction", "").lower()
-            preview = e.get("body_preview", "")
-            email_line = f'  - "{subj}" ({direction})'
-            if preview:
-                email_line += f": {preview[:200]}"
-            lines.append(email_line)
+        renewal = sr.get("renewal_date") or sr.get("Renewal_Date__c")
+        if renewal:
+            lines.append(f"Renewal date: {renewal}")
 
-    meeting_count = meetings_eng.get("count_last_30d", 0)
-    if meeting_count:
-        lines.append(f"Meetings (last 30 days): {meeting_count}")
-
-    recent_meetings = meetings_eng.get("recent") or []
-    if isinstance(recent_meetings, dict):
-        recent_meetings = [recent_meetings]
-    for mtg in recent_meetings[:3]:
-        if mtg and mtg.get("title"):
-            lines.append(f"Recent meeting: {_format_meeting(mtg)}")
-
-    upcoming_meetings = meetings_eng.get("upcoming") or []
-    if isinstance(upcoming_meetings, dict):
-        upcoming_meetings = [upcoming_meetings]
-    for mtg in upcoming_meetings[:3]:
-        if mtg and mtg.get("title"):
-            lines.append(f"Upcoming meeting: {_format_meeting(mtg)}")
-
-    if account_info:
-        acct = account_info.get("account") or {}
-        if acct.get("health_flag"):
-            lines.append(f"Account health: {acct['health_flag']}")
-        if acct.get("renewal_date"):
-            lines.append(f"Renewal date: {acct['renewal_date']}")
-        revenue = acct.get("revenue")
+        revenue = sr.get("revenue") or sr.get("AnnualRevenue")
         if revenue is not None:
             try:
                 lines.append(f"Revenue: ${float(revenue):,.0f}")
             except (ValueError, TypeError):
                 lines.append(f"Revenue: {revenue}")
 
-        opps = account_info.get("open_opportunities") or []
-        if opps:
-            lines.append("Open opportunities:")
-            for opp in opps[:3]:
-                opp_line = f"  - {opp.get('name', 'Unnamed')}"
-                if opp.get("stage"):
-                    opp_line += f" ({opp['stage']})"
-                if opp.get("amount") is not None:
-                    try:
-                        opp_line += f" — ${float(opp['amount']):,.0f}"
-                    except (ValueError, TypeError):
-                        opp_line += f" — {opp['amount']}"
-                if opp.get("close_date"):
-                    opp_line += f", close {opp['close_date']}"
-                lines.append(opp_line)
+    if open_opps:
+        lines.append("Open opportunities:")
+        for opp in open_opps[:3]:
+            opp_line = f"  - {opp.get('name', 'Unnamed')}"
+            if opp.get("stageName"):
+                opp_line += f" ({opp['stageName']})"
+            amount = opp.get("amount")
+            if amount is not None:
+                try:
+                    opp_line += f" — ${float(amount):,.0f}"
+                except (ValueError, TypeError):
+                    opp_line += f" — {amount}"
+            if opp.get("closeDate"):
+                opp_line += f", close {opp['closeDate']}"
+            lines.append(opp_line)
 
-        support = account_info.get("support") or {}
-        open_tickets = support.get("open_ticket_count", 0)
-        if open_tickets:
-            lines.append(f"Open support tickets: {open_tickets}")
-            for ticket in (support.get("recent_tickets") or [])[:3]:
-                t_line = f"  - {ticket.get('title', 'Untitled')} ({ticket.get('status', 'unknown')})"
-                if ticket.get("priority"):
-                    t_line += f", {ticket['priority']} priority"
-                lines.append(t_line)
-
-        key_contacts = account_info.get("key_contacts") or []
-        other_contacts = [c for c in key_contacts if c.get("email") and c["email"].lower() != recipient_email.lower()]
-        if other_contacts:
-            names = [_format_attendee(c) for c in other_contacts[:5]]
-            lines.append(f"Other key contacts: {', '.join(names)}")
+    filtered_contacts = [c for c in other_contacts if c.get("email") and c["email"].lower() != recipient_email.lower()]
+    if filtered_contacts:
+        names = [_format_contact_name(c) for c in filtered_contacts[:5]]
+        lines.append(f"Other key contacts: {', '.join(names)}")
 
     lines.append("</recipient_context>")
     return "\n".join(lines)

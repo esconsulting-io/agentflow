@@ -123,6 +123,7 @@ class BaseAgentRequest(BaseModel):
 
     # Client context
     client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
+    session_context: dict[str, Any] | None = None  # Namespaced client context (page, selection, etc.)
 
     @field_validator("message", "conversation_id", "message_id")
     @classmethod

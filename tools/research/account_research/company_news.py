@@ -20,7 +20,7 @@ from framework.logging.enhanced_logger import get_logger
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.internal.graphql_helper import execute_graphql
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
-from tools.graphql.queries.accounts import SYNCLY_ACCOUNT
+from tools.records.records_tools import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
 from tools.research.search_web import search_web
 
 logger = get_logger()
@@ -109,7 +109,7 @@ async def company_news(
         force_refresh: Skip cached results and regenerate.
     """
     data = await execute_graphql(
-        "SynclyAccount",
+        "GetSynclyAccount",
         SYNCLY_ACCOUNT,
         {"accountId": account_id},
         tool_name="company_news",

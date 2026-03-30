@@ -102,7 +102,6 @@ class TestTagRegistries:
             "bar_chart",
             "donut_chart",
             "sparkline",
-            "calendar",
             "meetings",
         } == UNBUFFERED_UI_COMPONENT_TAGS
 
@@ -1177,17 +1176,6 @@ class TestUnbufferedStreamingTags:
     async def test_partial_meetings_chunks_pass_through(self, middleware):
         chunk1 = 'Before <meetings>[{"uuid":"m_1","name":"Pipeline Review"'
         chunk2 = ',{"uuid":"m_2"}]</meetings> after'
-
-        result1 = await middleware.process_chunk(chunk1)
-        result2 = await middleware.process_chunk(chunk2)
-
-        assert result1 == chunk1
-        assert result2 == chunk2
-
-    @pytest.mark.asyncio
-    async def test_partial_calendar_chunks_pass_through(self, middleware):
-        chunk1 = 'Before <calendar view="week">[{"uuid":"m_1","name":"Review"'
-        chunk2 = '}]</calendar> after'
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)

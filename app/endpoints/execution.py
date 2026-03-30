@@ -169,12 +169,74 @@ async def _fetch_user_profile() -> dict[str, Any]:
         return {}
 
 
+def _render_page_context(data: dict[str, Any]) -> str | None:
+    """Render the 'page' session context key into an XML-ish prompt block."""
+    page_id = data.get("page_id")
+    if not isinstance(page_id, str) or not page_id.strip():
+        return None
+
+    page_label = data.get("page_label", page_id)
+    lines: list[str] = [f"<page_context>"]
+    lines.append(f"  page: {page_label} ({page_id})")
+
+    route = data.get("route")
+    if isinstance(route, dict):
+        path = route.get("path", "")
+        query = route.get("query")
+        if isinstance(query, dict) and query:
+            qs = "&".join(f"{k}={v}" for k, v in query.items())
+            lines.append(f"  route: {path}?{qs}")
+        elif path:
+            lines.append(f"  route: {path}")
+
+    docs_url = data.get("docs_url")
+    if isinstance(docs_url, str) and docs_url.strip():
+        lines.append(f"  docs: {docs_url.strip()}")
+
+    llm_context = data.get("llm_context")
+    if isinstance(llm_context, str) and llm_context.strip():
+        lines.append("")
+        lines.append(f"  {llm_context.strip()}")
+
+    visible_data = data.get("data")
+    if isinstance(visible_data, dict) and visible_data:
+        lines.append("")
+        lines.append("  <visible_data>")
+        for key, value in visible_data.items():
+            if isinstance(value, list):
+                lines.append(f"    {key}: {', '.join(str(v) for v in value)}")
+            else:
+                lines.append(f"    {key}: {value}")
+        lines.append("  </visible_data>")
+
+    lines.append("</page_context>")
+    return "\n".join(lines)
+
+
+_SESSION_CONTEXT_RENDERERS: dict[str, Any] = {
+    "page": _render_page_context,
+}
+
+
+def _render_session_context_blocks(session_context: dict[str, Any]) -> dict[str, str]:
+    """Render known session_context keys into runtime_prompt_blocks entries."""
+    blocks: dict[str, str] = {}
+    for key, renderer in _SESSION_CONTEXT_RENDERERS.items():
+        data = session_context.get(key)
+        if isinstance(data, dict):
+            rendered = renderer(data)
+            if isinstance(rendered, str) and rendered.strip():
+                blocks[key] = rendered.strip()
+    return blocks
+
+
 def _build_request_context(
     *,
     current_user: Auth0User,
     user_settings: dict[str, Any],
     client_timezone: str | None,
     user_profile: dict[str, Any] | None = None,
+    session_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build per-request context used for system prompt injection."""
     request_context: dict[str, Any] = {
@@ -206,6 +268,11 @@ def _build_request_context(
     prompt_configurations = user_settings.get("prompt_configurations")
     if isinstance(prompt_configurations, dict):
         request_context["prompt_configurations"] = prompt_configurations
+
+    if isinstance(session_context, dict) and session_context:
+        blocks = _render_session_context_blocks(session_context)
+        if blocks:
+            request_context.setdefault("runtime_prompt_blocks", {}).update(blocks)
 
     return request_context
 
@@ -483,15 +550,22 @@ async def chat_with_agent(
 
         async def _ensure_and_rebuild_history():
             """Ensure conversation exists, then rebuild history if not new."""
+            session_ctx = getattr(request, "session_context", None) or {}
+            page_data = session_ctx.get("page") or {}
+            conv_metadata: dict[str, Any] = {
+                "auto_created": True,
+                "first_message_at": datetime.now(timezone.utc).isoformat(),
+                "source": session_ctx.get("source", "playground"),
+            }
+            if page_data.get("page_id"):
+                conv_metadata["page_id"] = page_data["page_id"]
+
             is_new = await _ensure_conversation_exists(
                 conversation_id=conversation_id,
                 current_user=current_user,
                 agent_id=agent_id,
                 agent_config=agent_config,
-                metadata={
-                    "auto_created": True,
-                    "first_message_at": datetime.now(timezone.utc).isoformat(),
-                },
+                metadata=conv_metadata,
             )
             if not is_new:
                 from framework.agents.agent import Agent
@@ -626,6 +700,7 @@ async def chat_with_agent(
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
             user_profile=user_profile,
+            session_context=getattr(request, "session_context", None),
         )
 
         # Reserve a unique seq range and persist the raw user message once.
@@ -772,6 +847,7 @@ async def run_sub_agent_directly(
         conversation_id, message_id = extract_client_ids(request)
 
         # Ensure conversation exists (race-safe under concurrent first writes).
+        session_ctx = getattr(request, "session_context", None) or {}
         await _ensure_conversation_exists(
             conversation_id=conversation_id,
             current_user=current_user,
@@ -779,6 +855,7 @@ async def run_sub_agent_directly(
             metadata={
                 "auto_created": True,
                 "first_message_at": datetime.now(timezone.utc).isoformat(),
+                "source": session_ctx.get("source", "playground"),
                 "direct_sub_agent": True,
                 "sub_agent_id": subagent_id,
             },
@@ -803,6 +880,7 @@ async def run_sub_agent_directly(
             current_user=current_user,
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
+            session_context=getattr(request, "session_context", None),
         )
 
         event_generator = sub_agent.run(
