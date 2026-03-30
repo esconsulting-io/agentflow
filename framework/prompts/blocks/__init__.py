@@ -38,13 +38,6 @@ from framework.prompts.blocks.context.custom import get_custom_context
 # Context blocks (dynamic)
 from framework.prompts.blocks.context.datetime import get_datetime_context
 from framework.prompts.blocks.context.examples import get_examples_context
-from framework.prompts.blocks.context.crm import (
-    get_crm_agent_context,
-    get_crm_fiscal_quarters_context,
-    get_crm_mappings_context,
-    get_crm_rep_hierarchy_context,
-    get_crm_user_summary_context,
-)
 
 # Core blocks
 from framework.prompts.blocks.core import (
@@ -169,11 +162,6 @@ DYNAMIC_BLOCKS: dict[str, Any] = {
     "examples": get_examples_context,
     "custom": get_custom_context,
     "available_skills": get_available_skills_context,
-    "crm_mappings": get_crm_mappings_context,
-    "crm_user_summary": get_crm_user_summary_context,
-    "crm_fiscal_quarters": get_crm_fiscal_quarters_context,
-    "crm_rep_hierarchy": get_crm_rep_hierarchy_context,
-    "crm_context": get_crm_agent_context,
 }
 
 # Block category definitions (single source of truth)
@@ -193,11 +181,6 @@ BLOCK_CATEGORIES: dict[str, str] = {
     "examples": "context",
     "custom": "context",
     "available_skills": "context",
-    "crm_mappings": "context",
-    "crm_user_summary": "context",
-    "crm_fiscal_quarters": "context",
-    "crm_rep_hierarchy": "context",
-    "crm_context": "context",
 }
 
 
@@ -242,9 +225,4 @@ __all__ = [
     "get_knowledge_bases_context",
     "get_available_skills_context",
     "build_available_skills_runtime_block",
-    "get_crm_agent_context",
-    "get_crm_mappings_context",
-    "get_crm_user_summary_context",
-    "get_crm_fiscal_quarters_context",
-    "get_crm_rep_hierarchy_context",
 ]

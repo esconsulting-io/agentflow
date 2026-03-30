@@ -26,13 +26,6 @@ query FieldByName($name: String!, $objectType: String!) {
   }
 }"""
 
-GET_FIELD_OBJECT_VALUE = """\
-query GetFieldObjectValue($fieldId: Int!, $objectUuid: String!) {
-  getFieldObjectValue(fieldId: $fieldId, objectUuid: $objectUuid) {
-    value
-  }
-}"""
-
 GET_FIELD_MAPPINGS = """\
 query GetFieldMappings($targetTableName: String!) {
   getFieldMappings(targetTableName: $targetTableName) {

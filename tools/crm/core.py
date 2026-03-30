@@ -1,5 +1,5 @@
 """
-CRM tools — search, detail, field metadata, and CRUD via GraphQL.
+CRM tools — search, detail, field metadata, updates, and custom-object queries via GraphQL.
 
 All operations route through the core API. Replaces direct Salesforce
 access in tools/salesforce/core.py.
@@ -15,7 +15,6 @@ from tools.graphql.queries.contacts import SEARCH_SYNCLY_CONTACTS, SYNCLY_CONTAC
 from tools.graphql.queries.fields import FIELD_BY_NAME, GET_FIELD_MAPPINGS, UPSERT_FIELD_OBJECT_VALUE
 from tools.graphql.queries.opportunities import SEARCH_SYNCLY_OPPORTUNITIES, SYNCLY_OPPORTUNITY
 from tools.graphql.queries.entities import ENTITY_UPLOADS
-from tools.graphql.queries.records import CREATE_INTEGRATION_RECORD, DELETE_INTEGRATION_RECORD
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -254,82 +253,6 @@ async def update_record_field(
     result = (data or {}).get("upsertFieldObjectValue", {})
     return {
         "success": result.get("success", False),
-        "crm_writeback": result.get("crmWritebackSuccess"),
-        "es_reindex": result.get("esIndexSuccess"),
-    }
-
-
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="crm_create_record",
-    label="CRM Create Record",
-    description="Create a new record in the CRM (account, contact, or opportunity).",
-    tags=["crm", "create", "write"],
-    group="CRM",
-    icon="plus-circle",
-    icon_type="heroicon",
-    require_approval=True,
-)
-async def create_record(
-    object_type: CrmObjectType,
-    fields: dict[str, Any],
-) -> dict[str, Any]:
-    """
-    Create a new CRM record.
-
-    Args:
-        object_type: One of 'accounts', 'contacts', 'opportunities'
-        fields: Field name-value pairs for the new record
-    """
-    data = await execute_graphql(
-        "CreateIntegrationRecord", CREATE_INTEGRATION_RECORD,
-        variables={"objectType": object_type, "fields": fields},
-        tool_name="crm_create_record",
-    )
-    result = (data or {}).get("createIntegrationRecord", {})
-    if not result.get("success"):
-        return {"error": result.get("error", "Record creation failed")}
-    return {
-        "success": True,
-        "record_id": result.get("recordId"),
-        "crm_writeback": result.get("crmWritebackSuccess"),
-        "es_reindex": result.get("esIndexSuccess"),
-    }
-
-
-@tool(
-    agent=MASTER_AGENT_NAME,
-    name="crm_delete_record",
-    label="CRM Delete Record",
-    description="Delete a CRM record by ID.",
-    tags=["crm", "delete", "write"],
-    group="CRM",
-    icon="trash",
-    icon_type="heroicon",
-    require_approval=True,
-)
-async def delete_record(
-    object_type: CrmObjectType,
-    record_id: str,
-) -> dict[str, Any]:
-    """
-    Delete a CRM record.
-
-    Args:
-        object_type: One of 'accounts', 'contacts', 'opportunities'
-        record_id: The CRM record ID to delete
-    """
-    data = await execute_graphql(
-        "DeleteIntegrationRecord", DELETE_INTEGRATION_RECORD,
-        variables={"objectType": object_type, "recordId": record_id},
-        tool_name="crm_delete_record",
-    )
-    result = (data or {}).get("deleteIntegrationRecord", {})
-    if not result.get("success"):
-        return {"error": result.get("error", "Record deletion failed")}
-    return {
-        "success": True,
-        "record_id": result.get("recordId"),
         "crm_writeback": result.get("crmWritebackSuccess"),
         "es_reindex": result.get("esIndexSuccess"),
     }
