@@ -5,7 +5,7 @@ query SearchSynclyAccounts(
   $query: String
   $filters: JSON
   $sorting: JSON
-  $repIds: [String]
+  $repIds: [String!]
   $offset: Int
   $limit: Int
 ) {
@@ -27,7 +27,9 @@ query SearchSynclyAccounts(
       renewalDate
       ownerUserId
       ownerUserIds
-      owners
+      owners {
+        userId
+      }
       externalIds
       customFields
       metrics
