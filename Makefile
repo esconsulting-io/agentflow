@@ -100,17 +100,17 @@ test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
-format: ## Format code with ruff
+format: ## Format code with ruff (local)
 	@echo -e "$(BLUE)Formatting code...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev ruff format . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@ruff format .
 
-lint: ## Run linter (ruff)
+lint: ## Run linter (local)
 	@echo -e "$(BLUE)Running linter...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev ruff check . --fix || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@ruff check . --fix
 
-type-check: ## Run type checker (pyright)
+type-check: ## Run type checker (local)
 	@echo -e "$(BLUE)Running type checker...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev pyright || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@pyright
 
 # Database commands
 db-setup: ## Set up local PostgreSQL database (non-Docker)
@@ -251,7 +251,7 @@ security-scan: ## Scan Docker images for vulnerabilities
 # Maintenance commands
 update: ## Pull latest base images and rebuild
 	@echo -e "$(BLUE)Updating base images and rebuilding...$(NC)"
-	@docker pull python:3.12-slim
+	@docker pull python:3.11-slim
 	@docker pull redis:7-alpine
 	@docker pull postgres:15-alpine
 	@$(MAKE) build
