@@ -11,10 +11,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from framework.logging.enhanced_logger import get_logger
-
-logger = get_logger()
-
 
 def _normalize_required_id(value: Any, field_name: str) -> str:
     """Validate and normalize required client-provided ID fields."""
@@ -205,54 +201,6 @@ def build_call_id(prefix: str = "call") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
-def extract_override_fields(model_class: BaseModel, override_suffix: str = "_override") -> list[str]:
-    """
-    Extract all override field names from a Pydantic model class.
-
-    Args:
-        model_class: Pydantic model class to inspect
-        override_suffix: Suffix to look for in field names
-
-    Returns:
-        List of base field names that have override variants
-    """
-    override_fields = []
-
-    for field_name in model_class.model_fields:
-        if field_name.endswith(override_suffix):
-            base_name = field_name[: -len(override_suffix)]
-            override_fields.append(base_name)
-
-    return override_fields
-
-
-def apply_overrides_to_config(
-    config: dict[str, Any],
-    overrides: dict[str, Any],
-    allowed_keys: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    Apply overrides to a configuration dictionary.
-
-    Args:
-        config: Base configuration dictionary
-        overrides: Override values to apply
-        allowed_keys: Optional list of allowed keys to override (security)
-
-    Returns:
-        New configuration dictionary with overrides applied
-    """
-    new_config = config.copy()
-
-    for key, value in overrides.items():
-        if allowed_keys is None or key in allowed_keys:
-            new_config[key] = value
-        else:
-            logger.warning(f"Ignoring override for disallowed key: {key}")
-
-    return new_config
-
-
 def build_simple_overrides(**kwargs) -> dict[str, Any]:
     """
     Build overrides from keyword arguments, filtering out None values.
@@ -298,27 +246,4 @@ def build_llm_overrides_simple(
         frequency_penalty=frequency_penalty,
         presence_penalty=presence_penalty,
         reasoning_effort=reasoning_effort,
-    )
-
-
-def build_capability_overrides_simple(
-    enable_retrieval: bool | None = None,
-    enable_planning: bool | None = None,
-    enable_reflection: bool | None = None,
-) -> dict[str, Any]:
-    """
-    Build capability overrides from simple parameters.
-
-    Args:
-        enable_retrieval: Optional retrieval override
-        enable_planning: Optional planning override
-        enable_reflection: Optional reflection override
-
-    Returns:
-        Dictionary of capability overrides
-    """
-    return build_simple_overrides(
-        enable_retrieval=enable_retrieval,
-        enable_planning=enable_planning,
-        enable_reflection=enable_reflection,
     )

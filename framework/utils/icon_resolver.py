@@ -125,29 +125,3 @@ class IconResolver:
         resolved = cls.resolve_icon_url(icon, icon_type, icon_variant)
 
         return {**resolved, "color": icon_color, "variant": icon_variant, "animation": animation_type}
-
-    @classmethod
-    def set_assets_base_url(cls, base_url: str):
-        """
-        Set custom base URL for assets (e.g., CDN).
-
-        Args:
-            base_url: Base URL without trailing slash (e.g., "https://cdn.example.com")
-        """
-        cls.ASSETS_BASE_URL = base_url.rstrip("/")
-
-
-# Convenience function for quick resolution
-def resolve_icon(icon: str | None, icon_type: str | None = None, **kwargs) -> dict[str, str | None]:
-    """
-    Quick icon resolution function.
-
-    Args:
-        icon: Icon identifier
-        icon_type: Icon type
-        **kwargs: Additional metadata (color, variant, animation)
-
-    Returns:
-        Icon metadata dict
-    """
-    return IconResolver.get_icon_metadata(icon, icon_type, **kwargs)

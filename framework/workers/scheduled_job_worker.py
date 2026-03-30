@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from typing import Any, Callable, Coroutine
+from typing import Any
 from uuid import uuid4
 
 from croniter import croniter
@@ -71,9 +72,7 @@ async def _create_execution(job_id: str, tenant_id: str, execution_key: str) -> 
     return row[0] if row else None
 
 
-async def _complete_execution(
-    exec_id: str, status: str, error: str | None = None, result_json: Any = None
-) -> None:
+async def _complete_execution(exec_id: str, status: str, error: str | None = None, result_json: Any = None) -> None:
     async with get_async_session() as session:
         await session.execute(
             text(
@@ -157,53 +156,3 @@ async def poll_tenant(tenant_id: str) -> None:
 
         await _complete_execution(exec_id, status, error=error_msg, result_json=result)
         await _update_job_after_run(job_id, schedule, tz, duration_ms, error=error_msg)
-
-
-async def seed_default_jobs(tenant_id: str) -> None:
-    """Seed default scheduled jobs for a tenant if they don't exist."""
-    defaults = [
-        {
-            "job_type": "account_summary_refresh",
-            "schedule": "0 */4 * * *",
-            "timezone": "UTC",
-        },
-        {
-            "job_type": "account_news_refresh",
-            "schedule": "0 6 * * *",
-            "timezone": "UTC",
-        },
-    ]
-
-    async with get_async_session() as session:
-        for job_def in defaults:
-            result = await session.execute(
-                text(
-                    "SELECT id FROM scheduled_jobs "
-                    "WHERE tenant_id = :tenant_id AND job_type = :job_type"
-                ),
-                {"tenant_id": tenant_id, "job_type": job_def["job_type"]},
-            )
-            if result.first():
-                continue
-
-            now = datetime.now(timezone.utc)
-            cron = croniter(job_def["schedule"], now)
-            next_run = cron.get_next(datetime)
-
-            await session.execute(
-                text(
-                    "INSERT INTO scheduled_jobs (id, tenant_id, job_type, schedule, timezone, next_run_at) "
-                    "VALUES (:id, :tenant_id, :job_type, :schedule, :timezone, :next_run_at)"
-                ),
-                {
-                    "id": str(uuid4()),
-                    "tenant_id": tenant_id,
-                    "job_type": job_def["job_type"],
-                    "schedule": job_def["schedule"],
-                    "timezone": job_def["timezone"],
-                    "next_run_at": next_run,
-                },
-            )
-        await session.commit()
-
-    logger.info("Seeded default scheduled jobs for tenant %s", tenant_id)

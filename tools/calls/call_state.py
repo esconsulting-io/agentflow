@@ -14,7 +14,6 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-_TTL_SECONDS = 3600  # Evict entries older than 1 hour
 _store: dict[str, "VapiCallState"] = {}
 _lock = asyncio.Lock()
 
@@ -149,13 +148,3 @@ async def find_active_by_phone(phone_number: str) -> VapiCallState | None:
         if state.phone_number == phone_number:
             return state
     return None
-
-
-async def evict_stale() -> int:
-    """Remove entries older than _TTL_SECONDS. Returns count removed."""
-    now = time.monotonic()
-    stale = [k for k, v in _store.items() if now - v.created_at > _TTL_SECONDS]
-    async with _lock:
-        for k in stale:
-            _store.pop(k, None)
-    return len(stale)

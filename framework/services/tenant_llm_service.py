@@ -129,19 +129,6 @@ class TenantLLMService:
 
         logger.debug(f"Ignoring explicit opt-in flag set for {tenant_id} (use_custom={use_custom})")
 
-    async def set_tenant_uses_custom_keys(self, tenant_id: str, use_custom: bool) -> None:
-        """
-        Public method to set tenant's opt-in flag for using custom API keys.
-
-        Args:
-            tenant_id: Tenant identifier
-            use_custom: True to use custom keys, False to use Syncly keys
-        """
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await self._set_tenant_uses_custom_keys_in_session(tenant_id, use_custom, session)
-            await session.commit()
-
     async def _get_tenant_key(self, tenant_id: str, provider: str) -> str | None:
         """Fetch and decrypt tenant API key from database"""
         db = await get_database()
