@@ -432,6 +432,7 @@ async def list_artifact_types() -> list[dict]:
             "icon": spec.icon,
             "streamingStatus": spec.streaming_status,
             "defaultStatus": spec.default_status,
+            "displayMode": spec.display_mode,
         }
         for spec in ARTIFACTS.values()
     ]
@@ -985,6 +986,48 @@ async def delete_scheduled_task_from_artifact(
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to delete scheduled task") from None
+
+
+class ArtifactInteractionRequest(BaseModel):
+    """Request body for recording a user interaction with an artifact."""
+
+    action: str
+    data: dict[str, Any] = {}
+
+
+@router.post("/{artifact_id}/interaction")
+async def record_artifact_interaction(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: ArtifactInteractionRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> dict:
+    """Record a user interaction with an artifact.
+
+    Writes a system_context part so the model sees user actions
+    (e.g. clicking a meeting in a calendar, selecting a time slot).
+    """
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if not artifact:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    if _is_internal_artifact(artifact):
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    spec = ARTIFACTS.get(artifact.artifact_type)
+    await write_artifact_action_part(
+        conversation_id=artifact.conversation_id,
+        artifact_id=artifact_id,
+        artifact_type=artifact.artifact_type,
+        label=spec.label if spec else artifact.artifact_type,
+        action_name=body.action,
+        timestamp=None,
+        summary=json.dumps(body.data, ensure_ascii=False, default=str),
+    )
+    return {"ok": True}
 
 
 @router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingResponse)

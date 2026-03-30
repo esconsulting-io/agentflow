@@ -154,6 +154,29 @@ artifact(
     supports_streaming=False,
 )
 
+# ---------------------------------------------------------------------------
+# Inline display (rendered directly in the chat, not in the right panel)
+# ---------------------------------------------------------------------------
+
+
+def _summarize_calendar(content: dict[str, Any], _type: str) -> dict[str, Any]:
+    meetings = content.get("meetings") or content.get("items") or []
+    return {
+        "meeting_count": len(meetings) if isinstance(meetings, list) else 0,
+        "view": content.get("view"),
+        "start_date": content.get("start_date"),
+        "end_date": content.get("end_date"),
+    }
+
+
+artifact(
+    type="calendar", label="Calendar", inline_title="Calendar",
+    icon="calendar_month", summarizer=_summarize_calendar,
+    display_mode="inline",
+    default_status="Loaded", streaming_status="Loading",
+    supports_streaming=False,
+)
+
 # Other cache-ref types (account_health, account_summary, company_news,
 # account_recommendations, account_activity_timeline, contact_activity_timeline)
 # auto-register via @tool(cache_ref=True) — no entries needed here.
