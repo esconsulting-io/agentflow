@@ -109,7 +109,7 @@ async def company_news(
         force_refresh: Skip cached results and regenerate.
     """
     data = await execute_graphql(
-        "SynclyAccount",
+        "GetSynclyAccount",
         SYNCLY_ACCOUNT,
         {"accountId": account_id},
         tool_name="company_news",
