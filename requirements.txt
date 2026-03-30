@@ -78,6 +78,9 @@ unstructured>=0.10.0  # Universal document element extraction (PDF, Office, HTML
 python-pptx>=0.6.21  # PowerPoint (.pptx, .ppt) slide and table extraction
 openpyxl>=3.0.10  # Modern Excel (.xlsx) file processing via pandas
 
+# Legacy Excel (.xls) file support — required by pd.read_excel() for .xls format
+xlrd>=2.0.1
+
 # Additional Format Support (automatically supported by unstructured)
 # - Word documents (.docx, .doc): Layout + table extraction
 # - HTML/XML (.html, .htm, .xml): Web page structure extraction
