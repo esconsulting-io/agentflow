@@ -56,7 +56,7 @@ class BypassManager:
         )
         self.add_rule(
             name="notebook_non_interactive",
-            condition=lambda ctx, _req: (ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session),
+            condition=lambda ctx, _req: ctx.environment == EnvironmentType.NOTEBOOK and not ctx.interactive_session,
             reason="Non-interactive notebook execution",
             priority=10,
         )
@@ -64,7 +64,7 @@ class BypassManager:
         # Rule 5: Script execution
         self.add_rule(
             name="script_execution",
-            condition=lambda ctx, _req: (ctx.environment == EnvironmentType.SCRIPT and not ctx.interactive_session),
+            condition=lambda ctx, _req: ctx.environment == EnvironmentType.SCRIPT and not ctx.interactive_session,
             reason="Non-interactive script execution",
             priority=15,
         )
@@ -93,15 +93,6 @@ class BypassManager:
         self._rules.sort(key=lambda r: r.priority)
         logger.debug(f"Added bypass rule '{name}' with priority {priority}")
 
-    def remove_rule(self, name: str) -> bool:
-        """Remove a bypass rule by name."""
-        for i, rule in enumerate(self._rules):
-            if rule.name == name:
-                self._rules.pop(i)
-                logger.debug(f"Removed bypass rule '{name}'")
-                return True
-        return False
-
     def get_bypass_context(self) -> BypassContext:
         """
         Get the current bypass context, with caching for performance.
@@ -109,10 +100,6 @@ class BypassManager:
         if self._context_cache is None:
             self._context_cache = self._detect_environment()
         return self._context_cache
-
-    def clear_context_cache(self):
-        """Clear the context cache to force re-detection."""
-        self._context_cache = None
 
     def should_bypass_approval(self, request: ApprovalRequest) -> tuple[bool, str | None]:
         """
@@ -283,5 +270,3 @@ def set_bypass_manager(manager: BypassManager):
     """Set the global bypass manager instance."""
     global _bypass_manager
     _bypass_manager = manager
-
-

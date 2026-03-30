@@ -15,7 +15,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
-from framework.models.executable import ExecutionContext, ExecutionMetrics
+from framework.models.executable import ExecutionMetrics
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -75,27 +75,6 @@ class ExecutionService:
         )
         db = await get_database()
         return await db.create_execution_metric(metric_data)
-
-    @staticmethod
-    async def log_execution_context_metrics(context: ExecutionContext) -> ExecutionMetricData | None:
-        """Log metrics from an execution context."""
-        if not context.call_id:
-            return None
-        llm_metrics = context.get_llm_metrics()
-        return await ExecutionService.log_execution_metrics(
-            call_id=context.call_id,
-            conversation_id=context.conversation_id or "unknown",
-            execution_type=ExecutionType.AGENT,
-            metrics=ExecutionMetrics(
-                total_tokens=llm_metrics["total_tokens"],
-                input_tokens=llm_metrics["input_tokens"],
-                output_tokens=llm_metrics["output_tokens"],
-                total_cost=llm_metrics["total_cost"],
-                llm_calls=llm_metrics["llm_calls"],
-                models_used=llm_metrics["models_used"],
-                custom_metrics=context.get_custom_metrics(),
-            ),
-        )
 
     @staticmethod
     async def get_execution_metrics(call_id: str) -> list[ExecutionMetricData]:
