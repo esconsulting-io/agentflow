@@ -130,9 +130,9 @@ def _format_opportunity_context(data: dict[str, Any]) -> str:
 
 
 _QUERY_MAP = {
-    "account": ("SynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
-    "opportunity": ("SynclyOpportunity", _SYNCLY_OPPORTUNITY_QUERY, "opportunityId", "synclyOpportunity", _format_opportunity_context),
-    "contact": ("SynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
+    "account": ("GetSynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
+    "opportunity": ("GetSynclyOpportunity", _SYNCLY_OPPORTUNITY_QUERY, "opportunityId", "synclyOpportunity", _format_opportunity_context),
+    "contact": ("GetSynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
 }
 
 

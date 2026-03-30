@@ -484,7 +484,7 @@ async def _resolve_contact(
 ) -> tuple[str, str]:
     """Return (contact_email, account_id) for a contact, or raise 400."""
     result = await client.execute(
-        "SynclyContact",
+        "GetSynclyContact",
         CONTACT_LOOKUP_QUERY,
         variables={"contactId": contact_id},
         profile="default",
