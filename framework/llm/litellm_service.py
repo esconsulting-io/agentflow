@@ -104,6 +104,7 @@ class InvalidPreviousResponseIdError(RuntimeError):
         )
 
 
+
 class LiteLLMService:
     """
     LiteLLM service implementation supporting 100+ LLM providers.
@@ -668,6 +669,7 @@ class LiteLLMService:
         response_marker = f"response with id={previous_response_id}".lower()
         return "not found" in message and (response_marker in message or "response with id=" in message)
 
+
     @staticmethod
     def _normalize_message_role(raw_role: Any) -> str:
         role = raw_role
@@ -890,20 +892,26 @@ class LiteLLMService:
             # --- New output item (capture tool call name + call_id) ---
             elif "output_item.added" in et:
                 item = getattr(event, "item", None)
-                if item and getattr(item, "type", "") == "function_call":
+                item_dict = (
+                    item if isinstance(item, dict)
+                    else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
+                ) if item else None
+                if item_dict is not None and item_dict.get("type") == "function_call":
                     idx = getattr(event, "output_index", 0)
-                    item_dict = (
-                        item
-                        if isinstance(item, dict)
-                        else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
-                    )
-                    tool_calls_by_index[idx] = {
-                        "id": item_dict.get("call_id", item_dict.get("id", "")),
-                        "function": {
-                            "name": item_dict.get("name", ""),
-                            "arguments": item_dict.get("arguments", ""),
-                        },
-                    }
+                    _call_id = item_dict.get("call_id", item_dict.get("id", ""))
+                    _name = item_dict.get("name", "")
+                    _existing = tool_calls_by_index.get(idx)
+                    if _existing is not None:
+                        _existing["id"] = _call_id or _existing["id"]
+                        _existing["function"]["name"] = _name or _existing["function"]["name"]
+                    else:
+                        tool_calls_by_index[idx] = {
+                            "id": _call_id,
+                            "function": {
+                                "name": _name,
+                                "arguments": item_dict.get("arguments", ""),
+                            },
+                        }
 
             # --- Function-call arguments done (finalize name) ---
             elif "function_call_arguments.done" in et:

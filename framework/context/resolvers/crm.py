@@ -12,36 +12,12 @@ from typing import Any
 
 from framework.context.entity_resolvers import entity_resolver
 from framework.logging.enhanced_logger import get_logger
+from tools.graphql.queries.accounts import SYNCLY_ACCOUNT as _SYNCLY_ACCOUNT_QUERY
+from tools.graphql.queries.contacts import SYNCLY_CONTACT as _SYNCLY_CONTACT_QUERY
+from tools.graphql.queries.opportunities import SYNCLY_OPPORTUNITY as _SYNCLY_OPPORTUNITY_QUERY
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
-
-_SYNCLY_ACCOUNT_QUERY = """\
-query SynclyAccount($accountId: String!) {
-  synclyAccount(accountId: $accountId) {
-    id uuid name domain ownerUserId
-    sourceRecord customFields metrics externalIds
-    createdAt updatedAt
-  }
-}"""
-
-_SYNCLY_CONTACT_QUERY = """\
-query SynclyContact($contactId: String!) {
-  synclyContact(contactId: $contactId) {
-    id uuid name email accountId
-    sourceRecord customFields metrics externalIds
-    createdAt updatedAt
-  }
-}"""
-
-_SYNCLY_OPPORTUNITY_QUERY = """\
-query SynclyOpportunity($opportunityId: String!) {
-  synclyOpportunity(opportunityId: $opportunityId) {
-    id uuid name accountId
-    sourceRecord customFields metrics externalIds
-    createdAt updatedAt
-  }
-}"""
 
 
 def _format_account_context(data: dict[str, Any]) -> str:

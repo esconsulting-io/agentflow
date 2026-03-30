@@ -22,14 +22,7 @@ mutation UpsertFieldObjectValue(
 FIELD_BY_NAME = """\
 query FieldByName($name: String!, $objectType: String!) {
   fieldByName(name: $name, objectType: $objectType) {
-    id name label type metadata
-  }
-}"""
-
-GET_FIELD_OBJECT_VALUE = """\
-query GetFieldObjectValue($fieldId: Int!, $objectUuid: String!) {
-  getFieldObjectValue(fieldId: $fieldId, objectUuid: $objectUuid) {
-    value
+    id name label type metadata fieldOptions { id name label }
   }
 }"""
 
@@ -37,6 +30,6 @@ GET_FIELD_MAPPINGS = """\
 query GetFieldMappings($targetTableName: String!) {
   getFieldMappings(targetTableName: $targetTableName) {
     id name label type crmApiFieldName sourceFieldPath
-    metadata fieldOptions { id name label }
+    metadata options
   }
 }"""

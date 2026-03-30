@@ -10,8 +10,10 @@ Tool state is split into two layers:
 2. TenantToolState — holds per-tenant tool-agent assignments and user-created tools.
    Loaded lazily from the tenant's database on first access.
 
-Note: With DB-first architecture, sub-agent relationships are managed via the
-agent_subagents table, not through in-memory registration.
+Decorators (@tool) are the source of truth for system tools. On first tenant
+access, TenantToolState auto-syncs tool metadata and agent assignments to the
+DB (tools + agent_tools tables) so the DB stays in sync with code without
+manual seed_system_tools.py runs.
 """
 
 import threading
@@ -118,7 +120,147 @@ class TenantToolState:
         except Exception as e:
             logger.warning(f"Error loading user tools: {e}")
 
+        await self._sync_decorator_targets_to_db(db)
+
         self._loaded = True
+
+    async def _sync_decorator_targets_to_db(self, db: Any) -> None:
+        """
+        Sync code-based tool definitions and agent assignments to the DB.
+
+        Decorators (@tool) are the source of truth for system tools. This:
+        1. Upserts tool metadata (description, tags, icons) into the tools table
+        2. Upserts tool-agent assignments into the agent_tools table
+        3. Deactivates system tools removed from code (is_system_tool=true only)
+
+        User-created tools (is_system_tool=false) are never touched.
+        Runs once per tenant on first access.
+        """
+        from framework.registry import global_tool_registry
+
+        with global_tool_registry._lock:
+            all_targets = dict(global_tool_registry._tool_target_agents)
+            all_tools = dict(global_tool_registry._tools_by_name)
+
+        if not all_tools:
+            return
+
+        try:
+            import json
+
+            from sqlalchemy import text
+
+            active_tool_names = set(all_tools.keys())
+
+            async with db.async_session_factory() as session:
+                # --- Upsert tool metadata ---
+                tools_synced = 0
+                for tool_name, tool in all_tools.items():
+                    target_agents = sorted(all_targets.get(tool_name, set()))
+                    config = json.dumps({
+                        "tags": getattr(tool, "tags", []),
+                        "group": getattr(tool, "group", None),
+                        "icon": getattr(tool, "icon", None),
+                        "icon_type": getattr(tool, "icon_type", None),
+                        "icon_color": getattr(tool, "icon_color", None),
+                        "icon_variant": getattr(tool, "icon_variant", None),
+                        "target_agents": target_agents,
+                    })
+                    result = await session.execute(
+                        text("""
+                            INSERT INTO tools (tool_id, name, description, configuration, is_system_tool, is_active)
+                            VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
+                            ON CONFLICT (name) DO UPDATE SET
+                                description = EXCLUDED.description,
+                                configuration = EXCLUDED.configuration,
+                                is_active = true,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE tools.is_system_tool = true
+                        """),
+                        {
+                            "name": tool_name,
+                            "description": tool.description or f"Tool: {tool_name}",
+                            "config": config,
+                        },
+                    )
+                    tools_synced += result.rowcount or 0
+
+                # --- Upsert agent_tools assignments ---
+                result = await session.execute(
+                    text("SELECT agent_id, name FROM agents WHERE is_active = true")
+                )
+                agent_name_to_id = {row.name: str(row.agent_id) for row in result.fetchall()}
+
+                assignments_synced = 0
+                for tool_name, agent_names in all_targets.items():
+                    for agent_name in agent_names:
+                        agent_id = agent_name_to_id.get(agent_name)
+                        if not agent_id:
+                            continue
+                        result = await session.execute(
+                            text("""
+                                INSERT INTO agent_tools (agent_id, tool_name, is_active)
+                                VALUES (:agent_id, :tool_name, true)
+                                ON CONFLICT (agent_id, tool_name) DO NOTHING
+                            """),
+                            {"agent_id": agent_id, "tool_name": tool_name},
+                        )
+                        assignments_synced += result.rowcount or 0
+
+                # --- Prune system tools removed from code ---
+                tools_pruned = 0
+                assignments_pruned = 0
+                stale_rows = await session.execute(
+                    text("""
+                        SELECT name FROM tools
+                        WHERE is_system_tool = true AND is_active = true
+                          AND NOT (name = ANY(:active_names))
+                    """),
+                    {"active_names": list(active_tool_names)},
+                )
+                stale_names = [row.name for row in stale_rows.fetchall()]
+
+                if stale_names:
+                    result = await session.execute(
+                        text("""
+                            UPDATE tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                            WHERE is_system_tool = true AND is_active = true
+                              AND name = ANY(:stale_names)
+                        """),
+                        {"stale_names": stale_names},
+                    )
+                    tools_pruned = result.rowcount or 0
+
+                    result = await session.execute(
+                        text("""
+                            UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                            WHERE is_active = true AND tool_name = ANY(:stale_names)
+                        """),
+                        {"stale_names": stale_names},
+                    )
+                    assignments_pruned = result.rowcount or 0
+
+                await session.commit()
+
+                # Update in-memory state
+                for tool_name, agent_names in all_targets.items():
+                    for agent_name in agent_names:
+                        if agent_name in agent_name_to_id:
+                            self._tool_target_agents[tool_name].add(agent_name)
+
+                parts = []
+                if tools_synced:
+                    parts.append(f"{tools_synced} tool definitions")
+                if assignments_synced:
+                    parts.append(f"{assignments_synced} new agent assignments")
+                if tools_pruned:
+                    parts.append(f"{tools_pruned} stale tools deactivated")
+                if assignments_pruned:
+                    parts.append(f"{assignments_pruned} stale assignments deactivated")
+                if parts:
+                    logger.info(f"Auto-synced tools to DB: {', '.join(parts)}")
+        except Exception as e:
+            logger.warning(f"Failed to sync decorator tools to DB: {e}")
 
     def get_tools_for_agent(
         self,

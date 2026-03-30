@@ -3,6 +3,7 @@ Artifact Endpoints for managing interactive UI component artifacts.
 """
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,6 +14,8 @@ from pydantic import BaseModel
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
+from framework.artifacts import ARTIFACTS
+from framework.artifacts.context_writer import write_artifact_action_part
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
@@ -21,6 +24,46 @@ from framework.services.artifact_service import ArtifactService
 from tools.internal.graphql_helper import execute_graphql
 
 logger = get_logger()
+
+
+async def _write_action_context_if_transitioned(
+    artifact: ArtifactData,
+    old_state: dict[str, Any],
+    new_state: dict[str, Any],
+) -> None:
+    """Write system_context parts for any artifact actions that just transitioned.
+
+    Compares old_state vs new_state; only writes when a spec-defined action
+    field transitions from falsy to truthy (first occurrence).
+    """
+    spec = ARTIFACTS.get(artifact.artifact_type)
+    if not spec or not spec.actions:
+        return
+    for action_name, timestamp_key in spec.actions.items():
+        if new_state.get(action_name) and not old_state.get(action_name):
+            try:
+                content_dict = artifact.content if isinstance(artifact.content, dict) else {}
+                summary_dict = spec.summarizer(content_dict, artifact.artifact_type)
+                timestamp = new_state.get(timestamp_key) if timestamp_key else None
+                if summary_dict and isinstance(summary_dict, dict):
+                    summary_dict["action"] = action_name
+                    if timestamp:
+                        summary_dict["at"] = str(timestamp)
+                summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
+                await write_artifact_action_part(
+                    conversation_id=artifact.conversation_id,
+                    artifact_id=artifact.artifact_id,
+                    artifact_type=artifact.artifact_type,
+                    label=spec.label,
+                    action_name=action_name,
+                    timestamp=str(timestamp) if timestamp else None,
+                    summary=summary,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Failed to write action context for %s:%s action=%s: %s",
+                    artifact.artifact_type, artifact.artifact_id, action_name, e,
+                )
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
@@ -378,6 +421,22 @@ def _build_scheduled_task_input(
     return input_payload
 
 
+@router.get("/types")
+async def list_artifact_types() -> list[dict]:
+    """Return artifact type specs for frontend rendering config."""
+    return [
+        {
+            "type": spec.type_name,
+            "label": spec.label,
+            "inlineTitle": spec.inline_title,
+            "icon": spec.icon,
+            "streamingStatus": spec.streaming_status,
+            "defaultStatus": spec.default_status,
+        }
+        for spec in ARTIFACTS.values()
+    ]
+
+
 @router.get("/{artifact_id}", response_model=ArtifactResponse)
 async def get_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -417,7 +476,7 @@ async def update_artifact_state(
     - Meeting confirmed: {"confirmed": true, "confirmed_at": "2026-01-24T10:30:00Z", "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
-    artifact = await ArtifactService.update_artifact_state_for_user(
+    artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
         artifact_id=artifact_id,
         state=body.state,
         user_id=current_user.auth0_user_id,
@@ -425,6 +484,8 @@ async def update_artifact_state(
 
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await _write_action_context_if_transitioned(artifact, previous_state, artifact.state)
 
     return _artifact_to_response(artifact)
 
@@ -447,6 +508,22 @@ async def update_artifact_content(
     )
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    try:
+        from framework.artifacts.context_writer import write_artifact_context
+
+        content_dict = updated.content if isinstance(updated.content, dict) else {}
+        state_dict = updated.state if isinstance(updated.state, dict) else {}
+        await write_artifact_context(
+            conversation_id=updated.conversation_id,
+            artifact_id=artifact_id,
+            artifact_type=updated.artifact_type,
+            content=content_dict,
+            state=state_dict,
+        )
+    except Exception as e:
+        logger.warning("Failed to write content-update context for %s: %s", artifact_id, e)
+
     return _artifact_to_response(updated)
 
 
@@ -614,17 +691,23 @@ async def create_task_from_artifact(
                     )
                 created_task_uuid = task_uuid.strip()
 
-                created_state = await ArtifactService.update_artifact_state(
-                    artifact_id,
-                    {
-                        "created": True,
-                        "created_at": datetime.now(timezone.utc).isoformat(),
-                        "task_uuid": created_task_uuid,
-                        "creating": False,
-                    },
+                new_task_state = {
+                    "created": True,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "task_uuid": created_task_uuid,
+                    "creating": False,
+                }
+                created_state, previous_state = await ArtifactService.update_artifact_state_with_previous(
+                    artifact_id, new_task_state,
                 )
                 if created_state is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+                await _write_action_context_if_transitioned(
+                    created_state,
+                    previous_state,
+                    created_state.state,
+                )
 
                 return CreateTaskFromArtifactResponse(
                     success=True,
@@ -698,9 +781,17 @@ async def upsert_scheduled_task_from_artifact(
                 error="Scheduled task save failed: invalid backend response",
             )
 
-        await ArtifactService.update_artifact_state(
+        scheduled_delta = _scheduled_task_state_update(task)
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
             artifact_id,
-            _scheduled_task_state_update(task),
+            scheduled_delta,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
         )
         return _scheduled_task_response(
             success=True,
@@ -766,9 +857,17 @@ async def toggle_scheduled_task_from_artifact(
                 error="Scheduled task toggle failed: invalid backend response",
             )
 
-        await ArtifactService.update_artifact_state(
+        toggle_delta = _scheduled_task_state_update(task)
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
             artifact_id,
-            _scheduled_task_state_update(task),
+            toggle_delta,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
         )
         return _scheduled_task_response(
             success=True,
@@ -809,17 +908,25 @@ async def delete_scheduled_task_from_artifact(
 
     scheduled_task_uuid = _artifact_scheduled_task_uuid(artifact)
     if scheduled_task_uuid is None:
-        await ArtifactService.update_artifact_state(
+        delete_delta: dict[str, Any] = {
+            "scheduled": False,
+            "deleted": True,
+            "active": False,
+            "scheduled_task_uuid": None,
+            "last_run_at": None,
+            "next_run_at": None,
+            "last_error": None,
+        }
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
             artifact_id,
-            {
-                "scheduled": False,
-                "deleted": True,
-                "active": False,
-                "scheduled_task_uuid": None,
-                "last_run_at": None,
-                "next_run_at": None,
-                "last_error": None,
-            },
+            delete_delta,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
         )
         return _scheduled_task_response(
             success=True,
@@ -844,17 +951,25 @@ async def delete_scheduled_task_from_artifact(
                 error="Scheduled task delete failed: invalid backend response",
             )
 
-        await ArtifactService.update_artifact_state(
+        delete_delta_confirmed: dict[str, Any] = {
+            "scheduled": False,
+            "deleted": True,
+            "active": False,
+            "scheduled_task_uuid": None,
+            "last_run_at": None,
+            "next_run_at": None,
+            "last_error": None,
+        }
+        updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
             artifact_id,
-            {
-                "scheduled": False,
-                "deleted": True,
-                "active": False,
-                "scheduled_task_uuid": None,
-                "last_run_at": None,
-                "next_run_at": None,
-                "last_error": None,
-            },
+            delete_delta_confirmed,
+        )
+        if updated_artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _write_action_context_if_transitioned(
+            updated_artifact,
+            previous_state,
+            updated_artifact.state,
         )
         return _scheduled_task_response(
             success=True,
@@ -951,15 +1066,21 @@ async def schedule_meeting_from_artifact(
             meeting_uuid = meeting.get("uuid")
             meeting_link = meeting.get("meetingLink")
 
-            # Update artifact state
-            await ArtifactService.update_artifact_state(
-                artifact_id,
-                {
-                    "scheduled": True,
-                    "scheduled_at": datetime.now(timezone.utc).isoformat(),
-                    "meeting_uuid": meeting_uuid,
-                    "meeting_link": meeting_link,
-                },
+            new_meeting_state = {
+                "scheduled": True,
+                "scheduled_at": datetime.now(timezone.utc).isoformat(),
+                "meeting_uuid": meeting_uuid,
+                "meeting_link": meeting_link,
+            }
+            updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+                artifact_id, new_meeting_state,
+            )
+            if updated_artifact is None:
+                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+            await _write_action_context_if_transitioned(
+                updated_artifact,
+                previous_state,
+                updated_artifact.state,
             )
 
             return ScheduleMeetingResponse(

@@ -44,15 +44,9 @@ query Integrations {
   integrations { uuid type isConnected identity }
 }"""
 
-_BOOK_OVERVIEW_QUERY = """\
-query GetBookOverview($scope: String) {
-  getBookOverview(scope: $scope) {
-    totalAccounts
-    totalRevenue
-    healthDistribution { label count }
-    renewingThisQuarter
-    newThisQuarter
-  }
+_OWNED_ACCOUNTS_QUERY = """\
+query GetOwnedAccounts($query: GetOwnedAccountsQuery) {
+  getOwnedAccounts(query: $query) { id }
 }"""
 
 _MAPPINGS_QUERY = """\
@@ -107,61 +101,28 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     q_list = (fiscal or {}).get("getAllFiscalQuarters") if isinstance(fiscal, dict) else None
     is_manager = bool(direct_report_ids)
 
-    my_book = await _fetch_book_overview(gql, bearer, "self")
-    team_book: dict[str, Any] | None = None
-    if is_manager:
-        team_book = await _fetch_book_overview(gql, bearer, "all")
+    owned_accounts_count = await _fetch_owned_accounts_count(gql, bearer, user_id)
 
     return {
         "me": me,
         "crm_user_id": crm_user_id,
+        "owned_accounts_count": owned_accounts_count,
         "is_manager": is_manager,
         "direct_report_ids": direct_report_ids,
         "reps": reps,
         "fiscal_quarters": q_list,
-        "my_book": my_book,
-        "team_book": team_book,
     }
 
 
-async def _fetch_book_overview(gql, bearer: str | None, scope: str) -> dict[str, Any] | None:
-    try:
-        data = await gql.execute(
-            "GetBookOverview", _BOOK_OVERVIEW_QUERY,
-            variables={"scope": scope}, bearer_token_override=bearer,
-        )
-        return (data or {}).get("getBookOverview")
-    except Exception as e:
-        logger.warning("Failed to fetch book overview (scope=%s): %s", scope, e)
-        return None
-
-
-def _render_book_lines(book: dict[str, Any], indent: str = "  ") -> list[str]:
-    """Render a book overview into prompt lines."""
-    lines: list[str] = []
-
-    total = book.get("totalAccounts", 0)
-    lines.append(f"{indent}total_accounts: {total}")
-
-    revenue = book.get("totalRevenue")
-    if revenue is not None:
-        lines.append(f"{indent}total_revenue: ${revenue:,.0f}")
-
-    health = book.get("healthDistribution", [])
-    if health:
-        parts = [f"{h['label']}={h['count']}" for h in health if isinstance(h, dict)]
-        if parts:
-            lines.append(f"{indent}health: {', '.join(parts)}")
-
-    renewing = book.get("renewingThisQuarter", 0)
-    if renewing:
-        lines.append(f"{indent}renewing_this_quarter: {renewing}")
-
-    new_q = book.get("newThisQuarter", 0)
-    if new_q:
-        lines.append(f"{indent}new_this_quarter: {new_q}")
-
-    return lines
+async def _fetch_owned_accounts_count(gql, bearer: str | None, user_id: str) -> int:
+    data = await gql.execute(
+        "GetOwnedAccounts",
+        _OWNED_ACCOUNTS_QUERY,
+        variables={"query": {"userId": user_id}},
+        bearer_token_override=bearer,
+    )
+    accounts = (data or {}).get("getOwnedAccounts")
+    return len(accounts) if isinstance(accounts, list) else 0
 
 
 def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
@@ -178,10 +139,9 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
             lines.append(f"    department: {dept}")
         lines.append("  </user>")
 
-    my_book = data.get("my_book")
-    if isinstance(my_book, dict):
-        lines.append("  book_overview:")
-        lines.extend(_render_book_lines(my_book, indent="    "))
+    owned_accounts_count = data.get("owned_accounts_count")
+    if isinstance(owned_accounts_count, int):
+        lines.append(f"  accounts_owned: {owned_accounts_count}")
 
     is_manager = data.get("is_manager", False)
     direct_report_ids = data.get("direct_report_ids", [])
@@ -190,10 +150,6 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
 
     if direct_report_ids:
         lines.append(f"    direct_reports: {len(direct_report_ids)}")
-        team_book = data.get("team_book")
-        if isinstance(team_book, dict):
-            lines.append("    team_book_overview:")
-            lines.extend(_render_book_lines(team_book, indent="      "))
 
     q_list = data.get("fiscal_quarters")
     if isinstance(q_list, list) and q_list:
@@ -223,7 +179,7 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
     name="crm_context",
 )
 async def build_crm_context_block() -> str:
-    """User's CRM profile, book of business, rep hierarchy, fiscal quarters."""
+    """User's CRM profile, owned account count, rep hierarchy, fiscal quarters."""
     try:
         data = await _fetch_crm_user_context_data()
         if data is None:

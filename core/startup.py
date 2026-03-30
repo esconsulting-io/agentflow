@@ -135,6 +135,9 @@ class Application:
 
             logger.info("Database connection established")
 
+            # Auto-sync system agents from decorators BEFORE registry caches them
+            await self._sync_system_agents()
+
             # Pre-warm registry
             await self.registry.initialize()
             agent_count = await self.registry.get_agent_count()
@@ -236,6 +239,109 @@ class Application:
             global_skill_registry.discover(skill_dirs)
         except Exception as e:
             logger.warning(f"Error discovering skills: {e}")
+
+    async def _sync_system_agents(self) -> None:
+        """
+        Auto-sync system agent records and relationships from decorators to DB.
+
+        Makes @agent/@sub_agent decorators the source of truth for system agents.
+        Upserts agent records (system_prompt, description, icon, etc.), syncs
+        agent_subagents relationships, and updates denormalized counts.
+
+        Runs during pre-warming so code changes take effect on restart without
+        manual seed_system_agents.py runs.
+        """
+        try:
+            from scripts.seed_system_agents import (
+                AGENT_IDS,
+                AGENT_NAME_ALIASES,
+                DEFAULT_ICONS,
+                _build_llm_config,
+                _sync_agent_counts,
+                _sync_agent_relationships,
+                discover_agent_classes,
+            )
+            from framework.agents.sub_agent import SubAgent as SubAgentBase
+
+            discovered = discover_agent_classes()
+            if not discovered:
+                return
+
+            db = self.db
+
+            # Upsert agent records
+            agents_synced = 0
+            for _module_name, cls, config in discovered:
+                raw_name = config.get("name") or cls.__name__
+                agent_name = AGENT_NAME_ALIASES.get(raw_name, raw_name)
+                agent_id = AGENT_IDS.get(agent_name)
+                icon = config.get("icon") or DEFAULT_ICONS.get(agent_name, "cog")
+                icon_type = config.get("icon_type", "heroicon")
+                if agent_name == "EmailsAgent" and icon == "gmail" and icon_type == "heroicon":
+                    icon_type = "custom"
+
+                agent_data = {
+                    "name": agent_name,
+                    "description": config.get("description", f"System agent: {agent_name}"),
+                    "icon": icon,
+                    "icon_type": icon_type,
+                    "system_prompt": config.get("system_prompt"),
+                    "custom_instructions": config.get("custom_instructions"),
+                    "implementation_type": "system",
+                    "is_active": True,
+                    "enable_planning": config.get("enable_planning", False),
+                    "enable_reflection": config.get("enable_reflection", False),
+                    "enable_retrieval": config.get("enable_retrieval", False),
+                    "knowledge_bases": config.get("knowledge_bases"),
+                    "llm_config": _build_llm_config(config),
+                    "max_turns": config.get("max_turns", 10),
+                    "max_reflection_attempts": config.get("max_reflection_attempts", 3),
+                }
+                if agent_id:
+                    agent_data["agent_id"] = agent_id
+
+                existing = await db.get_agent_by_name(agent_name)
+                if existing and getattr(existing, "implementation_type", "user") != "system":
+                    continue
+
+                await db.upsert_agent(agent_data)
+                agents_synced += 1
+
+            # Sync relationships: MainAgent -> sub-agents
+            child_names = [
+                AGENT_NAME_ALIASES.get(config.get("name") or cls.__name__, config.get("name") or cls.__name__)
+                for _, cls, config in discovered
+                if issubclass(cls, SubAgentBase)
+                and "MainAgent" in (
+                    getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", [])
+                )
+            ]
+            if child_names:
+                await _sync_agent_relationships(
+                    db=db,
+                    parent_agent_name="MainAgent",
+                    child_agent_names=child_names,
+                    dry_run=False,
+                    rebuild=False,
+                )
+
+                # SubAgent gets the same children as MainAgent (minus itself)
+                sub_agent_children = [n for n in child_names if n != "SubAgent"]
+                if sub_agent_children:
+                    await _sync_agent_relationships(
+                        db=db,
+                        parent_agent_name="SubAgent",
+                        child_agent_names=sub_agent_children,
+                        dry_run=False,
+                        rebuild=False,
+                    )
+
+            # Update denormalized counts
+            await _sync_agent_counts(db=db, dry_run=False)
+
+            logger.info(f"Auto-synced {agents_synced} system agents to DB from decorators")
+        except Exception as e:
+            logger.warning(f"Failed to auto-sync system agents: {e}")
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""

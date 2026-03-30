@@ -512,6 +512,7 @@ async def test_list_views_filters_to_records_object_types():
                 "uuid": "view-1",
                 "name": "Renewals",
                 "object_type": "accounts",
+                "access_type": "private",
                 "column_count": 2,
                 "filter_count": 1,
             }

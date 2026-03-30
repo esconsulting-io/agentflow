@@ -199,6 +199,13 @@ class _HistoryRebuilder:
                 )
                 i += 1
 
+            elif part.part_type == "system_context":
+                self._append(
+                    {"role": MessageRole.USER, "content": part.content or ""},
+                    part.seq if isinstance(part.seq, int) else None,
+                )
+                i += 1
+
             elif part.part_type == "agent":
                 agent_texts: list[str] = []
                 agent_seqs: list[int | None] = []
@@ -424,6 +431,11 @@ class _HistoryRebuilder:
     def _build_tool_result(self, tp: Any) -> str:
         response_part = self._response_part_for_request(tp)
         source = response_part or tp
+
+        extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
+        cached = extra.get("cached_tool_result")
+        if cached is not None:
+            return serialize_tool_result(cached, source.tool_name)
 
         if source.output_data:
             return serialize_tool_result(source.output_data, source.tool_name)

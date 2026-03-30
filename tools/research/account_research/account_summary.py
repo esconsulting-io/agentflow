@@ -71,13 +71,27 @@ Each recommendation must include:
 Choose the most appropriate recommendation type from the list. Use "other" only when none of the predefined types fit."""
 
 
+def _summarize_account_summary(result: dict, _tool_name: str) -> dict:
+    recs = result.get("recommendations", [])
+    summary_text = result.get("summary", "")
+    return {
+        "account_id": result.get("account_id"),
+        "account_name": result.get("account_name"),
+        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
+        "recommendation_count": len(recs),
+        "recommendation_types": [r.get("type") for r in recs if isinstance(r, dict) and r.get("type")],
+    }
+
+
 @depends_on_client("graphql")
 @tool(
-    agent="ResearchAgent",
+    agent="MainAgent",
     label="Get Account Summary",
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="document_text",
+    cache_ref=True,
+    summarizer=_summarize_account_summary,
 )
 async def account_summary(
     account_id: str,
@@ -88,12 +102,12 @@ async def account_summary(
 
     Fetches a pre-built prompt containing CRM data (meetings, emails, Salesforce
     fields, initiatives) from the API, then passes it to the LLM for analysis.
-    The result should be emitted as an ``<account_summary>`` artifact tag.
+    Emit the result as an ``<account_summary ref="CACHE_ID" />`` artifact tag.
 
     Returns cached results when available unless force_refresh is True.
 
     Args:
-        account_id: The Salesforce/CRM account ID.
+        account_id: The Syncly account ID.
         force_refresh: Skip cached results and regenerate.
     """
     gql_data = await execute_graphql(
@@ -128,15 +142,14 @@ async def account_summary(
         )
 
     account_name = prompt_data.get("accountName", "Unknown")
-    account_uuid = prompt_data.get("accountUuid")
 
-    if not force_refresh and account_uuid:
-        cached = await read_account_field(account_uuid, "account_summary", tool_name="account_summary")
+    if not force_refresh:
+        cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")
         if cached:
             parsed = safe_json_loads(cached, fallback=None)
             if isinstance(parsed, dict) and "summary" in parsed and "recommendations" in parsed:
                 generated_at = await read_account_field(
-                    account_uuid, "account_summary_generated_at", tool_name="account_summary"
+                    account_id, "account_summary_generated_at", tool_name="account_summary"
                 )
                 return {
                     "account_id": account_id,
@@ -186,21 +199,20 @@ async def account_summary(
             error_type="LLM_ERROR",
         ) from e
 
-    if account_uuid:
-        try:
-            payload = json.dumps({
-                "summary": parsed["summary"],
-                "recommendations": parsed["recommendations"],
-            })
-            await write_account_field(account_uuid, "account_summary", payload, tool_name="account_summary")
-            await write_account_field(
-                account_uuid,
-                "account_summary_generated_at",
-                datetime.now(timezone.utc).isoformat(),
-                tool_name="account_summary",
-            )
-        except Exception as e:
-            logger.warning("Failed to persist account summary fields: %s", e)
+    try:
+        payload = json.dumps({
+            "summary": parsed["summary"],
+            "recommendations": parsed["recommendations"],
+        })
+        await write_account_field(account_id, "account_summary", payload, tool_name="account_summary")
+        await write_account_field(
+            account_id,
+            "account_summary_generated_at",
+            datetime.now(timezone.utc).isoformat(),
+            tool_name="account_summary",
+        )
+    except Exception as e:
+        logger.warning("Failed to persist account summary fields: %s", e)
 
     return {
         "account_id": account_id,

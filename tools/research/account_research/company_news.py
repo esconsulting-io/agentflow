@@ -20,23 +20,10 @@ from framework.logging.enhanced_logger import get_logger
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.internal.graphql_helper import execute_graphql
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
+from tools.graphql.queries.accounts import SYNCLY_ACCOUNT
 from tools.research.search_web import search_web
 
 logger = get_logger()
-
-# ---------------------------------------------------------------------------
-# GQL query
-# ---------------------------------------------------------------------------
-
-ACCOUNT_LOOKUP_QUERY = """\
-query AccountLookup($accountId: String!) {
-  synclyAccount(accountId: $accountId) {
-    id
-    uuid
-    name
-    domain
-  }
-}"""
 
 # ---------------------------------------------------------------------------
 # Prompts
@@ -84,17 +71,28 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 # ---------------------------------------------------------------------------
 
 
+def _summarize_company_news(result: dict, _tool_name: str) -> dict:
+    summary_text = result.get("summary", "")
+    return {
+        "account_id": result.get("account_id"),
+        "company_name": result.get("company_name"),
+        "summary_preview": summary_text[:200] if isinstance(summary_text, str) else "",
+        "source_count": len(result.get("sources", [])),
+    }
+
+
 @depends_on_client("graphql")
 @tool(
-    agent="ResearchAgent",
+    agent="MainAgent",
     label="Get Company News",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="newspaper",
+    cache_ref=True,
+    summarizer=_summarize_company_news,
 )
 async def company_news(
     account_id: str,
-    company_name: str | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """
@@ -102,44 +100,38 @@ async def company_news(
 
     Orchestrates multiple research sources in parallel (web search, SEC filings),
     then synthesizes results via LLM into a structured digest.
-    The result should be emitted as a ``<company_news>`` artifact tag.
+    Emit the result as a ``<company_news ref="CACHE_ID" />`` artifact tag.
 
     Returns cached results when available unless force_refresh is True.
 
     Args:
-        account_id: The Salesforce/CRM account ID.
-        company_name: Company name override. If omitted, looked up from the account record.
+        account_id: The Syncly account ID.
         force_refresh: Skip cached results and regenerate.
     """
-    domain: str | None = None
-    account_uuid: str | None = None
-
+    data = await execute_graphql(
+        "SynclyAccount",
+        SYNCLY_ACCOUNT,
+        {"accountId": account_id},
+        tool_name="company_news",
+    )
+    account = (data or {}).get("synclyAccount") or {}
+    company_name = account.get("name")
+    domain: str | None = account.get("domain")
     if not company_name:
-        data = await execute_graphql(
-            "AccountLookup",
-            ACCOUNT_LOOKUP_QUERY,
-            {"accountId": account_id},
+        raise ToolError(
+            f"Could not resolve company name for account {account_id}.",
             tool_name="company_news",
+            error_type="NOT_FOUND",
         )
-        account = (data or {}).get("synclyAccount") or {}
-        company_name = account.get("name")
-        domain = account.get("domain")
-        account_uuid = account.get("uuid")
-        if not company_name:
-            raise ToolError(
-                f"Could not resolve company name for account {account_id}.",
-                tool_name="company_news",
-                error_type="NOT_FOUND",
-            )
 
-    if not force_refresh and account_uuid:
-        cached = await read_account_field(account_uuid, "company_news", tool_name="company_news")
+    if not force_refresh:
+        cached = await read_account_field(account_id, "company_news", tool_name="company_news")
         if cached:
             try:
                 parsed = json.loads(cached)
                 if isinstance(parsed, dict) and parsed.get("summary"):
                     generated_at = await read_account_field(
-                        account_uuid, "company_news_generated_at", tool_name="company_news"
+                        account_id, "company_news_generated_at", tool_name="company_news"
                     )
                     return {
                         "account_id": account_id,
@@ -194,23 +186,20 @@ async def company_news(
     summary_text, sources = _parse_synthesis_response(content)
 
     try:
-        if account_uuid:
-            payload = json.dumps({
-                "summary": summary_text,
-                "sources": sources,
-                "sec_filings": sec_filings,
-                "search_query": search_query,
-                "provider": "perplexity",
-            })
-            await write_account_field(account_uuid, "company_news", payload, tool_name="company_news")
-            await write_account_field(
-                account_uuid,
-                "company_news_generated_at",
-                datetime.now(timezone.utc).isoformat(),
-                tool_name="company_news",
-            )
-        else:
-            logger.info("Skipping field persistence: no Syncly UUID for account %s", account_id)
+        payload = json.dumps({
+            "summary": summary_text,
+            "sources": sources,
+            "sec_filings": sec_filings,
+            "search_query": search_query,
+            "provider": "perplexity",
+        })
+        await write_account_field(account_id, "company_news", payload, tool_name="company_news")
+        await write_account_field(
+            account_id,
+            "company_news_generated_at",
+            datetime.now(timezone.utc).isoformat(),
+            tool_name="company_news",
+        )
     except Exception as e:
         logger.warning("Failed to persist company news fields: %s", e)
 

@@ -277,6 +277,8 @@ def tool(
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
+    cache_ref: bool = False,
+    summarizer: Callable | None = None,
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 
@@ -300,6 +302,8 @@ def tool(
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
+    cache_ref: bool = False,
+    summarizer: Callable | None = None,
 ) -> "DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]":
     """
     Decorator to create a Tool from a function.
@@ -486,6 +490,9 @@ def tool(
                 f"Created and registered new tool '{func_name}' (ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
             )
 
+        if cache_ref and summarizer is not None:
+            _register_cache_ref_artifact(func_name, label or func_name, icon, summarizer)
+
         # Create the enhanced decorated function with method binding support
         decorated_func = DecoratedToolFunction(
             func=func,
@@ -530,6 +537,48 @@ def _process_approval_config(require_approval: bool, _tool_name: str) -> Optiona
         auto_approve_after_success=0,  # No auto-approval by default
         escalate_on_timeout=False,
     )
+
+
+def _register_cache_ref_artifact(
+    tool_name: str,
+    tool_label: str,
+    tool_icon: str | None,
+    summarizer_fn: Callable,
+) -> None:
+    """Auto-register a cache-ref artifact in both _REGISTRY and ARTIFACTS.
+
+    Derives the artifact type from the tool name (strip ``get_`` prefix),
+    the artifact label from the tool label (strip ``Get `` prefix), and
+    the inline title from the artifact label (sentence-case).
+    """
+    from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, _CacheConfig, _REGISTRY
+    from framework.artifacts.artifact import ARTIFACTS, Artifact
+
+    artifact_type = tool_name.removeprefix("get_")
+    artifact_label = tool_label.removeprefix("Get ").strip()
+    inline_title = artifact_label[0] + artifact_label[1:].lower() if len(artifact_label) > 1 else artifact_label
+
+    if tool_name not in _REGISTRY:
+        _REGISTRY[tool_name] = _CacheConfig(
+            summarizer=summarizer_fn,
+            items_key="",
+            ttl_seconds=TTL_CRM,
+            cache_threshold=ALWAYS_CACHE,
+        )
+
+    if artifact_type not in ARTIFACTS:
+        ARTIFACTS[artifact_type] = Artifact(
+            type_name=artifact_type,
+            label=artifact_label,
+            inline_title=inline_title,
+            icon=tool_icon or "article",
+            summarizer=summarizer_fn,
+            default_status="Done",
+            streaming_status="Analyzing",
+            supports_streaming=False,
+        )
+        from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+        invalidate_artifact_type_caches()
 
 
 # === Convenience Functions ===

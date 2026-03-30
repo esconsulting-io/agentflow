@@ -364,6 +364,56 @@ class TestStreamAdapter:
         assert tc.function.arguments == '{"city":"Paris"}'
 
     @pytest.mark.asyncio
+    async def test_tool_call_dict_item_merges_call_id_after_argument_deltas(self):
+        """Raw dict items from LiteLLM fallback still produce the real Responses API call_id."""
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=0,
+                item_id="fc_123",
+                delta='{"city":',
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=0,
+                item_id="fc_123",
+                delta='"Paris"}',
+            )
+            yield SimpleNamespace(
+                type="response.output_item.added",
+                output_index=0,
+                item={
+                    "type": "function_call",
+                    "call_id": "call_abc",
+                    "id": "fc_123",
+                    "name": "get_weather",
+                    "arguments": "",
+                },
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.done",
+                output_index=0,
+                item_id="fc_123",
+                arguments='{"city":"Paris"}',
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_dict_item", output=[]),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert len(chunks) == 1
+        tc = chunks[0].choices[0].delta.tool_calls[0]
+        assert tc.id == "call_abc"
+        assert tc.function.name == "get_weather"
+        assert tc.function.arguments == '{"city":"Paris"}'
+
+    @pytest.mark.asyncio
     async def test_reasoning_summary_from_native_format(self):
         """Native providers surface reasoning as summary[].text in response.completed."""
         async def fake_stream():

@@ -475,8 +475,8 @@ async def chat_with_agent(
         conversation_id, message_id = extract_client_ids(request)
 
         # --- Parallel pre-LLM setup ---
-        # Conversation ensure, history rebuild, attachment processing, SFDC
-        # entities, KB search, user profile, and SFDC context block are all
+        # Conversation ensure, history rebuild, attachment processing, CRM
+        # entities, KB search, user profile, and CRM context block are all
         # independent and run concurrently.
 
         agent_config = getattr(agent, "config_as_json", None)

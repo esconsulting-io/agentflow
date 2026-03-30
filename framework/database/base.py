@@ -52,7 +52,7 @@ class ConversationPartData(BaseModel):
 
     part_id: str
     conversation_id: str
-    part_type: str  # user, system, agent, tool, sub_agent
+    part_type: str  # user, system, agent, tool_request, tool_response, sub_agent_request, sub_agent_response, system_context
     seq: int = 0
 
     content: str | None = None
@@ -438,6 +438,15 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> Optional["ArtifactData"]:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_state_with_previous(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+    ) -> tuple[Optional["ArtifactData"], dict[str, Any]]:
+        """Update artifact state and return the pre-update state snapshot."""
         pass
 
     @abstractmethod

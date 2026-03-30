@@ -46,7 +46,7 @@ SYNCLY_ACCOUNT = """\
 query SynclyAccount($accountId: String!) {
   synclyAccount(accountId: $accountId) {
     id uuid name domain ownerUserId
-    sourceRecord customFields metrics externalIds
+    sourceRecord customFields metrics metricsAggregated initiatives externalIds
     createdAt updatedAt
   }
 }"""

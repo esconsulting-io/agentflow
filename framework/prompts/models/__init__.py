@@ -73,19 +73,9 @@ class UserContext(PromptContext):
     use_case: str | None = Field(None, description="Primary use case")
     preferences: dict[str, Any] | None = Field(None, description="User preferences")
 
-
-from framework.prompts.models.salesforce_models import (
-    SalesforceDataContext,
-    SalesforceOperationContext,
-    SalesforceOrgContext,
-)
-
 __all__ = [
     "PromptResult",
     "PromptBlock",
     "PromptContext",
     "UserContext",
-    "SalesforceDataContext",
-    "SalesforceOperationContext",
-    "SalesforceOrgContext",
 ]

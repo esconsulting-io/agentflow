@@ -42,12 +42,14 @@ AGENT_IDS = {
     "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
     "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
+    "SubAgent": "b4c7e2a1-5f38-4d91-9e6b-8a2c3d7f1e50",
 }
 
 # Some code classes intentionally map to a different persisted DB agent name.
 # Example: SecretAgent implements the WordOfTheDayAgent record in the DB.
 AGENT_NAME_ALIASES: dict[str, str] = {
     "SecretAgent": "WordOfTheDayAgent",
+    "GeneralSubAgent": "SubAgent",
 }
 
 
@@ -61,6 +63,7 @@ DEFAULT_ICONS = {
     "RecordsAgent": "table_cells",
     "TasksAgent": "clipboard-document-check",
     "ResearchAgent": "magnifying_glass",
+    "SubAgent": "cpu-chip",
 }
 
 # System knowledge bases with stable UUIDs.
@@ -219,15 +222,16 @@ def build_agent_data(cls: type, config: dict[str, Any]) -> dict[str, Any]:
     return agent_data
 
 
-async def _sync_mainagent_relationships(
+async def _sync_agent_relationships(
     *,
     db: Any,
+    parent_agent_name: str,
     child_agent_names: list[str],
     dry_run: bool,
     rebuild: bool,
 ) -> dict[str, int]:
     """
-    Ensure MainAgent has sub-agent relationships to the provided child agents.
+    Ensure a parent agent has sub-agent relationships to the provided child agents.
     Only touches relationships where the child is a system agent.
     """
     if not hasattr(db, "async_session_factory"):
@@ -245,10 +249,10 @@ async def _sync_mainagent_relationships(
                 LIMIT 1
                 """
             ),
-            {"name": "MainAgent"},
+            {"name": parent_agent_name},
         )
         if not parent_id:
-            raise RuntimeError("MainAgent not found (system agent). Run migrations first.")
+            raise RuntimeError(f"{parent_agent_name} not found (system agent). Run migrations first.")
 
         # Resolve desired child IDs (system agents only)
         desired_child_ids: list[str] = []
@@ -598,7 +602,6 @@ async def seed_agents(
 
     if sync_relationships:
         try:
-            # Only link sub-agents that explicitly target MainAgent.
             from framework.agents.sub_agent import SubAgent
             child_names = [
                 build_agent_data(cls, cfg)["name"]
@@ -610,13 +613,25 @@ async def seed_agents(
                     )
                 )
             ]
-            rel_stats = await _sync_mainagent_relationships(
+            rel_stats = await _sync_agent_relationships(
                 db=db,
+                parent_agent_name="MainAgent",
                 child_agent_names=child_names,
                 dry_run=dry_run,
                 rebuild=rebuild_relationships,
             )
             results.update(rel_stats)
+
+            # SubAgent gets the same sub-agents as MainAgent (minus itself).
+            sub_agent_children = [n for n in child_names if n != "SubAgent"]
+            if sub_agent_children:
+                await _sync_agent_relationships(
+                    db=db,
+                    parent_agent_name="SubAgent",
+                    child_agent_names=sub_agent_children,
+                    dry_run=dry_run,
+                    rebuild=rebuild_relationships,
+                )
         except Exception as e:
             error_msg = f"Failed to sync agent relationships: {e}"
             results["errors"].append(error_msg)

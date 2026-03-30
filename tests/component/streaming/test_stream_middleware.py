@@ -104,8 +104,6 @@ class TestTagRegistries:
             "sparkline",
             "calendar",
             "meetings",
-            "account_activity_timeline",
-            "contact_activity_timeline",
         } == UNBUFFERED_UI_COMPONENT_TAGS
 
     def test_streaming_artifact_types_defined(self):
@@ -119,8 +117,6 @@ class TestTagRegistries:
             "draft_plan",
             "draft_task",
             "draft_scheduled_task",
-            "account_summary",
-            "company_news",
         } == STREAMING_ARTIFACT_TYPES
 
     def test_no_overlap_between_artifact_and_ui(self):
@@ -1200,15 +1196,17 @@ class TestUnbufferedStreamingTags:
         assert result2 == chunk2
 
     @pytest.mark.asyncio
-    async def test_partial_activity_timeline_chunks_pass_through(self, middleware):
+    async def test_activity_timeline_buffered_as_artifact(self, middleware):
         chunk1 = 'Before <account_activity_timeline>{"account_id":"acc_1"'
         chunk2 = ',"types":["email","meeting"]}</account_activity_timeline> after'
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)
 
-        assert result1 == chunk1
-        assert result2 == chunk2
+        combined = result1 + result2
+        assert "Before" in combined
+        assert "after" in combined
+        assert "<account_activity_timeline>" not in combined
 
 
 class TestChunkBoundaryInvariants:

@@ -2,6 +2,11 @@
 Artifact parsers for converting XML content to structured data.
 
 Uses generic XML-to-dict parsing for all artifact types.
+
+``ARTIFACT_TYPES`` and ``STREAMING_ARTIFACT_TYPES`` are derived from the
+``ARTIFACTS`` registry (populated by ``framework.artifacts.specs`` at import
+time). Use the ``get_*`` helpers to access them lazily so import ordering
+does not matter.
 """
 
 import json
@@ -15,51 +20,100 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-# Registry of known artifact types (DB-backed, stateful components)
-# The middleware uses these to detect which XML tags are artifacts
-ARTIFACT_TYPES: set[str] = {
-    "draft_email",
-    "draft_meeting_invite",
-    "draft_slack_message",
-    "slack_channel_history",
-    "slack_thread_history",
-    "draft_plan",
-    "draft_task",
-    "draft_scheduled_task",
-    "account_summary",
-    "company_news",
-    "records_table",
-    "account_recommendations",
-}
+# ---------------------------------------------------------------------------
+# Lazy-derived artifact type sets (populated from ARTIFACTS registry)
+# ---------------------------------------------------------------------------
 
-# Artifact types that should be visible in-stream before the closing tag arrives.
-# This is intentionally opt-in while we roll out streaming UI states.
-STREAMING_ARTIFACT_TYPES: set[str] = {
-    "draft_email",
-    "draft_meeting_invite",
-    "draft_slack_message",
-    "slack_channel_history",
-    "slack_thread_history",
-    "draft_plan",
-    "draft_task",
-    "draft_scheduled_task",
-    "account_summary",
-    "company_news",
-    "records_table",
-    "account_recommendations",
-}
+_artifact_types_cache: set[str] | None = None
+_streaming_artifact_types_cache: set[str] | None = None
+
+
+def get_artifact_types() -> set[str]:
+    """All artifact type names, derived from the ARTIFACTS registry."""
+    global _artifact_types_cache
+    if _artifact_types_cache is None:
+        from framework.artifacts.artifact import ARTIFACTS
+        _artifact_types_cache = set(ARTIFACTS.keys())
+    return _artifact_types_cache
+
+
+def get_streaming_artifact_types() -> set[str]:
+    """Artifact types that emit partial markers during streaming."""
+    global _streaming_artifact_types_cache
+    if _streaming_artifact_types_cache is None:
+        from framework.artifacts.artifact import ARTIFACTS
+        _streaming_artifact_types_cache = {k for k, v in ARTIFACTS.items() if v.supports_streaming}
+    return _streaming_artifact_types_cache
+
+
+def invalidate_artifact_type_caches() -> None:
+    """Clear derived caches (call after dynamic registration or in tests)."""
+    global _artifact_types_cache, _streaming_artifact_types_cache
+    _artifact_types_cache = None
+    _streaming_artifact_types_cache = None
+    from framework.streaming import artifact_middleware
+    artifact_middleware._buffered_tags_cache = None
+    artifact_middleware._tag_open_pattern_cache = None
+
+
+# Backward-compatible module-level names used by middleware and elsewhere.
+# These are lazy properties — read via the functions above at runtime, but
+# at import time we bind them to objects that support ``in`` / iteration.
+
+class _LazySet:
+    """Set-like wrapper that resolves from a callable on first access."""
+
+    def __init__(self, resolver):
+        self._resolver = resolver
+
+    def __contains__(self, item):
+        return item in self._resolver()
+
+    def __iter__(self):
+        return iter(self._resolver())
+
+    def __len__(self):
+        return len(self._resolver())
+
+    def __or__(self, other):
+        return self._resolver() | (other._resolver() if isinstance(other, _LazySet) else other)
+
+    def __ror__(self, other):
+        return (other._resolver() if isinstance(other, _LazySet) else other) | self._resolver()
+
+    def __sub__(self, other):
+        return self._resolver() - (other._resolver() if isinstance(other, _LazySet) else other)
+
+    def __and__(self, other):
+        return self._resolver() & (other._resolver() if isinstance(other, _LazySet) else other)
+
+    def __rand__(self, other):
+        return (other._resolver() if isinstance(other, _LazySet) else other) & self._resolver()
+
+    def __eq__(self, other):
+        resolved = self._resolver()
+        return resolved == (other._resolver() if isinstance(other, _LazySet) else other)
+
+    __hash__ = None
+
+    def __bool__(self):
+        return bool(self._resolver())
+
+    def __repr__(self):
+        return repr(self._resolver())
+
+
+ARTIFACT_TYPES: set[str] | _LazySet = _LazySet(get_artifact_types)
+STREAMING_ARTIFACT_TYPES: set[str] | _LazySet = _LazySet(get_streaming_artifact_types)
+
 
 # UI component tags that need buffering but NOT database storage
-# These are display-only components parsed by the frontend
 UI_COMPONENT_TAGS: set[str] = {
-    # Data display
     "timeline",
     "kpi",
-    # Text formatting
     "highlight",
     "code",
     "json",
-    # Interactive elements
     "quiz",
     "map",
     "badge",
@@ -67,12 +121,10 @@ UI_COMPONENT_TAGS: set[str] = {
     "task",
     "cta",
     "word_cloud",
-    # Citations (inline, but may span chunks)
     "cite",
 }
 
 # UI component tags that should stream through raw text immediately.
-# The frontend parser handles incomplete tags progressively.
 UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "table",
     "line_chart",
@@ -81,18 +133,14 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "sparkline",
     "calendar",
     "meetings",
-    "account_activity_timeline",
-    "contact_activity_timeline",
 }
 
-# Tags that use self-closing syntax: <tag attr="..." />
 SELF_CLOSING_TAGS: set[str] = {
     "badge",
     "cite",
 }
 
-# Combined set for pattern matching - all tags that need buffering
-ALL_BUFFERED_TAGS: set[str] = ARTIFACT_TYPES | UI_COMPONENT_TAGS
+ALL_BUFFERED_TAGS: set[str] | _LazySet = _LazySet(lambda: get_artifact_types() | UI_COMPONENT_TAGS)
 
 
 def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: str) -> str | None:
@@ -211,11 +259,3 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
         return {"raw_xml": xml_content, "parse_error": str(e)}
 
 
-def register_artifact_type(artifact_type: str) -> None:
-    """Register a new artifact type.
-
-    Args:
-        artifact_type: The artifact type identifier (matches XML tag name)
-    """
-    ARTIFACT_TYPES.add(artifact_type)
-    logger.info(f"Registered artifact type: {artifact_type}")

@@ -122,6 +122,9 @@ def _summarize_views(result: dict, _tool_name: str) -> dict:
 
 # ---------------------------------------------------------------------------
 # Registry: tool_name → (summarizer, items_key, ttl_seconds)
+#
+# Cache-ref artifact tools auto-register via @tool(cache_ref=True,
+# summarizer=...) — their summarizers live next to the tool, not here.
 # ---------------------------------------------------------------------------
 
 
@@ -136,7 +139,6 @@ class _CacheConfig(NamedTuple):
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "run_soql_query": _CacheConfig(_summarize_soql, "records", TTL_CRM),
     "list_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
     "search_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
     "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS, cache_threshold=ALWAYS_CACHE),

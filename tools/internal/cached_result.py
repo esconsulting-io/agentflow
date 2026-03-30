@@ -1,9 +1,9 @@
 """
-Tool for retrieving full cached tool results by cache_id.
+Tool for retrieving full data by cache_id or artifact_id.
 
-When tool results exceed the cache threshold, the LLM receives a compact
-summary with a cache_id. This tool lets any agent retrieve the full
-original data for analysis without re-running the original tool.
+Accepts any ID that resolves to stored data: ``cr_`` prefixed IDs look
+up the ResultCache (tool results), ``art_`` prefixed IDs look up the
+artifact content store.
 """
 
 from typing import Any
@@ -18,11 +18,11 @@ from framework.tools.result_cache import get_result_cache
     name="get_cached_result",
     label="Get Cached Result",
     description=(
-        "Retrieve the full data behind a cache_id from a previous tool result. "
+        "Retrieve the full data behind a cache_id (cr_...) or artifact_id (art_...). "
         "Use this when the summary preview is insufficient and you need the "
-        "complete dataset for analysis. Much faster than re-running the original tool."
+        "complete dataset for analysis."
     ),
-    tags=["cache", "retrieval"],
+    tags=["cache", "artifact", "retrieval"],
     group="Agent Capabilities",
     icon="circle_stack",
 )
@@ -30,10 +30,11 @@ async def get_cached_result(
     cache_id: str,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Retrieve full cached tool result by cache_id.
+    """Retrieve full data by ID.
 
     Args:
-        cache_id: The cache identifier (cr_...) from a previous tool result summary.
+        cache_id: A ``cr_`` cache ID from a tool result or an ``art_``
+            artifact ID from an artifact marker.
     """
     conversation_id = kwargs.get("conversation_id")
     if not conversation_id:
@@ -42,12 +43,24 @@ async def get_cached_result(
             tool_name="get_cached_result",
         )
 
+    if cache_id.startswith("art_"):
+        from framework.services.artifact_service import ArtifactService
+
+        artifact = await ArtifactService.get_artifact(cache_id)
+        if not artifact:
+            raise ToolError(
+                f"Artifact '{cache_id}' not found.",
+                tool_name="get_cached_result",
+            )
+        return artifact.content if isinstance(artifact.content, dict) else {}
+
     cache = get_result_cache()
     data = await cache.get(conversation_id, cache_id)
     if data is None:
         raise ToolError(
-            f"Cache entry '{cache_id}' not found or expired. Re-run the original tool to get fresh data.",
+            f"Cache entry '{cache_id}' not found or expired. "
+            "If an artifact_id (art_...) was shown alongside this cache_id, "
+            "retry with that artifact_id. Otherwise re-run the original tool.",
             tool_name="get_cached_result",
         )
-
     return data

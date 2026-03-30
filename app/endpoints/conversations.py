@@ -482,6 +482,28 @@ def _build_timeline_from_parts(
     ui_messages: list[dict[str, Any]] = []
 
     for turn_parts in turns:
+        sc_events: list[dict[str, Any]] = []
+        non_sc_parts: list[ConversationPartData] = []
+        for p in turn_parts:
+            if p.part_type == "system_context":
+                sc_extra = getattr(p, "extra_metadata", None) or {}
+                sc_events.append({
+                    "type": "event",
+                    "id": p.part_id,
+                    "role": "event",
+                    "content": str(sc_extra.get("trigger_display", "System update")),
+                    "timestamp": _to_timestamp_ms(p.started_at, p.completed_at),
+                    "seq": p.seq,
+                    "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_context"))},
+                })
+            else:
+                non_sc_parts.append(p)
+        if not non_sc_parts:
+            ui_messages.extend(sc_events)
+            continue
+        turn_parts = non_sc_parts
+        ui_messages.extend(sc_events)
+
         user_part = turn_parts[0] if turn_parts and turn_parts[0].part_type == "user" else None
         all_agent_parts = [p for p in turn_parts if p.part_type == "agent"]
         reasoning_agent_parts = [

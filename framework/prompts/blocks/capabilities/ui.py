@@ -90,36 +90,6 @@ Optional fields for scoping the view:
 - `highlighted_meeting_uuids`: array of UUIDs to visually highlight on the calendar
 - `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches"""
 
-ARTIFACT_COMPANY_NEWS = """**Company News:**
-`<company_news>{"account_id":"001xxx"}</company_news>`
-Required: account_id. The frontend automatically fetches and renders the news digest with source links.
-Do NOT include summary, sources, or any other data — only account_id.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_ACCOUNT_SUMMARY = """**Account Summary:**
-`<account_summary>{"account_id":"001xxx"}</account_summary>`
-Required: account_id. The frontend automatically fetches and renders the full summary text, recommendations, and Save-as-Task buttons.
-Do NOT call the `account_summary` tool or generate content yourself — only emit the tag with account_id.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_ACCOUNT_RECOMMENDATIONS = """**Account Recommendations:**
-`<account_recommendations>{"account_id":"001xxx"}</account_recommendations>`
-Required: account_id. The frontend automatically fetches and renders recommendation cards with Save-as-Task buttons.
-Do NOT generate recommendations yourself — only emit the tag with account_id.
-To revise: add `id="art_xxx"` attribute."""
-
-ARTIFACT_RECORDS_TABLE = """**Records Table:**
-`<records_table>{"object_type": "accounts", "view_id": "uuid"}</records_table>`
-Required: `object_type` (`"accounts"`, `"opportunities"`, or `"contacts"`).
-Optional: `view_id` (UUID of a saved view — call `list_views` first to discover available views).
-The frontend renders the full interactive records table and fetches all data itself — do NOT call record lookup tools before emitting this artifact.
-When the user asks to see records, a named view, or browse a table:
-1. Call `list_views(object_type=...)` to discover saved views and their UUIDs.
-2. Pick the best matching view (or omit `view_id` for the default view).
-3. Emit the `<records_table>` artifact with the chosen `view_id`.
-IMPORTANT: Do NOT display the `list_views` result as a `<table>` or any other UI component. The views data is for your decision-making only — use it to select the right `view_id`, then emit `<records_table>`.
-Do not emit for single-record lookups or questions answerable in text — delegate to RecordsAgent for those."""
-
 ARTIFACT_PASSTHROUGH = """**Artifact Passthrough:**
 When a sub-agent tool result contains an artifact marker like
 `[artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]`,
@@ -136,10 +106,10 @@ UI_CORE = (
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 **When to use:**
-- Tables → ONLY for 4+ rows of structured data. For 1-3 records, NEVER use a table.
+- Tables → ONLY for 5+ rows of structured data. For 1-4 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
   `<mention type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group" />` — Account snapshot
-  `- **Owner:** Andy Swansburg`
+  `- **Owner:** Justin Swansburg`
   `- **Industry:** Agriculture`
   `- **Type:** Competitor`
   `- **Created:** 2025-02-13`
@@ -168,13 +138,8 @@ Charts — all values are **comma-separated inline data** (not column names):
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" />` when search results have a cache_id; otherwise `<calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>`
-Account Activity Timeline:
-- `<account_activity_timeline>{"account_id":"...","types":["email","meeting"],"days":60,"limit":12}</account_activity_timeline>`
-- Required: `account_id` (singular string from tool output, using the Syncly account id/UUID). Optional: `types`, `days`, `limit`.
-Contact Activity Timeline:
-- `<contact_activity_timeline>{"contact_id":"...","types":["email","meeting"],"days":60,"limit":12}</contact_activity_timeline>`
-- Required: `contact_id` (singular string from tool output, using the Syncly contact id/UUID). Optional: `types`, `days`, `limit`.
-- `types` controls whether the UI shows `email`, `meeting`, or both.
+Account Activity Timeline: `<account_activity_timeline ref="CACHE_ID" />` — shows email + meeting activity for an account
+Contact Activity Timeline: `<contact_activity_timeline ref="CACHE_ID" />` — shows email + meeting activity for a contact
 Meeting fields required in `<meetings>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 
@@ -193,6 +158,27 @@ Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly`
     + """
 
 Never wrap XML in code fences.
+
+## Runtime Context
+The runtime persists `<system_context>` blocks as separate conversation parts that appear as user-role messages at three points:
+
+1. After you render an artifact, a summary event describes what was shown.
+   The user sees the full interactive artifact; you receive a compact summary.
+   Use it to answer follow-up questions without making additional tool calls.
+
+2. When the user interacts with an artifact (sends an email, schedules a
+   meeting, creates a task, etc.), a notification event describes the action and current state.
+
+3. When conversation history is compacted, a note event confirms what was summarized.
+   Use `search_past_conversations` if you need specific details the summary does not cover.
+
+Guidance:
+- For display-only requests: emit the artifact + a brief response.
+- For analytical follow-ups: reason over the summary without extra tool calls.
+- For deep analysis beyond what the summary provides: call `get_cached_result`
+  with either the `cache_id` from the tool result or the `artifact_id` from the summary.
+- Do not emit `<system_context>`, `<artifact_summary>`, or `<artifact_action>` tags.
+  These are runtime-provided only.
 </ui>"""
 )
 

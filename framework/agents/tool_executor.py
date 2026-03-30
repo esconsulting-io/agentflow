@@ -359,6 +359,7 @@ class ToolExecutor:
             runner = None
             display_metadata: dict[str, Any] | None = None
             terminal_part_seq: int | None = None
+            cached_summary: dict | None = None
 
             try:
                 if not tool_name or not tool_call_id:
@@ -669,10 +670,28 @@ class ToolExecutor:
 
                 # Record result
                 is_error_result = isinstance(final_result, dict) and "error_message" in final_result
+                llm_result = final_result if final_result is not None else ""
+
+                if (
+                    tool_name in {"planning", "update_plan"}
+                    and isinstance(llm_result, dict)
+                    and "artifact_id" in llm_result
+                ):
+                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
+
+                cached_summary = None
+                if not is_error_result and isinstance(llm_result, dict):
+                    cached_summary = await cache_large_result(
+                        result=llm_result,
+                        tool_name=tool_name,
+                        conversation_id=context.conversation_id,
+                    )
+
                 tool_results[tool_call_id] = {
                     "tool_name": tool_name,
-                    "result": final_result if final_result is not None else "",
+                    "result": llm_result,
                     "success": not is_error_result,
+                    "cached_summary": cached_summary,
                 }
 
             except Exception as e:
@@ -766,12 +785,16 @@ class ToolExecutor:
                                 terminal_part_seq = context.next_seq()
                             if tool_call_id in tool_request_part_seqs:
                                 tool_response_part_seqs[tool_call_id] = terminal_part_seq
+                            cached_meta = None
+                            if cached_summary is not None:
+                                cached_meta = {"cached_tool_result": cached_summary}
                             await ExecutionService.complete_execution_part(
                                 part_id=tool_call_id,
                                 output_data=output_data,
                                 error_info=exec_error,
                                 status=exec_status,
                                 seq=terminal_part_seq,
+                                extra_metadata=cached_meta,
                             )
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
@@ -848,20 +871,8 @@ class ToolExecutor:
             if result:
                 llm_result = result["result"]
                 tool_name = result.get("tool_name")
-                # Keep artifact IDs out of planning tool history so the model
-                # cannot emit artifact passthrough markers for plans.
-                if (
-                    tool_name in {"planning", "update_plan"}
-                    and isinstance(llm_result, dict)
-                    and "artifact_id" in llm_result
-                ):
-                    llm_result = {k: v for k, v in llm_result.items() if k != "artifact_id"}
+                cached = result.get("cached_summary")
 
-                cached = await cache_large_result(
-                    result=llm_result,
-                    tool_name=tool_name,
-                    conversation_id=context.conversation_id,
-                )
                 content_for_history = serialize_tool_result(
                     cached if cached is not None else llm_result,
                     tool_name,

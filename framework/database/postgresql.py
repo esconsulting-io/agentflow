@@ -374,7 +374,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_part = await session.get(ConversationPart, part_id)
                 if not db_part:
-                    logger.error(f"Conversation part {part_id} not found")
+                    logger.debug(f"Conversation part {part_id} not found")
                     return None
 
                 for key, value in updates.items():
@@ -911,23 +911,53 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         try:
-            async with self.async_session_factory() as session:
-                db_artifact = await session.get(Artifact, artifact_id)
-                if not db_artifact:
-                    return None
-
-                # Merge into a new dict so SQLAlchemy reliably detects JSON changes.
-                # In-place mutation of JSONB payloads can be missed without mutable wrappers.
-                db_artifact.state = {**(db_artifact.state or {}), **state}
-
-                await session.commit()
-                await session.refresh(db_artifact)
-
-                return self._artifact_to_data(db_artifact)
+            artifact, _previous_state = await self._update_artifact_state_locked(
+                artifact_id,
+                state,
+            )
+            return artifact
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to update artifact state {artifact_id}: {e}")
             raise
+
+    async def update_artifact_state_with_previous(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+    ) -> tuple[ArtifactData | None, dict[str, Any]]:
+        """Update artifact state and return the pre-update state snapshot."""
+        try:
+            return await self._update_artifact_state_locked(artifact_id, state)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact state {artifact_id}: {e}")
+            raise
+
+    async def _update_artifact_state_locked(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+    ) -> tuple[ArtifactData | None, dict[str, Any]]:
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(Artifact)
+                .where(Artifact.artifact_id == artifact_id)
+                .with_for_update()
+            )
+            db_artifact = result.scalar_one_or_none()
+            if not db_artifact:
+                return None, {}
+
+            previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
+
+            # Lock and merge in one transaction so concurrent PATCHes serialize.
+            db_artifact.state = {**previous_state, **state}
+
+            await session.commit()
+            await session.refresh(db_artifact)
+
+            return self._artifact_to_data(db_artifact), previous_state
 
     async def update_artifact_content(
         self, artifact_id: str, content: dict[str, Any], updated_by_part_id: str,
