@@ -288,6 +288,7 @@ deploy: ## Production deployment workflow
 	@$(MAKE) build
 	@$(MAKE) start
 	@$(MAKE) db-migrate
+	@$(MAKE) sync-code
 	@$(MAKE) health
 	@echo -e "$(GREEN)✅ Deployment complete!$(NC)"
 
