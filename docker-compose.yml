@@ -34,8 +34,8 @@ services:
       - agentflow_logs:/app/logs
       # Persist DuckDB file-backed database
       - agentflow_duckdb:/app/uploads/.cache/duckdb
-      # Optional: Mount config for environment-specific settings
-      - ./.env.sample:/app/.env:ro
+      # Mount your .env for production settings (copy .env.sample to .env and configure)
+      - ./.env:/app/.env:ro
     networks:
       - agentflow-network
     restart: unless-stopped
