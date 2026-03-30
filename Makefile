@@ -42,9 +42,9 @@ dev-db: ## Start development environment with database
 	@echo -e "$(BLUE)Starting AgentFlow development with database...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh dev --with-db
 
-prod-full: ## Start production with database and proxy
+prod-full: ## Start production with database (proxy requires nginx/ config)
 	@echo -e "$(BLUE)Starting full production stack...$(NC)"
-	@$(SCRIPT_DIR)/docker-start.sh start --with-db --with-proxy
+	@$(SCRIPT_DIR)/docker-start.sh start --with-db
 
 stop: ## Stop all services
 	@echo -e "$(YELLOW)Stopping all services...$(NC)"
