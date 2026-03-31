@@ -880,7 +880,7 @@ def get_document_type_config(source_type: str, custom_config: ChunkingConfig | N
 
     if custom_config:
         # Merge custom config with base config
-        return ChunkingConfig(**{**base_config.dict(), **custom_config.dict(exclude_unset=True)})
+        return ChunkingConfig(**{**base_config.model_dump(), **custom_config.model_dump(exclude_unset=True)})
 
     return base_config
 
