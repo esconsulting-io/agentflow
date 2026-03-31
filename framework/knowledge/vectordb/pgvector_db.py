@@ -79,7 +79,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         resource_manager.register_resource("pgvector_db", self)
 
-    _SQL_BLOCKLIST = frozenset([";", " drop ", " delete ", " update ", " insert ", "--", "/*", "*/"])
+    _SQL_BLOCKLIST = frozenset(
+        [";", " drop ", " delete ", " update ", " insert ", " truncate ", " alter ", " grant ", "--", "/*", "*/"]
+    )
 
     @staticmethod
     def _sanitize_filters_sql(raw: str | None) -> str | None:
@@ -87,7 +89,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if not raw:
             return None
         fs = raw.strip()
-        if any(tok in fs.lower() for tok in PGVectorDB._SQL_BLOCKLIST):
+        # Normalize all whitespace to spaces so tabs/newlines can't bypass the blocklist
+        import re
+
+        normalized = re.sub(r"\s+", " ", fs.lower())
+        if any(tok in normalized for tok in PGVectorDB._SQL_BLOCKLIST):
             logger.warning("filters_sql rejected due to potentially unsafe content")
             return None
         return fs
@@ -1131,10 +1137,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             where_clause = f"(kb_id = ${kb_pos}) AND ({where_clause})" if where_clause else f"kb_id = ${kb_pos}"
             params = params + [self.kb_id]
 
-        sql = f"SELECT id, 1 - ({col} <-> $${{emb}}$$::vector) AS similarity FROM {self.table_name} "
+        sql = f"SELECT id, (1 - ({col} <=> $${{emb}}$$::vector)) AS similarity FROM {self.table_name} "
         if where_clause:
             sql += f"WHERE {where_clause} "
-        sql += f"ORDER BY {col} <-> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
+        sql += f"ORDER BY {col} <=> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
         results: dict[str, float] = {}
         async with self._pool.acquire() as conn:
             try:
@@ -1288,7 +1294,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 for v in value:
                     params.append(_to_param(v))
                     placeholders.append(f"${len(params)}")
-                return "(metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")".replace("$${f}$$", field)
+                return ("(metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")").replace("$${f}$$", field)
             else:
                 params.append(_to_param(value))
                 return f"(metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
