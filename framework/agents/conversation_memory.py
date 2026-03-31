@@ -50,7 +50,7 @@ class MemoryCheckpoint(BaseModel):
     max_conversation_messages: int
     target_conversation_messages: int
     preserve_recent_turns: int
-    prompt_version: str
+    prompt_version: str = ""
     summary_model: str = DEFAULT_AGENT_LLM_MODEL
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -65,7 +65,6 @@ class ConversationMemoryManager:
     - Summary checkpoint is persisted per conversation for incremental updates.
     """
 
-    PROMPT_VERSION = "conversation_memory_v1"
     MAX_FORMATTED_SUMMARY_CHARS = 20_000
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
@@ -379,8 +378,7 @@ class ConversationMemoryManager:
 
     def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
         return (
-            checkpoint.prompt_version == self.PROMPT_VERSION
-            and checkpoint.max_conversation_messages == self.config.max_conversation_messages
+            checkpoint.max_conversation_messages == self.config.max_conversation_messages
             and checkpoint.target_conversation_messages == self.config.target_conversation_messages
             and checkpoint.preserve_recent_turns == self.config.preserve_recent_turns
         )
@@ -392,7 +390,6 @@ class ConversationMemoryManager:
             max_conversation_messages=self.config.max_conversation_messages,
             target_conversation_messages=self.config.target_conversation_messages,
             preserve_recent_turns=self.config.preserve_recent_turns,
-            prompt_version=self.PROMPT_VERSION,
             summary_model=DEFAULT_AGENT_LLM_MODEL,
         )
 
