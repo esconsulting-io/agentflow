@@ -54,8 +54,8 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
     )
     assert "<KB" in packed.llm_input
     assert "<DOCUMENT" in packed.llm_input
-    assert 'filename="data.csv"' in packed.llm_input
-    assert 'uuid="fileA"' in packed.llm_input
+    assert 'file="data.csv"' in packed.llm_input
+    assert 'id="fileA"' in packed.llm_input
     assert "KB content here" in packed.llm_input
 
 
@@ -68,7 +68,7 @@ def test_pack_files_only_includes_uploaded_documents_block():
     ]
     packed = add_prompt_context(message="Use my file", file_contents=file_contents)
     assert "<DOCUMENT" in packed.llm_input
-    assert 'filename="notes.txt"' in packed.llm_input
+    assert 'file="notes.txt"' in packed.llm_input
 
 
 def test_pack_document_middle_truncation_includes_truncated_marker():

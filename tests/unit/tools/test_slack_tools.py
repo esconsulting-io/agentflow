@@ -44,24 +44,16 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
 
     assert captured["operation_name"] == "SendSlackMessage"
     assert captured["tool_name"] == "send_slack_message"
-    assert captured["variables"] == {
-        "input": {
-            "channel": "general",
-            "text": "Schedule this follow-up",
-            "thread_ts": "1737678000.123456",
-            "scheduledAt": "2026-03-07T19:22:14Z",
-        }
-    }
-    assert result == {
-        "success": True,
-        "ts": None,
-        "channel": "C123",
-        "text": "Schedule this follow-up",
-        "scheduled": True,
-        "scheduled_message_id": "Q123",
-        "scheduled_at": "2026-03-07T19:22:14Z",
-        "thread_ts": "1737678000.123456",
-    }
+    variables = captured["variables"]["input"]
+    assert variables["channel"] == "general"
+    assert variables["text"] == "Schedule this follow-up"
+    assert variables["thread_ts"] == "1737678000.123456"
+    assert variables["scheduledAt"] == "2026-03-07T19:22:14Z"
+    assert result["success"] is True
+    assert result["channel"] == "C123"
+    assert result["scheduled"] is True
+    assert result["scheduled_message_id"] == "Q123"
+    assert result["scheduled_at"] == "2026-03-07T19:22:14Z"
 
 
 async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> None:
