@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient  # type: ignore
 
 from main import app
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.core, pytest.mark.slow]
+# This test requires full app stack (API + DB + embedding API)
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 client = TestClient(app)
 
@@ -30,19 +30,19 @@ def test_zero_downtime_rebuild_under_search_load():
     data = {
         "name": kb_name,
         "description": "zdt test",
-        "vector_db_type": "faiss",
+        "vector_db_type": "pgvector",
         "chunk_size": "300",
         "chunk_overlap": "50",
     }
     resp = client.post(
-        "/knowledge-bases",
+        "/api/knowledge-bases/create-from-files",
         files={"files": files["files"]},
         data=data,
     )
-    assert resp.status_code == 201, resp.text
+    assert resp.status_code in (200, 201), resp.text
 
     # Resolve KB ID from listing to avoid relying on name-based lookup
-    lst = client.get("/knowledge-bases")
+    lst = client.get("/api/knowledge-bases")
     assert lst.status_code == 200
     kbs = lst.json()
     kb_id = next(k["id"] for k in kbs if k.get("name") == kb_name)
@@ -53,7 +53,7 @@ def test_zero_downtime_rebuild_under_search_load():
     def search_loop():
         while not stop.is_set():
             s = client.post(
-                f"/knowledge-bases/{kb_id}/search",
+                f"/api/knowledge-bases/{kb_id}/search",
                 json={
                     "query": "seed document",
                     "search_type": "hybrid",
@@ -80,12 +80,12 @@ def test_zero_downtime_rebuild_under_search_load():
         f1 = kb_dir / "zdt_append.txt"
         f1.write_text("Zero downtime append file\n" * 50)
         append_body["file_paths"] = [str(f1)]
-        a = client.post(f"/knowledge-bases/{kb_id}/update-files-json", json=append_body)
+        a = client.post(f"/api/knowledge-bases/{kb_id}/update-files-json", json=append_body)
         assert a.status_code == 200, a.text
 
         # Now remove the seed file by basename
         r = client.post(
-            f"/knowledge-bases/{kb_id}/update-files-json",
+            f"/api/knowledge-bases/{kb_id}/update-files-json",
             json={
                 "action": "remove",
                 "remove_filenames": ["seed.txt"],
@@ -100,5 +100,5 @@ def test_zero_downtime_rebuild_under_search_load():
     assert not any("HTTP 5" in e for e in search_errors)
 
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_id}")
+    del_resp = client.delete(f"/api/knowledge-bases/{kb_id}")
     assert del_resp.status_code in (200, 404)
