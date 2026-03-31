@@ -92,7 +92,8 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # Normalize all whitespace to spaces so tabs/newlines can't bypass the blocklist
         import re
 
-        normalized = re.sub(r"\s+", " ", fs.lower())
+        collapsed = re.sub(r"\s+", " ", fs.lower())
+        normalized = f" {collapsed} "
         if any(tok in normalized for tok in PGVectorDB._SQL_BLOCKLIST):
             logger.warning("filters_sql rejected due to potentially unsafe content")
             return None

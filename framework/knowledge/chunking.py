@@ -336,7 +336,7 @@ class BaseChunker(ABC):  # noqa: B024
 
             if current_tokens < self.config.min_tokens_per_chunk:
                 current_chunk = current_chunk + "\n\n" + chunk
-                current_tokens += chunk_tokens + 1  # +1 for separator
+                current_tokens = self._count_tokens(current_chunk)
             else:
                 merged_chunks.append(current_chunk)
                 current_chunk = chunk
