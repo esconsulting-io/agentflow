@@ -16,7 +16,7 @@ NC := \033[0m
 
 # Variables
 DOCKER_COMPOSE := docker-compose
-SCRIPT_DIR := ./scripts
+SCRIPT_DIR := ./docker
 # When running scripts in Docker, force DB host to the compose service name
 DOCKER_DATABASE_URL := postgresql://postgres:postgres@postgres:5432/agentflow
 
@@ -42,9 +42,9 @@ dev-db: ## Start development environment with database
 	@echo -e "$(BLUE)Starting AgentFlow development with database...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh dev --with-db
 
-prod-full: ## Start production with database and proxy
+prod-full: ## Start production with database (proxy requires nginx/ config)
 	@echo -e "$(BLUE)Starting full production stack...$(NC)"
-	@$(SCRIPT_DIR)/docker-start.sh start --with-db --with-proxy
+	@$(SCRIPT_DIR)/docker-start.sh start --with-db
 
 stop: ## Stop all services
 	@echo -e "$(YELLOW)Stopping all services...$(NC)"
@@ -100,17 +100,17 @@ test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
-format: ## Format code with black
+format: ## Format code with ruff (local)
 	@echo -e "$(BLUE)Formatting code...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev black . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@ruff format .
 
-lint: ## Run linter (flake8)
+lint: ## Run linter (local)
 	@echo -e "$(BLUE)Running linter...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev flake8 . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@ruff check . --fix
 
-type-check: ## Run type checker (mypy)
+type-check: ## Run type checker (local)
 	@echo -e "$(BLUE)Running type checker...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev mypy . || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@pyright
 
 # Database commands
 db-setup: ## Set up local PostgreSQL database (non-Docker)
@@ -288,6 +288,7 @@ deploy: ## Production deployment workflow
 	@$(MAKE) build
 	@$(MAKE) start
 	@$(MAKE) db-migrate
+	@$(MAKE) sync-code
 	@$(MAKE) health
 	@echo -e "$(GREEN)✅ Deployment complete!$(NC)"
 
