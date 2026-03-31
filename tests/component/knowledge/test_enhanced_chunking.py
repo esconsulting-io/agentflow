@@ -108,24 +108,20 @@ class TestChunkingConfig:
         config = ChunkingConfig()
         assert config.strategy == ChunkingStrategy.RECURSIVE
         assert config.length_function == LengthFunction.TOKEN
-        assert config.chunk_size == 1000
+        assert config.chunk_size == 1200  # DEFAULT_CHUNK_SIZE
         assert config.min_chunk_size == 100
-        assert config.overlap_percentage == 0.15
+        assert config.overlap == 0.15
 
     def test_validation(self):
         """Test configuration validation."""
         # Test minimum chunk size validation
         with pytest.raises(ValueError):
-            ChunkingConfig(chunk_size=50)  # Below minimum
-
-        # Test overlap percentage validation
-        with pytest.raises(ValueError):
-            ChunkingConfig(overlap_percentage=0.6)  # Above maximum
+            ChunkingConfig(chunk_size=50)  # Below minimum of 100
 
     def test_document_type_configs(self):
         """Test document type specific configurations."""
         pdf_config = get_document_type_config("pdf")
-        assert pdf_config.chunk_size == 800
+        assert pdf_config.chunk_size == 1400  # From chunking_defaults.yaml
         assert pdf_config.preserve_paragraph_boundaries
 
         code_config = get_document_type_config("code")

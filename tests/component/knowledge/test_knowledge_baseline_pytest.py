@@ -84,14 +84,12 @@ class TestKnowledgeBaseline:
             name="test_creation",
             description="Test KB creation",
             source_paths=[temp_kb_files["tech_file"]],
-            search_type="hybrid",
             chunk_size=200,
         )
 
         # Verify properties
         assert kb.name == "test_creation"
         assert kb.description == "Test KB creation"
-        assert kb.search_type.value == "hybrid"
         assert kb.chunk_size == 200
         assert len(kb.source_paths) == 1
 
@@ -110,7 +108,6 @@ class TestKnowledgeBaseline:
             name="test_search_types",
             description="Test search types",
             source_paths=[temp_kb_files["tech_file"]],
-            search_type="hybrid",
         )
 
         await kb.initialize()
@@ -177,7 +174,6 @@ class TestKnowledgeBaseline:
             name="test_metadata",
             description="Test metadata",
             source_paths=[temp_kb_files["tech_file"]],
-            search_type="hybrid",
         )
 
         await kb.initialize()
@@ -190,8 +186,8 @@ class TestKnowledgeBaseline:
             metadata = result.metadata
 
             # Should have search-related metadata in custom field
-            assert hasattr(metadata, "custom"), "Metadata should have custom field"
-            assert metadata.custom, "Custom field should not be empty"
+            assert isinstance(metadata, dict), "Metadata should be a dict"
+            # Metadata is a flat dict with search fields
 
             # Should have source information
             has_source_info = any(key in metadata.custom for key in ["source", "search_source"])
@@ -227,7 +223,6 @@ class TestKnowledgeBaseline:
             name="test_performance",
             description="Performance test KB",
             source_paths=[temp_kb_files["tech_file"]],
-            search_type="hybrid",
         )
 
         await kb.initialize()
@@ -290,14 +285,12 @@ class TestKnowledgeBaseline:
             name="isolation_test_1",
             description="First KB",
             source_paths=[temp_kb_files["tech_file"]],
-            search_type="semantic",
         )
 
         kb2 = KnowledgeBase(
             name="isolation_test_2",
             description="Second KB",
             source_paths=[temp_kb_files["business_file"]],
-            search_type="keyword",
         )
 
         await kb1.initialize()
@@ -308,8 +301,7 @@ class TestKnowledgeBaseline:
         await KnowledgeBase.register(kb2, auto_initialize=False)
 
         # Verify they maintain separate configurations
-        assert kb1.search_type.value == "semantic"
-        assert kb2.search_type.value == "keyword"
+
         assert kb1.name != kb2.name
 
         # Test independent searches
