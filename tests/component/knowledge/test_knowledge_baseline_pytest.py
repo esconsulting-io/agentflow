@@ -315,18 +315,24 @@ class TestKnowledgeBaseline:
 # Integration with pytest's parametrized testing
 @pytest.mark.parametrize("search_type", ["semantic", "keyword", "hybrid"])
 @pytest.mark.asyncio
-async def test_search_type_parametrized(search_type, temp_kb_files, clean_kb_registry):
+async def test_search_type_parametrized(search_type, tmp_path):
     """Parametrized test for all search types."""
+    # Create a temp file inline (this test is outside the class with its fixtures)
+    tech_file = tmp_path / "tech.txt"
+    tech_file.write_text("Machine learning algorithms analyze data patterns to make predictions.")
+
     kb = KnowledgeBase(
-        name=f"test_{search_type}",
+        name=f"test_param_{search_type}",
         description=f"Test {search_type} search",
-        source_paths=[temp_kb_files["tech_file"]],
-        search_type="hybrid",  # KB default, but we'll override in search
+        source_paths=[str(tech_file)],
+        chunk_size=200,
     )
 
     await kb.initialize()
 
-    results = await kb.search(query="machine learning", params=SearchParams(search_type=search_type, limit=2))
-
-    assert len(results) > 0, f"{search_type} search should return results"
-    assert all(isinstance(r, Document) for r in results), "All results should be Documents"
+    try:
+        results = await kb.search(query="machine learning", params=SearchParams(search_type=search_type, limit=2))
+        assert len(results) > 0, f"{search_type} search should return results"
+        assert all(isinstance(r, Document) for r in results), "All results should be Documents"
+    finally:
+        KnowledgeBase.clear()

@@ -132,6 +132,12 @@ class KBConfig:
         if self.enable_query_processors is None:
             self.enable_query_processors = False
 
+        # Fall back to current request tenant if not explicitly set
+        if self.tenant is None:
+            from framework.database.connection import get_current_tenant
+
+            self.tenant = get_current_tenant()
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "KBConfig":
         """Create KBConfig from a dictionary."""
