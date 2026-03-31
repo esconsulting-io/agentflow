@@ -5,6 +5,12 @@ This configuration provides consistent, reusable fixtures for all tests
 while eliminating duplicate setup code across the test suite.
 """
 
+# Load .env so DATABASE_URL and other config is available to all tests.
+# Individual test files should NOT need their own load_dotenv() calls.
+from dotenv import load_dotenv
+
+load_dotenv()
+
 # Fix __spec__ issue for packages that have problems with Python 3.13
 try:
     import importlib.machinery

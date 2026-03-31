@@ -14,17 +14,27 @@ pytestmark = [pytest.mark.component, pytest.mark.medium]
 
 @pytest.fixture(autouse=True)
 def _set_test_tenant():
-    """Set tenant context for all component tests.
+    """Set tenant context and reset DB singletons for all component tests.
 
     KnowledgeBase operations require a tenant for DB scoping and S3 bucket naming.
-    This fixture sets 'syncly' (the default local dev tenant) for all tests,
-    matching the DATABASE_URL in .env.
+    Also resets cached DB instances between tests to prevent event loop conflicts
+    (asyncpg pools bind to a specific event loop and become stale across tests).
     """
     from framework.database.connection import set_current_tenant
 
     set_current_tenant("syncly")
     yield
     set_current_tenant(None)
+
+    # Reset cached DB instances so next test gets a fresh pool on its event loop
+    from framework.database import connection as db_conn
+
+    db_conn._tenant_database_instances.clear()
+
+    # Clear KB registry to prevent state leaking between tests
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    KnowledgeBase.clear()
 
 
 @pytest.fixture

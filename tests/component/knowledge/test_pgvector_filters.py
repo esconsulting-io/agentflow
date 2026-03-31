@@ -8,6 +8,8 @@ Skips when DATABASE_URL is not configured.
 
 import os
 
+import uuid
+
 import pytest
 
 # Mark all tests in this module
@@ -31,11 +33,10 @@ def _pg_available() -> bool:
 async def test_pgvector_json_dsl_and_filters_sql(tmp_path):
     # Create a KB configured for pgvector
     kb = KnowledgeBase(
-        name="test_pg_kb",
+        name=f"test_pg_kb_{uuid.uuid4().hex[:8]}",
         description="Test KB for PGVector filters",
         source_paths=[],  # we'll add docs directly to the vector DB
         vector_db_type="pgvector",
-        search_type="hybrid",
     )
     await KnowledgeBase.register(kb, auto_initialize=True)
 
@@ -72,35 +73,48 @@ async def test_pgvector_json_dsl_and_filters_sql(tmp_path):
 
     contents = [d.content for d in docs]
     embeddings = await kb.embedder.embed_documents(contents)
-    await kb.vector_db.add_documents(docs, embeddings)
+    await kb.vector_db.add_document_chunks(
+        document_id="filter_test_doc",
+        chunks=docs,
+        embeddings=embeddings,
+        file_hash="testhash",
+        source_file="test.txt",
+    )
+
+    from framework.knowledge.search_models import SearchParams
 
     # JSON DSL filter: category exact and date range via $or mapping (created_date)
     res1 = await kb.search(
         query="financial report",
-        top_k=5,
-        search_type="semantic",
-        similarity_threshold=0.0,
-        metadata_filters={
-            "$and": [
-                {"category": "finance"},
-                {"created_date": {"$gte": "2023-01-01", "$lte": "2023-12-31"}},
-            ]
-        },
+        params=SearchParams(
+            top_k=5,
+            similarity_threshold=0.0,
+            metadata_filters={
+                "$and": [
+                    {"category": "finance"},
+                    {"created_date": {"$gte": "2023-01-01", "$lte": "2023-12-31"}},
+                ]
+            },
+        ),
     )
-    ids1 = {r.id for r in res1}
-    assert "a1" in ids1 and "a2" not in ids1
+    # Should return only finance docs from 2023 (a1 content)
+    contents1 = [r.content for r in res1]
+    assert any("Q1 2023" in c for c in contents1), "Should find Q1 2023 finance doc"
+    assert not any("Q2 2024" in c for c in contents1), "Should NOT find 2024 doc (date filter)"
 
     # filters_sql pushdown: region = 'EU'
     res2 = await kb.search(
         query="financial",
-        top_k=5,
-        search_type="semantic",
-        similarity_threshold=0.0,
-        metadata_filters={"category": "finance"},
-        filters_sql="metadata->>'region' = 'EU'",
+        params=SearchParams(
+            top_k=5,
+            similarity_threshold=0.0,
+            metadata_filters={"category": "finance"},
+            filters_sql="chunk_metadata->>'region' = 'EU'",
+        ),
     )
-    ids2 = {r.id for r in res2}
-    assert "a2" in ids2 and "a1" not in ids2
+    contents2 = [r.content for r in res2]
+    assert any("Q2 2024" in c for c in contents2), "Should find EU doc"
+    assert not any("Q1 2023" in c for c in contents2), "Should NOT find US doc (region filter)"
 
     # Cleanup registry for isolation
     KnowledgeBase.clear()
