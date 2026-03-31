@@ -151,7 +151,8 @@ async def search_multiple_kbs(
             },
         }
 
-    effective_per_kb_limit = per_kb_limit or limit
+    # Fetch 2x per KB to give cross-KB RRF fusion more candidates
+    effective_per_kb_limit = per_kb_limit or limit * 2
 
     # Build SearchParams for cleaner API
     search_params = SearchParams(
@@ -342,6 +343,6 @@ def _format_search_results(
             }
         )
 
-    # Ensure sorted by score
-    formatted.sort(key=lambda x: x["score"], reverse=True)
+    # Deterministic sort: score desc, chunk id asc (matches RRF tiebreaker)
+    formatted.sort(key=lambda x: (-x["score"], x["chunk"]["id"]))
     return formatted

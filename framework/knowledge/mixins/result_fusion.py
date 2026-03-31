@@ -117,9 +117,9 @@ class ReciprocalRankFusion:
 
     def __init__(self, k: int = None, semantic_weight: float = None, keyword_weight: float = None):
         fusion_config = get_fusion_config("reciprocal_rank_fusion")
-        self.k = k or fusion_config.k_parameter
-        self.semantic_weight = semantic_weight or fusion_config.semantic_weight
-        self.keyword_weight = keyword_weight or fusion_config.keyword_weight
+        self.k = k if k is not None else fusion_config.k_parameter
+        self.semantic_weight = semantic_weight if semantic_weight is not None else fusion_config.semantic_weight
+        self.keyword_weight = keyword_weight if keyword_weight is not None else fusion_config.keyword_weight
 
     def fuse(
         self, semantic_results: list[tuple[Document, float]], keyword_results: list[tuple[Document, float]], **kwargs

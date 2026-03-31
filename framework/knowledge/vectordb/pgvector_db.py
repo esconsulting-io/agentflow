@@ -1265,26 +1265,26 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     idx_inner = len(params) + 1
                     if op == "$gte":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date >= ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date >= ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') >= ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') >= ${idx_inner}::text")
                     elif op == "$lte":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date <= ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date <= ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') <= ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') <= ${idx_inner}::text")
                     elif op == "$gt":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date > ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date > ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') > ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') > ${idx_inner}::text")
                     elif op == "$lt":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date < ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date < ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') < ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') < ${idx_inner}::text")
                     else:
-                        parts.append(f"(metadata->> '$${{f}}$$') = ${idx_inner}::text")
+                        parts.append(f"(chunk_metadata->> '$${{f}}$$') = ${idx_inner}::text")
                     params.append(_to_param(v))
                 clause = " AND ".join(parts).replace("$${f}$$", field)
                 return f"({clause})"
@@ -1294,10 +1294,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 for v in value:
                     params.append(_to_param(v))
                     placeholders.append(f"${len(params)}")
-                return ("(metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")").replace("$${f}$$", field)
+                return ("(chunk_metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")").replace("$${f}$$", field)
             else:
                 params.append(_to_param(value))
-                return f"(metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
+                return f"(chunk_metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):
