@@ -24,11 +24,11 @@ query TasksQuery($query: QueryPayload) {
 }"""
 
 
-async def _get_task_count(status: str, overdue: bool = False) -> int:
-    variables: dict = {"query": {"status": status, "limit": 0, "offset": 0}}
+async def _get_task_count(completed: bool, overdue: bool = False) -> int:
+    variables: dict = {"query": {"completed": completed, "offset": 0}}
     if overdue:
-        variables["query"]["dueAtUpperBound"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        variables["query"]["dueAtOperator"] = "lte"
+        variables["query"]["dueAtLowerBound"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        variables["query"]["dueAtOperator"] = "before"
 
     data = await execute_graphql(
         "TasksQuery", _TASKS_COUNT_QUERY, variables=variables, tool_name="tasks_overview",
@@ -44,8 +44,8 @@ async def build_tasks_overview_block() -> str:
     """Outstanding and overdue task counts for the current user."""
     try:
         outstanding, overdue = await asyncio.gather(
-            _get_task_count("open"),
-            _get_task_count("open", overdue=True),
+            _get_task_count(completed=False),
+            _get_task_count(completed=False, overdue=True),
         )
 
         if outstanding == 0:

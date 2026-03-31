@@ -123,8 +123,8 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
   `sql`, `bash`, `html`, `css`, `scss`, `yaml`, `xml`, `vue`, `tsx`, `jsx`, `markdown`, `diff`.
 - Charts → Trends, comparisons
 - Meetings UI → Use `<meetings>` for short lists and `<calendar>` for multi-day schedule views or availability
-- Account activity timeline → Use `<account_activity_timeline>` for account-scoped activity (email, meeting, or both)
-- Contact activity timeline → Use `<contact_activity_timeline>` for individual contact-scoped activity
+- Account activity timeline artifact → After calling the activity timeline tool, emit `<account_activity_timeline ref="CACHE_ID" />` for account-scoped activity (email, meeting, or both)
+- Contact activity timeline artifact → After calling the activity timeline tool, emit `<contact_activity_timeline ref="CACHE_ID" />` for individual contact-scoped activity
 
 **Syntax:**
 
@@ -138,10 +138,28 @@ Charts — all values are **comma-separated inline data** (not column names):
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Calendar: `<calendar start_date="..." end_date="..." view="week" ref="CACHE_ID" />` when search results have a cache_id; otherwise `<calendar>{"start_date":"...","end_date":"...","view":"week"}</calendar>`
-Account Activity Timeline: `<account_activity_timeline ref="CACHE_ID" />` — shows email + meeting activity for an account
-Contact Activity Timeline: `<contact_activity_timeline ref="CACHE_ID" />` — shows email + meeting activity for a contact
+Account Activity Timeline artifact: `<account_activity_timeline ref="CACHE_ID" />` — cache-ref artifact for account activity. Do not inline JSON payloads manually.
+Contact Activity Timeline artifact: `<contact_activity_timeline ref="CACHE_ID" />` — cache-ref artifact for contact activity. Do not inline JSON payloads manually.
 Meeting fields required in `<meetings>`: `uuid`, `name`, `startDateTime`, `endDateTime`
 Optional meeting fields in `<meetings>`: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
+
+**Layout:**
+Wrap components in layout tags to control spatial arrangement.
+- `<carousel>` ... `</carousel>` — paginated carousel with dot navigation. Use for 3+ visualizations of the same topic.
+- `<split>` ... `</split>` — side-by-side 2-column view. Use for direct A-vs-B comparison.
+
+Carousel example:
+`<carousel>`
+`<bar_chart title="Q1 Pipeline" x="Discovery,Proposal,Closed" y="12,8,3" />`
+`<bar_chart title="Q2 Pipeline" x="Discovery,Proposal,Closed" y="15,10,6" />`
+`<donut_chart title="Pipeline Mix" labels="Inbound,Outbound,Referral" values="45,30,25" />`
+`</carousel>`
+
+Split example:
+`<split>`
+`<bar_chart title="Inbound" x="Q1,Q2,Q3" y="40,55,62" />`
+`<bar_chart title="Outbound" x="Q1,Q2,Q3" y="30,28,35" />`
+`</split>`
 
 """
     + ARTIFACT_CALENDAR

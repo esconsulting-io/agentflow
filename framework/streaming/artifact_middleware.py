@@ -10,8 +10,9 @@ Two categories of tags are handled:
    [artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]
    markers
 2. Buffered UI Components (timeline, task_list, etc.): Buffers until complete, emits raw XML
-   Unbuffered UI tags (table/charts/calendar/meetings/activity_timeline)
-   pass through immediately.
+   Unbuffered UI tags (table/charts/calendar/meetings) pass through
+   immediately. Cache-ref artifact tags (for example activity timelines)
+   are resolved first, then handled by the artifact pipeline.
 """
 
 import asyncio
@@ -181,9 +182,10 @@ class ArtifactMiddleware:
         replaces the tag with data inlined so the frontend receives a
         normal artifact/UI component.
 
-        ``<table ref="cr_abc" />``       → ``<table data='[...]' />``
-        ``<meetings ref="cr_abc" />``    → ``<meetings>[...]</meetings>``
-        ``<calendar ref="cr_abc" />``    → ``<calendar>[...]</calendar>``
+        ``<table ref="cr_abc" />``                      → ``<table data='[...]' />``
+        ``<meetings ref="cr_abc" />``                   → ``<meetings>[...]</meetings>``
+        ``<calendar ref="cr_abc" />``                   → ``<calendar>[...]</calendar>``
+        ``<account_activity_timeline ref="cr_abc" />`` → ``<account_activity_timeline>{...}</account_activity_timeline>``
         """
         from framework.tools.result_cache import get_result_cache
 
