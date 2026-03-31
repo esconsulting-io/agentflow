@@ -311,16 +311,7 @@ def _format_search_results(
 
     formatted = []
     for i, doc in enumerate(documents):
-        metadata = getattr(doc, "metadata", {}) or {}
-        if hasattr(metadata, "model_dump"):
-            metadata = metadata.model_dump()
-        elif not isinstance(metadata, dict):
-            metadata = dict(metadata) if hasattr(metadata, "items") else {}
-
-        # Flatten custom metadata if present
-        if "custom" in metadata and isinstance(metadata["custom"], dict):
-            custom_data = metadata.pop("custom")
-            metadata = {**metadata, **custom_data}
+        metadata = doc.metadata or {}
 
         content = getattr(doc, "content", "")
         source_file = metadata.get("source_file") or metadata.get("filename") or "unknown"

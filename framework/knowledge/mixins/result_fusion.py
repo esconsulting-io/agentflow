@@ -10,7 +10,6 @@ from typing import Any
 import numpy as np
 
 from framework.knowledge.base import Document
-from framework.knowledge.internals.metadata_utils import enrich_metadata_efficiently
 from framework.knowledge.search_config import get_fusion_config
 
 logger = logging.getLogger(__name__)
@@ -37,21 +36,13 @@ async def apply_maximal_marginal_relevance(
         # Build doc embeddings, preferring cached embeddings from metadata
         doc_embeddings = []
         for doc in docs:
-            # First check for cached embedding in metadata
-            cached_embedding = None
-            if hasattr(doc.metadata, "get"):
-                cached_embedding = doc.metadata.get("embedding")
-            elif hasattr(doc.metadata, "embedding"):
-                cached_embedding = getattr(doc.metadata, "embedding", None)
-
+            cached_embedding = doc.metadata.get("embedding")
             if cached_embedding and len(cached_embedding) == embedding_dim:
-                # Use cached embedding to avoid re-embedding overhead
                 doc_embeddings.append(cached_embedding)
             else:
-                # Track docs needing re-embedding for batch processing below
                 doc_embeddings.append(None)
 
-        # Batch-embed all documents that lack cached embeddings in a single API call
+        # Batch-embed all documents that lack cached embeddings
         docs_to_embed_indices = [i for i, emb in enumerate(doc_embeddings) if emb is None]
         if docs_to_embed_indices:
             try:
@@ -61,7 +52,6 @@ async def apply_maximal_marginal_relevance(
                     doc_embeddings[idx] = emb
             except Exception as e:
                 logger.warning(f"Batch embedding for MMR failed, using zero vectors: {e}")
-            # Fill any remaining None entries with zero vectors
             for i in range(len(doc_embeddings)):
                 if doc_embeddings[i] is None:
                     doc_embeddings[i] = [0.0] * embedding_dim
@@ -108,15 +98,12 @@ async def apply_maximal_marginal_relevance(
         mmr_results = []
         for i, doc_idx in enumerate(selected_docs):
             doc, original_score = results[doc_idx]
-            doc.metadata = enrich_metadata_efficiently(
-                doc.metadata,
-                {},
-                {
-                    "mmr_score": float(mmr_scores[i]),
-                    "mmr_lambda": lambda_param,
-                    "original_score": original_score,
-                },
-            ).materialized
+            doc.metadata = {
+                **doc.metadata,
+                "mmr_score": float(mmr_scores[i]),
+                "mmr_lambda": lambda_param,
+                "original_score": original_score,
+            }
             mmr_results.append((doc, mmr_scores[i]))
 
         return mmr_results
@@ -143,8 +130,7 @@ class ReciprocalRankFusion:
 
         # RRF k should be a fixed constant — not dynamically adjusted based on
         # result count, which destabilizes scores across queries. k=60 is the
-        # standard value (Cormack et al. 2009). Allow explicit override from
-        # config or caller, but never auto-derive from result sizes.
+        # standard value (Cormack et al. 2009).
         explicit_k = kwargs.get("rrf_k")
         if explicit_k is not None:
             try:
@@ -155,7 +141,7 @@ class ReciprocalRankFusion:
             local_k = self.k or 60
 
         alpha = kwargs.get("alpha")
-        if alpha:
+        if alpha is not None:
             try:
                 alpha = float(alpha)
                 semantic_w, keyword_w = (
@@ -168,14 +154,15 @@ class ReciprocalRankFusion:
             semantic_w = self.semantic_weight
             keyword_w = self.keyword_weight
 
-        semantic_metadata: dict[str, dict[str, Any]] = {}
-        keyword_metadata: dict[str, dict[str, Any]] = {}
+        # Collect per-source scores for metadata
+        semantic_scores: dict[str, dict[str, Any]] = {}
+        keyword_scores: dict[str, dict[str, Any]] = {}
 
         for rank, (doc, _score) in enumerate(semantic_results, 1):
             doc_id = self._get_doc_id(doc)
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
-            semantic_metadata[doc_id] = {k: v for k, v in doc.metadata.items() if "semantic" in k.lower()}
+            semantic_scores[doc_id] = {k: v for k, v in doc.metadata.items() if "semantic" in k.lower()}
             rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("semantic")
 
@@ -183,7 +170,7 @@ class ReciprocalRankFusion:
             doc_id = self._get_doc_id(doc)
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
-            keyword_metadata[doc_id] = {
+            keyword_scores[doc_id] = {
                 k: v for k, v in doc.metadata.items() if "bm25" in k.lower() or "keyword" in k.lower()
             }
             rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
@@ -193,19 +180,16 @@ class ReciprocalRankFusion:
         for doc_id, rrf_score in rrf_scores.items():
             doc = doc_map[doc_id]
             sources = source_info[doc_id]
-            source = "both" if len(sources) > 1 else ("semantic" if "semantic" in sources else "keyword")
+            source = "both" if len(sources) > 1 else sources[0]
 
-            doc.metadata = enrich_metadata_efficiently(
-                doc.metadata,
-                {},
-                {
-                    **semantic_metadata.get(doc_id, {}),
-                    **keyword_metadata.get(doc_id, {}),
-                    "rrf_score": rrf_score,
-                    "fusion_sources": sources,
-                    "source": source,
-                },
-            ).materialized
+            doc.metadata = {
+                **doc.metadata,
+                **semantic_scores.get(doc_id, {}),
+                **keyword_scores.get(doc_id, {}),
+                "rrf_score": rrf_score,
+                "fusion_sources": sources,
+                "source": source,
+            }
             fused_results.append((doc, rrf_score))
 
         # Deterministic sort: score desc, document id asc
@@ -223,9 +207,6 @@ def fuse_cross_kb_results(
     """
     Apply Reciprocal Rank Fusion across multiple knowledge base result lists.
 
-    This uses the canonical ReciprocalRankFusion implementation for consistency.
-    Use this for any multi-KB search scenario to ensure consistent ranking behavior.
-
     Args:
         per_kb_results: List of (kb_name, documents) tuples from each KB search
         k: RRF k parameter (default: 60)
@@ -233,7 +214,6 @@ def fuse_cross_kb_results(
     Returns:
         Fused and ranked list of Documents with RRF scores in metadata
     """
-    # Use the canonical RRF implementation
     rrf = ReciprocalRankFusion(k=k)
 
     doc_scores: dict[str, float] = defaultdict(float)
@@ -244,40 +224,29 @@ def fuse_cross_kb_results(
         for rank, doc in enumerate(docs, 1):
             doc_id = rrf._get_doc_id(doc)
 
-            # Track first occurrence of each doc
             if doc_id not in doc_first_obj:
                 doc_first_obj[doc_id] = doc
 
-            # Accumulate RRF score using canonical formula
             doc_scores[doc_id] += 1.0 / (rrf.k + rank)
 
-            # Track which KBs contributed this doc
             if kb_name not in doc_sources[doc_id]:
                 doc_sources[doc_id].append(kb_name)
 
-    # Build fused results with enriched metadata
     fused_results: list[tuple[Document, float]] = []
     for doc_id, score in doc_scores.items():
         doc = doc_first_obj[doc_id]
         sources = doc_sources[doc_id]
 
-        # Enrich metadata with fusion info
-        doc.metadata = enrich_metadata_efficiently(
-            doc.metadata,
-            {},
-            {
-                "score": float(score),
-                "rrf_score": float(score),
-                "fusion_sources": sources,
-                "kb_name": sources[0] if sources else None,
-            },
-        ).materialized
-
+        doc.metadata = {
+            **doc.metadata,
+            "score": float(score),
+            "rrf_score": float(score),
+            "fusion_sources": sources,
+            "kb_name": sources[0] if sources else None,
+        }
         fused_results.append((doc, score))
 
-    # Deterministic sort: score desc, document id asc
     fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-
     return [doc for doc, _ in fused_results]
 
 
@@ -287,8 +256,6 @@ def fuse_multi_query_results(
 ) -> list[tuple[Document, float]]:
     """
     Apply RRF fusion across results from multiple query variants.
-
-    This is used by SearchOrchestrator to fuse results from multi-query retrieval.
 
     Args:
         query_groups: Dict mapping query strings to their (doc, score) results
@@ -302,9 +269,7 @@ def fuse_multi_query_results(
     doc_map: dict[str, Document] = {}
     rrf_scores: dict[str, float] = defaultdict(float)
 
-    # Calculate RRF scores for each document across all queries
     for query_results in query_groups.values():
-        # Sort for deterministic ranking
         sorted_results = sorted(
             query_results,
             key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))),
@@ -315,8 +280,6 @@ def fuse_multi_query_results(
                 doc_map[doc_id] = doc
             rrf_scores[doc_id] += 1.0 / (rrf.k + rank)
 
-    # Build fused results
     fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
     fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-
     return fused_results

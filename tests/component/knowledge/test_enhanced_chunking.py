@@ -191,16 +191,14 @@ class TestRecursiveChunker:
         assert all(isinstance(chunk, EnhancedDocument) for chunk in chunks)
         assert all(len(chunk.content) <= basic_config.chunk_size + 100 for chunk in chunks)  # Allow some tolerance
 
-    def test_quality_metrics(self, basic_config, sample_text):
-        """Test chunk quality metrics calculation."""
+    def test_chunk_counts(self, basic_config, sample_text):
+        """Test chunk token and character counts."""
         chunker = RecursiveChunker(basic_config)
         chunks = chunker.chunk_text(sample_text)
 
         for chunk in chunks:
-            assert chunk.quality_metrics is not None
-            assert chunk.quality_metrics.character_count > 0
-            assert chunk.quality_metrics.word_count > 0
-            assert chunk.quality_metrics.sentence_count >= 0
+            assert chunk.character_count is not None
+            assert chunk.character_count > 0
 
     def test_metadata_preservation(self, basic_config, sample_text):
         """Test metadata preservation and enhancement."""
@@ -225,9 +223,9 @@ class TestTokenAwareChunker:
 
         # Verify token limits are respected
         for chunk in chunks:
-            if chunk.quality_metrics and chunk.quality_metrics.token_count:
-                assert chunk.quality_metrics.token_count >= token_aware_config.min_tokens_per_chunk
-                assert chunk.quality_metrics.token_count <= token_aware_config.max_tokens_per_chunk
+            if chunk.token_count:
+                assert chunk.token_count >= token_aware_config.min_tokens_per_chunk
+                assert chunk.token_count <= token_aware_config.max_tokens_per_chunk
 
     def test_fallback_without_tokenizer(self, sample_text):
         """Test fallback when tokenizer is not available."""
@@ -275,16 +273,16 @@ class TestSemanticChunker:
 class TestQualityMetrics:
     """Tests for chunk quality metrics."""
 
-    def test_metrics_calculation(self, basic_config):
-        """Test quality metrics calculation."""
+    def test_token_counting(self, basic_config):
+        """Test token counting via cached _count_tokens."""
         chunker = RecursiveChunker(basic_config)
         test_text = "This is a test sentence. This is another test sentence!"
 
-        metrics = chunker._calculate_quality_metrics(test_text)
-
-        assert metrics.character_count == len(test_text)
-        assert metrics.word_count == len(test_text.split())
-        assert metrics.sentence_count > 0
+        count = chunker._count_tokens(test_text)
+        assert count > 0
+        # Second call should hit cache
+        count2 = chunker._count_tokens(test_text)
+        assert count == count2
 
     def test_chunk_validation(self, basic_config):
         """Test chunk quality validation."""

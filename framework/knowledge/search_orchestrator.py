@@ -185,7 +185,6 @@ class QueryProcessor:
             processor_results = await pipeline.process(
                 query,
                 processor_config=request.query_processor_config,
-                **request.additional_params,
             )
 
             if processor_results:
@@ -238,7 +237,9 @@ class SearchExecutor:
     def __init__(self, kb: "KnowledgeBase"):
         self.kb = kb
 
-    async def execute_searches(self, queries: list[str], request: SearchParams) -> list[SearchResult]:
+    async def execute_searches(
+        self, queries: list[str], request: SearchParams
+    ) -> tuple[list[SearchResult], list[float] | None]:
         """
         Execute searches for all queries and collect results.
 
@@ -250,7 +251,7 @@ class SearchExecutor:
             request: Search request with parameters
 
         Returns:
-            List of SearchResult objects
+            Tuple of (SearchResult list, primary query embedding or None)
 
         Raises:
             SearchError: If all searches fail
@@ -367,7 +368,9 @@ class SearchExecutor:
                 details={"all_errors": search_errors},
             )
 
-        return all_results
+        # Return primary query embedding (first query, first embedding) for MMR reuse
+        primary_embedding = embedding_cache.get(queries[0]) if queries else None
+        return all_results, primary_embedding
 
     async def _execute_single_search(
         self,
@@ -379,12 +382,6 @@ class SearchExecutor:
     ) -> list[tuple[Document, float]]:
         """Execute a single search operation."""
         threshold = request.similarity_threshold if search_type.value != "keyword" else 0.0
-        enhanced_filters = request.get_enhanced_filters()
-        filters_sql = request.additional_params.get("filters_sql")
-        add = request.additional_params
-
-        title_alpha = add.get("title_alpha") or self.kb.default_title_alpha
-        field_alphas = add.get("field_alphas") or self.kb.default_field_alphas
 
         # API verified: PGVectorDB.search() via asyncpg
         return await asyncio.wait_for(
@@ -395,16 +392,14 @@ class SearchExecutor:
                 query=query,
                 search_type=search_type.value,
                 context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
-                metadata_filters=enhanced_filters,
-                filters_sql=filters_sql,
+                metadata_filters=request.get_enhanced_filters(),
+                filters_sql=request.filters_sql,
                 alpha=request.alpha,
                 rrf_k=request.rrf_k,
-                freshness_boost=add.get("freshness_boost"),
-                freshness_half_life_days=add.get("freshness_half_life_days"),
-                title_alpha=title_alpha,
-                query_title_embedding=add.get("query_title_embedding"),
-                field_alphas=field_alphas,
-                query_field_embeddings=add.get("query_field_embeddings"),
+                freshness_boost=request.freshness_boost,
+                freshness_half_life_days=request.freshness_half_life_days,
+                title_alpha=request.title_alpha or self.kb.default_title_alpha,
+                field_alphas=request.field_alphas or self.kb.default_field_alphas,
             ),
             timeout=30.0,
         )
@@ -593,7 +588,7 @@ class SearchOrchestrator:
 
         processed_query, search_queries = await self.query_processor.process_query(request)
 
-        search_results = await self.search_executor.execute_searches(search_queries, request)
+        search_results, primary_embedding = await self.search_executor.execute_searches(search_queries, request)
 
         final_documents = await self.result_processor.process_results(search_results, request, processed_query)
 
@@ -604,6 +599,7 @@ class SearchOrchestrator:
             total_found=len(search_results),
             search_time_ms=search_time,
             query_processing=processed_query,
+            query_embedding=primary_embedding,
             processing_steps=processed_query.processing_steps,
         )
 

@@ -41,8 +41,6 @@ try:
 except ImportError:
     OPENAI_EMBEDDINGS_AVAILABLE = False
 
-import hashlib
-
 from framework.knowledge.base.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
@@ -175,24 +173,12 @@ class ChunkingConfig(BaseModel):
     include_chunk_position: bool = True
 
 
-class ChunkQualityMetrics(BaseModel):
-    """Metrics for evaluating chunk quality."""
-
-    token_count: int
-    character_count: int
-    word_count: int
-    sentence_count: int
-    paragraph_count: int
-    semantic_coherence_score: float | None = None
-    overlap_with_previous: float | None = None
-    overlap_with_next: float | None = None
-
-
 class EnhancedDocument(Document):
     """Document with enhanced chunking metadata."""
 
     id: str  # Add id field
-    quality_metrics: ChunkQualityMetrics | None = None
+    token_count: int | None = None
+    character_count: int | None = None
     chunk_index: int = Field(0, description="Index if this is a chunk of a larger document")
     total_chunks: int = 0
     document_context: str | None = None
@@ -212,6 +198,16 @@ class BaseChunker(ABC):  # noqa: B024
                     "Install with: pip install litellm>=1.74.0"
                 )
             self.tokenizer = "litellm"
+        self._token_cache: dict[int, int] = {}  # id(text) -> token_count
+
+    def _count_tokens(self, text: str) -> int:
+        """Count tokens with per-instance caching to avoid repeated litellm calls."""
+        text_id = id(text)
+        if text_id in self._token_cache:
+            return self._token_cache[text_id]
+        count = _count_tokens_optimized(text) if self.tokenizer == "litellm" else len(text) // 4
+        self._token_cache[text_id] = count
+        return count
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         """Chunk text into documents with enhanced metadata.
@@ -250,17 +246,6 @@ class BaseChunker(ABC):  # noqa: B024
         if any(len(getattr(c, "content", "") or "") > max_size for c in chunks):
             warnings.append("Oversized chunks detected")
         return warnings
-
-    def calculate_semantic_coherence(self, chunks: list[Document]) -> float:
-        if not chunks:
-            return 0.0
-        lengths = [len(getattr(c, "content", "") or "") for c in chunks]
-        avg = sum(lengths) / len(lengths)
-        if avg == 0:
-            return 0.0
-        variance = sum((length - avg) ** 2 for length in lengths) / len(lengths)
-        score = 1.0 / (1.0 + (variance / (avg + 1e-6)))
-        return max(0.0, min(1.0, score))
 
     async def chunk_text_with_metadata(
         self,
@@ -346,32 +331,12 @@ class BaseChunker(ABC):  # noqa: B024
             # Absolute mode (180 = 180 chars)
             return int(self.config.overlap)
 
-    def _calculate_quality_metrics(self, text: str) -> ChunkQualityMetrics:
-        """Calculate quality metrics for a chunk."""
-        token_count = _count_tokens_optimized(text) if self.tokenizer == "litellm" else 0
-        character_count = len(text)
-        word_count = len(text.split())
-        sentence_count = len([s for s in text.split(".") if s.strip()])
-        paragraph_count = len([p for p in text.split("\n\n") if p.strip()])
-
-        return ChunkQualityMetrics(
-            token_count=token_count,
-            character_count=character_count,
-            word_count=word_count,
-            sentence_count=sentence_count,
-            paragraph_count=paragraph_count,
-        )
-
     def _validate_chunk_quality(self, chunk: str, check_max_tokens: bool = True) -> bool:
         """Validate if chunk meets quality requirements."""
         if self.tokenizer:
-            if self.tokenizer == "litellm":
-                token_count = _count_tokens_optimized(chunk)
-            else:
-                token_count = len(self.tokenizer.encode(chunk))
+            token_count = self._count_tokens(chunk)
             if token_count < self.config.min_tokens_per_chunk:
                 return False
-            # Only check max tokens if requested (TokenAwareChunker handles this differently)
             if check_max_tokens and token_count > self.config.max_tokens_per_chunk:
                 return False
 
@@ -403,12 +368,8 @@ class BaseChunker(ABC):  # noqa: B024
         current_chunk = ""
 
         for chunk in chunks:
-            if self.tokenizer == "litellm":
-                chunk_tokens = _count_tokens_optimized(chunk)
-                current_tokens = _count_tokens_optimized(current_chunk) if current_chunk else 0
-            else:
-                chunk_tokens = len(self.tokenizer.encode(chunk))
-                current_tokens = len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
+            chunk_tokens = self._count_tokens(chunk)
+            current_tokens = self._count_tokens(current_chunk) if current_chunk else 0
 
             if not current_chunk:
                 current_chunk = chunk
@@ -458,18 +419,17 @@ class RecursiveChunker(BaseChunker):
         chunks = self._merge_small_chunks(chunks)
 
         enhanced_docs = []
-        current_position = 0
+        search_from = 0
 
         for i, chunk in enumerate(chunks):
             if not self._validate_chunk_quality(chunk) and self.config.discard_short_chunks:
                 continue
 
-            quality_metrics = self._calculate_quality_metrics(chunk)
-
-            chunk_start_pos = text.find(chunk, current_position)
-            if chunk_start_pos == -1:
-                chunk_start_pos = current_position
-            chunk_end_pos = chunk_start_pos + len(chunk)
+            # Track position by scanning forward — avoids O(n) full-text search
+            chunk_start = text.find(chunk[:80], search_from) if len(chunk) >= 80 else text.find(chunk, search_from)
+            if chunk_start == -1:
+                chunk_start = search_from
+            search_from = chunk_start + len(chunk)
 
             enhanced_docs.append(
                 EnhancedDocument(
@@ -480,80 +440,48 @@ class RecursiveChunker(BaseChunker):
                         "chunk_strategy": "recursive",
                         "chunk_index": i,
                         "total_chunks": len(chunks),
-                        "chunk_position": chunk_start_pos,
+                        "chunk_position": chunk_start,
                     },
-                    quality_metrics=quality_metrics,
+                    token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                    character_count=len(chunk),
                     chunk_index=i,
                     total_chunks=len(chunks),
                 )
             )
 
-            current_position = chunk_end_pos
-
         return enhanced_docs
 
 
 class SemanticChunker(BaseChunker):
-    """Semantic chunking using embeddings."""
+    """Semantic chunking using embeddings.
+
+    Requires a real embedder (e.g. LangChain OpenAIEmbeddings) to produce
+    meaningful semantic boundaries. Falls back to RecursiveChunker when
+    no embedder or library is available — hash-based fakes produce random
+    boundaries and are worse than deterministic splitting.
+    """
 
     def __init__(self, config: ChunkingConfig, embedder: Any | None = None):
         super().__init__(config)
+        self.semantic_splitter = None
 
         if not SEMANTIC_CHUNKING_AVAILABLE:
-            logger.warning("Semantic chunking not available, falling back to recursive chunking.")
-            self.semantic_splitter = None
+            logger.warning("langchain_experimental not installed, SemanticChunker will use recursive fallback.")
             return
 
-        # Require an embedder or fall back to a deterministic local embedder; avoid external API defaults
-        self.embedder = embedder or _LocalHashEmbeddings()
+        if embedder is None:
+            logger.warning("No embedder provided for SemanticChunker, using recursive fallback.")
+            return
 
         try:
-            # Try different SemanticChunker API parameter combinations
-            semantic_splitter_created = False
-
-            # Try 1: Current API with embeddings parameter
-            if not semantic_splitter_created:
-                try:
-                    self.semantic_splitter = LC_SemanticChunker(embeddings=self.embedder)
-                    semantic_splitter_created = True
-                    logger.debug("SemanticChunker created with embeddings parameter")
-                except TypeError:
-                    pass
-
-            # Try 2: Alternative parameter name
-            if not semantic_splitter_created:
-                try:
-                    self.semantic_splitter = LC_SemanticChunker(embedder=self.embedder)
-                    semantic_splitter_created = True
-                    logger.debug("SemanticChunker created with embedder parameter")
-                except TypeError:
-                    pass
-
-            # Try 3: Check if it needs a different embeddings interface
-            if not semantic_splitter_created:
-                try:
-                    # Create OpenAI embeddings wrapper if available
-                    if OPENAI_EMBEDDINGS_AVAILABLE:
-                        from langchain_openai import OpenAIEmbeddings
-
-                        openai_embeddings = OpenAIEmbeddings()
-                        self.semantic_splitter = LC_SemanticChunker(embeddings=openai_embeddings)
-                        semantic_splitter_created = True
-                        logger.debug("SemanticChunker created with OpenAI embeddings")
-                except (TypeError, ImportError):
-                    pass
-
-            if not semantic_splitter_created:
-                raise ValueError("Could not create SemanticChunker with any supported API")
+            self.semantic_splitter = LC_SemanticChunker(embeddings=embedder)
         except Exception as e:
-            logger.error(f"Failed to initialize semantic chunker: {e}")
-            logger.warning("Falling back to recursive chunking")
+            logger.error(f"Failed to initialize SemanticChunker: {e}")
             self.semantic_splitter = None
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.semantic_splitter:
-            fallback = RecursiveChunker(self.config)
-            return fallback.chunk_text(text, metadata)
+            return RecursiveChunker(self.config).chunk_text(text, metadata)
 
         chunks = self.semantic_splitter.split_text(text)
         chunks = self._add_document_context(chunks, metadata)
@@ -562,8 +490,6 @@ class SemanticChunker(BaseChunker):
         for i, chunk in enumerate(chunks):
             if not self._validate_chunk_quality(chunk) and self.config.discard_short_chunks:
                 continue
-
-            quality_metrics = self._calculate_quality_metrics(chunk)
 
             enhanced_docs.append(
                 EnhancedDocument(
@@ -575,40 +501,14 @@ class SemanticChunker(BaseChunker):
                         "chunk_index": i,
                         "total_chunks": len(chunks),
                     },
-                    quality_metrics=quality_metrics,
+                    token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                    character_count=len(chunk),
                     chunk_index=i,
                     total_chunks=len(chunks),
                 )
             )
 
         return enhanced_docs
-
-
-class _LocalHashEmbeddings:
-    """
-    Lightweight, deterministic embedding stub for semantic chunking without external APIs.
-    Produces fixed-length vectors by hashing text into a pseudo-embedding space.
-    """
-
-    def __init__(self, dim: int = 384):
-        self.dim = dim
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return [self._embed(t) for t in texts]
-
-    def _embed(self, text: str) -> list[float]:
-        h = hashlib.sha256(text.encode("utf-8")).digest()
-        # Repeat hash to fill dimension deterministically
-        vals = []
-        idx = 0
-        while len(vals) < self.dim:
-            byte = h[idx % len(h)]
-            val = (byte / 255.0) * 2 - 1  # [-1,1]
-            vals.append(val)
-            idx += 1
-        # L2-normalize
-        norm = sum(v * v for v in vals) ** 0.5 or 1.0
-        return [v / norm for v in vals]
 
 
 class TokenAwareChunker(BaseChunker):
@@ -649,10 +549,7 @@ class TokenAwareChunker(BaseChunker):
 
         while chunks_to_process:
             chunk, original_index, split_depth = chunks_to_process.pop(0)
-            if self.tokenizer == "litellm":
-                token_count = _count_tokens_optimized(chunk)
-            else:
-                token_count = len(self.tokenizer.encode(chunk))
+            token_count = self._count_tokens(chunk)
 
             # Skip chunks that don't meet minimum requirements
             if self._should_skip_chunk(token_count):
@@ -733,12 +630,6 @@ class TokenAwareChunker(BaseChunker):
         total_chunks: int,
     ) -> EnhancedDocument:
         """Create an enhanced document with proper metadata."""
-        # Validate chunk quality (but don't check max tokens since we handled that above)
-        if not self._validate_chunk_quality(chunk, check_max_tokens=False) and self.config.discard_short_chunks:
-            logger.debug("Discarding low-quality chunk")
-
-        quality_metrics = self._calculate_quality_metrics(chunk)
-
         return EnhancedDocument(
             id=f"{(metadata or {}).get('source_file', 'unknown')}_{doc_index}",
             content=chunk,
@@ -747,11 +638,11 @@ class TokenAwareChunker(BaseChunker):
                 "chunk_strategy": "token_aware",
                 "chunk_index": doc_index,
                 "total_chunks": total_chunks,
-                "token_count": token_count,
                 "original_chunk_index": original_index,
                 "split_depth": split_depth,
             },
-            quality_metrics=quality_metrics,
+            token_count=token_count,
+            character_count=len(chunk),
             chunk_index=doc_index,
             total_chunks=total_chunks,
         )
@@ -764,94 +655,107 @@ class JsonChunker(BaseChunker):
         splitter = RecursiveJsonSplitter()
         chunks = splitter.split_text(json_data=text)
 
-        enhanced_docs = []
-        for i, chunk in enumerate(chunks):
-            quality_metrics = self._calculate_quality_metrics(chunk)
-            enhanced_docs.append(
-                EnhancedDocument(
-                    id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                    content=chunk,
-                    metadata={"chunk_strategy": "json", "chunk_index": i},
-                    quality_metrics=quality_metrics,
-                )
+        return [
+            EnhancedDocument(
+                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
+                content=chunk,
+                metadata={"chunk_strategy": "json", "chunk_index": i, **(metadata or {})},
+                token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                character_count=len(chunk),
             )
+            for i, chunk in enumerate(chunks)
+        ]
+
+
+class _StructureAwareChunker(BaseChunker):
+    """Base for chunkers that split on document structure (headers) then apply size control.
+
+    Oversized sections are recursively split to stay within chunk_size limits —
+    adapted from LLM2KG's hybrid chunking approach.
+    """
+
+    def _split_oversized_section(self, text: str) -> list[str]:
+        """Split a section that exceeds chunk_size using recursive character splitting."""
+        length_fn = self._get_length_function()
+        overlap = self._calculate_overlap(self.config.chunk_size)
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=self.config.chunk_size,
+            chunk_overlap=overlap,
+            length_function=length_fn,
+            separators=["\n\n", "\n", ". ", " ", ""],
+            keep_separator=True,
+        )
+        return splitter.split_text(text)
+
+    def _build_docs_from_header_chunks(
+        self,
+        chunks: list,
+        strategy: str,
+        metadata: dict[str, Any] | None,
+    ) -> list[EnhancedDocument]:
+        """Convert header-split LangChain docs to EnhancedDocuments, splitting oversized sections."""
+        length_fn = self._get_length_function()
+        enhanced_docs = []
+        doc_index = 0
+
+        for chunk in chunks:
+            text = chunk.page_content
+            # Build section metadata from header hierarchy
+            md = {"chunk_strategy": strategy, **(metadata or {}), **chunk.metadata}
+            for hdr in ("Header 1", "Header 2", "Header 3"):
+                if hdr in chunk.metadata:
+                    md["section_title"] = chunk.metadata[hdr]
+                    break
+
+            # Size control: split oversized sections
+            if length_fn(text) > self.config.chunk_size * 1.5:
+                sub_texts = self._split_oversized_section(text)
+            else:
+                sub_texts = [text]
+
+            for sub_text in sub_texts:
+                if not sub_text.strip():
+                    continue
+                enhanced_docs.append(
+                    EnhancedDocument(
+                        id=f"{(metadata or {}).get('source_file', 'unknown')}_{doc_index}",
+                        content=sub_text,
+                        metadata={**md, "chunk_index": doc_index},
+                        token_count=self._count_tokens(sub_text) if self.tokenizer else None,
+                        character_count=len(sub_text),
+                        chunk_index=doc_index,
+                    )
+                )
+                doc_index += 1
+
+        # Backfill total_chunks
+        for doc in enhanced_docs:
+            doc.total_chunks = len(enhanced_docs)
+            doc.metadata["total_chunks"] = len(enhanced_docs)
+
         return enhanced_docs
 
 
-class MarkdownChunker(BaseChunker):
-    """Chunker for Markdown documents."""
+class MarkdownChunker(_StructureAwareChunker):
+    """Chunker for Markdown documents. Splits on headers, then applies size control."""
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = MarkdownHeaderTextSplitter(
-            headers_to_split_on=[
-                ("#", "Header 1"),
-                ("##", "Header 2"),
-                ("###", "Header 3"),
-            ]
+            headers_to_split_on=[("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")]
         )
         chunks = splitter.split_text(text)
-
-        enhanced_docs = []
-        for i, chunk in enumerate(chunks):
-            quality_metrics = self._calculate_quality_metrics(chunk.page_content)
-            # Preserve section metadata (header hierarchy) and merge with original metadata
-            md = {"chunk_strategy": "markdown", **(metadata or {}), **chunk.metadata}
-
-            # Extract section_title from header metadata for multi-vector use
-            if "Header 1" in chunk.metadata:
-                md["section_title"] = chunk.metadata["Header 1"]
-            elif "Header 2" in chunk.metadata:
-                md["section_title"] = chunk.metadata["Header 2"]
-            elif "Header 3" in chunk.metadata:
-                md["section_title"] = chunk.metadata["Header 3"]
-
-            enhanced_docs.append(
-                EnhancedDocument(
-                    id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                    content=chunk.page_content,
-                    metadata=md,
-                    quality_metrics=quality_metrics,
-                )
-            )
-        return enhanced_docs
+        return self._build_docs_from_header_chunks(chunks, "markdown", metadata)
 
 
-class HtmlChunker(BaseChunker):
-    """Chunker for HTML documents."""
+class HtmlChunker(_StructureAwareChunker):
+    """Chunker for HTML documents. Splits on headers, then applies size control."""
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = HTMLHeaderTextSplitter(
-            headers_to_split_on=[
-                ("h1", "Header 1"),
-                ("h2", "Header 2"),
-                ("h3", "Header 3"),
-            ]
+            headers_to_split_on=[("h1", "Header 1"), ("h2", "Header 2"), ("h3", "Header 3")]
         )
         chunks = splitter.split_text(text)
-
-        enhanced_docs = []
-        for i, chunk in enumerate(chunks):
-            quality_metrics = self._calculate_quality_metrics(chunk.page_content)
-            # Preserve section metadata and merge with original metadata
-            md = {"chunk_strategy": "html", **(metadata or {}), **chunk.metadata}
-
-            # Extract section_title from header metadata for multi-vector use
-            if "Header 1" in chunk.metadata:
-                md["section_title"] = chunk.metadata["Header 1"]
-            elif "Header 2" in chunk.metadata:
-                md["section_title"] = chunk.metadata["Header 2"]
-            elif "Header 3" in chunk.metadata:
-                md["section_title"] = chunk.metadata["Header 3"]
-
-            enhanced_docs.append(
-                EnhancedDocument(
-                    id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                    content=chunk.page_content,
-                    metadata=md,
-                    quality_metrics=quality_metrics,
-                )
-            )
-        return enhanced_docs
+        return self._build_docs_from_header_chunks(chunks, "html", metadata)
 
 
 class CodeChunker(BaseChunker):
@@ -862,18 +766,16 @@ class CodeChunker(BaseChunker):
         splitter = PythonCodeTextSplitter()
         chunks = splitter.split_text(text)
 
-        enhanced_docs = []
-        for i, chunk in enumerate(chunks):
-            quality_metrics = self._calculate_quality_metrics(chunk)
-            enhanced_docs.append(
-                EnhancedDocument(
-                    id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                    content=chunk,
-                    metadata={"chunk_strategy": "code", "language": language},
-                    quality_metrics=quality_metrics,
-                )
+        return [
+            EnhancedDocument(
+                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
+                content=chunk,
+                metadata={"chunk_strategy": "code", "language": language, "chunk_index": i, **(metadata or {})},
+                token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                character_count=len(chunk),
             )
-        return enhanced_docs
+            for i, chunk in enumerate(chunks)
+        ]
 
 
 class DocumentSplitter:

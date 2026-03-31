@@ -128,9 +128,9 @@ class KBConfig:
                 if field in self.multi_vector_fields and isinstance(alpha, int | float)
             }
 
-        # Enable query processors by default
+        # Query processors off by default — opt in per search for research/complex queries
         if self.enable_query_processors is None:
-            self.enable_query_processors = True
+            self.enable_query_processors = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "KBConfig":

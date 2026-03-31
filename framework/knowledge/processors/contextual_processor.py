@@ -218,16 +218,14 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
 
         contextualized_content = f"{context}\n\n{chunk.content}"
 
-        base_md = chunk.metadata.model_dump() if hasattr(chunk.metadata, "model_dump") else dict(chunk.metadata)
-        base_md.update(
-            {
-                "original_content": chunk.content,
-                "context": context,
-                "is_contextualized": True,
-                "processing_model": self.config.model,
-            }
-        )
-        return Document(id=chunk.id, content=contextualized_content, metadata=base_md)
+        md = {
+            **chunk.metadata,
+            "original_content": chunk.content,
+            "context": context,
+            "is_contextualized": True,
+            "processing_model": self.config.model,
+        }
+        return Document(id=chunk.id, content=contextualized_content, metadata=md)
 
     async def process_single_chunk(
         self,

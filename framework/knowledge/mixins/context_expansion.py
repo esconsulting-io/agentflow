@@ -247,50 +247,25 @@ def _create_context_document(
     distance: int,
 ) -> Document:
     """Create a context document with proper metadata."""
-    # Create mutable metadata dict
-    if hasattr(chunk.metadata, "model_dump"):
-        chunk_metadata = chunk.metadata.model_dump()
-    elif isinstance(chunk.metadata, dict):
-        chunk_metadata = dict(chunk.metadata)
-    else:
-        chunk_metadata = dict(chunk.metadata) if chunk.metadata else {}
+    primary_md = primary_doc.metadata
+    source = primary_md.get("source") or "semantic"
 
-    # Add context markers
-    chunk_metadata["is_context_chunk"] = not is_primary
-    chunk_metadata["context_distance"] = distance
+    # Start from chunk metadata, overlay context markers and primary search scores
+    chunk_metadata = {
+        **chunk.metadata,
+        "is_context_chunk": not is_primary,
+        "context_distance": distance,
+        "source": source,
+        "search_source": source,
+    }
 
-    # Copy search metadata from primary result
-    primary_metadata = primary_doc.metadata
-
-    # Get source from primary
-    if hasattr(primary_metadata, "get"):
-        source = primary_metadata.get("source")
-    else:
-        source = getattr(primary_metadata, "source", None)
-
-    # Use safe default if source not set
-    if not source:
-        source = "semantic"
-
-    # Copy essential fields
-    chunk_metadata["source"] = source
-    chunk_metadata["search_source"] = source
-
-    # Copy scores if available
-    for score_field in ["semantic_score", "bm25_score", "bm25_normalized_score", "score"]:
-        if hasattr(primary_metadata, "get"):
-            val = primary_metadata.get(score_field)
-        else:
-            val = getattr(primary_metadata, score_field, None)
-
+    # Copy scores from primary result
+    for score_field in ("semantic_score", "bm25_score", "bm25_normalized_score", "score"):
+        val = primary_md.get(score_field)
         if val is not None:
             chunk_metadata[score_field] = val
 
-    return Document(
-        id=chunk.id,
-        content=chunk.content,
-        metadata=chunk_metadata,
-    )
+    return Document(id=chunk.id, content=chunk.content, metadata=chunk_metadata)
 
 
 async def _fetch_neighbor_fallback(
@@ -341,67 +316,25 @@ def enrich_context_source_metadata(
     results: list[tuple[Document, float]],
 ) -> list[tuple[Document, float]]:
     """
-    Re-apply source metadata to all results including context chunks.
+    Ensure all results (including context chunks) have a source field.
 
-    The context expansion creates new Documents that need source fields.
-
-    Args:
-        results: Results with context chunks
-
-    Returns:
-        Results with source metadata properly set
+    If source is missing, infer it from which score fields are present.
     """
-    enriched_results = []
+    for doc, _score in results:
+        md = doc.metadata
+        if md.get("source"):
+            continue
 
-    for doc, score in results:
-        metadata = doc.metadata
-        if metadata:
-            # Check if source field already exists
-            source_val = None
-            if hasattr(metadata, "source") and metadata.source:
-                source_val = metadata.source
-            elif hasattr(metadata, "get") and metadata.get("source"):
-                source_val = metadata.get("source")
-            elif hasattr(metadata, "custom"):
-                custom = getattr(metadata, "custom", {})
-                source_val = custom.get("source") if isinstance(custom, dict) else None
+        has_semantic = md.get("semantic_score") is not None
+        has_keyword = md.get("bm25_normalized_score") is not None
 
-            # If no source field, infer from available scores
-            if not source_val:
-                has_semantic = (
-                    (hasattr(metadata, "semantic_score") and metadata.semantic_score is not None)
-                    or (hasattr(metadata, "get") and metadata.get("semantic_score") is not None)
-                    or (
-                        hasattr(metadata, "custom")
-                        and isinstance(getattr(metadata, "custom", {}), dict)
-                        and getattr(metadata, "custom", {}).get("semantic_score") is not None
-                    )
-                )
-                has_keyword = (
-                    (hasattr(metadata, "bm25_normalized_score") and metadata.bm25_normalized_score is not None)
-                    or (hasattr(metadata, "get") and metadata.get("bm25_normalized_score") is not None)
-                    or (
-                        hasattr(metadata, "custom")
-                        and isinstance(getattr(metadata, "custom", {}), dict)
-                        and getattr(metadata, "custom", {}).get("bm25_normalized_score") is not None
-                    )
-                )
+        if has_semantic and has_keyword:
+            md["source"] = "both"
+        elif has_semantic:
+            md["source"] = "semantic"
+        elif has_keyword:
+            md["source"] = "keyword"
+        else:
+            md["source"] = "semantic"
 
-                if has_semantic and has_keyword:
-                    source_val = "both"
-                elif has_semantic:
-                    source_val = "semantic"
-                elif has_keyword:
-                    source_val = "keyword"
-                else:
-                    source_val = "semantic"  # Default
-
-                # Set source field at top level
-                if hasattr(metadata, "source"):
-                    metadata.source = source_val
-                elif hasattr(metadata, "__setitem__"):
-                    metadata["source"] = source_val
-
-        enriched_results.append((doc, score))
-
-    return enriched_results
+    return results

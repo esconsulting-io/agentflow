@@ -275,7 +275,7 @@ class KnowledgeBase:
         self.reranker_top_n = cfg.reranker_top_n
 
         # Query processing configuration
-        self.enable_query_processors = cfg.enable_query_processors if cfg.enable_query_processors is not None else True
+        self.enable_query_processors = cfg.enable_query_processors if cfg.enable_query_processors is not None else False
         self.query_processor_config = dict(cfg.query_processor_config) if cfg.query_processor_config else {}
 
         # Website crawling configuration
@@ -627,19 +627,36 @@ class KnowledgeBase:
                 contents = [doc.content.replace("\x00", "\ufffd") for doc in final_docs]
 
                 await self.embedder.initialize()  # type: ignore[attr-defined]
-                embeddings = await self.embedder.embed_documents(contents)
+
+                # Run all embedding calls concurrently — they're independent API calls
+                # and the embedder's internal semaphore handles rate limiting.
+                embed_tasks: list[asyncio.coroutines] = [self.embedder.embed_documents(contents)]
+                embed_labels: list[str] = ["content"]
+
                 title_embeddings = None
                 additional_field_embeddings: dict[str, list[list[float]]] = {}
+
                 if self.multi_vector_fields:
                     titles = [d.metadata.get("title") or d.metadata.get("section_title") or "" for d in final_docs]
-                    title_embeddings = await self.embedder.embed_documents(titles)
+                    embed_tasks.append(self.embedder.embed_documents(titles))
+                    embed_labels.append("title")
 
                     for field in self.multi_vector_fields:
                         if field in ("title", "section_title"):
                             continue
                         values = [d.metadata.get(field, "") for d in final_docs]
-                        field_embs = await self.embedder.embed_documents(values)
-                        additional_field_embeddings[field] = field_embs
+                        embed_tasks.append(self.embedder.embed_documents(values))
+                        embed_labels.append(field)
+
+                embed_results = await asyncio.gather(*embed_tasks)
+
+                # Unpack results by label
+                embeddings = embed_results[0]
+                for i, label in enumerate(embed_labels[1:], start=1):
+                    if label == "title":
+                        title_embeddings = embed_results[i]
+                    else:
+                        additional_field_embeddings[label] = embed_results[i]
 
                 import hashlib
                 from collections import defaultdict
@@ -699,20 +716,10 @@ class KnowledgeBase:
                     s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
 
                     for _idx, _chunk in enumerate(doc_chunks):
-                        canonical_id = f"{self.id}:{document_uuid}:{_idx}"
-                        _chunk.id = canonical_id
-
-                        if hasattr(_chunk, "metadata"):
-                            if hasattr(_chunk.metadata, "chunk_index"):
-                                _chunk.metadata.chunk_index = _idx
-                            if hasattr(_chunk.metadata, "document_uuid"):
-                                _chunk.metadata.document_uuid = document_uuid
-                            if hasattr(_chunk.metadata, "source_file"):
-                                _chunk.metadata.source_file = effective_source_file
-                            if isinstance(_chunk.metadata, dict):
-                                _chunk.metadata["chunk_index"] = _idx
-                                _chunk.metadata["document_uuid"] = document_uuid
-                                _chunk.metadata["source_file"] = effective_source_file
+                        _chunk.id = f"{self.id}:{document_uuid}:{_idx}"
+                        _chunk.metadata["chunk_index"] = _idx
+                        _chunk.metadata["document_uuid"] = document_uuid
+                        _chunk.metadata["source_file"] = effective_source_file
 
                     await self.vector_db.add_document_chunks(
                         document_id=document_id,
@@ -1313,9 +1320,9 @@ class KnowledgeBase:
         ) as _kb_span:
             # Apply KB-level defaults for title_alpha and field_alphas if not set
             if params.title_alpha is None and self.default_title_alpha is not None:
-                params.additional_params["title_alpha"] = self.default_title_alpha
+                params.title_alpha = self.default_title_alpha
             if params.field_alphas is None and self.default_field_alphas:
-                params.additional_params["field_alphas"] = self.default_field_alphas
+                params.field_alphas = self.default_field_alphas
 
             from framework.knowledge.search_orchestrator import SearchOrchestrator
 
@@ -1326,7 +1333,8 @@ class KnowledgeBase:
             if params.enable_mmr and final_documents:
                 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 
-                query_embedding = await self.embedder.embed_query(query)
+                # Reuse the embedding from the search executor instead of re-embedding
+                query_embedding = response.query_embedding or await self.embedder.embed_query(query)
                 if query_embedding:
                     document_score_tuples = []
                     for doc in final_documents:

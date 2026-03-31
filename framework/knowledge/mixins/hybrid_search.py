@@ -61,7 +61,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
     @abstractmethod
     async def _keyword_search(
-        self, query: str, top_k: int, metadata_filters: dict | None = None
+        self, query: str, top_k: int, metadata_filters: dict | None = None, filters_sql: str | None = None
     ) -> list[tuple[Document, float]]:
         """Perform keyword search using FTS/BM25."""
         pass
@@ -119,9 +119,9 @@ class HybridSearchMixin(MetadataFilterMixin):
             )
             # Fallback to keyword if semantic returns nothing
             if not results:
-                results = await self._keyword_search(query, top_k, metadata_filters)
+                results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         elif search_type == "keyword":
-            results = await self._keyword_search(query, top_k, metadata_filters)
+            results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         else:  # hybrid
             results = await self._execute_hybrid_search(
                 query_embedding=query_embedding,
@@ -176,7 +176,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         semantic_task = self._semantic_search(
             query_embedding, top_k, threshold, metadata_filters, filters_sql=filters_sql
         )
-        keyword_task = self._keyword_search(query, top_k, metadata_filters)
+        keyword_task = self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
 
         # Apply per-field embedding blending if configured
