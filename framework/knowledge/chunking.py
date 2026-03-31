@@ -256,11 +256,7 @@ class BaseChunker(ABC):  # noqa: B024
             provenance = extract_chunk_provenance(text, chunk_start, chunk_end, document_metadata)
             chunk_provenance.update(provenance)
 
-            if isinstance(chunk.metadata, dict):
-                chunk.metadata.update(chunk_provenance)
-            else:
-                for key, value in chunk_provenance.items():
-                    setattr(chunk.metadata, key, value)
+            chunk.metadata.update(chunk_provenance)
 
         return chunks
 
