@@ -134,28 +134,22 @@ class LiteLLMEmbedder(BaseEmbedder):
             batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
 
             if len(batches) == 1:
-                # Single batch — no concurrency overhead
                 return await self._embed_batch(batches[0])
 
-            # Multiple batches — run concurrently with semaphore for rate limiting
-            import asyncio
+            # Multiple batches — run concurrently with bounded parallelism
+            from framework.knowledge.internals.concurrency import semaphore_gather
 
-            semaphore = asyncio.Semaphore(5)
-
-            async def embed_with_limit(batch: list[str]) -> list[list[float]]:
-                async with semaphore:
-                    return await self._embed_batch(batch)
-
-            batch_results = await asyncio.gather(*[embed_with_limit(b) for b in batches])
+            batch_results = await semaphore_gather(
+                *[self._embed_batch(b) for b in batches],
+                max_concurrent=5,
+            )
 
             # Flatten results preserving order
-            embeddings = []
+            embeddings: list[list[float]] = []
             for batch_embs in batch_results:
                 embeddings.extend(batch_embs)
 
-            logger.debug(
-                f"Embedded {len(documents)} documents in {len(batches)} batches via LiteLLM ({self.model})"
-            )
+            logger.debug(f"Embedded {len(documents)} documents in {len(batches)} batches via LiteLLM ({self.model})")
 
             return embeddings
 
