@@ -5,6 +5,12 @@ This configuration provides consistent, reusable fixtures for all tests
 while eliminating duplicate setup code across the test suite.
 """
 
+# Load .env so DATABASE_URL and other config is available to all tests.
+# Individual test files should NOT need their own load_dotenv() calls.
+from dotenv import load_dotenv
+
+load_dotenv()
+
 # Fix __spec__ issue for packages that have problems with Python 3.13
 try:
     import importlib.machinery
@@ -77,6 +83,8 @@ except Exception:
 
     _aiohttp_stub = _types.ModuleType("aiohttp")
     sys.modules["aiohttp"] = _aiohttp_stub
+
+
 def _stub_module(name: str, **attrs) -> types.ModuleType:
     mod = types.ModuleType(name)
     mod.__spec__ = importlib.machinery.ModuleSpec(name, None)
@@ -84,9 +92,12 @@ def _stub_module(name: str, **attrs) -> types.ModuleType:
         setattr(mod, k, v)
     return mod
 
+
 sys.modules.setdefault("sentence_transformers", _stub_module("sentence_transformers", SentenceTransformer=object))
 sys.modules.setdefault("bs4", _stub_module("bs4", BeautifulSoup=object))
-sys.modules.setdefault("framework.knowledge.sources.url", _stub_module("framework.knowledge.sources.url", UrlKnowledgeSource=object))
+sys.modules.setdefault(
+    "framework.knowledge.sources.url", _stub_module("framework.knowledge.sources.url", UrlKnowledgeSource=object)
+)
 # Only stub docx if not actually available
 try:
     import docx as _docx_check  # noqa: F401

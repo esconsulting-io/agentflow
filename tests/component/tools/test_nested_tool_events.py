@@ -128,9 +128,9 @@ class TestNestedToolEventStreaming:
 
         # Look for events that indicate nested tool execution (multiple START events)
         start_events = [event for event in events if event.type == EventType.START]
-        assert (
-            len(start_events) >= 2
-        ), f"Should have at least 2 START events (sub-agent + nested tool), got {len(start_events)}"
+        assert len(start_events) >= 2, (
+            f"Should have at least 2 START events (sub-agent + nested tool), got {len(start_events)}"
+        )
 
         # Verify we have nested tool events by checking for tool-specific call IDs or content
         tool_related_events = []
@@ -140,9 +140,9 @@ class TestNestedToolEventStreaming:
             if any(indicator in event_content_str for indicator in ["simple_math", "add", "result:", "tool"]):
                 tool_related_events.append(event)
 
-        assert (
-            len(tool_related_events) > 0
-        ), f"Should have tool-related events for nested execution visibility, got {len(tool_related_events)}"
+        assert len(tool_related_events) > 0, (
+            f"Should have tool-related events for nested execution visibility, got {len(tool_related_events)}"
+        )
 
         # Test 4: RESULT PASSTHROUGH - This tests the second bug we fixed
         # Before our fix: Sub-agent results wouldn't reach the master agent
@@ -188,9 +188,7 @@ class TestNestedToolEventStreaming:
 
         # Nested events are any events with a different call_id within the main call window.
         nested_events_in_between = [
-            event
-            for event in events[main_start_index : main_end_index + 1]
-            if event.call_id != main_call_id
+            event for event in events[main_start_index : main_end_index + 1] if event.call_id != main_call_id
         ]
         # Tool calls are model-driven; when the model answers directly there may be no nested call_id.
         # In that case we still validate stream ordering via main START/END and content assertions above.
@@ -205,7 +203,7 @@ class TestNestedToolEventStreaming:
         # Print events for debugging
         print(f"\n📊 Collected {len(events)} events:")
         for i, event in enumerate(events):
-            print(f"  {i+1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}")
+            print(f"  {i + 1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}")
 
         print("✅ Nested tool event streaming AND result passthrough test passed!")
         print(

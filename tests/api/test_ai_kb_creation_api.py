@@ -182,27 +182,27 @@ class TestAIKBCreationAPI:
             if "expected_chunk_size_range" in case:
                 min_size, max_size = case["expected_chunk_size_range"]
                 actual_size = recommendations.get("chunk_size", 0)
-                assert (
-                    min_size <= actual_size <= max_size
-                ), f"Chunk size {actual_size} not in expected range {case['expected_chunk_size_range']}"
+                assert min_size <= actual_size <= max_size, (
+                    f"Chunk size {actual_size} not in expected range {case['expected_chunk_size_range']}"
+                )
 
             if "expected_ml_processing" in case:
                 actual_ml = recommendations.get("enable_ml_processing", False)
-                assert (
-                    actual_ml == case["expected_ml_processing"]
-                ), f"ML processing {actual_ml} doesn't match expected {case['expected_ml_processing']}"
+                assert actual_ml == case["expected_ml_processing"], (
+                    f"ML processing {actual_ml} doesn't match expected {case['expected_ml_processing']}"
+                )
 
             if "expected_chunking_strategy" in case:
                 actual_strategy = recommendations.get("chunking_strategy", "")
-                assert (
-                    actual_strategy == case["expected_chunking_strategy"]
-                ), f"Strategy {actual_strategy} doesn't match expected {case['expected_chunking_strategy']}"
+                assert actual_strategy == case["expected_chunking_strategy"], (
+                    f"Strategy {actual_strategy} doesn't match expected {case['expected_chunking_strategy']}"
+                )
 
             if "expected_reranking" in case:
                 actual_reranking = recommendations.get("enable_reranking", False)
-                assert (
-                    actual_reranking == case["expected_reranking"]
-                ), f"Reranking {actual_reranking} doesn't match expected {case['expected_reranking']}"
+                assert actual_reranking == case["expected_reranking"], (
+                    f"Reranking {actual_reranking} doesn't match expected {case['expected_reranking']}"
+                )
 
             print("  ✅ Edge case validated")
 

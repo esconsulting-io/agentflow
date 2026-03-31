@@ -273,9 +273,9 @@ class TestAssertions:
     def assert_mock_llm_called(mock_llm: MockLLMService, expected_calls: int = None):
         """Assert that mock LLM was called expected number of times."""
         if expected_calls is not None:
-            assert (
-                mock_llm.call_count == expected_calls
-            ), f"Expected {expected_calls} LLM calls, got {mock_llm.call_count}"
+            assert mock_llm.call_count == expected_calls, (
+                f"Expected {expected_calls} LLM calls, got {mock_llm.call_count}"
+            )
         else:
             assert mock_llm.call_count > 0, "Expected at least one LLM call"
 

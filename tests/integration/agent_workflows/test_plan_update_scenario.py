@@ -38,7 +38,9 @@ def test_plan_update_scenario():
     # Debug: show all events
     print("🔍 Debugging all events:")
     for i, event in enumerate(result.get("events", [])):
-        print(f"  Event {i+1}: type={event.get('type')}, display_name={event.get('metadata', {}).get('display_name')}")
+        print(
+            f"  Event {i + 1}: type={event.get('type')}, display_name={event.get('metadata', {}).get('display_name')}"
+        )
         if event.get("type") == "end":
             content = event.get("content", {})
             if "result" in content:
@@ -111,7 +113,7 @@ def test_plan_update_scenario():
         print("❌ No update_plan tool calls found!")
         print("Agent response events:")
         for i, event in enumerate(result2.get("events", [])):
-            print(f"  Event {i+1}: {event.get('type')} - {event.get('metadata', {}).get('display_name', 'N/A')}")
+            print(f"  Event {i + 1}: {event.get('type')} - {event.get('metadata', {}).get('display_name', 'N/A')}")
 
         # Check agent's actual response
         for event in result2.get("events", []):

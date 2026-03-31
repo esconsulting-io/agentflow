@@ -150,9 +150,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     from framework.services.tool_service import ToolService
 
     endpoints_package = types.ModuleType("app.endpoints")
-    endpoints_package.__path__ = [
-        str(Path(__file__).resolve().parents[3] / "app" / "endpoints")
-    ]
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
     monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
 
     management_endpoints = importlib.import_module("app.endpoints.management")
@@ -274,13 +272,22 @@ def test_app_endpoints_package_imports_cleanly():
 
     from framework.utils.event_collection import collect_events_to_json as collect_events_impl
 
-    for module_name in list(sys.modules):
-        if module_name == "app.endpoints" or module_name.startswith("app.endpoints."):
+    # Save module state before destructive reimport
+    saved_modules = {k: v for k, v in sys.modules.items() if k == "app.endpoints" or k.startswith("app.endpoints.")}
+
+    try:
+        for module_name in list(saved_modules):
             sys.modules.pop(module_name, None)
 
-    endpoints_module = importlib.import_module("app.endpoints")
-    shared_module = importlib.import_module("app.endpoints.shared")
+        endpoints_module = importlib.import_module("app.endpoints")
+        shared_module = importlib.import_module("app.endpoints.shared")
 
-    assert hasattr(endpoints_module, "execution_router")
-    assert hasattr(endpoints_module, "journey_webhook_router")
-    assert shared_module.collect_events_to_json is collect_events_impl
+        assert hasattr(endpoints_module, "execution_router")
+        assert hasattr(endpoints_module, "journey_webhook_router")
+        assert shared_module.collect_events_to_json is collect_events_impl
+    finally:
+        # Restore original modules so later tests see the same module objects
+        for module_name in list(sys.modules):
+            if module_name == "app.endpoints" or module_name.startswith("app.endpoints."):
+                sys.modules.pop(module_name, None)
+        sys.modules.update(saved_modules)

@@ -12,6 +12,69 @@ import pytest
 pytestmark = [pytest.mark.component, pytest.mark.medium]
 
 
+@pytest.fixture(autouse=True)
+def _set_test_tenant():
+    """Set tenant context and reset DB singletons for all component tests.
+
+    KnowledgeBase operations require a tenant for DB scoping and S3 bucket naming.
+    Also resets cached DB instances between tests to prevent event loop conflicts
+    (asyncpg pools bind to a specific event loop and become stale across tests).
+    """
+    from framework.database.connection import set_current_tenant
+
+    set_current_tenant("syncly")
+    yield
+    set_current_tenant(None)
+
+    # Reset cached DB instances so next test gets a fresh pool on its event loop
+    from framework.database import connection as db_conn
+
+    db_conn._tenant_database_instances.clear()
+
+    # Clear KB registry to prevent state leaking between tests
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    KnowledgeBase.clear()
+
+
+@pytest.fixture
+async def clean_test_kbs():
+    """Delete any test KBs from the database after the test.
+
+    Collects KB IDs created during the test and removes them from both
+    the in-memory registry and the database. Use when tests call
+    kb.initialize() or kb.save_to_database().
+    """
+    created_ids: list[str] = []
+    yield created_ids
+    # Cleanup: remove from DB
+    if created_ids:
+        try:
+            import sqlalchemy as sa
+
+            from framework.database.connection import get_database
+            from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
+
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                for kb_id in created_ids:
+                    import uuid
+
+                    try:
+                        uid = uuid.UUID(str(kb_id))
+                    except ValueError:
+                        continue
+                    await session.execute(sa.delete(KBDocumentModel).where(KBDocumentModel.kb_id == uid))
+                    await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == uid))
+                await session.commit()
+        except Exception:
+            pass  # Best-effort cleanup
+    # Cleanup: clear in-memory registry
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    KnowledgeBase.clear()
+
+
 @pytest.fixture(scope="session")
 def component_test_config():
     """Configuration for component tests."""
@@ -40,4 +103,9 @@ def component_knowledge_base():
     """Create a basic knowledge base for component testing."""
     from framework.knowledge.knowledge_base import KnowledgeBase
 
-    return KnowledgeBase(name="TestComponentKB", description="KB for component testing", source_paths=[])
+    return KnowledgeBase(
+        name="TestComponentKB",
+        description="KB for component testing",
+        source_paths=[],
+        tenant="syncly",
+    )

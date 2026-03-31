@@ -440,7 +440,7 @@ class CancellationAPITests:
         print_test("Starting multiple agent tasks")
         threads = []
         for i in range(2):
-            thread = self.start_long_running_agent_task(f"Task {i+1}: Count to 100 slowly")
+            thread = self.start_long_running_agent_task(f"Task {i + 1}: Count to 100 slowly")
             threads.append(thread)
             time.sleep(0.5)  # Stagger starts
 
@@ -523,12 +523,12 @@ class CancellationAPITests:
             result = self.client.get("/cancel/active-calls")
             self.record_result(result)
             if not result.success:
-                print(f"❌ Call {i+1} failed")
+                print(f"❌ Call {i + 1} failed")
                 raise AssertionError()  # Test failed
         duration = time.time() - start_time
         avg_time = duration / 10
 
-        print(f"   Average response time: {avg_time*1000:.1f}ms")
+        print(f"   Average response time: {avg_time * 1000:.1f}ms")
 
         if avg_time > 1.0:  # More than 1 second average is too slow
             print("⚠️  Performance may be sub-optimal")
@@ -584,13 +584,13 @@ class CancellationAPITests:
         print(f"   Total Categories: {total_categories}")
         print(f"   Successful Categories: {successful_categories}")
         print(f"   Failed Categories: {total_categories - successful_categories}")
-        print(f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%")
+        print(f"   Category Success Rate: {(successful_categories / total_categories) * 100:.1f}%")
         print()
         print("📈 Request Statistics:")
         print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
         print(f"   Successful Requests: {self.passed_tests}")
         print(f"   Failed Requests: {self.failed_tests}")
-        print(f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%")
+        print(f"   Request Success Rate: {(self.passed_tests / (self.passed_tests + self.failed_tests)) * 100:.1f}%")
         print(f"   Average Response Time: {avg_response_time:.0f}ms")
         print()
         print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")

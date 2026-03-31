@@ -57,9 +57,7 @@ class MockLLMServiceWithReasoning(MockLLMService):
     ):
         """Mock that populates response_metadata with reasoning data."""
         self._last_previous_response_id = (
-            response_metadata.get("previous_response_id")
-            if isinstance(response_metadata, dict)
-            else None
+            response_metadata.get("previous_response_id") if isinstance(response_metadata, dict) else None
         )
 
         if response_metadata is not None:
@@ -93,24 +91,30 @@ class MockLLMServiceWithReasoning(MockLLMService):
         """Yield reasoning_content deltas followed by text deltas."""
         for delta_text in self._reasoning_deltas:
             yield SimpleNamespace(
-                choices=[SimpleNamespace(
-                    delta=SimpleNamespace(reasoning_content=delta_text, content=None),
-                    finish_reason=None,
-                )]
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(reasoning_content=delta_text, content=None),
+                        finish_reason=None,
+                    )
+                ]
             )
         response_text = self.responses[0] if self.responses else "Done."
         for word in response_text.split():
             yield SimpleNamespace(
-                choices=[SimpleNamespace(
-                    delta=SimpleNamespace(content=word + " ", reasoning_content=None),
-                    finish_reason=None,
-                )]
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=word + " ", reasoning_content=None),
+                        finish_reason=None,
+                    )
+                ]
             )
         yield SimpleNamespace(
-            choices=[SimpleNamespace(
-                delta=SimpleNamespace(content=None, reasoning_content=None),
-                finish_reason="stop",
-            )]
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content=None, reasoning_content=None),
+                    finish_reason="stop",
+                )
+            ]
         )
 
 
@@ -121,9 +125,7 @@ class MockLLMServiceWithStaleResponseRecovery(MockLLMServiceWithReasoning):
 
     async def create_response(self, *args, response_metadata: dict[str, Any] | None = None, **kwargs):
         previous_response_id = (
-            response_metadata.get("previous_response_id")
-            if isinstance(response_metadata, dict)
-            else None
+            response_metadata.get("previous_response_id") if isinstance(response_metadata, dict) else None
         )
         self.previous_response_attempts.append(previous_response_id)
         if previous_response_id and len(self.previous_response_attempts) == 1:
@@ -146,7 +148,6 @@ def isolated_registry():
 
 
 class TestReasoningEventEmission:
-
     @pytest.mark.asyncio
     async def test_reasoning_summary_emitted_as_delta_event(self, isolated_registry):
         """When LLM returns reasoning_summary, chat() emits a delta with content_type='reasoning'."""
@@ -167,7 +168,8 @@ class TestReasoningEventEmission:
             events.append(event)
 
         reasoning_events = [
-            e for e in events
+            e
+            for e in events
             if e.type == EventType.DELTA
             and isinstance(e.metadata, EventMetadata)
             and e.metadata.content_type == "reasoning"
@@ -197,7 +199,8 @@ class TestReasoningEventEmission:
             events.append(event)
 
         reasoning_events = [
-            e for e in events
+            e
+            for e in events
             if e.type == EventType.DELTA
             and isinstance(e.metadata, EventMetadata)
             and e.metadata.content_type == "reasoning"
@@ -221,7 +224,8 @@ class TestReasoningEventEmission:
             events.append(event)
 
         reasoning_events = [
-            e for e in events
+            e
+            for e in events
             if e.type == EventType.DELTA
             and isinstance(e.metadata, EventMetadata)
             and getattr(e.metadata, "content_type", None) == "reasoning"
@@ -248,7 +252,8 @@ class TestReasoningEventEmission:
             events.append(event)
 
         reasoning_events = [
-            e for e in events
+            e
+            for e in events
             if e.type == EventType.DELTA
             and isinstance(e.metadata, EventMetadata)
             and e.metadata.content_type == "reasoning"
@@ -279,14 +284,13 @@ class TestReasoningEventEmission:
             events.append(event)
 
         reasoning_events = [
-            e for e in events
+            e
+            for e in events
             if e.type == EventType.DELTA
             and isinstance(e.metadata, EventMetadata)
             and e.metadata.content_type == "reasoning"
         ]
-        assert len(reasoning_events) == 3, (
-            "Should have 3 streamed deltas, not 4 (no duplicate from completed summary)"
-        )
+        assert len(reasoning_events) == 3, "Should have 3 streamed deltas, not 4 (no duplicate from completed summary)"
 
     @pytest.mark.asyncio
     async def test_reasoning_summary_included_in_final_delta(self, isolated_registry):
@@ -307,7 +311,8 @@ class TestReasoningEventEmission:
             events.append(event)
 
         final_deltas = [
-            e for e in events
+            e
+            for e in events
             if e.type == EventType.DELTA and isinstance(e.content, dict) and "final_response" in e.content
         ]
         assert len(final_deltas) == 1
@@ -315,7 +320,6 @@ class TestReasoningEventEmission:
 
 
 class TestResponseIdChaining:
-
     @pytest.mark.asyncio
     async def test_response_id_stored_in_context(self, isolated_registry):
         """When LLM returns a response_id, it's stored in context custom metrics."""
@@ -361,9 +365,7 @@ class TestResponseIdChaining:
         mock_llm = MockLLMServiceWithReasoning(responses=["Recovered chain works."])
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent")
-        agent.memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kwargs: history
-        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kwargs: history)
 
         context = ExecutionContext(
             call_id="test_recover_chain",
@@ -409,9 +411,7 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent")
-        agent.memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kwargs: history
-        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kwargs: history)
 
         context = ExecutionContext(
             call_id="test_persist_meta",
@@ -462,9 +462,7 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent")
-        agent.memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kwargs: history
-        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kwargs: history)
 
         context = ExecutionContext(
             call_id="test_stale_chain",
@@ -522,9 +520,7 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
         agent = Agent(name="TestAgent")
-        agent.memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kwargs: history
-        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kwargs: history)
 
         context = ExecutionContext(
             call_id="test_interrupted_tool_turn",
@@ -682,9 +678,7 @@ class TestResponseIdChaining:
             name="TestAgent",
             llm_config={"model": "xai/grok-4", "temperature": 0.7},
         )
-        agent.memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kwargs: history
-        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kwargs: history)
 
         context = ExecutionContext(
             call_id="test_xai_persist_meta",
@@ -728,7 +722,6 @@ class TestResponseIdChaining:
 
 
 class TestReasoningContentPassback:
-
     @pytest.mark.asyncio
     async def test_reasoning_content_included_in_tool_use_history(self, isolated_registry):
         """When reasoning_content is returned with tool calls, it's included in the
@@ -749,9 +742,7 @@ class TestReasoningContentPassback:
         mock_tool_manager = Mock()
         mock_tool_manager.get_tool.return_value = None
         mock_memory_manager = AsyncMock()
-        mock_memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kw: history
-        )
+        mock_memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kw: history)
 
         executor = ToolExecutor(
             tool_manager=mock_tool_manager,
@@ -771,7 +762,8 @@ class TestReasoningContentPassback:
 
         # Find the assistant message in conversation history
         assistant_msgs = [
-            m for m in context.conversation_history
+            m
+            for m in context.conversation_history
             if (m.get("role") == MessageRole.ASSISTANT or str(m.get("role")) == "assistant")
         ]
         assert len(assistant_msgs) >= 1
@@ -797,9 +789,7 @@ class TestReasoningContentPassback:
         mock_tool_manager = Mock()
         mock_tool_manager.get_tool.return_value = None
         mock_memory_manager = AsyncMock()
-        mock_memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kw: history
-        )
+        mock_memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kw: history)
 
         executor = ToolExecutor(
             tool_manager=mock_tool_manager,
@@ -816,7 +806,8 @@ class TestReasoningContentPassback:
             pass
 
         assistant_msgs = [
-            m for m in context.conversation_history
+            m
+            for m in context.conversation_history
             if (m.get("role") == MessageRole.ASSISTANT or str(m.get("role")) == "assistant")
         ]
         assert len(assistant_msgs) >= 1
@@ -824,7 +815,6 @@ class TestReasoningContentPassback:
 
 
 class TestReasoningPersistence:
-
     @pytest.mark.asyncio
     async def test_reasoning_summary_persisted_separately_from_final_text(self, isolated_registry):
         """Reasoning is persisted as its own typed text segment instead of being mixed into the result."""
@@ -836,9 +826,7 @@ class TestReasoningPersistence:
         ServiceRegistry.register("llm_service", mock_llm)
 
         agent = Agent(name="TestAgent")
-        agent.memory_manager.manage_conversation_history = AsyncMock(
-            side_effect=lambda history, **kwargs: history
-        )
+        agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **kwargs: history)
 
         context = ExecutionContext(
             call_id="test_reasoning_persist",
@@ -871,13 +859,9 @@ class TestReasoningPersistence:
 
         calls = mock_record_text_segment.await_args_list
         reasoning_calls = [
-            call for call in calls
-            if (call.kwargs.get("extra_metadata") or {}).get("content_type") == "reasoning"
+            call for call in calls if (call.kwargs.get("extra_metadata") or {}).get("content_type") == "reasoning"
         ]
-        text_calls = [
-            call for call in calls
-            if call.kwargs.get("extra_metadata") is None
-        ]
+        text_calls = [call for call in calls if call.kwargs.get("extra_metadata") is None]
 
         assert len(reasoning_calls) == 1
         assert reasoning_calls[0].kwargs["content"] == "**Analyzing**\n\nThinking through the plan."

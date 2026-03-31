@@ -382,7 +382,7 @@ def test_universal_attachments_api_suite():
     print("=" * 50)
     print(f"   ✅ Passed: {passed}")
     print(f"   ❌ Failed: {failed}")
-    print(f"   📈 Success Rate: {passed/(passed+failed)*100:.1f}%" if (passed + failed) > 0 else "0%")
+    print(f"   📈 Success Rate: {passed / (passed + failed) * 100:.1f}%" if (passed + failed) > 0 else "0%")
 
     if failed == 0:
         print("   🎉 All universal attachment tests passed!")

@@ -19,8 +19,8 @@ class FakePreviousResponseNotFoundError(Exception):
 # previous_response_id support detection
 # ---------------------------------------------------------------------------
 
-class TestPreviousResponseIdSupport:
 
+class TestPreviousResponseIdSupport:
     def test_openai_supports(self):
         assert LiteLLMService._supports_previous_response_id("openai/gpt-5.2") is True
 
@@ -41,19 +41,19 @@ class TestPreviousResponseIdSupport:
 # Message conversion (chat-completions -> Responses API input)
 # ---------------------------------------------------------------------------
 
-class TestMessagesToResponsesInput:
 
+class TestMessagesToResponsesInput:
     def test_system_becomes_developer(self):
-        result = LiteLLMService._messages_to_responses_input(
-            [{"role": "system", "content": "You are helpful."}]
-        )
+        result = LiteLLMService._messages_to_responses_input([{"role": "system", "content": "You are helpful."}])
         assert result == [{"role": "developer", "content": "You are helpful."}]
 
     def test_user_and_assistant_passthrough(self):
-        result = LiteLLMService._messages_to_responses_input([
-            {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "hello"},
-        ])
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ]
+        )
         assert result == [
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": "hello"},
@@ -90,9 +90,11 @@ class TestMessagesToResponsesInput:
         ]
 
     def test_tool_message_to_function_call_output(self):
-        result = LiteLLMService._messages_to_responses_input([
-            {"role": "tool", "content": '{"temp": 72}', "tool_call_id": "call_abc"},
-        ])
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "tool", "content": '{"temp": 72}', "tool_call_id": "call_abc"},
+            ]
+        )
         assert result == [
             {"type": "function_call_output", "call_id": "call_abc", "output": '{"temp": 72}'},
         ]
@@ -100,9 +102,8 @@ class TestMessagesToResponsesInput:
     def test_enum_role_converted(self):
         class FakeRole:
             value = "user"
-        result = LiteLLMService._messages_to_responses_input(
-            [{"role": FakeRole(), "content": "test"}]
-        )
+
+        result = LiteLLMService._messages_to_responses_input([{"role": FakeRole(), "content": "test"}])
         assert result == [{"role": "user", "content": "test"}]
 
     def test_anthropic_reasoning_content_preserved_in_assistant_input(self):
@@ -129,9 +130,7 @@ class TestMessagesToResponsesInput:
         assert result == [
             {
                 "role": "assistant",
-                "content": (
-                    "<thinking>Need to inspect Salesforce before querying.</thinking>"
-                ),
+                "content": ("<thinking>Need to inspect Salesforce before querying.</thinking>"),
             },
             {
                 "type": "function_call",
@@ -146,15 +145,27 @@ class TestMessagesToResponsesInput:
 # Tool format conversion (chat-completions -> Responses API)
 # ---------------------------------------------------------------------------
 
-class TestToolsToResponsesFormat:
 
+class TestToolsToResponsesFormat:
     def test_converts_chat_completions_format(self):
         tools = [
-            {"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}},
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "Get weather",
+                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                },
+            },
         ]
         result = LiteLLMService._tools_to_responses_format(tools)
         assert result == [
-            {"type": "function", "name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}},
+            {
+                "type": "function",
+                "name": "get_weather",
+                "description": "Get weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            },
         ]
 
     def test_passes_through_already_flat_format(self):
@@ -172,11 +183,12 @@ class TestToolsToResponsesFormat:
 # Stream adapter (Responses API events -> chat-completion chunks)
 # ---------------------------------------------------------------------------
 
-class TestStreamAdapter:
 
+class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_text_deltas_normalized(self):
         """Text deltas appear as chunk.choices[0].delta.content."""
+
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", delta="Hello ")
             yield SimpleNamespace(type="response.output_text.delta", delta="world")
@@ -203,6 +215,7 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_text_part_boundary_inserts_paragraph_break(self):
         """Distinct content parts are separated by paragraph breaks, not concatenated raw."""
+
         async def fake_stream():
             yield SimpleNamespace(
                 type="response.output_text.delta",
@@ -234,15 +247,12 @@ class TestStreamAdapter:
             chunks.append(chunk)
 
         assembled = "".join(c.choices[0].delta.content for c in chunks)
-        assert assembled == (
-            "One shot.\n\n"
-            "I’m checking the remaining two runs now.\n\n"
-            "Quick update: Nvidia is done."
-        )
+        assert assembled == ("One shot.\n\nI’m checking the remaining two runs now.\n\nQuick update: Nvidia is done.")
 
     @pytest.mark.asyncio
     async def test_single_content_part_has_no_extra_separator(self):
         """A single content part (the common case) produces no separator."""
+
         async def fake_stream():
             yield SimpleNamespace(
                 type="response.output_text.delta",
@@ -273,6 +283,7 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_text_part_boundary_preserves_markdown_and_cjk(self):
         """Paragraph break is safe for markdown formatting and CJK text."""
+
         async def fake_stream():
             yield SimpleNamespace(
                 type="response.output_text.delta",
@@ -303,6 +314,7 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_tool_calls_emitted_as_final_chunk(self):
         """Tool calls are accumulated and emitted as one chunk after stream ends."""
+
         async def fake_stream():
             yield SimpleNamespace(
                 type="response.output_item.added",
@@ -366,6 +378,7 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_tool_call_dict_item_merges_call_id_after_argument_deltas(self):
         """Raw dict items from LiteLLM fallback still produce the real Responses API call_id."""
+
         async def fake_stream():
             yield SimpleNamespace(
                 type="response.function_call_arguments.delta",
@@ -416,6 +429,7 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_reasoning_summary_from_native_format(self):
         """Native providers surface reasoning as summary[].text in response.completed."""
+
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", delta="Four")
             yield SimpleNamespace(
@@ -444,6 +458,7 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_reasoning_summary_from_bridge_format(self):
         """LiteLLM bridge surfaces reasoning as content[].text (not summary)."""
+
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", delta="Four")
             yield SimpleNamespace(
@@ -470,11 +485,13 @@ class TestStreamAdapter:
     @pytest.mark.asyncio
     async def test_reasoning_deltas_surfaced_as_reasoning_content(self):
         """Bridge emits reasoning_summary_text.delta events as delta.reasoning_content."""
+
         async def fake_stream():
             yield SimpleNamespace(type="response.reasoning_summary_text.delta", delta="Think")
             yield SimpleNamespace(type="response.reasoning_summary_text.delta", delta="ing...")
             yield SimpleNamespace(
-                type="response.output_text.delta", delta="Answer",
+                type="response.output_text.delta",
+                delta="Answer",
             )
             yield SimpleNamespace(
                 type="response.completed",
@@ -496,8 +513,8 @@ class TestStreamAdapter:
 # create_response() -- all providers go through aresponses()
 # ---------------------------------------------------------------------------
 
-class TestCreateResponse:
 
+class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_anthropic_calls_aresponses(self):
         """Anthropic models now go through aresponses() (LiteLLM bridges internally)."""
@@ -599,9 +616,7 @@ class TestCreateResponse:
             assert call_kwargs["input"] == [
                 {
                     "role": "assistant",
-                    "content": (
-                        "<thinking>I should inspect Salesforce before querying.</thinking>"
-                    ),
+                    "content": ("<thinking>I should inspect Salesforce before querying.</thinking>"),
                 },
                 {
                     "type": "function_call",
@@ -797,9 +812,7 @@ class TestCreateResponse:
 
         with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(
-                side_effect=FakePreviousResponseNotFoundError(
-                    "Response with id=resp_prev not found"
-                )
+                side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
             )
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60

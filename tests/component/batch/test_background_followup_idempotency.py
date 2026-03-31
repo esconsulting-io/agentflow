@@ -91,7 +91,8 @@ async def test_background_followup_re_raises_non_duplicate_insert_errors():
         patch(
             "framework.batch.processor.ConversationService.add_user_message_part",
             new=AsyncMock(side_effect=RuntimeError("database unavailable")),
-        ),pytest.raises(RuntimeError, match="database unavailable")
+        ),
+        pytest.raises(RuntimeError, match="database unavailable"),
     ):
         await _trigger_agent_background_followup(
             job_id="job_123",

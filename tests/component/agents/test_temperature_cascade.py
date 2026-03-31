@@ -114,9 +114,9 @@ class TestTemperatureCascade:
         request = BaseAgentRequest(message="Test message", conversation_id="test-conv", message_id="test-msg")
 
         # Should default to None
-        assert (
-            request.temperature_override is None
-        ), f"Expected temperature_override=None by default, got {request.temperature_override}"
+        assert request.temperature_override is None, (
+            f"Expected temperature_override=None by default, got {request.temperature_override}"
+        )
 
         # Test explicit setting
         request_with_temp = BaseAgentRequest(
@@ -126,9 +126,9 @@ class TestTemperatureCascade:
             temperature_override=0.9,
         )
 
-        assert (
-            request_with_temp.temperature_override == 0.9
-        ), f"Expected temperature_override=0.9 when set, got {request_with_temp.temperature_override}"
+        assert request_with_temp.temperature_override == 0.9, (
+            f"Expected temperature_override=0.9 when set, got {request_with_temp.temperature_override}"
+        )
 
         print("✅ BaseAgentRequest temperature_override handling works correctly")
 
@@ -160,9 +160,9 @@ class TestTemperatureCascade:
         # Restore original method
         self.test_sub_agent.run = original_run
 
-        assert (
-            temperature_received == test_temperature
-        ), f"Expected temperature {test_temperature} to be passed to sub-agent run, got {temperature_received}"
+        assert temperature_received == test_temperature, (
+            f"Expected temperature {test_temperature} to be passed to sub-agent run, got {temperature_received}"
+        )
 
         print(f"✅ Temperature {test_temperature} correctly passed to sub-agent")
 
@@ -176,27 +176,27 @@ class TestTemperatureCascade:
 
         # Check Agent._do signature
         agent_do_sig = inspect.signature(self.master_agent._do)
-        assert (
-            "temperature_override" in agent_do_sig.parameters
-        ), "Agent._do method should accept temperature_override parameter"
+        assert "temperature_override" in agent_do_sig.parameters, (
+            "Agent._do method should accept temperature_override parameter"
+        )
 
         # Check Agent.chat signature
         agent_chat_sig = inspect.signature(self.master_agent.chat)
-        assert (
-            "temperature_override" in agent_chat_sig.parameters
-        ), "Agent.chat method should accept temperature_override parameter"
+        assert "temperature_override" in agent_chat_sig.parameters, (
+            "Agent.chat method should accept temperature_override parameter"
+        )
 
         # Check SubAgent.execute_as_tool signature
         sub_agent_execute_sig = inspect.signature(self.test_sub_agent.execute_as_tool)
-        assert (
-            "temperature" in sub_agent_execute_sig.parameters
-        ), "SubAgent.execute_as_tool method should accept temperature parameter"
+        assert "temperature" in sub_agent_execute_sig.parameters, (
+            "SubAgent.execute_as_tool method should accept temperature parameter"
+        )
 
         # Check ToolExecutor.execute signature
         tool_calls_sig = inspect.signature(ToolExecutor.execute)
-        assert (
-            "temperature_override" in tool_calls_sig.parameters
-        ), "ToolExecutor.execute method should accept temperature_override parameter"
+        assert "temperature_override" in tool_calls_sig.parameters, (
+            "ToolExecutor.execute method should accept temperature_override parameter"
+        )
 
         print("✅ All agent methods have correct temperature parameter signatures")
 
@@ -223,9 +223,9 @@ class TestTemperatureCascade:
 
         # Verify key components exist
         test_request = BaseAgentRequest(message="test", conversation_id="test", message_id="test")
-        assert hasattr(
-            test_request, "temperature_override"
-        ), "BaseAgentRequest instances should have temperature_override field"
+        assert hasattr(test_request, "temperature_override"), (
+            "BaseAgentRequest instances should have temperature_override field"
+        )
 
         # The fix ensures temperature flows through all these steps
         print("✅ Temperature cascade chain is theoretically sound")
@@ -287,9 +287,9 @@ class TestTemperatureCascade:
 
             # Verify that temperature override was applied
             if captured_config:
-                assert (
-                    captured_config.get("temperature") == test_temp
-                ), f"Expected temperature {test_temp} in LLM config, got {captured_config.get('temperature')}"
+                assert captured_config.get("temperature") == test_temp, (
+                    f"Expected temperature {test_temp} in LLM config, got {captured_config.get('temperature')}"
+                )
                 print(f"✅ Temperature override {test_temp} correctly applied to LLM config")
             else:
                 print("ℹ️  LLM config capture test skipped (no service available)")

@@ -317,9 +317,9 @@ class TestVerboseIntegration:
         print(f"📊 Verbose=False sources: {verbose_false_analysis['by_source']}")
 
         # Assertions
-        assert (
-            verbose_true_analysis["by_type"]["start"] >= verbose_false_analysis["by_type"]["start"]
-        ), "verbose=True should show more or equal START events"
+        assert verbose_true_analysis["by_type"]["start"] >= verbose_false_analysis["by_type"]["start"], (
+            "verbose=True should show more or equal START events"
+        )
 
         assert verbose_false_analysis["by_type"]["start"] == 0, "verbose=False should show no START events"
 

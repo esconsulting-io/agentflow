@@ -152,15 +152,18 @@ def test_update_artifact_state_uses_atomic_previous_state_for_action_context():
         state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state_for_user_with_previous",
-        new=AsyncMock(return_value=(updated, {"sent": False})),
-    ) as update_mock, patch.object(
-        artifacts,
-        "_write_action_context_if_transitioned",
-        new=AsyncMock(),
-    ) as write_context_mock:
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_for_user_with_previous",
+            new=AsyncMock(return_value=(updated, {"sent": False})),
+        ) as update_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ) as write_context_mock,
+    ):
         response = client.patch(
             "/artifacts/art_state_sent/state",
             json={"state": {"sent": True, "sent_at": "2026-03-29T12:00:00Z"}},
@@ -186,19 +189,23 @@ def test_create_task_from_artifact_is_one_shot_when_already_created():
         state={"created": True, "task_uuid": "task_123"},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=existing),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(),
-    ) as execute_graphql_mock:
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(),
+        ) as execute_graphql_mock,
+    ):
         response = client.post(
             "/artifacts/art_task_done/create-task",
             json={"name": "Follow up"},
@@ -222,19 +229,23 @@ def test_create_task_from_artifact_returns_in_progress_when_creating():
         state={"creating": True, "creating_at": datetime.now(timezone.utc).isoformat()},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=in_progress),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(),
-    ) as execute_graphql_mock:
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=in_progress),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(),
+        ) as execute_graphql_mock,
+    ):
         response = client.post(
             "/artifacts/art_task_creating/create-task",
             json={"name": "Follow up"},
@@ -257,23 +268,28 @@ def test_create_task_from_artifact_rejects_blank_record_id():
         state={},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=draft),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state",
-        new=AsyncMock(return_value=draft),
-    ) as update_state_mock, patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(),
-    ) as execute_graphql_mock:
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ) as update_state_mock,
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(),
+        ) as execute_graphql_mock,
+    ):
         response = client.post(
             "/artifacts/art_task_record/create-task",
             json={
@@ -304,37 +320,43 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
         state={"created": True, "task_uuid": "task_abc123", "creating": False},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=draft),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state",
-        new=AsyncMock(return_value=draft),
-    ) as update_state_mock, patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state_with_previous",
-        new=AsyncMock(return_value=(created, {})),
-    ) as update_state_with_previous_mock, patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(
-            return_value={
-                "newTask": {
-                    "task": {
-                        "uuid": "task_abc123",
-                        "name": "Follow up",
-                        "dueAt": None,
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ) as update_state_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(created, {})),
+        ) as update_state_with_previous_mock,
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(
+                return_value={
+                    "newTask": {
+                        "task": {
+                            "uuid": "task_abc123",
+                            "name": "Follow up",
+                            "dueAt": None,
+                        }
                     }
                 }
-            }
-        ),
-    ) as execute_graphql_mock:
+            ),
+        ) as execute_graphql_mock,
+    ):
         response = client.post(
             "/artifacts/art_task_new/create-task",
             json={
@@ -381,39 +403,44 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
         state={},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=draft),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state_with_previous",
-        new=AsyncMock(return_value=(draft, {})),
-    ) as update_state_mock, patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(
-            return_value={
-                "upsertAgentScheduledTask": {
-                    "uuid": "sched_abc123",
-                    "name": "Follow up",
-                    "instructions": "Check pipeline health.",
-                    "scheduleKind": "RECURRING",
-                    "schedule": "0 9 * * 1-5",
-                    "timezone": "America/New_York",
-                    "active": True,
-                    "lastRunAt": None,
-                    "nextRunAt": "2026-03-09T13:00:00Z",
-                    "lastError": None,
-                    "updatedAt": "2026-03-07T12:00:00Z",
-                }
-            }
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
         ),
-    ) as execute_graphql_mock:
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(draft, {})),
+        ) as update_state_mock,
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(
+                return_value={
+                    "upsertAgentScheduledTask": {
+                        "uuid": "sched_abc123",
+                        "name": "Follow up",
+                        "instructions": "Check pipeline health.",
+                        "scheduleKind": "RECURRING",
+                        "schedule": "0 9 * * 1-5",
+                        "timezone": "America/New_York",
+                        "active": True,
+                        "lastRunAt": None,
+                        "nextRunAt": "2026-03-09T13:00:00Z",
+                        "lastError": None,
+                        "updatedAt": "2026-03-07T12:00:00Z",
+                    }
+                }
+            ),
+        ) as execute_graphql_mock,
+    ):
         response = client.post(
             "/artifacts/art_sched_new/scheduled-task",
             json={
@@ -465,39 +492,44 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
         state={"scheduled_task_uuid": "sched_toggle_123", "active": True},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=draft),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state_with_previous",
-        new=AsyncMock(return_value=(draft, {})),
-    ) as update_state_mock, patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(
-            return_value={
-                "toggleAgentScheduledTaskActive": {
-                    "uuid": "sched_toggle_123",
-                    "name": "Follow up",
-                    "instructions": "Check pipeline health.",
-                    "scheduleKind": "RECURRING",
-                    "schedule": "0 9 * * 1-5",
-                    "timezone": "America/New_York",
-                    "active": False,
-                    "lastRunAt": None,
-                    "nextRunAt": "2026-03-09T13:00:00Z",
-                    "lastError": None,
-                    "updatedAt": "2026-03-07T12:05:00Z",
-                }
-            }
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
         ),
-    ) as execute_graphql_mock:
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(draft, {})),
+        ) as update_state_mock,
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(
+                return_value={
+                    "toggleAgentScheduledTaskActive": {
+                        "uuid": "sched_toggle_123",
+                        "name": "Follow up",
+                        "instructions": "Check pipeline health.",
+                        "scheduleKind": "RECURRING",
+                        "schedule": "0 9 * * 1-5",
+                        "timezone": "America/New_York",
+                        "active": False,
+                        "lastRunAt": None,
+                        "nextRunAt": "2026-03-09T13:00:00Z",
+                        "lastError": None,
+                        "updatedAt": "2026-03-07T12:05:00Z",
+                    }
+                }
+            ),
+        ) as execute_graphql_mock,
+    ):
         response = client.post(
             "/artifacts/art_sched_toggle/scheduled-task/active",
             json={"active": False},
@@ -527,23 +559,28 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
         state={"scheduled_task_uuid": "sched_delete_123", "active": True},
     )
 
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(return_value=draft),
-    ), patch.object(
-        artifacts,
-        "require_conversation_access",
-        new=AsyncMock(return_value=None),
-    ), patch.object(
-        artifacts.ArtifactService,
-        "update_artifact_state_with_previous",
-        new=AsyncMock(return_value=(draft, {})),
-    ) as update_state_mock, patch.object(
-        artifacts,
-        "execute_graphql",
-        new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
-    ) as execute_graphql_mock:
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(draft, {})),
+        ) as update_state_mock,
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
+        ) as execute_graphql_mock,
+    ):
         response = client.delete("/artifacts/art_sched_delete/scheduled-task")
 
     assert response.status_code == 200

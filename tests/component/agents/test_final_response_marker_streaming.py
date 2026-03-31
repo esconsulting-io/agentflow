@@ -112,11 +112,7 @@ async def test_marker_only_final_response_preserves_text_and_tool_order():
             events.append(event)
 
     root_text_deltas = [
-        e
-        for e in events
-        if e.type == EventType.DELTA
-        and e.call_id == "root_call"
-        and isinstance(e.content, str)
+        e for e in events if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     ]
     assert [e.content for e in root_text_deltas] == [
         "I can pull any section you want.",
@@ -124,19 +120,14 @@ async def test_marker_only_final_response_preserves_text_and_tool_order():
     ]
 
     first_text_idx = next(
-        i for i, e in enumerate(events)
+        i
+        for i, e in enumerate(events)
         if e.type == EventType.DELTA and e.call_id == "root_call" and e.content == "I can pull any section you want."
     )
-    tool_start_idx = next(
-        i for i, e in enumerate(events)
-        if e.type == EventType.START and e.call_id == "tool_1"
-    )
+    tool_start_idx = next(i for i, e in enumerate(events) if e.type == EventType.START and e.call_id == "tool_1")
     assert first_text_idx < tool_start_idx
 
-    root_end = next(
-        e for e in reversed(events)
-        if e.type == EventType.END and e.call_id == "root_call"
-    )
+    root_end = next(e for e in reversed(events) if e.type == EventType.END and e.call_id == "root_call")
     assert isinstance(root_end.content, dict)
     result_text = root_end.content.get("result", "")
     assert "I can pull any section you want." in result_text
@@ -171,19 +162,13 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
         ):
             pass
 
-    persisted_contents = [
-        call.kwargs.get("content")
-        for call in record_text_segment.await_args_list
-    ]
+    persisted_contents = [call.kwargs.get("content") for call in record_text_segment.await_args_list]
     assert persisted_contents == [
         "I can pull any section you want.",
         "Here is what is in the guide at a high level.",
     ]
 
-    persisted_parent_ids = [
-        call.kwargs.get("parent_call_id")
-        for call in record_text_segment.await_args_list
-    ]
+    persisted_parent_ids = [call.kwargs.get("parent_call_id") for call in record_text_segment.await_args_list]
     assert persisted_parent_ids == [None, None]
 
     persisted_seqs = [call.kwargs.get("seq") for call in record_text_segment.await_args_list]

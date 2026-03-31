@@ -94,8 +94,8 @@ class PlanningIntegrationTest:
 
         # Verify all steps have simple numeric content
         for i, step in enumerate(result["plan_steps"]):
-            expected_start = f"Step {i+1}:"
-            assert step.startswith(expected_start), f"Step {i+1} should start with '{expected_start}'"
+            expected_start = f"Step {i + 1}:"
+            assert step.startswith(expected_start), f"Step {i + 1} should start with '{expected_start}'"
 
         print("✅ All steps properly formatted")
         return result

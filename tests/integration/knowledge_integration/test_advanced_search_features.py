@@ -532,15 +532,15 @@ class TestAdvancedSearchFeatures:
             print(f"   Issues: {', '.join(facet_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            facet_accuracy["facet_accuracy"] >= 0.8
-        ), f"Facet generation accuracy too low: {facet_accuracy['facet_accuracy']:.3f}"
-        assert (
-            facet_accuracy["coverage_score"] >= 0.9
-        ), f"Facet coverage incomplete: {facet_accuracy['coverage_score']:.3f}"
-        assert (
-            facet_accuracy["correctness_score"] >= 0.8
-        ), f"Facet correctness too low: {facet_accuracy['correctness_score']:.3f}"
+        assert facet_accuracy["facet_accuracy"] >= 0.8, (
+            f"Facet generation accuracy too low: {facet_accuracy['facet_accuracy']:.3f}"
+        )
+        assert facet_accuracy["coverage_score"] >= 0.9, (
+            f"Facet coverage incomplete: {facet_accuracy['coverage_score']:.3f}"
+        )
+        assert facet_accuracy["correctness_score"] >= 0.8, (
+            f"Facet correctness too low: {facet_accuracy['correctness_score']:.3f}"
+        )
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert facet_accuracy["overall_quality"] in [
@@ -628,23 +628,23 @@ class TestAdvancedSearchFeatures:
         )
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            pdf_accuracy["filtering_accuracy"] >= 0.9
-        ), f"PDF filtering accuracy too low: {pdf_accuracy['filtering_accuracy']:.3f}"
-        assert (
-            ai_accuracy["filtering_accuracy"] >= 0.9
-        ), f"AI filtering accuracy too low: {ai_accuracy['filtering_accuracy']:.3f}"
-        assert (
-            score_accuracy["filtering_accuracy"] >= 0.9
-        ), f"Score filtering accuracy too low: {score_accuracy['filtering_accuracy']:.3f}"
-        assert (
-            combined_accuracy["filtering_accuracy"] >= 0.9
-        ), f"Combined filtering accuracy too low: {combined_accuracy['filtering_accuracy']:.3f}"
+        assert pdf_accuracy["filtering_accuracy"] >= 0.9, (
+            f"PDF filtering accuracy too low: {pdf_accuracy['filtering_accuracy']:.3f}"
+        )
+        assert ai_accuracy["filtering_accuracy"] >= 0.9, (
+            f"AI filtering accuracy too low: {ai_accuracy['filtering_accuracy']:.3f}"
+        )
+        assert score_accuracy["filtering_accuracy"] >= 0.9, (
+            f"Score filtering accuracy too low: {score_accuracy['filtering_accuracy']:.3f}"
+        )
+        assert combined_accuracy["filtering_accuracy"] >= 0.9, (
+            f"Combined filtering accuracy too low: {combined_accuracy['filtering_accuracy']:.3f}"
+        )
 
         # Relevance improvement should be positive (filtered results more relevant)
-        assert (
-            score_accuracy["relevance_improvement"] >= 0
-        ), f"Score filtering didn't improve relevance: {score_accuracy['relevance_improvement']:.3f}"
+        assert score_accuracy["relevance_improvement"] >= 0, (
+            f"Score filtering didn't improve relevance: {score_accuracy['relevance_improvement']:.3f}"
+        )
 
         print("✅ Faceted filtering working correctly")
         print(f"   PDF filter: {len(pdf_results)} results")
@@ -707,8 +707,9 @@ class TestAdvancedSearchFeatures:
             },
             {
                 "sort_by": "size",
-                "validation": lambda results: results[0]["metadata"]["file_size"]
-                >= results[-1]["metadata"]["file_size"],
+                "validation": lambda results: (
+                    results[0]["metadata"]["file_size"] >= results[-1]["metadata"]["file_size"]
+                ),
                 "description": "Results sorted by file size descending",
             },
         ]

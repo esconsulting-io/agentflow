@@ -311,9 +311,9 @@ class TestToolCapabilityRegistration:
         retrieval_tools_count = sum(
             1 for name in tool_names if "retrieval" in name.lower() or "knowledge" in name.lower()
         )
-        assert (
-            retrieval_tools_count >= 1
-        ), f"Should have at least one retrieval-related tool. Available tools: {tool_names}"
+        assert retrieval_tools_count >= 1, (
+            f"Should have at least one retrieval-related tool. Available tools: {tool_names}"
+        )
 
     def test_multiple_capabilities_tool_registration(self, full_test_environment):
         """Test that multiple capabilities register appropriate tools."""

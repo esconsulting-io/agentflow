@@ -203,7 +203,7 @@ class ProgressTracker:
             if self.completed > 0:
                 avg_time = elapsed / self.completed
                 eta = (self.total_tests - self.completed) * avg_time
-                eta_str = f"{eta:.0f}s" if eta < 60 else f"{eta/60:.1f}m"
+                eta_str = f"{eta:.0f}s" if eta < 60 else f"{eta / 60:.1f}m"
             else:
                 eta_str = "unknown"
 
@@ -213,7 +213,7 @@ class ProgressTracker:
             bar = "█" * filled + "░" * (bar_width - filled)
 
             print(
-                f"\r[{bar}] {progress*100:.1f}% | {self.completed}/{self.total_tests} | ETA: {eta_str}",
+                f"\r[{bar}] {progress * 100:.1f}% | {self.completed}/{self.total_tests} | ETA: {eta_str}",
                 end="",
                 flush=True,
             )
@@ -1007,7 +1007,7 @@ class UnifiedTestRunner:
             print(f"\n⚠️  PERFORMANCE WARNINGS ({len(slow_tests)} slow tests):")
             for result in slow_tests:
                 threshold = thresholds.get(result.test_file.category.value, 60.0)
-                print(f"   📈 {result.test_file.name}: {result.duration:.1f}s " f"(threshold: {threshold:.1f}s)")
+                print(f"   📈 {result.test_file.name}: {result.duration:.1f}s (threshold: {threshold:.1f}s)")
 
         # Final status
         if suite.failed == 0 and suite.errors == 0 and suite.timeouts == 0:

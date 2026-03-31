@@ -32,7 +32,7 @@ async def test_create_dynamic_subagent():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant = await db.create_tenant(tenant)
 
@@ -44,7 +44,7 @@ async def test_create_dynamic_subagent():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     user = await db.create_user(user)
 
@@ -95,7 +95,7 @@ async def test_dynamic_subagent_reconstruction():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant = await db.create_tenant(tenant)
 
@@ -107,7 +107,7 @@ async def test_dynamic_subagent_reconstruction():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     user = await db.create_user(user)
 
@@ -130,7 +130,7 @@ async def test_dynamic_subagent_reconstruction():
 
     assert reconstructed is not None
     assert reconstructed.name == "Test Research Agent"
-    assert hasattr(reconstructed, '_db_agent_id')
+    assert hasattr(reconstructed, "_db_agent_id")
     assert reconstructed._db_agent_id == sub_agent_config.agent_id
 
     # Verify tools were loaded
@@ -157,7 +157,7 @@ async def test_subagent_tenant_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant2 = TenantData(
         id=str(uuid.uuid4()),
@@ -166,7 +166,7 @@ async def test_subagent_tenant_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant1 = await db.create_tenant(tenant1)
     tenant2 = await db.create_tenant(tenant2)
@@ -179,7 +179,7 @@ async def test_subagent_tenant_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     user2 = UserData(
         id=str(uuid.uuid4()),
@@ -189,7 +189,7 @@ async def test_subagent_tenant_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     user1 = await db.create_user(user1)
     user2 = await db.create_user(user2)
@@ -262,7 +262,7 @@ async def test_cannot_edit_system_subagents():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant = await db.create_tenant(tenant)
 
@@ -296,7 +296,7 @@ async def test_subagent_tool_assignments():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant = await db.create_tenant(tenant)
 
@@ -308,7 +308,7 @@ async def test_subagent_tool_assignments():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     user = await db.create_user(user)
 
@@ -326,7 +326,7 @@ async def test_subagent_tool_assignments():
     )
 
     # Verify tool_assignments in metadata
-    assert sub_agent.metadata.get('tool_assignments') == ["get_weather", "search_web"]
+    assert sub_agent.metadata.get("tool_assignments") == ["get_weather", "search_web"]
 
     # Update tool assignments
     updated = await SubAgentService.update_sub_agent(
@@ -336,7 +336,7 @@ async def test_subagent_tool_assignments():
     )
 
     assert updated is not None
-    assert updated.metadata.get('tool_assignments') == ["get_weather", "create_task", "search_web"]
+    assert updated.metadata.get("tool_assignments") == ["get_weather", "create_task", "search_web"]
     assert updated.tool_count == 3
 
     # Cleanup
@@ -356,8 +356,7 @@ async def test_get_available_tools():
     # Check tool structure
     if tools:
         tool = tools[0]
-        assert 'name' in tool
-        assert 'description' in tool
+        assert "name" in tool
+        assert "description" in tool
 
     print(f"✅ Found {len(tools)} available tools in registry")
-

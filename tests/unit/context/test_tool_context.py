@@ -71,4 +71,3 @@ def test_set_full_context_requires_user_id():
             tenant_id="tenant-a",
             user_id=None,
         )
-

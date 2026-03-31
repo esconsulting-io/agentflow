@@ -324,9 +324,9 @@ class TestCancellationCore:
         assert deregistration_time < 5.0  # Should complete in under 5 seconds
 
         print("Performance results:")
-        print(f"  Registration: {registration_time:.3f}s ({num_operations/registration_time:.0f} ops/sec)")
-        print(f"  Cancellation: {cancellation_time:.3f}s ({num_operations/cancellation_time:.0f} ops/sec)")
-        print(f"  Deregistration: {deregistration_time:.3f}s ({num_operations/deregistration_time:.0f} ops/sec)")
+        print(f"  Registration: {registration_time:.3f}s ({num_operations / registration_time:.0f} ops/sec)")
+        print(f"  Cancellation: {cancellation_time:.3f}s ({num_operations / cancellation_time:.0f} ops/sec)")
+        print(f"  Deregistration: {deregistration_time:.3f}s ({num_operations / deregistration_time:.0f} ops/sec)")
 
 
 # ========================================

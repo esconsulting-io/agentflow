@@ -64,9 +64,9 @@ class TestVisionModelDetection:
         vision_constant_types.sort()
         expected_constant_types.sort()
 
-        assert set(vision_constant_types) >= set(
-            expected_constant_types
-        ), f"VISION_FILE_TYPES {vision_constant_types} should include all image types {expected_constant_types}"
+        assert set(vision_constant_types) >= set(expected_constant_types), (
+            f"VISION_FILE_TYPES {vision_constant_types} should include all image types {expected_constant_types}"
+        )
 
         # Test that the create_vision_message function uses consistent file type checking
         # This test ensures the bug we just fixed doesn't happen again
@@ -99,12 +99,12 @@ class TestVisionModelDetection:
                 result = create_vision_message("test", [test_attachment], True, "auto")
 
                 # Should be list (vision) not string (text fallback) for image files
-                assert isinstance(
-                    result, list
-                ), f"File type {file_type} should trigger vision formatting, got text fallback"
-                assert (
-                    len(result) == 2
-                ), f"File type {file_type} should create text + image parts, got {len(result)} parts"
+                assert isinstance(result, list), (
+                    f"File type {file_type} should trigger vision formatting, got text fallback"
+                )
+                assert len(result) == 2, (
+                    f"File type {file_type} should create text + image parts, got {len(result)} parts"
+                )
 
     def test_supports_vision_model(self):
         """Test vision model support detection."""

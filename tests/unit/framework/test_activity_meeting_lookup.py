@@ -443,31 +443,42 @@ async def test_query_activity_timeline_contact_scope_resolves_email(monkeypatch)
             }
 
         if name == "SearchSynclyEmails":
-            return {"searchSynclyEmails": {"data": [
-                {
-                    "emailId": "msg_1",
-                    "messageTimestamp": "2026-03-01T12:00:00Z",
-                    "subject": "Hello",
-                    "direction": "OUTBOUND",
-                    "from": [{"email": "rep@example.com"}],
-                    "to": [{"email": "jane@acme.com"}],
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "msg_1",
+                            "messageTimestamp": "2026-03-01T12:00:00Z",
+                            "subject": "Hello",
+                            "direction": "OUTBOUND",
+                            "from": [{"email": "rep@example.com"}],
+                            "to": [{"email": "jane@acme.com"}],
+                        }
+                    ],
+                    "pagination": {"total": 1},
                 }
-            ], "pagination": {"total": 1}}}
+            }
 
         if name == "SearchSynclyMeetings":
-            return {"searchSynclyMeetings": {"data": [
-                {
-                    "uuid": "mtg_1",
-                    "name": "Sync",
-                    "startDateTime": "2026-03-02T15:00:00Z",
-                    "endDateTime": "2026-03-02T15:30:00Z",
+            return {
+                "searchSynclyMeetings": {
+                    "data": [
+                        {
+                            "uuid": "mtg_1",
+                            "name": "Sync",
+                            "startDateTime": "2026-03-02T15:00:00Z",
+                            "endDateTime": "2026-03-02T15:30:00Z",
+                        }
+                    ]
                 }
-            ]}}
+            }
 
         if name == "MeetingsByUuids":
-            return {"meetingsByUuids": [
-                {"uuid": "mtg_1", "attendees": [{"email": "jane@acme.com"}]},
-            ]}
+            return {
+                "meetingsByUuids": [
+                    {"uuid": "mtg_1", "attendees": [{"email": "jane@acme.com"}]},
+                ]
+            }
 
         raise AssertionError(f"Unexpected operation {name}")
 
@@ -495,16 +506,32 @@ async def test_query_activity_timeline_contact_scope_filters_meetings_by_attende
             return {"searchSynclyEmails": {"data": [], "pagination": {"total": 0}}}
 
         if name == "SearchSynclyMeetings":
-            return {"searchSynclyMeetings": {"data": [
-                {"uuid": "mtg_keep", "name": "With Jane", "startDateTime": "2026-03-02T15:00:00Z", "endDateTime": "2026-03-02T15:30:00Z"},
-                {"uuid": "mtg_drop", "name": "Internal Only", "startDateTime": "2026-03-01T10:00:00Z", "endDateTime": "2026-03-01T10:30:00Z"},
-            ]}}
+            return {
+                "searchSynclyMeetings": {
+                    "data": [
+                        {
+                            "uuid": "mtg_keep",
+                            "name": "With Jane",
+                            "startDateTime": "2026-03-02T15:00:00Z",
+                            "endDateTime": "2026-03-02T15:30:00Z",
+                        },
+                        {
+                            "uuid": "mtg_drop",
+                            "name": "Internal Only",
+                            "startDateTime": "2026-03-01T10:00:00Z",
+                            "endDateTime": "2026-03-01T10:30:00Z",
+                        },
+                    ]
+                }
+            }
 
         if name == "MeetingsByUuids":
-            return {"meetingsByUuids": [
-                {"uuid": "mtg_keep", "attendees": [{"email": "jane@acme.com"}, {"email": "rep@example.com"}]},
-                {"uuid": "mtg_drop", "attendees": [{"email": "rep@example.com"}]},
-            ]}
+            return {
+                "meetingsByUuids": [
+                    {"uuid": "mtg_keep", "attendees": [{"email": "jane@acme.com"}, {"email": "rep@example.com"}]},
+                    {"uuid": "mtg_drop", "attendees": [{"email": "rep@example.com"}]},
+                ]
+            }
 
         raise AssertionError(f"Unexpected operation {name}")
 

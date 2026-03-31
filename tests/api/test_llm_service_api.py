@@ -97,9 +97,9 @@ class TestLLMServiceAPI:
         assert "15" in content, "LLM failed to calculate correct final inventory count (15)"
 
         # Must show reasoning steps
-        assert any(
-            word in content.lower() for word in ["step", "first", "then"]
-        ), "LLM must show step-by-step reasoning"
+        assert any(word in content.lower() for word in ["step", "first", "then"]), (
+            "LLM must show step-by-step reasoning"
+        )
 
         print("   ✅ LLM mathematical reasoning validation PASSED")
 
@@ -139,9 +139,9 @@ class TestLLMServiceAPI:
 
         # Must recognize that "some animals are pets" doesn't mean "all cats are pets"
         content_lower = content.lower()
-        assert any(
-            phrase in content_lower for phrase in ["not necessarily", "not definitely", "may be", "might be"]
-        ), "LLM must recognize logical distinction between 'some' and 'all'"
+        assert any(phrase in content_lower for phrase in ["not necessarily", "not definitely", "may be", "might be"]), (
+            "LLM must recognize logical distinction between 'some' and 'all'"
+        )
 
         print("   ✅ LLM logical reasoning validation PASSED")
 
@@ -252,9 +252,9 @@ class TestLLMServiceAPI:
         # CRITICAL: Streaming must be coherent and progressive
         assert streaming_validation["valid"], f"Streaming validation failed: {streaming_validation['issues']}"
         assert len(chunks) >= 3, "Must receive multiple streaming chunks"
-        assert (
-            streaming_validation["progression_found"] >= 4
-        ), "Must show some progressive counting (at least 4 numbers)"
+        assert streaming_validation["progression_found"] >= 4, (
+            "Must show some progressive counting (at least 4 numbers)"
+        )
 
         # Validate numbers appear in roughly chronological order
         numbers_found = []

@@ -42,8 +42,8 @@ class TestToolManagerFiltering:
                 "function": {
                     "name": f"tool_{i}",
                     "description": f"Test tool {i}",
-                    "parameters": {"type": "object", "properties": {}}
-                }
+                    "parameters": {"type": "object", "properties": {}},
+                },
             }
             self.mock_tools.append(mock_tool)
             self.tool_manager.register_tool(mock_tool)
@@ -56,58 +56,44 @@ class TestToolManagerFiltering:
 
     def test_get_filtered_tools_by_name(self):
         """Test filtering tools by name."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool_0", "tool_2"], format="names"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0", "tool_2"], format="names")
         expected = ["tool_0", "tool_2"]
         assert set(result) == set(expected)
 
     def test_get_filtered_tools_by_id(self):
         """Test filtering tools by ID."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool-id-0", "tool-id-2"], format="names"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool-id-0", "tool-id-2"], format="names")
         expected = ["tool_0", "tool_2"]
         assert set(result) == set(expected)
 
     def test_get_filtered_tools_mixed_name_and_id(self):
         """Test filtering tools by both name and ID."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool_0", "tool-id-2"], format="names"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0", "tool-id-2"], format="names")
         expected = ["tool_0", "tool_2"]
         assert set(result) == set(expected)
 
     def test_get_filtered_tools_invalid_filter(self):
         """Test filtering with invalid tool names/IDs returns empty list."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["nonexistent_tool"], format="names"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["nonexistent_tool"], format="names")
         assert result == []
 
     def test_get_filtered_tools_openai_format(self):
         """Test filtering tools returns correct OpenAI format."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool_0"], format="openai"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="openai")
         assert len(result) == 1
         assert result[0]["type"] == "function"
         assert result[0]["function"]["name"] == "tool_0"
 
     def test_get_filtered_tools_internal_format(self):
         """Test filtering tools returns correct internal format."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool_0"], format="internal"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="internal")
         assert len(result) == 1
         assert result[0]["name"] == "tool_0"
         assert result[0]["id"] == "tool-id-0"
 
     def test_get_filtered_tools_api_format(self):
         """Test filtering tools returns correct API format."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool_0"], format="api"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="api")
         assert len(result) == 1
         assert result[0]["name"] == "tool_0"
         assert result[0]["id"] == "tool-id-0"
@@ -115,34 +101,26 @@ class TestToolManagerFiltering:
 
     def test_get_filtered_tools_objects_format(self):
         """Test filtering tools returns correct objects format."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=["tool_0"], format="objects"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="objects")
         assert len(result) == 1
         assert result[0].name == "tool_0"
 
     def test_get_filtered_tool_definitions(self):
         """Test get_filtered_tool_definitions convenience method."""
-        result = self.tool_manager.get_filtered_tool_definitions(
-            tool_filter=["tool_0"]
-        )
+        result = self.tool_manager.get_filtered_tool_definitions(tool_filter=["tool_0"])
         assert len(result) == 1
         assert result[0]["type"] == "function"
         assert result[0]["function"]["name"] == "tool_0"
 
     def test_get_filtered_tools_empty_filter(self):
         """Test filtering with empty list returns no tools."""
-        result = self.tool_manager.get_filtered_tools(
-            tool_filter=[], format="names"
-        )
+        result = self.tool_manager.get_filtered_tools(tool_filter=[], format="names")
         assert result == []
 
     def test_get_filtered_tools_unsupported_format_raises_error(self):
         """Test that unsupported format raises ValueError."""
         with pytest.raises(ValueError, match="Unsupported format"):
-            self.tool_manager.get_filtered_tools(
-                tool_filter=["tool_0"], format="unsupported_format"
-            )
+            self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="unsupported_format")
 
 
 @pytest.mark.unit
@@ -161,10 +139,7 @@ class TestKwargsUtilsToolFiltering:
         request.max_turns = 5
 
         kwargs = build_execution_kwargs(
-            request,
-            include_ids=False,
-            include_llm_overrides=False,
-            include_capabilities=False
+            request, include_ids=False, include_llm_overrides=False, include_capabilities=False
         )
 
         assert "selected_tools" in kwargs
@@ -180,10 +155,7 @@ class TestKwargsUtilsToolFiltering:
         request.max_turns = 5
 
         kwargs = build_execution_kwargs(
-            request,
-            include_ids=False,
-            include_llm_overrides=False,
-            include_capabilities=False
+            request, include_ids=False, include_llm_overrides=False, include_capabilities=False
         )
 
         # selected_tools should not be in kwargs when None
@@ -199,14 +171,11 @@ class TestKwargsUtilsToolFiltering:
         request.max_turns = 5
 
         # Remove selected_tools if Mock added it automatically
-        if hasattr(request, 'selected_tools'):
-            delattr(request, 'selected_tools')
+        if hasattr(request, "selected_tools"):
+            delattr(request, "selected_tools")
 
         kwargs = build_execution_kwargs(
-            request,
-            include_ids=False,
-            include_llm_overrides=False,
-            include_capabilities=False
+            request, include_ids=False, include_llm_overrides=False, include_capabilities=False
         )
 
         # selected_tools should not be in kwargs when attribute doesn't exist
@@ -224,7 +193,7 @@ class TestBaseAgentRequestModel:
             "message": "Test message",
             "conversation_id": "conv-123",
             "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2"]
+            "selected_tools": ["tool_1", "tool_2"],
         }
 
         request = BaseAgentRequest(**request_data)
@@ -235,7 +204,7 @@ class TestBaseAgentRequestModel:
         request_data = {
             "message": "Test message",
             "conversation_id": "conv-123",
-            "message_id": "msg-123"
+            "message_id": "msg-123",
             # No selected_tools field
         }
 
@@ -248,7 +217,7 @@ class TestBaseAgentRequestModel:
             "message": "Test message",
             "conversation_id": "conv-123",
             "message_id": "msg-123",
-            "selected_tools": []
+            "selected_tools": [],
         }
 
         request = BaseAgentRequest(**request_data)
@@ -260,7 +229,7 @@ class TestBaseAgentRequestModel:
             "message": "Test message",
             "conversation_id": "conv-123",
             "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2", "tool_3"]
+            "selected_tools": ["tool_1", "tool_2", "tool_3"],
         }
 
         request = BaseAgentRequest(**request_data)
@@ -294,7 +263,7 @@ class TestToolFilteringInterfaces:
             "conversation_id": "conv-123",
             "message_id": "msg-123",
             "stream": True,
-            "verbose": False
+            "verbose": False,
         }
 
         # Should work without selected_tools
@@ -313,8 +282,8 @@ class TestToolFilteringInterfaces:
         request.conversation_id = "conv_test_123"
         request.message_id = "msg_test_456"
         # Simulate old request without selected_tools
-        if hasattr(request, 'selected_tools'):
-            delattr(request, 'selected_tools')
+        if hasattr(request, "selected_tools"):
+            delattr(request, "selected_tools")
 
         # Should not raise exception
         kwargs = build_execution_kwargs(request)

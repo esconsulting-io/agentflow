@@ -209,7 +209,7 @@ class ProductionReadinessValidator:
                 if operation == "double":
                     return f"Result: {value * 2}"
                 elif operation == "square":
-                    return f"Result: {value ** 2}"
+                    return f"Result: {value**2}"
                 else:
                     return f"Unknown operation: {operation}"
 

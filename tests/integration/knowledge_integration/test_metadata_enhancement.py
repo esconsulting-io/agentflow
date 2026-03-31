@@ -227,16 +227,16 @@ This section explains system architecture and implementation approaches.
 
                     if contextual_keys:
                         contextual_metadata_found = True
-                        print(f"   Result {i+1}: Contextual keys found: {contextual_keys}")
+                        print(f"   Result {i + 1}: Contextual keys found: {contextual_keys}")
 
                     if llm_keys:
                         llm_enrichment_found = True
-                        print(f"   Result {i+1}: LLM enrichment keys found: {llm_keys}")
+                        print(f"   Result {i + 1}: LLM enrichment keys found: {llm_keys}")
 
                     # Check for enhanced content structure
                     content_enhanced = len(result.content) > 100  # Should have substantial content
 
-                    print(f"   Result {i+1}: Content enhanced: {content_enhanced} ({len(result.content)} chars)")
+                    print(f"   Result {i + 1}: Content enhanced: {content_enhanced} ({len(result.content)} chars)")
 
                 print(f"   Contextual metadata present: {contextual_metadata_found}")
                 print(f"   LLM enrichment present: {llm_enrichment_found}")
@@ -340,18 +340,18 @@ The ML processing should extract these elements and add appropriate metadata.
                         ml_elements = metadata.get("ml_elements_extracted", 0)
                         ml_applied = metadata.get("ml_processing_applied", False)
 
-                        print(f"   Result {i+1}: ML metadata: {ml_keys}")
-                        print(f"   Result {i+1}: Tables extracted: {ml_tables}")
-                        print(f"   Result {i+1}: Elements extracted: {ml_elements}")
-                        print(f"   Result {i+1}: ML processing applied: {ml_applied}")
+                        print(f"   Result {i + 1}: ML metadata: {ml_keys}")
+                        print(f"   Result {i + 1}: Tables extracted: {ml_tables}")
+                        print(f"   Result {i + 1}: Elements extracted: {ml_elements}")
+                        print(f"   Result {i + 1}: ML processing applied: {ml_applied}")
 
                     if table_keys:
                         table_extraction_found = True
-                        print(f"   Result {i+1}: Table metadata: {table_keys}")
+                        print(f"   Result {i + 1}: Table metadata: {table_keys}")
 
                     if layout_keys:
                         layout_detection_found = True
-                        print(f"   Result {i+1}: Layout metadata: {layout_keys}")
+                        print(f"   Result {i + 1}: Layout metadata: {layout_keys}")
 
                 print(f"   ML metadata present: {ml_metadata_found}")
                 print(f"   Table extraction indicators: {table_extraction_found}")
@@ -449,11 +449,11 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                         headers_found = True
                         try:
                             parsed_headers = json.loads(headers) if isinstance(headers, str) else headers
-                            print(f"   Result {i+1}: Headers extracted: {len(parsed_headers)} headers")
+                            print(f"   Result {i + 1}: Headers extracted: {len(parsed_headers)} headers")
                             if parsed_headers:
                                 print(f"              First header: {parsed_headers[0]}")
                         except:
-                            print(f"   Result {i+1}: Headers present but unparseable: {headers}")
+                            print(f"   Result {i + 1}: Headers present but unparseable: {headers}")
 
                     # Check for keyword extraction
                     keywords = metadata.get("keywords")
@@ -461,15 +461,15 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                         keywords_found = True
                         try:
                             parsed_keywords = json.loads(keywords) if isinstance(keywords, str) else keywords
-                            print(f"   Result {i+1}: Keywords extracted: {parsed_keywords}")
+                            print(f"   Result {i + 1}: Keywords extracted: {parsed_keywords}")
                         except:
-                            print(f"   Result {i+1}: Keywords present but unparseable: {keywords}")
+                            print(f"   Result {i + 1}: Keywords present but unparseable: {keywords}")
 
                     # Check for document structure metadata
                     doc_title = metadata.get("document_title")
                     if doc_title:
                         document_structure = True
-                        print(f"   Result {i+1}: Document title: {doc_title}")
+                        print(f"   Result {i + 1}: Document title: {doc_title}")
 
                 print(f"   Headers extraction working: {headers_found}")
                 print(f"   Keywords extraction working: {keywords_found}")
@@ -505,13 +505,13 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
             for i in range(2):
                 with tempfile.NamedTemporaryFile(mode="w", suffix=f"_test_{i}.txt", delete=False) as f:
                     f.write(
-                        f"""Test Document {i+1}
+                        f"""Test Document {i + 1}
 
-This is test document number {i+1} for testing custom metadata merging functionality.
+This is test document number {i + 1} for testing custom metadata merging functionality.
 
 Content: This document should receive both default metadata and file-specific metadata.
 
-Section: Document {i+1} Analysis
+Section: Document {i + 1} Analysis
 The system should merge global defaults with per-file customizations.
 """
                     )
@@ -598,10 +598,10 @@ The system should merge global defaults with per-file customizations.
                     if default_fields_present >= 2 and per_file_fields_present >= 2:
                         metadata_merging_working = True
 
-                    print(f"   Result {i+1}: Default metadata fields: {default_fields_present}/4")
-                    print(f"   Result {i+1}: Per-file metadata fields: {per_file_fields_present}/3")
-                    print(f"   Result {i+1}: File type: {metadata.get('file_type', 'N/A')}")
-                    print(f"   Result {i+1}: Test category: {metadata.get('test_category', 'N/A')}")
+                    print(f"   Result {i + 1}: Default metadata fields: {default_fields_present}/4")
+                    print(f"   Result {i + 1}: Per-file metadata fields: {per_file_fields_present}/3")
+                    print(f"   Result {i + 1}: File type: {metadata.get('file_type', 'N/A')}")
+                    print(f"   Result {i + 1}: Test category: {metadata.get('test_category', 'N/A')}")
 
                 print(f"   Default metadata working: {default_metadata_working}")
                 print(f"   Per-file metadata working: {per_file_metadata_working}")

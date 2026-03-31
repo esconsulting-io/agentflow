@@ -23,6 +23,7 @@ def setup_llm_service():
     # Load .env file if available
     try:
         from dotenv import load_dotenv
+
         load_dotenv()
     except ImportError:
         pass
@@ -113,7 +114,7 @@ def create_sample_docx_files(temp_dir: str) -> dict[str, str]:
 
 def create_zip_archive(files: dict[str, str], output_path: str) -> str:
     """Create a zip archive from the given files."""
-    with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zipf:
         for _name, file_path in files.items():
             zipf.write(file_path, os.path.basename(file_path))
     return output_path
@@ -138,9 +139,9 @@ class TestKBBatchEnrichmentEndToEnd:
         temp_dir = tempfile.mkdtemp()
 
         try:
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("🧪 STARTING END-TO-END KB BATCH ENRICHMENT TEST")
-            print("="*60)
+            print("=" * 60)
 
             # Step 1: Create sample DOCX files
             print("\n📝 Step 1: Creating sample DOCX files...")
@@ -186,7 +187,7 @@ class TestKBBatchEnrichmentEndToEnd:
                         "type": "boolean",
                         "prompt": "Does this document mention a deadline or time-sensitive request?",
                         "required": False,
-                    }
+                    },
                 ]
             }
 
@@ -220,7 +221,7 @@ class TestKBBatchEnrichmentEndToEnd:
             enriched_count = 0
             print(f"\n   Checking metadata on {len(all_results)} documents...")
             for i, doc in enumerate(all_results):
-                print(f"   Document {i+1} metadata keys: {list(doc.metadata.keys())[:10]}")
+                print(f"   Document {i + 1} metadata keys: {list(doc.metadata.keys())[:10]}")
                 if "category" in doc.metadata and "urgency" in doc.metadata and "sentiment" in doc.metadata:
                     enriched_count += 1
 
@@ -259,7 +260,9 @@ class TestKBBatchEnrichmentEndToEnd:
             support_content = support_results[0].content.lower()
             assert "error" in support_content or "broken" in support_content or "frustrat" in support_content
             print("   ✓ Verified Support document contains relevant keywords")
-            print(f"   ✓ Document metadata: category={support_results[0].metadata.get('category')}, urgency={support_results[0].metadata.get('urgency')}")
+            print(
+                f"   ✓ Document metadata: category={support_results[0].metadata.get('category')}, urgency={support_results[0].metadata.get('urgency')}"
+            )
 
             # Test 2: Filter by urgency = "Critical" or "High" (list = IN operator)
             print("\n   Test 6.2: KB Search with filter: urgency IN ['Critical', 'High']")
@@ -294,7 +297,9 @@ class TestKBBatchEnrichmentEndToEnd:
             assert len(negative_results) > 0, "Should find at least one negative document"
 
             # Test 5: Combined filters using $and - Support AND High/Critical urgency
-            print("\n   Test 6.5: KB Search with combined filter: $and [category='Support', urgency IN ['Critical','High']]")
+            print(
+                "\n   Test 6.5: KB Search with combined filter: $and [category='Support', urgency IN ['Critical','High']]"
+            )
             urgent_support = await kb.search(
                 query="help support",
                 params=SearchParams(
@@ -364,9 +369,9 @@ class TestKBBatchEnrichmentEndToEnd:
             print(f"   ✓ Found {len(urgency_counts)} different urgency levels")
 
             # Final verification
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("✅ END-TO-END TEST PASSED!")
-            print("="*60)
+            print("=" * 60)
             print("\nVerified:")
             print("  ✓ Zip file extraction and processing")
             print("  ✓ Batch enrichment processed all documents in parallel")
@@ -380,7 +385,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print(f"\nTotal documents processed: {len(all_results)}")
             print("Enrichment success rate: 100%")
             print("Search/filter tests passed: 7/7")
-            print("="*60 + "\n")
+            print("=" * 60 + "\n")
 
         finally:
             # Cleanup
@@ -393,7 +398,6 @@ class TestKBBatchEnrichmentEndToEnd:
                 shutil.rmtree(temp_dir)
             except:
                 pass
-
 
     async def test_complete_enrichment_workflow_with_pgvector(self):
         """
@@ -408,9 +412,9 @@ class TestKBBatchEnrichmentEndToEnd:
         temp_dir = tempfile.mkdtemp()
 
         try:
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("🐘 TESTING END-TO-END WITH PGVECTOR BACKEND")
-            print("="*60)
+            print("=" * 60)
 
             # Step 1: Create sample DOCX files
             print("\n📝 Step 1: Creating sample DOCX files...")
@@ -445,12 +449,13 @@ class TestKBBatchEnrichmentEndToEnd:
                         "name": "has_deadline",
                         "type": "boolean",
                         "prompt": "Does this document mention a deadline or time-sensitive request?",
-                    }
+                    },
                 ]
             }
 
             # Generate unique KB name to avoid stale data
             import uuid
+
             unique_id = str(uuid.uuid4())[:8]
 
             kb = KnowledgeBase(
@@ -479,7 +484,9 @@ class TestKBBatchEnrichmentEndToEnd:
             all_docs = await kb.search(query="document", params=SearchParams(limit=20))
             print(f"   Total documents in PGVector: {len(all_docs)}")
             for i, doc in enumerate(all_docs[:4]):
-                print(f"   Doc {i+1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}, sentiment={doc.metadata.get('sentiment')}")
+                print(
+                    f"   Doc {i + 1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}, sentiment={doc.metadata.get('sentiment')}"
+                )
 
             # Test 1: Simple filter
             print("\n   Test 5.1: PGVector search with filter: category = 'Support'")
@@ -489,7 +496,7 @@ class TestKBBatchEnrichmentEndToEnd:
             )
             print(f"   Found {len(support_results)} results")
             for i, doc in enumerate(support_results):
-                print(f"     Result {i+1}: category={doc.metadata.get('category')} (expected: Support)")
+                print(f"     Result {i + 1}: category={doc.metadata.get('category')} (expected: Support)")
 
             # Verify the filter actually worked
             assert len(support_results) == 1, f"Should find exactly 1 Support document, found {len(support_results)}"
@@ -504,12 +511,14 @@ class TestKBBatchEnrichmentEndToEnd:
             )
             print(f"   Found {len(urgent_results)} results")
             for i, doc in enumerate(urgent_results):
-                print(f"     Result {i+1}: urgency={doc.metadata.get('urgency')} (expected: Critical or High)")
+                print(f"     Result {i + 1}: urgency={doc.metadata.get('urgency')} (expected: Critical or High)")
 
             # Verify the filter worked
             assert len(urgent_results) == 2, f"Should find exactly 2 urgent documents, found {len(urgent_results)}"
             for doc in urgent_results:
-                assert doc.metadata.get("urgency") in ["Critical", "High"], f"Found urgency={doc.metadata.get('urgency')}, expected Critical or High"
+                assert doc.metadata.get("urgency") in ["Critical", "High"], (
+                    f"Found urgency={doc.metadata.get('urgency')}, expected Critical or High"
+                )
             print("   ✓ Verified: Found exactly 2 urgent documents via PGVector filtering")
 
             # Test 3: Sentiment filter
@@ -520,11 +529,13 @@ class TestKBBatchEnrichmentEndToEnd:
             )
             print(f"   Found {len(positive_results)} results")
             for i, doc in enumerate(positive_results):
-                print(f"     Result {i+1}: sentiment={doc.metadata.get('sentiment')} (expected: positive)")
+                print(f"     Result {i + 1}: sentiment={doc.metadata.get('sentiment')} (expected: positive)")
 
             assert len(positive_results) == 2, f"Should find 2 positive documents, found {len(positive_results)}"
             for doc in positive_results:
-                assert doc.metadata.get("sentiment") == "positive", f"Expected positive, got {doc.metadata.get('sentiment')}"
+                assert doc.metadata.get("sentiment") == "positive", (
+                    f"Expected positive, got {doc.metadata.get('sentiment')}"
+                )
             print("   ✓ Verified: Sentiment filtering works in PGVector")
 
             # Test 4: Boolean filter
@@ -535,16 +546,20 @@ class TestKBBatchEnrichmentEndToEnd:
             )
             print(f"   Found {len(deadline_results)} results")
             for i, doc in enumerate(deadline_results):
-                print(f"     Result {i+1}: has_deadline={doc.metadata.get('has_deadline')} (expected: True)")
+                print(f"     Result {i + 1}: has_deadline={doc.metadata.get('has_deadline')} (expected: True)")
 
             # At least the urgent support ticket should have a deadline
             assert len(deadline_results) >= 1, "Should find at least 1 document with deadline"
             for doc in deadline_results:
-                assert doc.metadata.get("has_deadline") is True, f"Expected True, got {doc.metadata.get('has_deadline')}"
+                assert doc.metadata.get("has_deadline") is True, (
+                    f"Expected True, got {doc.metadata.get('has_deadline')}"
+                )
             print("   ✓ Verified: Boolean filtering works in PGVector")
 
             # Test 5: Combined filter with $and
-            print("\n   Test 5.5: PGVector search with $and filter: category='Support' AND urgency IN ['Critical','High']")
+            print(
+                "\n   Test 5.5: PGVector search with $and filter: category='Support' AND urgency IN ['Critical','High']"
+            )
             combined_results = await kb.search(
                 query="help support",
                 params=SearchParams(
@@ -559,18 +574,22 @@ class TestKBBatchEnrichmentEndToEnd:
             )
             print(f"   Found {len(combined_results)} results")
             for i, doc in enumerate(combined_results):
-                print(f"     Result {i+1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}")
+                print(
+                    f"     Result {i + 1}: category={doc.metadata.get('category')}, urgency={doc.metadata.get('urgency')}"
+                )
 
             # Should find exactly 1: the urgent support ticket
-            assert len(combined_results) == 1, f"Should find exactly 1 document (urgent support), found {len(combined_results)}"
+            assert len(combined_results) == 1, (
+                f"Should find exactly 1 document (urgent support), found {len(combined_results)}"
+            )
             assert combined_results[0].metadata.get("category") == "Support"
             assert combined_results[0].metadata.get("urgency") in ["Critical", "High"]
             print("   ✓ Verified: Combined $and filtering works in PGVector")
 
             # Final summary
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("✅ PGVECTOR E2E TEST PASSED!")
-            print("="*60)
+            print("=" * 60)
             print("\nVerified PGVector:")
             print("  ✓ Zip extraction works")
             print("  ✓ Batch enrichment works (parallel LLM calls)")
@@ -581,7 +600,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("  ✓ List filters / IN operator")
             print("  ✓ Combined filters ($and logic)")
             print("\nFilter tests passed: 5/5")
-            print("="*60 + "\n")
+            print("=" * 60 + "\n")
 
         finally:
             # Cleanup
@@ -609,9 +628,9 @@ class TestKBBatchEnrichmentEndToEnd:
         temp_dir = tempfile.mkdtemp()
 
         try:
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("🔍 TESTING METADATA-ONLY FILTERING (NO SEARCH)")
-            print("="*60)
+            print("=" * 60)
 
             # Create test files and KB
             files = create_sample_docx_files(temp_dir)
@@ -623,7 +642,7 @@ class TestKBBatchEnrichmentEndToEnd:
                     {"name": "category", "type": "category", "categories": ["Sales", "Support", "Billing", "Product"]},
                     {"name": "urgency", "type": "category", "categories": ["Critical", "High", "Normal", "Low"]},
                     {"name": "sentiment", "type": "sentiment"},
-                    {"name": "has_deadline", "type": "boolean", "prompt": "Does this mention a deadline?"}
+                    {"name": "has_deadline", "type": "boolean", "prompt": "Does this mention a deadline?"},
                 ]
             }
 
@@ -659,7 +678,9 @@ class TestKBBatchEnrichmentEndToEnd:
             assert len(urgent_docs) >= 1, "Should find at least 1 urgent document"
             # Verify filter actually filtered
             for doc in urgent_docs:
-                assert doc.metadata.get("urgency") in ["Critical", "High"], f"Filter failed: found {doc.metadata.get('urgency')}"
+                assert doc.metadata.get("urgency") in ["Critical", "High"], (
+                    f"Filter failed: found {doc.metadata.get('urgency')}"
+                )
 
             # Test 4: Filter by sentiment
             print("\n📋 Test 4: Filter by sentiment='positive'")
@@ -676,12 +697,7 @@ class TestKBBatchEnrichmentEndToEnd:
             # Test 6: Combined filter with $and
             print("\n📋 Test 6: Combined filter - category='Support' AND sentiment='negative'")
             negative_support = await kb.list_documents(
-                metadata_filters={
-                    "$and": [
-                        {"category": "Support"},
-                        {"sentiment": "negative"}
-                    ]
-                }
+                metadata_filters={"$and": [{"category": "Support"}, {"sentiment": "negative"}]}
             )
             print(f"   ✓ Found {len(negative_support)} negative support documents")
             assert len(negative_support) == 1, "Should find 1 negative support document"
@@ -705,9 +721,9 @@ class TestKBBatchEnrichmentEndToEnd:
             assert categories == sorted(categories), "Should be sorted alphabetically"
 
             # Final summary
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("✅ METADATA-ONLY FILTERING TEST PASSED!")
-            print("="*60)
+            print("=" * 60)
             print("\nVerified:")
             print("  ✓ List all documents without search query")
             print("  ✓ Filter by exact match (category)")
@@ -718,7 +734,7 @@ class TestKBBatchEnrichmentEndToEnd:
             print("  ✓ Pagination (limit/offset)")
             print("  ✓ Sorting by metadata fields")
             print("\n💡 Use Case: Browse documents without semantic search!")
-            print("="*60 + "\n")
+            print("=" * 60 + "\n")
 
         finally:
             try:
@@ -739,9 +755,9 @@ class TestKBBatchEnrichmentEndToEnd:
         temp_dir = tempfile.mkdtemp()
 
         try:
-            print("\n" + "="*60)
+            print("\n" + "=" * 60)
             print("⚡ PERFORMANCE TEST: Batch vs Sequential Enrichment")
-            print("="*60)
+            print("=" * 60)
 
             # Create sample files and zip
             files = create_sample_docx_files(temp_dir)
@@ -785,8 +801,8 @@ class TestKBBatchEnrichmentEndToEnd:
             print("\n⚡ Performance Summary:")
             print(f"   Files processed: {len(files)}")
             print(f"   Total time: {batch_time:.2f}s")
-            print(f"   Time per file: {batch_time/len(files):.2f}s")
-            print("="*60 + "\n")
+            print(f"   Time per file: {batch_time / len(files):.2f}s")
+            print("=" * 60 + "\n")
 
             # With 4 files and batch processing, should complete in < 10 seconds
             assert batch_time < 10, f"Batch enrichment should be fast, took {batch_time:.2f}s"

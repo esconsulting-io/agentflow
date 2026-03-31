@@ -29,30 +29,14 @@ class TestToolSelectionWorkflow:
             name="TestAgent",
             description="Test agent for tool selection",
             system_prompt="You are a test agent",
-            llm_config={
-                "model": "gpt-4",
-                "temperature": 0.7,
-                "max_tokens": 1000
-            }
+            llm_config={"model": "gpt-4", "temperature": 0.7, "max_tokens": 1000},
         )
 
         # Create mock tools with realistic data
         self.tool_data = [
-            {
-                "name": "search_web",
-                "id": "search-web-123",
-                "description": "Search the web for information"
-            },
-            {
-                "name": "analyze_data",
-                "id": "analyze-data-456",
-                "description": "Analyze structured data"
-            },
-            {
-                "name": "send_email",
-                "id": "send-email-789",
-                "description": "Send email notifications"
-            }
+            {"name": "search_web", "id": "search-web-123", "description": "Search the web for information"},
+            {"name": "analyze_data", "id": "analyze-data-456", "description": "Analyze structured data"},
+            {"name": "send_email", "id": "send-email-789", "description": "Send email notifications"},
         ]
 
         self.mock_tools = []
@@ -72,8 +56,8 @@ class TestToolSelectionWorkflow:
                 "function": {
                     "name": tool_info["name"],
                     "description": tool_info["description"],
-                    "parameters": {"type": "object", "properties": {}}
-                }
+                    "parameters": {"type": "object", "properties": {}},
+                },
             }
             self.mock_tools.append(mock_tool)
             self.agent.tool_manager.register_tool(mock_tool)
@@ -86,19 +70,19 @@ class TestToolSelectionWorkflow:
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
-            conversation_history=[]
+            conversation_history=[],
         )
 
         # Mock LLM service to avoid actual API calls
-        with patch('framework.agents.agent.LLMServiceManager') as mock_llm_manager:
+        with patch("framework.agents.agent.LLMServiceManager") as mock_llm_manager:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             # Mock chat response with tool calls
             async def mock_chat(*args, **kwargs):
                 # Verify that only selected tools were passed
-                tools = kwargs.get('tools', [])
-                tool_names = [tool['function']['name'] for tool in tools]
+                tools = kwargs.get("tools", [])
+                tool_names = [tool["function"]["name"] for tool in tools]
 
                 # Should only have search_web and analyze_data
                 assert len(tools) == 2
@@ -111,7 +95,7 @@ class TestToolSelectionWorkflow:
                     call_id=context.call_id,
                     content="I'll help you with that using the available tools.",
                     parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id
+                    root_call_id=context.root_call_id,
                 )
 
             mock_llm_service.chat.side_effect = mock_chat
@@ -121,9 +105,7 @@ class TestToolSelectionWorkflow:
             events = []
 
             async for event in self.agent._do(
-                input="Help me search and analyze some data",
-                context=context,
-                selected_tools=selected_tools
+                input="Help me search and analyze some data", context=context, selected_tools=selected_tools
             ):
                 events.append(event)
                 # Break after first event to avoid long execution
@@ -140,17 +122,17 @@ class TestToolSelectionWorkflow:
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
-            conversation_history=[]
+            conversation_history=[],
         )
 
-        with patch('framework.agents.agent.LLMServiceManager') as mock_llm_manager:
+        with patch("framework.agents.agent.LLMServiceManager") as mock_llm_manager:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             async def mock_chat(*args, **kwargs):
                 # Verify that all tools were passed
-                tools = kwargs.get('tools', [])
-                tool_names = [tool['function']['name'] for tool in tools]
+                tools = kwargs.get("tools", [])
+                tool_names = [tool["function"]["name"] for tool in tools]
 
                 # Should have all 3 tools
                 assert len(tools) == 3
@@ -162,7 +144,7 @@ class TestToolSelectionWorkflow:
                     call_id=context.call_id,
                     content="I have access to all tools.",
                     parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id
+                    root_call_id=context.root_call_id,
                 )
 
             mock_llm_service.chat.side_effect = mock_chat
@@ -173,7 +155,7 @@ class TestToolSelectionWorkflow:
             async for event in self.agent._do(
                 input="Help me with anything",
                 context=context,
-                selected_tools=None  # Should use all tools
+                selected_tools=None,  # Should use all tools
             ):
                 events.append(event)
                 break
@@ -188,23 +170,23 @@ class TestToolSelectionWorkflow:
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
-            conversation_history=[]
+            conversation_history=[],
         )
 
-        with patch('framework.agents.agent.LLMServiceManager') as mock_llm_manager:
+        with patch("framework.agents.agent.LLMServiceManager") as mock_llm_manager:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             async def mock_chat(*args, **kwargs):
                 # Verify that no tools were passed
-                tools = kwargs.get('tools', [])
+                tools = kwargs.get("tools", [])
                 assert len(tools) == 0
 
                 yield Event.delta(
                     call_id=context.call_id,
                     content="I don't have access to any tools.",
                     parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id
+                    root_call_id=context.root_call_id,
                 )
 
             mock_llm_service.chat.side_effect = mock_chat
@@ -215,7 +197,7 @@ class TestToolSelectionWorkflow:
             async for event in self.agent._do(
                 input="Help me",
                 context=context,
-                selected_tools=[]  # Empty list means no tools
+                selected_tools=[],  # Empty list means no tools
             ):
                 events.append(event)
                 break
@@ -230,16 +212,16 @@ class TestToolSelectionWorkflow:
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
-            conversation_history=[]
+            conversation_history=[],
         )
 
-        with patch('framework.agents.agent.LLMServiceManager') as mock_llm_manager:
+        with patch("framework.agents.agent.LLMServiceManager") as mock_llm_manager:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             async def mock_chat(*args, **kwargs):
-                tools = kwargs.get('tools', [])
-                tool_names = [tool['function']['name'] for tool in tools]
+                tools = kwargs.get("tools", [])
+                tool_names = [tool["function"]["name"] for tool in tools]
 
                 # Should only have search_web (selected by ID)
                 assert len(tools) == 1
@@ -249,7 +231,7 @@ class TestToolSelectionWorkflow:
                     call_id=context.call_id,
                     content="Using search tool.",
                     parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id
+                    root_call_id=context.root_call_id,
                 )
 
             mock_llm_service.chat.side_effect = mock_chat
@@ -259,9 +241,7 @@ class TestToolSelectionWorkflow:
             events = []
 
             async for event in self.agent._do(
-                input="Search for something",
-                context=context,
-                selected_tools=selected_tools
+                input="Search for something", context=context, selected_tools=selected_tools
             ):
                 events.append(event)
                 break
@@ -275,16 +255,16 @@ class TestToolSelectionWorkflow:
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
-            conversation_history=[]
+            conversation_history=[],
         )
 
-        with patch('framework.agents.agent.LLMServiceManager') as mock_llm_manager:
+        with patch("framework.agents.agent.LLMServiceManager") as mock_llm_manager:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             async def mock_chat(*args, **kwargs):
-                tools = kwargs.get('tools', [])
-                tool_names = [tool['function']['name'] for tool in tools]
+                tools = kwargs.get("tools", [])
+                tool_names = [tool["function"]["name"] for tool in tools]
 
                 # Should only have search_web (valid tool)
                 assert len(tools) == 1
@@ -294,7 +274,7 @@ class TestToolSelectionWorkflow:
                     call_id=context.call_id,
                     content="Using valid tool only.",
                     parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id
+                    root_call_id=context.root_call_id,
                 )
 
             mock_llm_service.chat.side_effect = mock_chat
@@ -303,11 +283,7 @@ class TestToolSelectionWorkflow:
             selected_tools = ["search_web", "nonexistent_tool", "another_invalid"]
             events = []
 
-            async for event in self.agent._do(
-                input="Help me search",
-                context=context,
-                selected_tools=selected_tools
-            ):
+            async for event in self.agent._do(input="Help me search", context=context, selected_tools=selected_tools):
                 events.append(event)
                 break
 
@@ -330,7 +306,7 @@ class TestAPIEndpointToolSelection:
             "message_id": RealTestDataFactory.create_unique_id("msg"),
             "selected_tools": ["tool_1", "tool_2"],
             "stream": True,
-            "verbose": False
+            "verbose": False,
         }
 
         request = BaseAgentRequest(**request_data)
@@ -354,7 +330,7 @@ class TestAPIEndpointToolSelection:
             "conversation_id": RealTestDataFactory.create_unique_id("conv"),
             "message_id": RealTestDataFactory.create_unique_id("msg"),
             "stream": True,
-            "verbose": False
+            "verbose": False,
         }
 
         request = BaseAgentRequest(**request_data)
@@ -385,7 +361,7 @@ class TestRealToolSelectionScenarios:
             name="MixedToolAgent",
             description="Agent with internal and external tools",
             system_prompt="You have access to various tools",
-            llm_config={"model": "gpt-4", "temperature": 0.5}
+            llm_config={"model": "gpt-4", "temperature": 0.5},
         )
 
         # Add mock internal tools
@@ -409,8 +385,8 @@ class TestRealToolSelectionScenarios:
                 "function": {
                     "name": tool_name,
                     "description": f"Mock {tool_name} tool",
-                    "parameters": {"type": "object", "properties": {}}
-                }
+                    "parameters": {"type": "object", "properties": {}},
+                },
             }
             all_tools.append(mock_tool)
             agent.tool_manager.register_tool(mock_tool)
@@ -420,16 +396,16 @@ class TestRealToolSelectionScenarios:
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
-            conversation_history=[]
+            conversation_history=[],
         )
 
-        with patch('framework.agents.agent.LLMServiceManager') as mock_llm_manager:
+        with patch("framework.agents.agent.LLMServiceManager") as mock_llm_manager:
             mock_llm_service = AsyncMock()
             mock_llm_manager.get_service.return_value = mock_llm_service
 
             async def mock_chat(*args, **kwargs):
-                tools = kwargs.get('tools', [])
-                tool_names = [tool['function']['name'] for tool in tools]
+                tools = kwargs.get("tools", [])
+                tool_names = [tool["function"]["name"] for tool in tools]
 
                 # Should only have selected internal tools
                 assert len(tools) == 2
@@ -446,9 +422,7 @@ class TestRealToolSelectionScenarios:
             events = []
 
             async for event in agent._do(
-                input="Help me think through this problem",
-                context=context,
-                selected_tools=selected_tools
+                input="Help me think through this problem", context=context, selected_tools=selected_tools
             ):
                 events.append(event)
                 break
@@ -466,13 +440,13 @@ class TestRealToolSelectionScenarios:
                 "SalesforceAgent::search_opportunities",
                 "SalesforceAgent::get_account_details",
                 "analyze_data",
-                "generate_report"
+                "generate_report",
             ],
             "stream": True,
             "verbose": True,
             "enable_retrieval": False,
             "enable_planning": True,
-            "model_override": "gpt-4o"
+            "model_override": "gpt-4o",
         }
 
         # Test request creation and kwargs extraction
@@ -483,6 +457,7 @@ class TestRealToolSelectionScenarios:
 
         # Test kwargs building
         from framework.utils.kwargs_utils import build_execution_kwargs
+
         kwargs = build_execution_kwargs(request)
 
         assert kwargs["selected_tools"] == request.selected_tools

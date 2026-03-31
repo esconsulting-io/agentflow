@@ -318,7 +318,7 @@ async def validate_conversation_memory(
         for i, turn in enumerate(conversation_turns):
             events = await collector.collect_events_with_validation(
                 agent.run(input=turn, stream=False, verbose=False),
-                test_name=f"conversation_turn_{i+1}",
+                test_name=f"conversation_turn_{i + 1}",
             )
             all_events.extend(events)
 

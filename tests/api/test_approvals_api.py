@@ -277,9 +277,7 @@ async def test_bulk_respond_to_approvals_approves_multiple_requests(
     assert data["successful"] == 2
     assert data["failed"] == 0
     assert data["bulk_status"] == "approved"
-    assert sorted(result["approval_id"] for result in data["results"]) == sorted(
-        [first_request.id, second_request.id]
-    )
+    assert sorted(result["approval_id"] for result in data["results"]) == sorted([first_request.id, second_request.id])
 
     first_result = await first_task
     second_result = await second_task

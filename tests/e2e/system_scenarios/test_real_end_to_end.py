@@ -718,7 +718,7 @@ async def main():
     print(f"Tests Run: {total}")
     print(f"Passed: {passed}")
     print(f"Failed: {total - passed}")
-    print(f"Success Rate: {passed/total*100:.1f}%" if total > 0 else "0%")
+    print(f"Success Rate: {passed / total * 100:.1f}%" if total > 0 else "0%")
     print(f"Total Duration: {total_duration:.1f}s")
     print(f"Total API Calls: {tester.total_api_calls}")
     print(f"Total Tokens Used: {tester.total_tokens}")

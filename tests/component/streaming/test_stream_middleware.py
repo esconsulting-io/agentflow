@@ -78,9 +78,19 @@ class TestTagRegistries:
     def test_ui_component_tags_defined(self):
         """Test that UI component tags are properly defined."""
         expected_tags = {
-            "highlight", "code", "json",
-            "badge", "timeline", "map", "quiz", "kpi",
-            "task_list", "task", "cta", "word_cloud", "cite",
+            "highlight",
+            "code",
+            "json",
+            "badge",
+            "timeline",
+            "map",
+            "quiz",
+            "kpi",
+            "task_list",
+            "task",
+            "cta",
+            "word_cloud",
+            "cite",
         }
         for tag in expected_tags:
             assert tag in UI_COMPONENT_TAGS, f"Missing UI component tag: {tag}"
@@ -219,10 +229,7 @@ class TestMiddlewareBasics:
             fail_create_artifact,
         )
 
-        content = (
-            "If you want, I can return a real `<company_news>` artifact "
-            "after the tool call completes."
-        )
+        content = "If you want, I can return a real `<company_news>` artifact after the tool call completes."
         result = await middleware.process_chunk(content)
         assert result == content
         assert middleware.in_tag is False
@@ -325,7 +332,7 @@ class TestUIComponentBuffering:
         # Process in chunks
         result = ""
         for i in range(0, len(content), 10):
-            chunk = content[i:i+10]
+            chunk = content[i : i + 10]
             result += await middleware.process_chunk(chunk)
         result += await middleware.flush()
 
@@ -347,8 +354,8 @@ class TestSelfClosingTags:
     @pytest.mark.asyncio
     async def test_table_self_closing_passthrough(self, middleware):
         """Table tags are intentionally passthrough (not middleware-buffered)."""
-        result = await middleware.process_chunk('<table data="[{\"a\":1}]" />')
-        assert '<table data="[{\"a\":1}]" />' in result
+        result = await middleware.process_chunk('<table data="[{"a":1}]" />')
+        assert '<table data="[{"a":1}]" />' in result
 
     @pytest.mark.asyncio
     async def test_sparkline_self_closing(self, middleware):
@@ -372,8 +379,7 @@ class TestSelfClosingTags:
     async def test_cite_self_closing(self, middleware):
         """Test self-closing cite tag."""
         cite_tag = (
-            '<cite type="web" id="tc_123" url="https://example.com" '
-            'source_name="Example" title="Example title" />'
+            '<cite type="web" id="tc_123" url="https://example.com" source_name="Example" title="Example title" />'
         )
         result = await middleware.process_chunk(cite_tag)
         assert cite_tag in result
@@ -387,9 +393,7 @@ class TestSelfClosingTags:
     @pytest.mark.asyncio
     async def test_multiple_self_closing_tags(self, middleware):
         """Test multiple self-closing tags in one chunk."""
-        result = await middleware.process_chunk(
-            '<sparkline values="1,2" /> and <badge variant="info" />'
-        )
+        result = await middleware.process_chunk('<sparkline values="1,2" /> and <badge variant="info" />')
         assert '<sparkline values="1,2" />' in result
         assert '<badge variant="info" />' in result
 
@@ -436,8 +440,7 @@ class TestPartialTagHandling:
 
         result2 = await middleware.process_chunk(chunk2)
         assert (
-            result2
-            == '<cite type="web" id="tc_123" url="https://example.com" '
+            result2 == '<cite type="web" id="tc_123" url="https://example.com" '
             'source_name="Example" title="Example title" /> done.'
         )
         assert middleware.buffer == ""
@@ -556,7 +559,7 @@ The end."""
         # Process in chunks
         result = ""
         for i in range(0, len(content), 20):
-            chunk = content[i:i+20]
+            chunk = content[i : i + 20]
             result += await middleware.process_chunk(chunk)
         result += await middleware.flush()
 
@@ -890,10 +893,7 @@ class TestStreamingArtifacts:
             )
             + " after"
         )
-        assert all(
-            state_update["state"].get("stream_status") != "executing"
-            for state_update in updated_states
-        )
+        assert all(state_update["state"].get("stream_status") != "executing" for state_update in updated_states)
 
     @pytest.mark.asyncio
     async def test_streaming_artifact_flush_marks_error_on_incomplete_tag(
@@ -944,10 +944,7 @@ class TestStreamingArtifacts:
 
         flushed = await middleware.flush()
         assert flushed == "<draft_email><subject>Half written"
-        assert any(
-            state_update["state"].get("stream_status") == "error"
-            for state_update in updated_states
-        )
+        assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
 
     @pytest.mark.asyncio
     async def test_streaming_artifact_buffer_overflow_marks_error(
@@ -1000,10 +997,7 @@ class TestStreamingArtifacts:
         overflow = await middleware.process_chunk("x" * 80)
         assert overflow == "<draft_email>" + ("x" * 80)
         assert middleware.in_tag is False
-        assert any(
-            state_update["state"].get("stream_status") == "error"
-            for state_update in updated_states
-        )
+        assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
 
     @pytest.mark.asyncio
     async def test_streaming_artifact_close_fallback_creates_complete_after_init_failure(
@@ -1034,9 +1028,7 @@ class TestStreamingArtifacts:
         open_result = await middleware.process_chunk("Before <draft_email>")
         assert open_result == "Before "
 
-        close_result = await middleware.process_chunk(
-            "<subject>Quarterly update</subject></draft_email> after"
-        )
+        close_result = await middleware.process_chunk("<subject>Quarterly update</subject></draft_email> after")
         assert close_result == (
             artifact_marker(
                 artifact_type="draft_email",
@@ -1295,9 +1287,7 @@ class TestChunkBoundaryInvariants:
                 r"\[artifact:draft_plan:art_stream_1:complete:[^\]]+\]",
                 candidate_output,
             )
-            assert candidate_complete_markers, (
-                f"Expected complete marker for split points {split_points}"
-            )
+            assert candidate_complete_markers, f"Expected complete marker for split points {split_points}"
             assert candidate_complete_markers[-1] == baseline_complete_marker
 
 
@@ -1313,11 +1303,23 @@ class TestAllUIComponentTags:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("tag", [
-        "timeline", "kpi",
-        "highlight", "code", "json", "quiz", "map",
-        "task_list", "task", "cta", "word_cloud", "cite",
-    ])
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "timeline",
+            "kpi",
+            "highlight",
+            "code",
+            "json",
+            "quiz",
+            "map",
+            "task_list",
+            "task",
+            "cta",
+            "word_cloud",
+            "cite",
+        ],
+    )
     async def test_content_bearing_tags_buffered(self, middleware, tag):
         """Test that all content-bearing UI tags are buffered correctly."""
         content = f"<{tag}>test content</{tag}>"
@@ -1325,7 +1327,7 @@ class TestAllUIComponentTags:
         # Stream in chunks to test buffering
         result = ""
         for i in range(0, len(content), 5):
-            chunk = content[i:i+5]
+            chunk = content[i : i + 5]
             result += await middleware.process_chunk(chunk)
         result += await middleware.flush()
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import os
 
+import uuid
+
 import pytest
 
 # Mark all tests in this module
@@ -22,33 +24,39 @@ def _pg_available() -> bool:
 )
 async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(tmp_path):
     kb = KnowledgeBase(
-        name="pg_hybrid_kb",
+        name=f"pg_hybrid_kb_{uuid.uuid4().hex[:8]}",
         description="PG hybrid test",
         source_paths=[],
         vector_db_type="pgvector",
-        search_type="hybrid",
     )
     await KnowledgeBase.register(kb, auto_initialize=True)
 
     docs: list[Document] = [
-        Document(id="kw1", content="rarekeyword_xyz only here"),
-        Document(id="kw2", content="another document with generic text"),
+        Document(id="kw1", content="rarekeyword_xyz only here", metadata={}),
+        Document(id="kw2", content="another document with generic text", metadata={}),
     ]
     embeddings = await kb.embedder.embed_documents([d.content for d in docs])
-    await kb.vector_db.add_documents(docs, embeddings)
+    await kb.vector_db.add_document_chunks(
+        document_id="hybrid_test",
+        chunks=docs,
+        embeddings=embeddings,
+        file_hash="testhash",
+        source_file="test.txt",
+    )
 
     # Use a very high similarity_threshold to eliminate semantic results,
     # ensuring hybrid returns BM25-only results.
+    from framework.knowledge.search_models import SearchParams
+
     results = await kb.search(
         query="rarekeyword_xyz",
-        top_k=3,
-        search_type="hybrid",
-        similarity_threshold=0.99,
+        params=SearchParams(top_k=3, similarity_threshold=0.99),
     )
     assert len(results) > 0
-    # Top result should be keyword-sourced
-    assert results[0].metadata.get("source") == "keyword"
-    assert results[0].id == "kw1"
+    # Top result should contain the rare keyword
+    assert "rarekeyword_xyz" in results[0].content
+
+    KnowledgeBase.clear()
 
 
 @pytest.mark.asyncio
@@ -58,12 +66,10 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(tmp_path):
 )
 async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
     kb = KnowledgeBase(
-        name="pg_multivector_kb",
+        name=f"pg_multivector_kb_{uuid.uuid4().hex[:8]}",
         description="PG multi-vector test",
         source_paths=[],
         vector_db_type="pgvector",
-        search_type="semantic",
-        enable_multi_vector=True,
         multi_vector_fields=["title"],
     )
     await KnowledgeBase.register(kb, auto_initialize=True)
@@ -72,16 +78,27 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
     d1 = Document(
         id="t1",
         content="report summary and analysis",
-        metadata={"title": "Alpha Topic"},
+        metadata={"title": "Alpha Topic", "document_uuid": "testdoc", "chunk_index": 0},
     )
-    d2 = Document(id="t2", content="report summary and analysis", metadata={"title": "Beta Topic"})
+    d2 = Document(
+        id="t2",
+        content="report summary and analysis",
+        metadata={"title": "Beta Topic", "document_uuid": "testdoc", "chunk_index": 1},
+    )
     docs = [d1, d2]
 
     body_embs = await kb.embedder.embed_documents([d.content for d in docs])
     title_embs = await kb.embedder.embed_documents([d.metadata.get("title", "") for d in docs])
 
     # Insert with explicit title embeddings so PG creates/uses title column
-    await kb.vector_db.add_documents(docs, body_embs, title_embeddings=title_embs)
+    await kb.vector_db.add_document_chunks(
+        document_id="multivec_test",
+        chunks=docs,
+        embeddings=body_embs,
+        file_hash="testhash",
+        source_file="test.txt",
+        title_embeddings=title_embs,
+    )
 
     # Query emphasizes title via title_alpha, with query title embedding similar to d1
     query = "Alpha Topic"
@@ -93,10 +110,10 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
         top_k=2,
         threshold=0.0,
         query=query,
-        search_type="semantic",
         title_alpha=0.8,
-        query_title_embedding=query_title_emb,
     )
-    # Expect t1 to rank above t2 due to title match
+    # Expect doc with "Alpha Topic" title to rank above "Beta Topic" due to title match
     assert len(results) >= 2
-    assert results[0][0].id == "t1"
+    assert results[0][0].metadata.get("title") == "Alpha Topic"
+
+    KnowledgeBase.clear()

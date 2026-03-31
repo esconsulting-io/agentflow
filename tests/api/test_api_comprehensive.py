@@ -524,12 +524,12 @@ class ComprehensiveAPITests:
 
         # STRICT ACCURACY REQUIREMENTS
         assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics["content_integrity"][
-            "valid"
-        ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-        assert accuracy_metrics[
-            "irrelevance_check"
-        ], f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        assert accuracy_metrics["content_integrity"]["valid"], (
+            f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+        )
+        assert accuracy_metrics["irrelevance_check"], (
+            f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        )
 
         # Verify filters_sql worked correctly (should find finance doc)
         found_finance = False
@@ -1526,13 +1526,13 @@ class ComprehensiveAPITests:
         print(f"   Total Categories: {total_categories}")
         print(f"   Successful Categories: {successful_categories}")
         print(f"   Failed Categories: {total_categories - successful_categories}")
-        print(f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%")
+        print(f"   Category Success Rate: {(successful_categories / total_categories) * 100:.1f}%")
         print()
         print("📈 Request Statistics:")
         print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
         print(f"   Successful Requests: {self.passed_tests}")
         print(f"   Failed Requests: {self.failed_tests}")
-        print(f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%")
+        print(f"   Request Success Rate: {(self.passed_tests / (self.passed_tests + self.failed_tests)) * 100:.1f}%")
         print(f"   Average Response Time: {avg_response_time:.0f}ms")
         print()
         print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")

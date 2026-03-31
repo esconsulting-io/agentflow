@@ -1,5 +1,7 @@
 import pytest
 
+pytest.importorskip("flashrank", reason="flashrank not installed")
+
 # Mark all tests in this module
 pytestmark = [pytest.mark.core, pytest.mark.medium, pytest.mark.mock_only]
 

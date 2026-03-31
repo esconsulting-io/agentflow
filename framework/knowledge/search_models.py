@@ -117,9 +117,6 @@ class SearchParams:
     freshness_boost: bool | None = None
     freshness_half_life_days: float | None = None
 
-    # Additional parameters (for pass-through to lower layers)
-    additional_params: dict[str, Any] = field(default_factory=dict)
-
     def __post_init__(self):
         """Validate and normalize parameters after initialization."""
         # Handle deprecated 'limit' alias -> 'top_k'
@@ -159,26 +156,6 @@ class SearchParams:
             self.similarity_threshold = validated["similarity_threshold"]
         self.top_k = validated["top_k"]
         self.neighboring_chunks_count = validated["context_window"]
-
-        # Build additional_params from optional fields
-        self._build_additional_params()
-
-    def _build_additional_params(self):
-        """Build additional_params dict from optional fields."""
-        if self.filters_sql is not None:
-            self.additional_params["filters_sql"] = self.filters_sql
-        if self.rerank is not None:
-            self.additional_params["rerank"] = self.rerank
-        if self.reranker_model is not None:
-            self.additional_params["reranker_model"] = self.reranker_model
-        if self.freshness_boost is not None:
-            self.additional_params["freshness_boost"] = self.freshness_boost
-        if self.freshness_half_life_days is not None:
-            self.additional_params["freshness_half_life_days"] = self.freshness_half_life_days
-        if self.title_alpha is not None:
-            self.additional_params["title_alpha"] = self.title_alpha
-        if self.field_alphas is not None:
-            self.additional_params["field_alphas"] = self.field_alphas
 
     def get_enhanced_filters(self) -> dict[str, Any] | None:
         """Get metadata filters for the search."""
@@ -300,6 +277,7 @@ class SearchResponse:
     total_found: int
     search_time_ms: float
     query_processing: ProcessedQuery
+    query_embedding: list[float] | None = None  # Cached for MMR reuse
     processing_steps: list[str] = field(default_factory=list)
     warning_messages: list[str] = field(default_factory=list)
     debug_info: dict[str, Any] = field(default_factory=dict)

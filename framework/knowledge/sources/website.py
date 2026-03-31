@@ -363,16 +363,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     metadata={
                         **enhanced_doc.metadata,
                         "document_id": document_id,
-                        "chunk_quality": (
-                            enhanced_doc.quality_metrics.model_dump() if enhanced_doc.quality_metrics else None
-                        ),
                         "chunking_strategy": self.chunking_config.strategy.value,
-                        "token_count": (
-                            enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
-                        ),
-                        "character_count": (
-                            enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
-                        ),
+                        "token_count": enhanced_doc.token_count,
+                        "character_count": enhanced_doc.character_count,
                     },
                 )
 

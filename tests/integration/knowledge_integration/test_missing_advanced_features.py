@@ -203,9 +203,7 @@ class TestMissingAdvancedFeatures:
                 # Check if results actually match the filter
                 if results:
                     compliant_results = sum(
-                        1
-                        for r in results
-                        if "customer" in r.get("metadata", {}).get("source_file", "").lower()
+                        1 for r in results if "customer" in r.get("metadata", {}).get("source_file", "").lower()
                     )
                     print(f"   Filter compliance: {compliant_results}/{len(results)} results match filter")
             else:
@@ -255,7 +253,7 @@ class TestMissingAdvancedFeatures:
             print("📊 MMR Test Results:")
             for lambda_val, data in results_by_config.items():
                 print(f"   Lambda {lambda_val}: {data['results']} results, {data['time']}ms")
-                print(f"   First result: \"{data['first_result']}...\"")
+                print(f'   First result: "{data["first_result"]}..."')
 
             print("   ✅ MMR parameters accepted (diversification logic in retrieval tool)")
 
@@ -488,7 +486,9 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
             # Test search
             from framework.knowledge.search_models import SearchParams
 
-            results = await kb.search(query="customer onboarding process", params=SearchParams(search_type="hybrid", limit=2))
+            results = await kb.search(
+                query="customer onboarding process", params=SearchParams(search_type="hybrid", limit=2)
+            )
 
             print("📊 Contextual Retrieval Test Results:")
             print(f"   Results: {len(results)}")

@@ -53,9 +53,7 @@ class TestKBCreateAndSearch:
                 for file_path in test_files:
                     fh = open(file_path, "rb")
                     file_handles.append(fh)
-                    files_data.append(
-                        ("files", (file_path.name, fh, "text/plain"))
-                    )
+                    files_data.append(("files", (file_path.name, fh, "text/plain")))
 
                 form_data = {
                     "name": kb_name,
@@ -102,9 +100,7 @@ class TestKBCreateAndSearch:
             db = await get_database()
             async with db.async_session_factory() as session:
                 result = await session.execute(
-                    sa.select(KnowledgeBaseModel).where(
-                        KnowledgeBaseModel.id == created_kb_id
-                    )
+                    sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == created_kb_id)
                 )
                 kb_record = result.scalar_one_or_none()
                 assert kb_record is not None, f"KB {created_kb_id} not found in database"
@@ -113,9 +109,7 @@ class TestKBCreateAndSearch:
 
                 # Verify chunks exist
                 chunk_result = await session.execute(
-                    sa.text(
-                        "SELECT COUNT(*) FROM kb_documents WHERE kb_id = :kb_id"
-                    ).bindparams(kb_id=created_kb_id)
+                    sa.text("SELECT COUNT(*) FROM kb_documents WHERE kb_id = :kb_id").bindparams(kb_id=created_kb_id)
                 )
                 chunk_count = chunk_result.scalar()
                 assert chunk_count >= 2, f"Expected >=2 chunks, got {chunk_count}"
@@ -148,11 +142,7 @@ class TestKBCreateAndSearch:
             # Delete from database (cascades to kb_documents)
             db = await get_database()
             async with db.async_session_factory() as session:
-                await session.execute(
-                    sa.delete(KnowledgeBaseModel).where(
-                        KnowledgeBaseModel.id == kb_id
-                    )
-                )
+                await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
                 await session.commit()
 
             # Delete from S3
@@ -221,8 +211,9 @@ class TestKBCreateAndSearch:
             # Contract: Content relevance
             first_doc = body["documents"][0]
             assert "content" in first_doc
-            assert "agentflow" in first_doc["content"].lower(), \
+            assert "agentflow" in first_doc["content"].lower(), (
                 f"Expected 'agentflow' in content, got: {first_doc['content'][:200]}"
+            )
 
             # Contract: Metadata shape
             metadata = first_doc["metadata"]
@@ -236,8 +227,7 @@ class TestKBCreateAndSearch:
             assert 0.0 <= score <= 1.0, f"Score must be in [0.0, 1.0], got {score}"
 
             # Contract: Source type
-            assert metadata["source"] in ["semantic", "keyword", "hybrid"], \
-                f"Invalid source type: {metadata['source']}"
+            assert metadata["source"] in ["semantic", "keyword", "hybrid"], f"Invalid source type: {metadata['source']}"
 
             # Contract: Performance
             search_time = body["search_metadata"]["search_time_ms"]
@@ -272,8 +262,9 @@ class TestKBCreateAndSearch:
 
             # Verify semantic-specific metadata
             for doc in body["documents"]:
-                assert doc["metadata"]["source"] == "semantic", \
+                assert doc["metadata"]["source"] == "semantic", (
                     f"Expected source='semantic', got {doc['metadata']['source']}"
+                )
                 # Semantic results should have similarity_score
                 assert "similarity_score" in doc["metadata"] or "score" in doc["metadata"]
 
@@ -305,8 +296,9 @@ class TestKBCreateAndSearch:
 
             # Verify keyword-specific metadata
             for doc in body["documents"]:
-                assert doc["metadata"]["source"] == "keyword", \
+                assert doc["metadata"]["source"] == "keyword", (
                     f"Expected source='keyword', got {doc['metadata']['source']}"
+                )
                 # Keyword results should have bm25_score
                 assert "bm25_score" in doc["metadata"] or "score" in doc["metadata"]
 
@@ -327,7 +319,7 @@ class TestKBCreateAndSearch:
             try:
                 response = await client.get(
                     "http://localhost:8000/api/knowledge-bases",
-                    headers={"Authorization": "Bearer test-token"}  # Would need real token
+                    headers={"Authorization": "Bearer test-token"},  # Would need real token
                 )
 
                 # If auth is enforced, we'd get 401 without real token
@@ -404,9 +396,7 @@ async def test_kb_end_to_end_workflow():
 
         db = await get_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1")
-            )
+            result = await session.execute(sa.text("SELECT id FROM tenants WHERE name = 'default' LIMIT 1"))
             row = result.fetchone()
             assert row is not None, "Default tenant not found - run migrations first"
             default_tenant_id = str(row[0])
@@ -436,9 +426,7 @@ async def test_kb_end_to_end_workflow():
             for file_path in test_files:
                 fh = open(file_path, "rb")
                 file_handles.append(fh)
-                files_data.append(
-                    ("files", (file_path.name, fh, "text/plain"))
-                )
+                files_data.append(("files", (file_path.name, fh, "text/plain")))
 
             form_data = {
                 "name": kb_name,
@@ -459,8 +447,7 @@ async def test_kb_end_to_end_workflow():
                 fh.close()
 
             # ✓ Contract: HTTP 201
-            assert response.status_code == 201, \
-                f"Create failed with {response.status_code}: {response.text}"
+            assert response.status_code == 201, f"Create failed with {response.status_code}: {response.text}"
 
             body = response.json()
             kb_id = body["id"]
@@ -483,9 +470,9 @@ async def test_kb_end_to_end_workflow():
         async with db.async_session_factory() as session:
             # ✓ KB record exists
             result = await session.execute(
-                sa.text(
-                    "SELECT name, config FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid)"
-                ).bindparams(kb_id=kb_id)
+                sa.text("SELECT name, config FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid)").bindparams(
+                    kb_id=kb_id
+                )
             )
             kb_row = result.fetchone()
             assert kb_row is not None, "KB not found in database"
@@ -493,9 +480,7 @@ async def test_kb_end_to_end_workflow():
 
             # ✓ Chunks exist
             chunk_result = await session.execute(
-                sa.text(
-                    "SELECT COUNT(*) FROM kb_documents WHERE kb_id = CAST(:kb_id AS uuid)"
-                ).bindparams(kb_id=kb_id)
+                sa.text("SELECT COUNT(*) FROM kb_documents WHERE kb_id = CAST(:kb_id AS uuid)").bindparams(kb_id=kb_id)
             )
             chunk_count = chunk_result.scalar()
             assert chunk_count >= 2, f"Expected >=2 chunks, got {chunk_count}"
@@ -510,8 +495,7 @@ async def test_kb_end_to_end_workflow():
                 ).bindparams(kb_id=kb_id)
             )
             embedding_count = embedding_result.scalar()
-            assert embedding_count == chunk_count, \
-                f"All chunks must have embeddings: {embedding_count}/{chunk_count}"
+            assert embedding_count == chunk_count, f"All chunks must have embeddings: {embedding_count}/{chunk_count}"
 
             print(f"✅ DATABASE verified: {chunk_count} chunks, all embedded")
 
@@ -532,8 +516,7 @@ async def test_kb_end_to_end_workflow():
             )
 
             # ✓ Contract: HTTP 200
-            assert response.status_code == 200, \
-                f"Search failed with {response.status_code}: {response.text}"
+            assert response.status_code == 200, f"Search failed with {response.status_code}: {response.text}"
 
             body = response.json()
 
@@ -547,8 +530,7 @@ async def test_kb_end_to_end_workflow():
 
             # ✓ Contract: Content relevance
             first_doc = body["documents"][0]
-            assert "agentflow" in first_doc["content"].lower(), \
-                "Result doesn't mention AgentFlow"
+            assert "agentflow" in first_doc["content"].lower(), "Result doesn't mention AgentFlow"
 
             # ✓ Contract: Metadata shape (critical for MMR/fusion)
             metadata = first_doc["metadata"]
@@ -564,7 +546,9 @@ async def test_kb_end_to_end_workflow():
             assert metadata["source"] in ["semantic", "keyword", "hybrid"]
 
             # ✓ Contract: Performance (5s budget for E2E with cold start)
-            search_time = body["search_metadata"].get("search_time_ms") or body["search_metadata"].get("processing_time_ms", 0)
+            search_time = body["search_metadata"].get("search_time_ms") or body["search_metadata"].get(
+                "processing_time_ms", 0
+            )
             assert search_time < 5000, f"Search exceeded budget: {search_time}ms"
 
             print("✅ SEARCH (hybrid) passed:")
@@ -670,4 +654,3 @@ async def _cleanup_kb_standalone(kb_id: str, kb_name: str):
 
     except Exception as e:
         print(f"⚠️  Cleanup warning: {e}")
-

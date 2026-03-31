@@ -79,6 +79,26 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         resource_manager.register_resource("pgvector_db", self)
 
+    _SQL_BLOCKLIST = frozenset(
+        [";", " drop ", " delete ", " update ", " insert ", " truncate ", " alter ", " grant ", "--", "/*", "*/"]
+    )
+
+    @staticmethod
+    def _sanitize_filters_sql(raw: str | None) -> str | None:
+        """Validate and return a filters_sql clause, or None if unsafe."""
+        if not raw:
+            return None
+        fs = raw.strip()
+        # Normalize all whitespace to spaces so tabs/newlines can't bypass the blocklist
+        import re
+
+        collapsed = re.sub(r"\s+", " ", fs.lower())
+        normalized = f" {collapsed} "
+        if any(tok in normalized for tok in PGVectorDB._SQL_BLOCKLIST):
+            logger.warning("filters_sql rejected due to potentially unsafe content")
+            return None
+        return fs
+
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
         # Recreate pool if missing or bound to a different event loop (pytest may change loops per test)
@@ -88,6 +108,36 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     await self._pool.close()
             self._pool = await asyncpg.create_pool(dsn=self._dsn, min_size=1, max_size=5)
             self._pool_loop = current_loop
+
+    @staticmethod
+    def _parse_row_metadata(row: dict, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Parse chunk_metadata from a DB row into a plain dict.
+
+        Handles JSONB (dict or str), flattens nested 'custom' key, and merges
+        authoritative column values (document_id, chunk_index, source_file).
+        """
+        md_raw = row.get("chunk_metadata") or row.get("metadata") or {}
+        if isinstance(md_raw, str):
+            try:
+                md = json.loads(md_raw)
+            except Exception:
+                md = {}
+        else:
+            md = md_raw if isinstance(md_raw, dict) else {}
+
+        # Flatten legacy nested custom dict
+        if isinstance(md.get("custom"), dict):
+            md = {**md, **md.pop("custom")}
+
+        # Authoritative columns override metadata values
+        for col in ("document_id", "chunk_index", "source_file"):
+            if col in row and row[col] is not None:
+                md[col] = row[col]
+
+        if extra:
+            md.update(extra)
+
+        return md
 
     async def _bootstrap(self):
         # API verified: asyncpg v0.27+, pgvector extension
@@ -230,27 +280,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 self.kb_id,
                 document_id,
             )
-        documents: list[Document] = []
-        for r in rows:
-            md_raw = r["chunk_metadata"]
-            if isinstance(md_raw, str):
-                try:
-                    md = json.loads(md_raw)
-                except Exception:
-                    md = {}
-            else:
-                md = md_raw or {}
-            try:
-                if "source_file" not in md and "source_file" in r:
-                    md["source_file"] = r["source_file"]
-                if "document_id" not in md and "document_id" in r:
-                    md["document_id"] = r["document_id"]
-                if "chunk_index" not in md and "chunk_index" in r:
-                    md["chunk_index"] = r["chunk_index"]
-            except Exception:
-                pass
-            documents.append(Document(id=r["id"], content=r["content"], metadata=md))
-        return documents
+        return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
 
     async def fetch_neighbor_chunks(self, doc_id: str, center_index: int, window: int) -> list[Document]:
         """
@@ -272,24 +302,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 start,
                 end,
             )
-        documents: list[Document] = []
-        for r in rows:
-            md_raw = r["chunk_metadata"]
-            if isinstance(md_raw, str):
-                try:
-                    md = json.loads(md_raw)
-                except Exception:
-                    md = {}
-            else:
-                md = md_raw or {}
-            # Ensure chunk_index present in metadata for downstream logic
-            try:
-                if isinstance(md, dict) and "chunk_index" not in md and "chunk_number" not in md:
-                    md["chunk_index"] = r["chunk_index"]
-            except Exception:
-                pass
-            documents.append(Document(id=r["id"], content=r["content"], metadata=md))
-        return documents
+        return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
 
     async def fetch_neighbor_chunks_batch(
         self,
@@ -323,16 +336,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         result: dict[str, list[Document]] = {}
         for r in rows:
-            md_raw = r["chunk_metadata"]
-            if isinstance(md_raw, str):
-                try:
-                    md = json.loads(md_raw)
-                except Exception:
-                    md = {}
-            else:
-                md = md_raw or {}
-            if isinstance(md, dict) and "chunk_index" not in md and "chunk_number" not in md:
-                md["chunk_index"] = r["chunk_index"]
+            md = self._parse_row_metadata(r)
             doc_id = r["document_id"]
             result.setdefault(doc_id, []).append(Document(id=r["id"], content=r["content"], metadata=md))
         return result
@@ -381,22 +385,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         index_map = {idv: i for i, idv in enumerate(ids)}
         docs = []
         for r in sorted(rows, key=lambda rr: index_map.get(rr["id"], 10**9)):
-            md_raw = r["chunk_metadata"]
-            if isinstance(md_raw, str):
+            md = self._parse_row_metadata(r)
+            # Parse chunk_index from canonical id suffix if not in metadata
+            if "chunk_index" not in md:
                 try:
-                    md = json.loads(md_raw)
+                    md["chunk_index"] = int(r["id"].rsplit(":" if ":" in r["id"] else "_", 1)[1])
                 except Exception:
-                    md = {}
-            else:
-                md = md_raw or {}
-            # Ensure chunk_index present based on suffix
-            try:
-                if ":" in r["id"]:
-                    md["chunk_index"] = int(r["id"].rsplit(":", 1)[1])
-                else:
-                    md["chunk_index"] = int(r["id"].rsplit("_", 1)[1])
-            except Exception:
-                pass
+                    pass
             docs.append(Document(id=r["id"], content=r["content"], metadata=md))
         return docs
 
@@ -901,7 +896,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         query_field_embeddings: dict[str, list[float]] | None = None,
         _ef_search: int = 200,  # HNSW query-time tuning parameter
     ) -> list[tuple[Document, float]]:
-        await self._bootstrap()
+        await self._ensure_pool()
 
         # Only push down kb_id and raw filters_sql. Apply metadata_filters in Python for correctness.
         params: list[Any] = []
@@ -910,25 +905,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             kb_pos = len(params) + 1
             where_parts.append(f"kb_id = ${kb_pos}")
             params.append(self.kb_id)
-        if filters_sql:
-            fs = filters_sql.strip()
-            fs_l = fs.lower()
-            if any(
-                tok in fs_l
-                for tok in [
-                    ";",
-                    " drop ",
-                    " delete ",
-                    " update ",
-                    " insert ",
-                    "--",
-                    "/*",
-                    "*/",
-                ]
-            ):
-                logger.warning("filters_sql rejected due to potentially unsafe content")
-            else:
-                where_parts.append(f"({fs})")
+        fs = self._sanitize_filters_sql(filters_sql)
+        if fs:
+            where_parts.append(f"({fs})")
         where_clause = " AND ".join(where_parts)
 
         # Build fully in-SQL blended similarity with optional additional vector fields
@@ -1013,38 +992,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 unfiltered: list[tuple[Document, float]] = []
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
-                    # Ensure metadata is a dict (jsonb comes back as str if casted inadvertently)
-                    md_raw = row.get("chunk_metadata") or row.get("metadata") or {}
-                    if isinstance(md_raw, str):
-                        try:
-                            md = json.loads(md_raw)
-                        except Exception:
-                            md = {}
-                    else:
-                        md = md_raw or {}
-                    # Flatten custom metadata for consistent filtering
-                    if isinstance(md, dict) and isinstance(md.get("custom"), dict):
-                        md = {**md, **md["custom"]}
+                    md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
                     if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                         continue
-                    # Merge critical columns back into metadata for downstream context expansion
-                    md_out = {
-                        **md,
-                        "source": "semantic",
-                        "semantic_score": similarity,
-                    }
-                    # Overwrite from columns (authoritative)
-                    try:
-                        md_out["document_id"] = row.get("document_id", md_out.get("document_id"))
-                        md_out["chunk_index"] = row.get("chunk_index", md_out.get("chunk_index"))
-                        md_out["source_file"] = row.get("source_file", md_out.get("source_file"))
-                    except Exception:
-                        pass
-                    doc = Document(
-                        id=row["id"],
-                        content=row["content"],
-                        metadata=md_out,
-                    )
+                    doc = Document(id=row["id"], content=row["content"], metadata=md)
                     unfiltered.append((doc, similarity))
                     if similarity >= threshold:
                         results.append((doc, similarity))
@@ -1058,37 +1009,35 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         return results
 
     async def _keyword_search(
-        self, query: str, top_k: int, metadata_filters: dict | None = None
+        self, query: str, top_k: int, metadata_filters: dict | None = None, filters_sql: str | None = None
     ) -> list[tuple[Document, float]]:
         """
         Perform keyword search using PostgreSQL full-text search (FTS).
 
-        This replaces the in-memory BM25 implementation with persistent, scalable
-        PostgreSQL native full-text search using tsvector and tsquery.
-
         Args:
             query: Search query string
             top_k: Number of results to return
-            metadata_filters: Optional metadata filters
+            metadata_filters: Optional metadata filters (applied in Python)
+            filters_sql: Optional raw SQL filter clause (applied in DB)
 
         Returns:
             List of (document, score) tuples from keyword search
         """
-        await self._bootstrap()
+        await self._ensure_pool()
 
         if not query or not query.strip():
             return []
 
-        # Use websearch_to_tsquery for robust parsing of natural language queries.
-        # Handles special characters, quoted phrases, and operators safely
-        # (PG 11+). No manual tsquery construction needed.
         params: list[Any] = [query.strip()]
         where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)"]
 
-        # Add kb_id filter if present
         if self.kb_id:
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
+
+        fs = self._sanitize_filters_sql(filters_sql)
+        if fs:
+            where_parts.append(f"({fs})")
 
         where_clause = " AND ".join(where_parts)
 
@@ -1113,55 +1062,20 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 raw_results: list[tuple[Document, float]] = []
                 for row in rows:
                     rank = float(row["rank"]) if row["rank"] is not None else 0.0
-
-                    # Parse metadata
-                    md_raw = row.get("chunk_metadata") or {}
-                    if isinstance(md_raw, str):
-                        try:
-                            md = json.loads(md_raw)
-                        except Exception:
-                            md = {}
-                    else:
-                        md = md_raw or {}
-
-                    # Flatten custom metadata for filtering
-                    if isinstance(md, dict) and isinstance(md.get("custom"), dict):
-                        md = {**md, **md["custom"]}
-
-                    # Apply metadata filters (Python-side for consistency with semantic search)
+                    md = self._parse_row_metadata(
+                        row,
+                        extra={"source": "keyword", "search_source": "keyword", "ts_rank_score": rank},
+                    )
                     if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                         continue
-
-                    # Enrich metadata with search source and raw scores
-                    md_out = {
-                        **md,
-                        "source": "keyword",
-                        "search_source": "keyword",
-                        "ts_rank_score": rank,
-                    }
-
-                    # Merge critical columns back into metadata
-                    try:
-                        md_out["document_id"] = row.get("document_id", md_out.get("document_id"))
-                        md_out["chunk_index"] = row.get("chunk_index", md_out.get("chunk_index"))
-                        md_out["source_file"] = row.get("source_file", md_out.get("source_file"))
-                    except Exception:
-                        pass
-
-                    doc = Document(
-                        id=row["id"],
-                        content=row["content"],
-                        metadata=md_out,
-                    )
+                    doc = Document(id=row["id"], content=row["content"], metadata=md)
                     raw_results.append((doc, rank))
 
                 # Apply min-max normalization across the result set
                 results = self._normalize_ts_rank_scores(raw_results)
 
-                # Update normalized score in metadata
                 for doc, norm_score in results:
-                    if hasattr(doc.metadata, "__setitem__"):
-                        doc.metadata["ts_rank_normalized_score"] = norm_score
+                    doc.metadata["bm25_normalized_score"] = norm_score
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
@@ -1209,41 +1123,25 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         filters_sql: str | None = None,
     ) -> dict[str, float]:
         """Return per-doc similarity scores for a specific field's embedding column if present."""
-        await self._bootstrap()
+        await self._ensure_pool()
         col = (
             f"{field}_embedding"
             if field not in ("title", "section_title")
             else ("title_embedding" if field == "title" else "section_title_embedding")
         )
         where_clause, params = self._compile_filters(metadata_filters)
-        if filters_sql:
-            fs = filters_sql.strip()
-            fs_l = fs.lower()
-            if any(
-                tok in fs_l
-                for tok in [
-                    ";",
-                    " drop ",
-                    " delete ",
-                    " update ",
-                    " insert ",
-                    "--",
-                    "/*",
-                    "*/",
-                ]
-            ):
-                fs = ""
-            if fs:
-                where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
+        fs = self._sanitize_filters_sql(filters_sql)
+        if fs:
+            where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
         if self.kb_id:
             kb_pos = len(params) + 1
             where_clause = f"(kb_id = ${kb_pos}) AND ({where_clause})" if where_clause else f"kb_id = ${kb_pos}"
             params = params + [self.kb_id]
 
-        sql = f"SELECT id, 1 - ({col} <-> $${{emb}}$$::vector) AS similarity FROM {self.table_name} "
+        sql = f"SELECT id, (1 - ({col} <=> $${{emb}}$$::vector)) AS similarity FROM {self.table_name} "
         if where_clause:
             sql += f"WHERE {where_clause} "
-        sql += f"ORDER BY {col} <-> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
+        sql += f"ORDER BY {col} <=> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
         results: dict[str, float] = {}
         async with self._pool.acquire() as conn:
             try:
@@ -1269,7 +1167,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
     async def document_count(self) -> int:
         """Return number of documents for current kb_id."""
-        await self._bootstrap()
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
                 if self.kb_id:
@@ -1285,7 +1183,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 return 0
 
     async def fetch_document_by_id(self, doc_id: str) -> Document:
-        await self._bootstrap()
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
                 if self.kb_id:
@@ -1301,26 +1199,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     )
                 if not row:
                     return None  # type: ignore
-                md_raw = row["chunk_metadata"]
-                if isinstance(md_raw, str):
-                    try:
-                        md = json.loads(md_raw)
-                    except Exception:
-                        md = {}
-                else:
-                    md = md_raw or {}
-                if isinstance(md, dict) and isinstance(md.get("custom"), dict):
-                    md = {**md, **md["custom"]}
-                # Merge critical fields
-                try:
-                    if "source_file" not in md and "source_file" in row:
-                        md["source_file"] = row["source_file"]
-                    if "document_id" not in md and "document_id" in row:
-                        md["document_id"] = row["document_id"]
-                    if "chunk_index" not in md and "chunk_index" in row:
-                        md["chunk_index"] = row["chunk_index"]
-                except Exception:
-                    pass
+                md = self._parse_row_metadata(row)
                 return Document(id=row["id"], content=row["content"], metadata=md)
             except Exception:
                 return None  # type: ignore
@@ -1334,7 +1213,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
         context_window: int = 0,
         metadata_filters: dict | None = None,
-        **kwargs,
+        filters_sql: str | None = None,
+        alpha: float | None = None,
+        rrf_k: int | None = None,
+        freshness_boost: bool | None = None,
+        freshness_half_life_days: float | None = None,
+        title_alpha: float | None = None,
+        field_alphas: dict[str, float] | None = None,
     ) -> list[tuple[Document, float]]:
         logger.debug(f"PGVector.search called with search_type='{search_type}', top_k={top_k}")
         return await self.hybrid_search(
@@ -1345,16 +1230,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             search_type=search_type,
             context_window=context_window,
             metadata_filters=metadata_filters,
-            # Pass through filters_sql for semantic stage
-            filters_sql=kwargs.get("filters_sql"),
-            alpha=kwargs.get("alpha"),
-            rrf_k=kwargs.get("rrf_k"),
-            freshness_boost=kwargs.get("freshness_boost"),
-            freshness_half_life_days=kwargs.get("freshness_half_life_days"),
-            title_alpha=kwargs.get("title_alpha"),
-            query_title_embedding=kwargs.get("query_title_embedding"),
-            field_alphas=kwargs.get("field_alphas"),
-            query_field_embeddings=kwargs.get("query_field_embeddings"),
+            filters_sql=filters_sql,
+            alpha=alpha,
+            rrf_k=rrf_k,
+            freshness_boost=freshness_boost,
+            freshness_half_life_days=freshness_half_life_days,
+            title_alpha=title_alpha,
+            field_alphas=field_alphas,
         )
 
     async def load(self, _path: str):
@@ -1384,26 +1266,26 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     idx_inner = len(params) + 1
                     if op == "$gte":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date >= ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date >= ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') >= ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') >= ${idx_inner}::text")
                     elif op == "$lte":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date <= ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date <= ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') <= ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') <= ${idx_inner}::text")
                     elif op == "$gt":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date > ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date > ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') > ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') > ${idx_inner}::text")
                     elif op == "$lt":
                         if is_date_field:
-                            parts.append(f"(metadata->> '$${{f}}$$')::date < ${idx_inner}::date")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$')::date < ${idx_inner}::date")
                         else:
-                            parts.append(f"(metadata->> '$${{f}}$$') < ${idx_inner}::text")
+                            parts.append(f"(chunk_metadata->> '$${{f}}$$') < ${idx_inner}::text")
                     else:
-                        parts.append(f"(metadata->> '$${{f}}$$') = ${idx_inner}::text")
+                        parts.append(f"(chunk_metadata->> '$${{f}}$$') = ${idx_inner}::text")
                     params.append(_to_param(v))
                 clause = " AND ".join(parts).replace("$${f}$$", field)
                 return f"({clause})"
@@ -1413,10 +1295,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 for v in value:
                     params.append(_to_param(v))
                     placeholders.append(f"${len(params)}")
-                return "(metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")".replace("$${f}$$", field)
+                return ("(chunk_metadata->> '$${f}$$') IN (" + ", ".join(placeholders) + ")").replace("$${f}$$", field)
             else:
                 params.append(_to_param(value))
-                return f"(metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
+                return f"(chunk_metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):

@@ -47,7 +47,10 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         patch("framework.batch.processor.mark_failed", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.record_text_segment", new=AsyncMock()) as record_text_segment,
-        patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(side_effect=_reserve_seq_block)),
+        patch(
+            "framework.batch.processor.ConversationService.reserve_seq_block",
+            new=AsyncMock(side_effect=_reserve_seq_block),
+        ),
         patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
     ):
         await process_tool_job(
@@ -66,9 +69,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
     calls = record_text_segment.await_args_list
     assert calls, "Expected approval/completion timeline persistence calls"
     has_approval_segment = any(
-        (kwargs.get("extra_metadata") or {}).get("interaction_event_type") == "approval_required"
-        for _, kwargs in calls
+        (kwargs.get("extra_metadata") or {}).get("interaction_event_type") == "approval_required" for _, kwargs in calls
     )
     assert has_approval_segment, "Expected persisted approval_required segment for background tool"
     trigger_followup.assert_awaited_once()
-

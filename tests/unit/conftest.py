@@ -13,6 +13,24 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(autouse=True)
+def _reset_agent_registry():
+    """Reset agent registry between unit tests to prevent cross-test pollution.
+
+    Some unit tests import framework.agents modules which trigger agent registration
+    as a side effect. This corrupts the global registry for subsequent tests that
+    expect it to be uninitialized (e.g., test_prompt_endpoints which patches get_agent_by_id).
+    Resetting to None ensures each test starts with a clean slate.
+    """
+    yield
+    try:
+        from app.endpoints import shared
+
+        shared._agent_registry = None
+    except Exception:
+        pass
+
+
 @pytest.fixture(scope="session")
 def unit_test_config():
     """Configuration for unit tests."""

@@ -143,9 +143,9 @@ class TestVerboseFixVerification:
         print(f"📊 END events found: {analysis['total_end_events']}")
 
         # With verbose=True, we should see START events
-        assert (
-            analysis["total_start_events"] > 0
-        ), f"Expected START events with verbose=True, but got {analysis['total_start_events']}"
+        assert analysis["total_start_events"] > 0, (
+            f"Expected START events with verbose=True, but got {analysis['total_start_events']}"
+        )
 
         # Should see END events too
         assert analysis["total_end_events"] > 0, f"Expected END events, but got {analysis['total_end_events']}"
@@ -176,14 +176,14 @@ class TestVerboseFixVerification:
 
         # With verbose=False, we should NOT see nested START events (tools/sub-agents),
         # but root-level agent START still emits to bind the stream lifecycle to a call_id.
-        assert (
-            analysis["nested_start_events"] == 0
-        ), f"Expected no nested START events with verbose=False, but got {analysis['nested_start_events']}"
+        assert analysis["nested_start_events"] == 0, (
+            f"Expected no nested START events with verbose=False, but got {analysis['nested_start_events']}"
+        )
 
         # Should still see END events for results
-        assert (
-            analysis["total_end_events"] > 0
-        ), f"Expected END events even with verbose=False, but got {analysis['total_end_events']}"
+        assert analysis["total_end_events"] > 0, (
+            f"Expected END events even with verbose=False, but got {analysis['total_end_events']}"
+        )
 
         print("✅ verbose=False correctly hides START events")
 
@@ -223,13 +223,13 @@ class TestVerboseFixVerification:
         print(f"📊 Verbose=False nested START events: {analysis_false['nested_start_events']}")
 
         # verbose=True should show START events, verbose=False should not
-        assert (
-            analysis_true["nested_start_events"] > analysis_false["nested_start_events"]
-        ), "verbose=True should show more START events than verbose=False"
+        assert analysis_true["nested_start_events"] > analysis_false["nested_start_events"], (
+            "verbose=True should show more START events than verbose=False"
+        )
 
-        assert (
-            analysis_false["nested_start_events"] == 0
-        ), f"verbose=False should show no nested START events, got {analysis_false['nested_start_events']}"
+        assert analysis_false["nested_start_events"] == 0, (
+            f"verbose=False should show no nested START events, got {analysis_false['nested_start_events']}"
+        )
 
         print("✅ Sub-agent verbose inheritance works correctly")
 
@@ -291,17 +291,17 @@ class TestVerboseFixVerification:
         print(f"📊 Direct sub-agent verbose=False nested START events: {analysis_false['nested_start_events']}")
 
         # Direct execution: root START still emits even when verbose=False; verbose only gates nested events.
-        assert (
-            analysis_true["total_start_events"] > 0
-        ), "Direct sub-agent execution with verbose=True should show START events"
+        assert analysis_true["total_start_events"] > 0, (
+            "Direct sub-agent execution with verbose=True should show START events"
+        )
 
-        assert (
-            analysis_false["total_start_events"] > 0
-        ), "Direct sub-agent execution with verbose=False should still emit root START events"
+        assert analysis_false["total_start_events"] > 0, (
+            "Direct sub-agent execution with verbose=False should still emit root START events"
+        )
 
-        assert (
-            analysis_false["nested_start_events"] == 0
-        ), "Direct sub-agent execution with verbose=False should hide nested START events"
+        assert analysis_false["nested_start_events"] == 0, (
+            "Direct sub-agent execution with verbose=False should hide nested START events"
+        )
 
         print("✅ Direct sub-agent execution verbose handling works correctly")
 

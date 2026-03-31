@@ -59,9 +59,9 @@ class ResultsTracker:
 
     def start_section(self, section_name: str):
         self.current_section = section_name
-        self.logger.info(f"\n{'='*60}")
+        self.logger.info(f"\n{'=' * 60}")
         self.logger.info(f"🔍 {section_name}")
-        self.logger.info(f"{'='*60}")
+        self.logger.info(f"{'=' * 60}")
 
     def test_passed(self, test_name: str):
         self.passed += 1
@@ -75,13 +75,13 @@ class ResultsTracker:
 
     def summary(self) -> bool:
         duration = time.time() - self.start_time
-        self.logger.info(f"\n{'='*70}")
+        self.logger.info(f"\n{'=' * 70}")
         self.logger.info("📊 Knowledge Base Fundamentals Test Summary")
-        self.logger.info(f"{'='*70}")
+        self.logger.info(f"{'=' * 70}")
         self.logger.info(f"✅ Passed: {self.passed}")
         self.logger.info(f"❌ Failed: {self.failed}")
         self.logger.info(f"⏱️  Duration: {duration:.2f}s")
-        self.logger.info(f"📈 Success Rate: {(self.passed/(self.passed+self.failed)*100):.1f}%")
+        self.logger.info(f"📈 Success Rate: {(self.passed / (self.passed + self.failed) * 100):.1f}%")
 
         if self.errors:
             self.logger.error("\n🔍 Errors:")

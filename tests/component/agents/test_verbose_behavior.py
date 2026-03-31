@@ -66,7 +66,7 @@ class TestVerboseBehavior:
                     Tool(
                         name="advanced_math",
                         description="Perform advanced math",
-                        func=lambda x, y: f"Advanced result: {x ** y}",
+                        func=lambda x, y: f"Advanced result: {x**y}",
                     )
                 )
 
@@ -468,9 +468,9 @@ class TestVerboseBehavior:
         assert verbose_false_counts["end"] > 0, "Should see END events in both modes"
 
         # verbose=True should show more total events
-        assert len(events_verbose_true) > len(
-            events_verbose_false
-        ), "verbose=True should show more events than verbose=False"
+        assert len(events_verbose_true) > len(events_verbose_false), (
+            "verbose=True should show more events than verbose=False"
+        )
 
         print("✅ Sub-agent verbose behavior works correctly")
 
@@ -544,9 +544,9 @@ class TestVerboseBehavior:
 
         for event_type, stream, verbose, is_main_call, expected in test_cases:
             result = should_emit_event(event_type, stream, verbose, is_main_call)
-            assert (
-                result == expected
-            ), f"Failed for {event_type}, stream={stream}, verbose={verbose}, main_call={is_main_call}"
+            assert result == expected, (
+                f"Failed for {event_type}, stream={stream}, verbose={verbose}, main_call={is_main_call}"
+            )
 
         print("✅ Event filtering logic works correctly")
 

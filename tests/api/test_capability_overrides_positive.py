@@ -44,7 +44,7 @@ class TestCapabilityOverridesPositive:
                 pass
 
             if i < max_retries - 1:
-                print(f"⏳ Waiting for server... ({i+1}/{max_retries})")
+                print(f"⏳ Waiting for server... ({i + 1}/{max_retries})")
                 time.sleep(2)
 
         raise Exception("❌ Server not available after waiting")
@@ -69,9 +69,9 @@ class TestCapabilityOverridesPositive:
         capability_tools = {"retrieval", "planning", "reasoning", "reflection"}
 
         for capability_tool in capability_tools:
-            assert (
-                capability_tool in tool_names
-            ), f"Capability tool '{capability_tool}' should always be available for LLM function calling"
+            assert capability_tool in tool_names, (
+                f"Capability tool '{capability_tool}' should always be available for LLM function calling"
+            )
 
         print(f"✅ All capability tools are available: {capability_tools & tool_names}")
 
@@ -121,9 +121,9 @@ class TestCapabilityOverridesPositive:
         ]
 
         # Verify that retrieval was triggered
-        assert (
-            len(retrieval_events) > 0
-        ), f"Expected retrieval events when enable_retrieval=True, but got 0. All events: {[e.get('content', {}).get('name', 'unknown') for e in events]}"
+        assert len(retrieval_events) > 0, (
+            f"Expected retrieval events when enable_retrieval=True, but got 0. All events: {[e.get('content', {}).get('name', 'unknown') for e in events]}"
+        )
 
         # Verify we have START events for retrieval (capability override is working)
         start_events = [e for e in retrieval_events if e.get("type") == "start"]
