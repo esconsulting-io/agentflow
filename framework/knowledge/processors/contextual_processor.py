@@ -103,7 +103,7 @@ class ContxtProcessor:
         try:
             summary_prompt = (
                 f"Summarize the following document succinctly (<={self.config.max_context_tokens} tokens):\n\n"
-                + document_content
+                + document_content[:max_chars]
             )
             summary_resp = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": summary_prompt}],

@@ -4,29 +4,14 @@ from abc import ABC
 from enum import Enum
 from typing import Any
 
+# tiktoken for token counting (cl100k_base — used by all OpenAI models)
+import tiktoken
 import yaml
 from pydantic import BaseModel, Field
 
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 
-# tiktoken for fast token counting (5x faster than litellm.token_counter)
-try:
-    import tiktoken
-
-    _TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")  # Used by all OpenAI models
-    TIKTOKEN_AVAILABLE = True
-except ImportError:
-    _TIKTOKEN_ENC = None
-    TIKTOKEN_AVAILABLE = False
-
-# LiteLLM fallback for token counting
-try:
-    import litellm
-
-    LITELLM_AVAILABLE = True
-except ImportError:
-    LITELLM_AVAILABLE = False
-    litellm = None
+_TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
 from langchain_text_splitters import (
     HTMLHeaderTextSplitter,
     MarkdownHeaderTextSplitter,
@@ -55,29 +40,12 @@ from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_ex
 
 logger = logging.getLogger(__name__)
 
-# Import default model for token counting
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 
-
-def _count_tokens_optimized(text: str, model: str | None = None) -> int:
-    """Fast token counting using tiktoken (cl100k_base), with litellm fallback.
-
-    tiktoken is ~5x faster than litellm.token_counter because it skips
-    model name resolution overhead on each call.
-    """
+def _count_tokens(text: str) -> int:
+    """Count tokens using tiktoken cl100k_base encoding."""
     if not text:
         return 0
-
-    # Fast path: tiktoken (used by all OpenAI models including gpt-4o)
-    if TIKTOKEN_AVAILABLE and _TIKTOKEN_ENC is not None:
-        return len(_TIKTOKEN_ENC.encode(text))
-
-    # Fallback: litellm
-    if LITELLM_AVAILABLE and litellm:
-        target_model = model or DEFAULT_AGENT_LLM_MODEL
-        return litellm.token_counter(model=target_model, text=text)
-
-    raise RuntimeError("Neither tiktoken nor litellm is available for token counting.")
+    return len(_TIKTOKEN_ENC.encode(text))
 
 
 def extract_chunk_provenance(
@@ -192,23 +160,11 @@ class BaseChunker(ABC):  # noqa: B024
 
     def __init__(self, config: ChunkingConfig | None = None, **kwargs):
         self.config = config if config is not None else ChunkingConfig(**kwargs)
-        self.tokenizer = None
-        if self.config.length_function == LengthFunction.TOKEN:
-            if not TIKTOKEN_AVAILABLE and not LITELLM_AVAILABLE:
-                raise RuntimeError(
-                    "TOKEN length function requires tiktoken or litellm. Install with: pip install tiktoken"
-                )
-            self.tokenizer = "tiktoken" if TIKTOKEN_AVAILABLE else "litellm"
-        self._token_cache: dict[int, int] = {}  # id(text) -> token_count
+        self._use_token_counting = self.config.length_function == LengthFunction.TOKEN
 
     def _count_tokens(self, text: str) -> int:
-        """Count tokens with per-instance caching. Uses tiktoken (5x faster) with litellm fallback."""
-        text_id = id(text)
-        if text_id in self._token_cache:
-            return self._token_cache[text_id]
-        count = _count_tokens_optimized(text) if self.tokenizer in ("tiktoken", "litellm") else len(text) // 4
-        self._token_cache[text_id] = count
-        return count
+        """Count tokens using tiktoken cl100k_base."""
+        return _count_tokens(text) if self._use_token_counting else len(text) // 4
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         """Chunk text into documents with enhanced metadata.
@@ -310,8 +266,8 @@ class BaseChunker(ABC):  # noqa: B024
 
     def _get_length_function(self):
         """Get the appropriate length function based on configuration."""
-        if self.config.length_function == LengthFunction.TOKEN and self.tokenizer:
-            return lambda x: _count_tokens_optimized(x)
+        if self._use_token_counting:
+            return self._count_tokens
         elif self.config.length_function == LengthFunction.WORD:
             return lambda x: len(x.split())
         else:
@@ -333,7 +289,7 @@ class BaseChunker(ABC):  # noqa: B024
 
     def _validate_chunk_quality(self, chunk: str, check_max_tokens: bool = True) -> bool:
         """Validate if chunk meets quality requirements."""
-        if self.tokenizer:
+        if self._use_token_counting:
             token_count = self._count_tokens(chunk)
             if token_count < self.config.min_tokens_per_chunk:
                 return False
@@ -361,30 +317,34 @@ class BaseChunker(ABC):  # noqa: B024
 
     def _merge_small_chunks(self, chunks: list[str]) -> list[str]:
         """Merge adjacent small chunks to meet minimum token requirements."""
-        if not self.config.merge_small_chunks or not self.tokenizer:
+        if not self.config.merge_small_chunks or not self._use_token_counting:
             return chunks
 
         merged_chunks = []
         current_chunk = ""
+        current_tokens = 0
 
         for chunk in chunks:
             chunk_tokens = self._count_tokens(chunk)
-            current_tokens = self._count_tokens(current_chunk) if current_chunk else 0
 
             if not current_chunk:
                 current_chunk = chunk
+                current_tokens = chunk_tokens
                 continue
 
             if current_tokens + chunk_tokens > self.config.max_tokens_per_chunk:
                 merged_chunks.append(current_chunk)
                 current_chunk = chunk
+                current_tokens = chunk_tokens
                 continue
 
             if current_tokens < self.config.min_tokens_per_chunk:
                 current_chunk = current_chunk + "\n\n" + chunk
+                current_tokens += chunk_tokens + 1  # +1 for separator
             else:
                 merged_chunks.append(current_chunk)
                 current_chunk = chunk
+                current_tokens = chunk_tokens
 
         if current_chunk:
             merged_chunks.append(current_chunk)
@@ -442,7 +402,7 @@ class RecursiveChunker(BaseChunker):
                         "total_chunks": len(chunks),
                         "chunk_position": chunk_start,
                     },
-                    token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                    token_count=self._count_tokens(chunk) if self._use_token_counting else None,
                     character_count=len(chunk),
                     chunk_index=i,
                     total_chunks=len(chunks),
@@ -501,7 +461,7 @@ class SemanticChunker(BaseChunker):
                         "chunk_index": i,
                         "total_chunks": len(chunks),
                     },
-                    token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                    token_count=self._count_tokens(chunk) if self._use_token_counting else None,
                     character_count=len(chunk),
                     chunk_index=i,
                     total_chunks=len(chunks),
@@ -515,7 +475,7 @@ class TokenAwareChunker(BaseChunker):
     """Token-aware chunking optimized for LLMs."""
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
-        if not self.tokenizer:
+        if not self._use_token_counting:
             raise RuntimeError(
                 "TokenAwareChunker requires TOKEN length function but tokenizer is not available. "
                 "LiteLLM must be installed for token-based chunking."
@@ -660,7 +620,7 @@ class JsonChunker(BaseChunker):
                 id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
                 content=chunk,
                 metadata={"chunk_strategy": "json", "chunk_index": i, **(metadata or {})},
-                token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
                 character_count=len(chunk),
             )
             for i, chunk in enumerate(chunks)
@@ -721,7 +681,7 @@ class _StructureAwareChunker(BaseChunker):
                         id=f"{(metadata or {}).get('source_file', 'unknown')}_{doc_index}",
                         content=sub_text,
                         metadata={**md, "chunk_index": doc_index},
-                        token_count=self._count_tokens(sub_text) if self.tokenizer else None,
+                        token_count=self._count_tokens(sub_text) if self._use_token_counting else None,
                         character_count=len(sub_text),
                         chunk_index=doc_index,
                     )
@@ -771,7 +731,7 @@ class CodeChunker(BaseChunker):
                 id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
                 content=chunk,
                 metadata={"chunk_strategy": "code", "language": language, "chunk_index": i, **(metadata or {})},
-                token_count=self._count_tokens(chunk) if self.tokenizer else None,
+                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
                 character_count=len(chunk),
             )
             for i, chunk in enumerate(chunks)

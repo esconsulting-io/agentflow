@@ -79,6 +79,19 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         resource_manager.register_resource("pgvector_db", self)
 
+    _SQL_BLOCKLIST = frozenset([";", " drop ", " delete ", " update ", " insert ", "--", "/*", "*/"])
+
+    @staticmethod
+    def _sanitize_filters_sql(raw: str | None) -> str | None:
+        """Validate and return a filters_sql clause, or None if unsafe."""
+        if not raw:
+            return None
+        fs = raw.strip()
+        if any(tok in fs.lower() for tok in PGVectorDB._SQL_BLOCKLIST):
+            logger.warning("filters_sql rejected due to potentially unsafe content")
+            return None
+        return fs
+
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
         # Recreate pool if missing or bound to a different event loop (pytest may change loops per test)
@@ -885,25 +898,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             kb_pos = len(params) + 1
             where_parts.append(f"kb_id = ${kb_pos}")
             params.append(self.kb_id)
-        if filters_sql:
-            fs = filters_sql.strip()
-            fs_l = fs.lower()
-            if any(
-                tok in fs_l
-                for tok in [
-                    ";",
-                    " drop ",
-                    " delete ",
-                    " update ",
-                    " insert ",
-                    "--",
-                    "/*",
-                    "*/",
-                ]
-            ):
-                logger.warning("filters_sql rejected due to potentially unsafe content")
-            else:
-                where_parts.append(f"({fs})")
+        fs = self._sanitize_filters_sql(filters_sql)
+        if fs:
+            where_parts.append(f"({fs})")
         where_clause = " AND ".join(where_parts)
 
         # Build fully in-SQL blended similarity with optional additional vector fields
@@ -1031,12 +1028,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
 
-        # Apply SQL filters (same validation as _semantic_search)
-        if filters_sql:
-            fs = filters_sql.strip()
-            fs_l = fs.lower()
-            if not any(tok in fs_l for tok in [";", " drop ", " delete ", " update ", " insert ", "--", "/*", "*/"]):
-                where_parts.append(f"({fs})")
+        fs = self._sanitize_filters_sql(filters_sql)
+        if fs:
+            where_parts.append(f"({fs})")
 
         where_clause = " AND ".join(where_parts)
 
@@ -1129,25 +1123,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             else ("title_embedding" if field == "title" else "section_title_embedding")
         )
         where_clause, params = self._compile_filters(metadata_filters)
-        if filters_sql:
-            fs = filters_sql.strip()
-            fs_l = fs.lower()
-            if any(
-                tok in fs_l
-                for tok in [
-                    ";",
-                    " drop ",
-                    " delete ",
-                    " update ",
-                    " insert ",
-                    "--",
-                    "/*",
-                    "*/",
-                ]
-            ):
-                fs = ""
-            if fs:
-                where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
+        fs = self._sanitize_filters_sql(filters_sql)
+        if fs:
+            where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
         if self.kb_id:
             kb_pos = len(params) + 1
             where_clause = f"(kb_id = ${kb_pos}) AND ({where_clause})" if where_clause else f"kb_id = ${kb_pos}"

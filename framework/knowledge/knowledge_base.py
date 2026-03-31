@@ -628,35 +628,30 @@ class KnowledgeBase:
 
                 await self.embedder.initialize()  # type: ignore[attr-defined]
 
-                # Run all embedding calls concurrently — they're independent API calls
-                # and the embedder's internal semaphore handles rate limiting.
-                embed_tasks: list[asyncio.coroutines] = [self.embedder.embed_documents(contents)]
-                embed_labels: list[str] = ["content"]
+                # Run all embedding calls concurrently (small number of tasks,
+                # each embedder call has its own internal rate-limit semaphore).
+                embed_jobs: dict[str, Any] = {"content": self.embedder.embed_documents(contents)}
 
                 title_embeddings = None
                 additional_field_embeddings: dict[str, list[list[float]]] = {}
 
                 if self.multi_vector_fields:
                     titles = [d.metadata.get("title") or d.metadata.get("section_title") or "" for d in final_docs]
-                    embed_tasks.append(self.embedder.embed_documents(titles))
-                    embed_labels.append("title")
+                    embed_jobs["title"] = self.embedder.embed_documents(titles)
 
                     for field in self.multi_vector_fields:
                         if field in ("title", "section_title"):
                             continue
                         values = [d.metadata.get(field, "") for d in final_docs]
-                        embed_tasks.append(self.embedder.embed_documents(values))
-                        embed_labels.append(field)
+                        embed_jobs[field] = self.embedder.embed_documents(values)
 
-                embed_results = await asyncio.gather(*embed_tasks)
+                job_keys = list(embed_jobs.keys())
+                job_results = await asyncio.gather(*embed_jobs.values())
+                embed_result_map = dict(zip(job_keys, job_results))
 
-                # Unpack results by label
-                embeddings = embed_results[0]
-                for i, label in enumerate(embed_labels[1:], start=1):
-                    if label == "title":
-                        title_embeddings = embed_results[i]
-                    else:
-                        additional_field_embeddings[label] = embed_results[i]
+                embeddings = embed_result_map.pop("content")
+                title_embeddings = embed_result_map.pop("title", None)
+                additional_field_embeddings = embed_result_map
 
                 import hashlib
                 from collections import defaultdict
