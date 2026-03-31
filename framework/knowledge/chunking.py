@@ -164,7 +164,7 @@ class BaseChunker(ABC):  # noqa: B024
 
     def _count_tokens(self, text: str) -> int:
         """Count tokens using tiktoken cl100k_base."""
-        return _count_tokens(text) if self._use_token_counting else len(text) // 4
+        return _count_tokens(text)
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         """Chunk text into documents with enhanced metadata.
