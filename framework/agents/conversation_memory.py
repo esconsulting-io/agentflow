@@ -50,7 +50,7 @@ class MemoryCheckpoint(BaseModel):
     max_conversation_messages: int
     target_conversation_messages: int
     preserve_recent_turns: int
-    prompt_version: str
+    prompt_version: str = ""
     summary_model: str = DEFAULT_AGENT_LLM_MODEL
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -65,7 +65,6 @@ class ConversationMemoryManager:
     - Summary checkpoint is persisted per conversation for incremental updates.
     """
 
-    PROMPT_VERSION = "conversation_memory_v1"
     MAX_FORMATTED_SUMMARY_CHARS = 20_000
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
@@ -379,8 +378,7 @@ class ConversationMemoryManager:
 
     def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
         return (
-            checkpoint.prompt_version == self.PROMPT_VERSION
-            and checkpoint.max_conversation_messages == self.config.max_conversation_messages
+            checkpoint.max_conversation_messages == self.config.max_conversation_messages
             and checkpoint.target_conversation_messages == self.config.target_conversation_messages
             and checkpoint.preserve_recent_turns == self.config.preserve_recent_turns
         )
@@ -392,7 +390,6 @@ class ConversationMemoryManager:
             max_conversation_messages=self.config.max_conversation_messages,
             target_conversation_messages=self.config.target_conversation_messages,
             preserve_recent_turns=self.config.preserve_recent_turns,
-            prompt_version=self.PROMPT_VERSION,
             summary_model=DEFAULT_AGENT_LLM_MODEL,
         )
 
@@ -441,7 +438,8 @@ class ConversationMemoryManager:
                 if updated:
                     if checkpoint.covered_until_seq > prior_covered_seq:
                         await self._write_compaction_context(
-                            conversation_id, checkpoint.covered_until_seq,
+                            conversation_id,
+                            checkpoint.covered_until_seq,
                         )
                     return
 
@@ -560,10 +558,10 @@ class ConversationMemoryManager:
 
     async def _compact_summary_text(self, summary_text: str) -> str:
         prompt = f"""Condense this running conversation summary while preserving key facts:
+- what was accomplished so far (decisions made, actions taken)
 - user goals and constraints
-- decisions made
 - important tool outputs and outcomes
-- unresolved actions
+- what needs to happen next or remains unresolved
 
 Keep it concise and faithful. Do not add new information.
 
@@ -587,7 +585,7 @@ Condensed summary:"""
 
     def _build_summary_prompt(self, *, conversation_text: str, prior_summary: str | None) -> str:
         if prior_summary and prior_summary.strip():
-            return f"""You maintain a running summary of a conversation.
+            return f"""You maintain a running summary of a conversation between a user and an AI assistant.
 
 Existing summary:
 {prior_summary.strip()}
@@ -596,14 +594,22 @@ New conversation messages:
 {conversation_text}
 
 Rewrite the full summary so it includes both the existing context and the new messages.
-Keep it concise, factual, and focused on decisions, constraints, user intent, and important tool outcomes.
-Do not add information not present in the messages.
+Focus on information that would be helpful for continuing the conversation:
+- What was accomplished so far (decisions made, data retrieved, actions taken)
+- What the user is currently trying to do and any constraints they stated
+- Which tools, records, or resources were referenced
+- What needs to happen next or remains unresolved
+Keep it concise and factual. Do not add information not present in the messages.
 
 Updated summary:"""
 
-        return f"""Summarize this conversation in a few concise paragraphs.
-Focus on key topics, decisions, constraints, user goals, and notable tool outcomes.
-Do not include speculation.
+        return f"""Summarize this conversation between a user and an AI assistant.
+Focus on information that would be helpful for continuing the conversation:
+- What was accomplished so far (decisions made, data retrieved, actions taken)
+- What the user is currently trying to do and any constraints they stated
+- Which tools, records, or resources were referenced
+- What needs to happen next or remains unresolved
+Keep it concise and factual. Do not include speculation.
 
 Conversation messages:
 {conversation_text}
