@@ -473,12 +473,12 @@ def test_text_parser():
             print(f"   Issues: {', '.join(parsing_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            parsing_accuracy["content_accuracy"] >= 0.9
-        ), f"Content accuracy too low: {parsing_accuracy['content_accuracy']:.3f}"
-        assert (
-            parsing_accuracy["format_completeness"] >= 0.9
-        ), f"Format completeness too low: {parsing_accuracy['format_completeness']:.3f}"
+        assert parsing_accuracy["content_accuracy"] >= 0.9, (
+            f"Content accuracy too low: {parsing_accuracy['content_accuracy']:.3f}"
+        )
+        assert parsing_accuracy["format_completeness"] >= 0.9, (
+            f"Format completeness too low: {parsing_accuracy['format_completeness']:.3f}"
+        )
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert parsing_accuracy["overall_quality"] in [

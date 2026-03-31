@@ -219,7 +219,7 @@ class TestDocumentProcessor:
         assert len(results) == 3
         for i, result in enumerate(results):
             assert result.success is True
-            assert result.documents[0].content == f"Processed: content{i+1}"
+            assert result.documents[0].content == f"Processed: content{i + 1}"
 
     def test_processor_capabilities(self):
         """Test processor capability reporting."""

@@ -477,9 +477,9 @@ class TestAdvancedFeaturesEffectiveness:
                 print("   ✅ Test passed: Feature accepted by API (may need more diverse test data)")
             else:
                 print("   ✅ RRF parameter changes working")
-                assert scores_different or len(baseline_results) != len(
-                    enhanced_results
-                ), "RRF parameter changes had no effect"
+                assert scores_different or len(baseline_results) != len(enhanced_results), (
+                    "RRF parameter changes had no effect"
+                )
 
     @pytest.mark.asyncio
     async def test_freshness_boosting_effectiveness(self):
@@ -578,9 +578,9 @@ class TestAdvancedFeaturesEffectiveness:
             print(f"   Threshold filtering effective: {enhanced_count <= baseline_count}")
 
             # Higher threshold should filter out low-quality results
-            assert (
-                enhanced_count <= baseline_count
-            ), f"High threshold should reduce results: {enhanced_count} vs {baseline_count}"
+            assert enhanced_count <= baseline_count, (
+                f"High threshold should reduce results: {enhanced_count} vs {baseline_count}"
+            )
 
     @pytest.mark.asyncio
     async def test_all_vector_databases_support_features(self):
@@ -639,7 +639,9 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                     "query_expansion": await kb.search(
                         "ML algorithms", params=SearchParams(enable_query_expansion=True, limit=2)
                     ),
-                    "hyde": await kb.search("What is customer success?", params=SearchParams(enable_hyde=True, limit=2)),
+                    "hyde": await kb.search(
+                        "What is customer success?", params=SearchParams(enable_hyde=True, limit=2)
+                    ),
                     "surrounding_chunks": await kb.search(
                         "database",
                         params=SearchParams(
@@ -722,14 +724,14 @@ Neural networks and embedding models enable semantic understanding. Similarity a
 
             # Test on both available KBs
             for i, kb_id in enumerate(test_kb_ids[:2]):
-                print(f"\\n   Testing KB {i+1} ({kb_id[:8]}...):")
+                print(f"\\n   Testing KB {i + 1} ({kb_id[:8]}...):")
 
                 response = await client.post(
                     f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search",
                     json=comprehensive_search,
                 )
 
-                assert response.status_code == 200, f"Comprehensive search failed on KB {i+1}"
+                assert response.status_code == 200, f"Comprehensive search failed on KB {i + 1}"
 
                 result_data = response.json()
                 results = result_data.get("documents", [])

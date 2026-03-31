@@ -62,9 +62,9 @@ class TestFileOperationsAcrossModelProviders:
         result = await list_directory(".", "*.py", show_details=True)
         assert len(result) > 0, f"list_directory failed for {model_provider}"
         assert "main.py" in result, f"Expected main.py in results for {model_provider}"
-        assert any(
-            indicator in result for indicator in [".py", "KB", "MB", "B"]
-        ), f"Missing metadata for {model_provider}"
+        assert any(indicator in result for indicator in [".py", "KB", "MB", "B"]), (
+            f"Missing metadata for {model_provider}"
+        )
 
         # Test 2: search_attachments should handle empty state gracefully
         result = await search_attachments()

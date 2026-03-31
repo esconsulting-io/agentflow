@@ -147,7 +147,8 @@ def validate_real_api_environment(require_server: bool = False, server_optional:
         error_message = (
             "🚨 ENVIRONMENT VALIDATION FAILED\n"
             "================================================================================\n"
-            "\n".join(errors) + "\n"
+            "\n".join(errors)
+            + "\n"
             "================================================================================\n"
             "❌ Cannot proceed with real API testing until environment is properly configured.\n"
             "   Check your .env file and ensure all required API keys are set.\n"

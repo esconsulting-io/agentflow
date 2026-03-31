@@ -84,7 +84,9 @@ async def test_rebuild_llm_history_with_tool_results():
         _make_part("user", "Look up the weather", 0),
         _make_part("agent", "I'll check the weather.", 1, call_id="a1"),
         _make_part(
-            "tool_request", None, 2,
+            "tool_request",
+            None,
+            2,
             call_id="t1",
             parent_call_id="a1",  # child of agent a1
             tool_name="weather_tool",
@@ -92,7 +94,9 @@ async def test_rebuild_llm_history_with_tool_results():
             input_data={"query": "weather"},
         ),
         _make_part(
-            "tool_response", None, 3,
+            "tool_response",
+            None,
+            3,
             part_id="resp_weather",
             call_id="t1",
             parent_call_id="a1",
@@ -144,7 +148,9 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
         _make_part("user", "Run two lookups", 0),
         _make_part("agent", "Calling tools.", 1, call_id="a1"),
         _make_part(
-            "tool_request", None, 2,
+            "tool_request",
+            None,
+            2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="lookup_a",
@@ -152,7 +158,9 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
             input_data={"query": "a"},
         ),
         _make_part(
-            "tool_request", None, 3,
+            "tool_request",
+            None,
+            3,
             call_id="t2",
             parent_call_id="a1",
             tool_name="lookup_b",
@@ -160,7 +168,9 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
             input_data={"query": "b"},
         ),
         _make_part(
-            "tool_response", None, 4,
+            "tool_response",
+            None,
+            4,
             part_id="resp_t1",
             call_id="t1",
             parent_call_id="a1",
@@ -169,7 +179,9 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
             output_data={"result": "a"},
         ),
         _make_part(
-            "tool_response", None, 5,
+            "tool_response",
+            None,
+            5,
             part_id="resp_t2",
             call_id="t2",
             parent_call_id="a1",
@@ -201,7 +213,9 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     parts = [
         _make_part("agent", "Calling tool at seq zero.", 0, call_id="a0"),
         _make_part(
-            "tool_request", None, 5,
+            "tool_request",
+            None,
+            5,
             call_id="t1",
             parent_call_id="a0",
             tool_name="lookup",
@@ -209,7 +223,9 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
             input_data={"query": "ok"},
         ),
         _make_part(
-            "tool_response", None, 6,
+            "tool_response",
+            None,
+            6,
             part_id="resp_t1",
             call_id="t1",
             parent_call_id="a0",
@@ -261,7 +277,9 @@ async def test_rebuild_user_content_passthrough():
     """User parts fall back to original content when no replay turn input exists."""
     parts = [
         _make_part(
-            "user", "What about Adams Group?", 0,
+            "user",
+            "What about Adams Group?",
+            0,
             enrichment_data={
                 "entities": [{"system": "salesforce", "type": "Account", "id": "001", "name": "Adams Group"}],
             },
@@ -359,7 +377,9 @@ async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
         _make_part("user", "Fetch my upcoming meetings", 0),
         _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
         _make_part(
-            "sub_agent_request", None, 2,
+            "sub_agent_request",
+            None,
+            2,
             call_id="sa1",
             parent_call_id="a1",
             tool_name="MeetingsAgent",
@@ -390,7 +410,9 @@ async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
         _make_part("user", "Fetch my upcoming meetings", 0),
         _make_part("agent", "Starting a background meetings fetch.", 1, call_id="a1"),
         _make_part(
-            "sub_agent_request", None, 2,
+            "sub_agent_request",
+            None,
+            2,
             call_id="sa1",
             parent_call_id="a1",
             tool_name="MeetingsAgent",
@@ -398,7 +420,9 @@ async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
             input_data={"message": "Fetch meetings for next 7 days", "blocking": False},
         ),
         _make_part(
-            "sub_agent_response", None, 3,
+            "sub_agent_response",
+            None,
+            3,
             part_id="resp_sa1",
             call_id="sa1",
             parent_call_id="a1",
@@ -407,7 +431,9 @@ async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
             output_data={"result": "No upcoming meetings found."},
         ),
         _make_part(
-            "agent", "No upcoming meetings found.", 4,
+            "agent",
+            "No upcoming meetings found.",
+            4,
             call_id="a1",
             extra_metadata={"background": True, "background_task_id": "sub_agent_sa1"},
         ),
@@ -435,7 +461,9 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
         _make_part("user", "Fetch latest CRM activity", 0),
         _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
         _make_part(
-            "tool_request", None, 2,
+            "tool_request",
+            None,
+            2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="fetchActivities",
@@ -466,7 +494,9 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
         _make_part("user", "Fetch latest CRM activity", 0),
         _make_part("agent", "Starting background activity fetch.", 1, call_id="a1"),
         _make_part(
-            "tool_request", None, 2,
+            "tool_request",
+            None,
+            2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="fetchActivities",
@@ -474,7 +504,9 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
             input_data={"account_id": "001xx000", "blocking": False},
         ),
         _make_part(
-            "tool_response", None, 3,
+            "tool_response",
+            None,
+            3,
             part_id="resp_t1",
             call_id="t1",
             parent_call_id="a1",
@@ -483,7 +515,9 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
             output_data={"result": "3 activities found"},
         ),
         _make_part(
-            "agent", "3 activities found", 4,
+            "agent",
+            "3 activities found",
+            4,
             call_id="a1",
             extra_metadata={"background": True, "background_task_id": "tool_t1"},
         ),
@@ -511,7 +545,9 @@ async def test_rebuild_history_fails_when_tool_part_missing_call_id():
         _make_part("user", "Run tool", 0),
         _make_part("agent", "Calling tool.", 1, call_id="a1"),
         _make_part(
-            "tool_request", None, 2,
+            "tool_request",
+            None,
+            2,
             call_id=None,
             parent_call_id="a1",
             tool_name="lookup",
@@ -538,7 +574,9 @@ async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
         _make_part("user", "Run two tools", 0),
         _make_part("agent", "Calling tools.", 1, call_id="a1"),
         _make_part(
-            "tool_request", None, 2,
+            "tool_request",
+            None,
+            2,
             call_id="t1",
             parent_call_id="a1",
             tool_name="lookup_a",
@@ -546,7 +584,9 @@ async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
             input_data={"query": "a"},
         ),
         _make_part(
-            "tool_request", None, 3,
+            "tool_request",
+            None,
+            3,
             call_id="t1",
             parent_call_id="a1",
             tool_name="lookup_b",

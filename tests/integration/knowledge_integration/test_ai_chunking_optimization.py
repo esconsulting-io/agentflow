@@ -493,16 +493,16 @@ def format_currency(amount):
             ai_recommendation = self._recommend_chunking_for_content(content_characteristics)
 
             # Validate strategy recommendation
-            assert (
-                ai_recommendation["strategy"] == case["expected_strategy"]
-            ), f"Expected strategy {case['expected_strategy']}, got {ai_recommendation['strategy']}"
+            assert ai_recommendation["strategy"] == case["expected_strategy"], (
+                f"Expected strategy {case['expected_strategy']}, got {ai_recommendation['strategy']}"
+            )
 
             # Validate chunk size recommendation
             min_size, max_size = case["expected_chunk_size_range"]
             actual_size = ai_recommendation["chunk_size"]
-            assert (
-                min_size <= actual_size <= max_size
-            ), f"Chunk size {actual_size} not in expected range {case['expected_chunk_size_range']}"
+            assert min_size <= actual_size <= max_size, (
+                f"Chunk size {actual_size} not in expected range {case['expected_chunk_size_range']}"
+            )
 
             print(f"  ✅ Strategy: {ai_recommendation['strategy']}")
             print(f"  ✅ Chunk size: {ai_recommendation['chunk_size']}")
@@ -547,17 +547,17 @@ def format_currency(amount):
             ml_recommendations = self._recommend_ml_processing(content_analysis)
 
             # Validate ML processing recommendations
-            assert (
-                ml_recommendations["enable_ml_processing"] == case["expected_ml_processing"]
-            ), f"ML processing recommendation mismatch for {case['file'].name}"
+            assert ml_recommendations["enable_ml_processing"] == case["expected_ml_processing"], (
+                f"ML processing recommendation mismatch for {case['file'].name}"
+            )
 
-            assert (
-                ml_recommendations["enable_layout_detection"] == case["expected_layout_detection"]
-            ), f"Layout detection recommendation mismatch for {case['file'].name}"
+            assert ml_recommendations["enable_layout_detection"] == case["expected_layout_detection"], (
+                f"Layout detection recommendation mismatch for {case['file'].name}"
+            )
 
-            assert (
-                ml_recommendations["enable_table_extraction"] == case["expected_table_extraction"]
-            ), f"Table extraction recommendation mismatch for {case['file'].name}"
+            assert ml_recommendations["enable_table_extraction"] == case["expected_table_extraction"], (
+                f"Table extraction recommendation mismatch for {case['file'].name}"
+            )
 
             print(f"  ✅ ML processing: {ml_recommendations['enable_ml_processing']}")
             print(f"  ✅ Layout detection: {ml_recommendations['enable_layout_detection']}")
@@ -791,12 +791,12 @@ def format_currency(amount):
             print(f"     Overall Quality: {ml_accuracy['overall_quality'].upper()}")
 
             # STRICT ACCURACY REQUIREMENTS
-            assert (
-                chunking_accuracy["overall_accuracy"] >= 0.6
-            ), f"Chunking recommendation accuracy too low: {chunking_accuracy['overall_accuracy']:.3f}"
-            assert (
-                ml_accuracy["recommendation_accuracy"] >= 0.7
-            ), f"ML recommendation accuracy too low: {ml_accuracy['recommendation_accuracy']:.3f}"
+            assert chunking_accuracy["overall_accuracy"] >= 0.6, (
+                f"Chunking recommendation accuracy too low: {chunking_accuracy['overall_accuracy']:.3f}"
+            )
+            assert ml_accuracy["recommendation_accuracy"] >= 0.7, (
+                f"ML recommendation accuracy too low: {ml_accuracy['recommendation_accuracy']:.3f}"
+            )
 
             # SUCCESS CRITERIA: Must pass all accuracy thresholds
             assert chunking_accuracy["overall_quality"] in [
@@ -886,9 +886,9 @@ def format_currency(amount):
                     continue  # Skip this special case
 
                 actual_value = ai_performance_rec.get(setting)
-                assert (
-                    actual_value == expected_value
-                ), f"Performance setting {setting}: expected {expected_value}, got {actual_value}"
+                assert actual_value == expected_value, (
+                    f"Performance setting {setting}: expected {expected_value}, got {actual_value}"
+                )
 
             print("  ✅ Performance settings validated")
             print(f"     Reranking: {ai_performance_rec['enable_reranking']}")
@@ -949,9 +949,9 @@ def format_currency(amount):
                 expected = test_case["expected_correction"]
                 for key, expected_value in expected.items():
                     actual_value = validated_config.get(key)
-                    assert (
-                        actual_value == expected_value
-                    ), f"Validation failed for {key}: expected {expected_value}, got {actual_value}"
+                    assert actual_value == expected_value, (
+                        f"Validation failed for {key}: expected {expected_value}, got {actual_value}"
+                    )
 
             print("  ✅ Configuration validated and corrected")
 

@@ -83,7 +83,9 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()) as complete_part,
+        patch(
+            "framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()
+        ) as complete_part,
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
             pass

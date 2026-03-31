@@ -152,9 +152,7 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
     assert approval_event["call_id"] == "tool_nested"
     assert approval_event["root_call_id"] == "a_root"
 
-    nested_tool_start = next(
-        e for e in events if e.get("type") == "start" and e.get("call_id") == "tool_nested"
-    )
+    nested_tool_start = next(e for e in events if e.get("type") == "start" and e.get("call_id") == "tool_nested")
     assert nested_tool_start.get("call_type") == "tool"
 
 
@@ -171,9 +169,7 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
 
     events = assistant_messages[0].get("unifiedEvents") or []
     root_end_events = [
-        e
-        for e in events
-        if e.get("type") == "end" and not e.get("parent_call_id") and e.get("call_id") == "a_cancel"
+        e for e in events if e.get("type") == "end" and not e.get("parent_call_id") and e.get("call_id") == "a_cancel"
     ]
     assert len(root_end_events) == 1
     end_event = root_end_events[0]
@@ -248,9 +244,7 @@ def test_timeline_treats_naive_datetimes_as_utc():
             time.tzset()
 
         naive_utc_timestamp = datetime(2026, 2, 26, 1, 48, 51, 603264)
-        expected_ms = int(
-            naive_utc_timestamp.replace(tzinfo=timezone.utc).timestamp() * 1000
-        )
+        expected_ms = int(naive_utc_timestamp.replace(tzinfo=timezone.utc).timestamp() * 1000)
         parts = [
             _part(
                 "user",
@@ -344,20 +338,20 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
 
     events = assistant.get("unifiedEvents") or []
     assert not any(
-        e.get("call_id") == "a_reason" and (e.get("metadata") or {}).get("content_type") == "reasoning"
-        for e in events
+        e.get("call_id") == "a_reason" and (e.get("metadata") or {}).get("content_type") == "reasoning" for e in events
     )
 
     nested_reasoning = next(
-        e for e in events
+        e
+        for e in events
         if e.get("call_id") == "salesforce_sub" and (e.get("metadata") or {}).get("content_type") == "reasoning"
     )
     nested_result = next(
-        e for e in events
+        e
+        for e in events
         if e.get("call_id") == "salesforce_sub"
         and e.get("content") == "I can't execute the query right now because Salesforce isn't connected."
     )
 
     assert nested_reasoning["content"] == "**Preparing task creation and SOQL query**"
     assert nested_reasoning["seq"] < nested_result["seq"]
-

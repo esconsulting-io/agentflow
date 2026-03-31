@@ -107,7 +107,9 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
     cancellation_token.set()
 
     with (
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)) as register_mock,
+        patch(
+            "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
+        ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
         patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
@@ -147,7 +149,9 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
     cancellation_token.set()
 
     with (
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)) as register_mock,
+        patch(
+            "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
+        ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
         patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,

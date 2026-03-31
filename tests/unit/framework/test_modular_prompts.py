@@ -2,7 +2,6 @@
 Tests for the modular prompt system.
 """
 
-
 import pytest
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]

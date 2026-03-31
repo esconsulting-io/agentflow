@@ -80,9 +80,9 @@ class TestMLIntegration:
             capabilities = processor.get_file_type_capabilities(test_path)
 
             for cap_name, expected_value in expected_caps.items():
-                assert (
-                    capabilities[cap_name] == expected_value
-                ), f"For {ext}, {cap_name} should be {expected_value}, got {capabilities[cap_name]}"
+                assert capabilities[cap_name] == expected_value, (
+                    f"For {ext}, {cap_name} should be {expected_value}, got {capabilities[cap_name]}"
+                )
 
     def test_should_process_file(self):
         """Test file processing eligibility."""

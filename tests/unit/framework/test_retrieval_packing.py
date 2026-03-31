@@ -99,5 +99,3 @@ def test_turn_input_artifact_round_trips_structured_parts():
     artifact = build_turn_input_artifact(parts)
 
     assert extract_turn_input_content(artifact) == parts
-
-

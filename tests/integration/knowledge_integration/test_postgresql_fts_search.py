@@ -68,8 +68,9 @@ class TestPostgreSQLFTSSearch:
             assert hasattr(doc, "content"), "Result should have content"
             assert hasattr(doc, "metadata"), "Result should have metadata"
             assert doc.metadata.get("source") == "keyword", "Source should be 'keyword'"
-            assert "ts_rank_score" in doc.metadata or "ts_rank_normalized_score" in doc.metadata, \
+            assert "ts_rank_score" in doc.metadata or "ts_rank_normalized_score" in doc.metadata, (
                 "Result should have ts_rank scores"
+            )
 
     async def test_keyword_search_case_insensitive(self):
         """Test that keyword search is case-insensitive."""
@@ -92,9 +93,9 @@ class TestPostgreSQLFTSSearch:
 
         # All three searches should return results (assuming data exists)
         # The number of results may vary slightly due to scoring, but they should all find matches
-        assert len(results_lower) == len(results_upper) == len(results_mixed) or \
-               (len(results_lower) > 0 and len(results_upper) > 0 and len(results_mixed) > 0), \
-               "Case-insensitive search should return consistent results"
+        assert len(results_lower) == len(results_upper) == len(results_mixed) or (
+            len(results_lower) > 0 and len(results_upper) > 0 and len(results_mixed) > 0
+        ), "Case-insensitive search should return consistent results"
 
     async def test_keyword_search_multi_word(self):
         """Test multi-word keyword queries."""
@@ -151,8 +152,9 @@ class TestPostgreSQLFTSSearch:
         # Hybrid search should ideally have results from both semantic and keyword
         # But this depends on the data, so we just verify the structure
         assert len(sources) > 0, "Hybrid search should have results with source metadata"
-        assert all(s in ["semantic", "keyword", "both", "unknown"] for s in sources), \
-               f"Sources should be valid values, got: {sources}"
+        assert all(s in ["semantic", "keyword", "both", "unknown"] for s in sources), (
+            f"Sources should be valid values, got: {sources}"
+        )
 
     async def test_keyword_search_empty_query(self):
         """Test that empty query is rejected."""
@@ -194,8 +196,7 @@ class TestPostgreSQLFTSSearch:
         for doc in results:
             normalized_score = doc.metadata.get("ts_rank_normalized_score")
             if normalized_score is not None:
-                assert 0.0 <= normalized_score <= 1.0, \
-                    f"Normalized score should be in [0, 1], got {normalized_score}"
+                assert 0.0 <= normalized_score <= 1.0, f"Normalized score should be in [0, 1], got {normalized_score}"
 
     async def test_keyword_only_search_mode(self):
         """Test keyword-only search mode (no semantic search)."""
@@ -256,4 +257,3 @@ class TestPostgreSQLFTSSearch:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s"])
-

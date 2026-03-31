@@ -365,15 +365,15 @@ with open("test_output.txt", "w") as f:
             print(f"   Issues: {', '.join(execution_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            execution_accuracy["output_accuracy"] >= 0.9
-        ), f"Python execution output accuracy too low: {execution_accuracy['output_accuracy']:.3f}"
-        assert (
-            execution_accuracy["file_creation_accuracy"] >= 0.9
-        ), f"File creation accuracy too low: {execution_accuracy['file_creation_accuracy']:.3f}"
-        assert (
-            execution_accuracy["execution_integrity"] >= 0.8
-        ), f"Execution integrity too low: {execution_accuracy['execution_integrity']:.3f}"
+        assert execution_accuracy["output_accuracy"] >= 0.9, (
+            f"Python execution output accuracy too low: {execution_accuracy['output_accuracy']:.3f}"
+        )
+        assert execution_accuracy["file_creation_accuracy"] >= 0.9, (
+            f"File creation accuracy too low: {execution_accuracy['file_creation_accuracy']:.3f}"
+        )
+        assert execution_accuracy["execution_integrity"] >= 0.8, (
+            f"Execution integrity too low: {execution_accuracy['execution_integrity']:.3f}"
+        )
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert execution_accuracy["overall_quality"] in [
@@ -665,12 +665,12 @@ print(f"Analyzed {len(df)} records")
             print(f"   Issues: {', '.join(analysis_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            analysis_accuracy["analysis_completeness"] >= 0.8
-        ), f"Analysis completeness too low: {analysis_accuracy['analysis_completeness']:.3f}"
-        assert (
-            analysis_accuracy["data_integrity"] >= 0.9
-        ), f"Data integrity too low: {analysis_accuracy['data_integrity']:.3f}"
+        assert analysis_accuracy["analysis_completeness"] >= 0.8, (
+            f"Analysis completeness too low: {analysis_accuracy['analysis_completeness']:.3f}"
+        )
+        assert analysis_accuracy["data_integrity"] >= 0.9, (
+            f"Data integrity too low: {analysis_accuracy['data_integrity']:.3f}"
+        )
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert analysis_accuracy["overall_quality"] in [

@@ -43,11 +43,7 @@ def test_parse_slack_history_json_with_angle_brackets_in_message_text() -> None:
 def test_parse_xml_field_based_artifact_remains_supported() -> None:
     """Field-based XML artifacts should still parse through the XML path."""
     xml_content = (
-        "<draft_email>"
-        "<to>alex@example.com</to>"
-        "<subject>Test subject</subject>"
-        "<body>Hello world</body>"
-        "</draft_email>"
+        "<draft_email><to>alex@example.com</to><subject>Test subject</subject><body>Hello world</body></draft_email>"
     )
 
     parsed = parse_artifact_xml("draft_email", xml_content)

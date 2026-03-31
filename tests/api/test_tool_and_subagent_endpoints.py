@@ -245,16 +245,10 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
         return 17
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
-    )
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
 
     SeqCapturingSubAgent.seen_initial_seq = None
     transport = ASGITransport(app=app)
@@ -334,12 +328,8 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
         create_conversation_mock,
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
-    )
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
 
     SeqCapturingSubAgent.seen_initial_seq = None
     transport = ASGITransport(app=app)
@@ -424,12 +414,8 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         _mock_create_conversation,
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
-    )
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
 
     SeqCapturingSubAgent.seen_initial_seq = None
     transport = ASGITransport(app=app)
@@ -486,12 +472,8 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
-    )
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
 
     OverrideCapturingSubAgent.captured_kwargs = {}
     transport = ASGITransport(app=app)
@@ -548,15 +530,10 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     async def _mock_reserve_seq_block(conversation_id: str, block_size: int | None = None):
         return 0
 
-
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
-    )
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
     NameOnlySalesforceSubAgent.captured_request_context = None
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -696,9 +673,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         AsyncMock(return_value=([], [])),
@@ -799,9 +774,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
 
@@ -858,6 +831,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         },
         {"role": "assistant", "content": "The ACME account owner is Jane Doe."},
     ]
+
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
@@ -918,9 +892,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
 
@@ -954,6 +926,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     agent_id = test_registry.register(master)
 
     captured_history: list[dict[str, object]] = []
+
     async def _mock_get_conversation(conversation_id: str):
         return {"conversation_id": conversation_id}
 
@@ -1039,9 +1012,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
 
@@ -1230,9 +1201,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         return {"status": "running"}
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part
-    )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(

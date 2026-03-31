@@ -143,9 +143,9 @@ class TestRealLLMServiceIntegration:
 
         # STRICT VALIDATION: Must pass mathematical reasoning
         assert reasoning_validation["valid"], f"Mathematical reasoning failed: {reasoning_validation['issues']}"
-        assert (
-            reasoning_validation["accuracy_score"] >= 0.7
-        ), f"Math accuracy too low: {reasoning_validation['accuracy_score']}"
+        assert reasoning_validation["accuracy_score"] >= 0.7, (
+            f"Math accuracy too low: {reasoning_validation['accuracy_score']}"
+        )
 
         # BUSINESS LOGIC: For compound interest, must calculate correctly
         expected_result = test_metadata["expected_answer"]  # Should be around 1157.625
@@ -502,9 +502,9 @@ class TestRealLLMServiceIntegration:
 
                 elif scenario["name"] == "Excessive token request":
                     # Should get token limit error
-                    assert any(
-                        word in error_msg.lower() for word in ["token", "limit", "length", "maximum"]
-                    ), f"Expected token limit error, got: {error_msg}"
+                    assert any(word in error_msg.lower() for word in ["token", "limit", "length", "maximum"]), (
+                        f"Expected token limit error, got: {error_msg}"
+                    )
 
                 print(f"      ✅ Error appropriately handled: {error_msg[:100]}")
                 error_results.append({"scenario": scenario["name"], "handled": True, "error": error_msg})
@@ -528,9 +528,9 @@ class TestLLMIntegrationSelfValidation:
 
         # If we have a service, it must NOT be a mock
         if llm_service:
-            assert not isinstance(
-                llm_service, MockLLMService
-            ), "CRITICAL: Mock LLM service detected in integration tests!"
+            assert not isinstance(llm_service, MockLLMService), (
+                "CRITICAL: Mock LLM service detected in integration tests!"
+            )
 
             print("   ✅ Confirmed: Real LLM service in use for integration tests")
 
@@ -558,7 +558,7 @@ class TestLLMIntegrationSelfValidation:
                 if any(pattern in source.lower() for pattern in business_logic_patterns):
                     tests_with_business_logic += 1
 
-        assert (
-            tests_with_business_logic >= 4
-        ), f"Insufficient business logic validation in integration tests: {tests_with_business_logic}"
+        assert tests_with_business_logic >= 4, (
+            f"Insufficient business logic validation in integration tests: {tests_with_business_logic}"
+        )
         print(f"   ✅ Confirmed: {tests_with_business_logic} integration tests include business logic validation")

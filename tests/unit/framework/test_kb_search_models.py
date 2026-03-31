@@ -24,5 +24,3 @@ def test_kb_search_request_query_is_stripped_and_non_empty():
 
     with pytest.raises(ValueError, match="query cannot be empty"):
         KBSearchRequest(query="   ")
-
-

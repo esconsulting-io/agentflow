@@ -145,7 +145,7 @@ class ProgressTracker:
         if self.completed_tests > 0:
             avg_time = elapsed / self.completed_tests
             eta = (self.total_tests - self.completed_tests) * avg_time
-            eta_str = f"{eta:.0f}s" if eta < 60 else f"{eta/60:.1f}m"
+            eta_str = f"{eta:.0f}s" if eta < 60 else f"{eta / 60:.1f}m"
         else:
             eta_str = "unknown"
 
@@ -158,7 +158,7 @@ class ProgressTracker:
         current_duration = time.time() - self.current_test_start if self.current_test_start else 0
 
         print(
-            f"\r[{bar}] {progress*100:.1f}% | {self.completed_tests}/{self.total_tests} | "
+            f"\r[{bar}] {progress * 100:.1f}% | {self.completed_tests}/{self.total_tests} | "
             f"ETA: {eta_str} | Current: {current_duration:.0f}s",
             end="",
             flush=True,
@@ -407,7 +407,7 @@ class TestSummaryFormatter:
         failed = suite.failed + suite.errors + suite.timeouts
 
         status = "✅ PASSED" if failed == 0 else "❌ FAILED"
-        print(f"{status} - {passed}/{total} tests passed ({suite.success_rate:.1f}%) " f"in {suite.duration:.1f}s")
+        print(f"{status} - {passed}/{total} tests passed ({suite.success_rate:.1f}%) in {suite.duration:.1f}s")
 
     @staticmethod
     def get_rerun_commands(suite: TestSuite, runner_script: str = "pytest") -> list[str]:

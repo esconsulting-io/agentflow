@@ -593,12 +593,9 @@ class TestNestedToolCalls:
             tool_names = " ".join(t["name"].lower() for t in tools)
             tool_descriptions = " ".join((t.get("description") or "").lower() for t in tools)
 
-            has_relevant_tools = any(
-                kw in tool_names or kw in tool_descriptions for kw in keywords
-            )
+            has_relevant_tools = any(kw in tool_names or kw in tool_descriptions for kw in keywords)
             assert has_relevant_tools, (
-                f"{agent_name} should have tools related to {keywords}. "
-                f"Found tools: {[t['name'] for t in tools]}"
+                f"{agent_name} should have tools related to {keywords}. Found tools: {[t['name'] for t in tools]}"
             )
 
     def test_tool_schema_available(self, agents):
@@ -611,16 +608,12 @@ class TestNestedToolCalls:
         tools = resp.json()
 
         # Check that at least some tools have schemas
-        tools_with_schema = [
-            t for t in tools
-            if t.get("parameters") or t.get("input_schema") or t.get("args_schema")
-        ]
+        tools_with_schema = [t for t in tools if t.get("parameters") or t.get("input_schema") or t.get("args_schema")]
 
         # Most tools should have parameter definitions
         schema_ratio = len(tools_with_schema) / len(tools) if tools else 0
         assert schema_ratio >= 0.5, (
-            f"At least 50% of tools should have parameter schemas. "
-            f"Found {len(tools_with_schema)}/{len(tools)}"
+            f"At least 50% of tools should have parameter schemas. Found {len(tools_with_schema)}/{len(tools)}"
         )
 
 
@@ -675,7 +668,5 @@ def test_server_is_running():
         assert resp.status_code == 200, "Server returned non-200 status"
     except requests.exceptions.ConnectionError:
         pytest.fail(
-            "Cannot connect to server at localhost:8000. "
-            "Start the server with: uvicorn main:app --reload --port 8000"
+            "Cannot connect to server at localhost:8000. Start the server with: uvicorn main:app --reload --port 8000"
         )
-

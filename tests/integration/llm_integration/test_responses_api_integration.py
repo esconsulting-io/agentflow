@@ -22,7 +22,6 @@ def _skip_no_key(env_var: str):
 
 
 class TestOpenAIResponsesAPIIntegration:
-
     @pytest.mark.asyncio
     async def test_streaming_text_response(self):
         """Verify streaming text through the Responses API adapter returns content."""
@@ -92,13 +91,10 @@ class TestOpenAIResponsesAPIIntegration:
                     tool_calls.extend(tc)
 
         assert len(tool_calls) >= 1, "Expected at least one tool call"
-        assert any(
-            tc.function.name == "get_weather" for tc in tool_calls
-        ), "Expected get_weather tool call"
+        assert any(tc.function.name == "get_weather" for tc in tool_calls), "Expected get_weather tool call"
 
 
 class TestAnthropicBridgeIntegration:
-
     @pytest.mark.asyncio
     async def test_anthropic_streaming_through_bridge(self):
         """Verify Anthropic works through aresponses() bridge with response_id."""
@@ -129,7 +125,6 @@ class TestAnthropicBridgeIntegration:
 
 
 class TestGeminiBridgeIntegration:
-
     @pytest.mark.asyncio
     async def test_gemini_streaming_through_bridge(self):
         """Verify Gemini works through aresponses() bridge."""

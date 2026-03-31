@@ -48,7 +48,7 @@ class TestAgentDatabaseSync:
         for name, expected_id in EXPECTED_DEFAULT_AGENTS.items():
             assert name in agent_map, f"Agent '{name}' should exist in database"
             assert agent_map[name] == expected_id, (
-                f"Agent '{name}' should have ID '{expected_id}', " f"but has '{agent_map[name]}'"
+                f"Agent '{name}' should have ID '{expected_id}', but has '{agent_map[name]}'"
             )
 
     @pytest.mark.asyncio
@@ -129,7 +129,7 @@ class TestAgentDatabaseSync:
         missing = set(EXPECTED_DEFAULT_AGENTS.keys()) - agent_names
 
         assert not missing, (
-            f"Missing default agents: {missing}. " "Migration 002_seed_default_agents may not have run successfully."
+            f"Missing default agents: {missing}. Migration 002_seed_default_agents may not have run successfully."
         )
 
     @pytest.mark.asyncio
@@ -147,13 +147,13 @@ class TestAgentDatabaseSync:
         old_config_file = Path("config/agent_ids.json")
 
         # Allow .deprecated versions but not active ones
-        assert not old_uuid_file.exists() or ".deprecated" in str(
-            old_uuid_file
-        ), ".agent_uuids.json should not exist - database is source of truth"
+        assert not old_uuid_file.exists() or ".deprecated" in str(old_uuid_file), (
+            ".agent_uuids.json should not exist - database is source of truth"
+        )
 
-        assert not old_config_file.exists() or ".deprecated" in str(
-            old_config_file
-        ), "config/agent_ids.json should not exist - database is source of truth"
+        assert not old_config_file.exists() or ".deprecated" in str(old_config_file), (
+            "config/agent_ids.json should not exist - database is source of truth"
+        )
 
         # Database should have the agents
         db = await get_database()

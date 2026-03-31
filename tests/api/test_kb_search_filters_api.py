@@ -163,9 +163,9 @@ def test_search_with_metadata_filters():
 
     # STRICT ACCURACY REQUIREMENTS
     assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-    assert accuracy_metrics["content_integrity"][
-        "valid"
-    ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+    assert accuracy_metrics["content_integrity"]["valid"], (
+        f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+    )
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
     assert accuracy_metrics["overall_accuracy"] in [
@@ -213,9 +213,9 @@ def test_search_with_filters_sql():
 
     # STRICT ACCURACY REQUIREMENTS
     assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-    assert accuracy_metrics["content_integrity"][
-        "valid"
-    ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+    assert accuracy_metrics["content_integrity"]["valid"], (
+        f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+    )
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
     assert accuracy_metrics["overall_accuracy"] in [

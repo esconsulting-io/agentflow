@@ -245,4 +245,3 @@ class TestEnrichmentAPI:
 
         response = client.post("/api/enrichment/enrich", json=request_data)
         assert response.status_code == 422  # Pydantic validation error
-

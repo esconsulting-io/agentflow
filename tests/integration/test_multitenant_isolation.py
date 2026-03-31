@@ -37,7 +37,7 @@ async def test_tenant_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant2 = TenantData(
         id=str(uuid.uuid4()),
@@ -46,7 +46,7 @@ async def test_tenant_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
 
     tenant1 = await db.create_tenant(tenant1)
@@ -78,15 +78,11 @@ async def test_tenant_isolation():
     assert len([c for c in tenant2_convs if c.conversation_id == conv1.conversation_id]) == 0
 
     # Verify cross-tenant access is denied
-    has_access = await AccessControlService.verify_conversation_access(
-        conv1.conversation_id, tenant2.id
-    )
+    has_access = await AccessControlService.verify_conversation_access(conv1.conversation_id, tenant2.id)
     assert has_access is False
 
     # Verify same-tenant access is allowed
-    has_access = await AccessControlService.verify_conversation_access(
-        conv1.conversation_id, tenant1.id
-    )
+    has_access = await AccessControlService.verify_conversation_access(conv1.conversation_id, tenant1.id)
     assert has_access is True
 
     # Cleanup
@@ -109,7 +105,7 @@ async def test_user_level_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant = await db.create_tenant(tenant)
 
@@ -121,7 +117,7 @@ async def test_user_level_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     user2 = UserData(
         id=str(uuid.uuid4()),
@@ -131,7 +127,7 @@ async def test_user_level_isolation():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
 
     user1 = await db.create_user(user1)
@@ -153,18 +149,12 @@ async def test_user_level_isolation():
     )
 
     # Verify user 1 only sees their conversations when filtered by user
-    user1_convs = await ConversationService.list_conversations(
-        tenant_id=tenant.id,
-        user_id=user1.id
-    )
+    user1_convs = await ConversationService.list_conversations(tenant_id=tenant.id, user_id=user1.id)
     assert len([c for c in user1_convs if c.conversation_id == conv1.conversation_id]) == 1
     assert len([c for c in user1_convs if c.conversation_id == conv2.conversation_id]) == 0
 
     # Verify user 2 only sees their conversations when filtered by user
-    user2_convs = await ConversationService.list_conversations(
-        tenant_id=tenant.id,
-        user_id=user2.id
-    )
+    user2_convs = await ConversationService.list_conversations(tenant_id=tenant.id, user_id=user2.id)
     assert len([c for c in user2_convs if c.conversation_id == conv2.conversation_id]) == 1
     assert len([c for c in user2_convs if c.conversation_id == conv1.conversation_id]) == 0
 
@@ -192,7 +182,7 @@ async def test_access_control_service():
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
         is_active=True,
-        metadata={}
+        metadata={},
     )
     tenant = await db.create_tenant(tenant)
 
@@ -204,16 +194,12 @@ async def test_access_control_service():
     )
 
     # Test verify_conversation_access
-    has_access = await AccessControlService.verify_conversation_access(
-        conv.conversation_id, tenant.id
-    )
+    has_access = await AccessControlService.verify_conversation_access(conv.conversation_id, tenant.id)
     assert has_access is True
 
     # Test with wrong tenant
     fake_tenant_id = str(uuid.uuid4())
-    has_access = await AccessControlService.verify_conversation_access(
-        conv.conversation_id, fake_tenant_id
-    )
+    has_access = await AccessControlService.verify_conversation_access(conv.conversation_id, fake_tenant_id)
     assert has_access is False
 
     # Test require_conversation_access (should not raise)
@@ -221,9 +207,7 @@ async def test_access_control_service():
 
     # Test require_conversation_access with wrong tenant (should raise)
     with pytest.raises(Exception):  # HTTPException
-        await AccessControlService.require_conversation_access(
-            conv.conversation_id, fake_tenant_id
-        )
+        await AccessControlService.require_conversation_access(conv.conversation_id, fake_tenant_id)
 
     # Cleanup
     await db.delete_conversation(conv.conversation_id)
@@ -237,13 +221,11 @@ async def test_existing_data_migrated():
 
     # Get default tenant
     from framework.utils.tenant_utils import get_default_tenant_id
+
     default_tenant_id = await get_default_tenant_id()
 
     # List all conversations
-    all_convs = await ConversationService.list_conversations(
-        tenant_id=default_tenant_id,
-        limit=1000
-    )
+    all_convs = await ConversationService.list_conversations(tenant_id=default_tenant_id, limit=1000)
 
     # Verify all have tenant_id
     for conv in all_convs:
@@ -251,4 +233,3 @@ async def test_existing_data_migrated():
         assert conv.tenant_id == default_tenant_id
 
     print(f"✅ Verified {len(all_convs)} conversations have tenant_id = default")
-

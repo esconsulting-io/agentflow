@@ -150,9 +150,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     from framework.services.tool_service import ToolService
 
     endpoints_package = types.ModuleType("app.endpoints")
-    endpoints_package.__path__ = [
-        str(Path(__file__).resolve().parents[3] / "app" / "endpoints")
-    ]
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
     monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
 
     management_endpoints = importlib.import_module("app.endpoints.management")

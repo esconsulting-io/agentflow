@@ -286,12 +286,12 @@ class TestKnowledgeBaseSearchIntegration:
 
         # STRICT ACCURACY REQUIREMENTS
         assert accuracy_metrics["precision"] >= 0.7, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics["content_integrity"][
-            "valid"
-        ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-        assert accuracy_metrics[
-            "irrelevance_check"
-        ], f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        assert accuracy_metrics["content_integrity"]["valid"], (
+            f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+        )
+        assert accuracy_metrics["irrelevance_check"], (
+            f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        )
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert accuracy_metrics["overall_accuracy"] in [
@@ -340,12 +340,12 @@ class TestKnowledgeBaseSearchIntegration:
             print(f"   Overall: {accuracy_metrics['overall_accuracy'].upper()}")
 
             # STRICT ACCURACY REQUIREMENTS (relaxed for individual search types)
-            assert (
-                accuracy_metrics["precision"] >= 0.5
-            ), f"{search_type} search precision too low: {accuracy_metrics['precision']:.3f}"
-            assert accuracy_metrics["content_integrity"][
-                "valid"
-            ], f"{search_type} content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+            assert accuracy_metrics["precision"] >= 0.5, (
+                f"{search_type} search precision too low: {accuracy_metrics['precision']:.3f}"
+            )
+            assert accuracy_metrics["content_integrity"]["valid"], (
+                f"{search_type} content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+            )
 
     @pytest.mark.asyncio
     async def test_reranking_affects_results(self, kb_with_reranking, kb_without_reranking):
@@ -451,12 +451,13 @@ class TestKnowledgeBaseSearchIntegration:
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
+                sa.select(KnowledgeBaseModel)
+                .where(
                     sa.or_(
-                        KnowledgeBaseModel.name == "Customer Success Playbook",
-                        KnowledgeBaseModel.name == "playbook"
+                        KnowledgeBaseModel.name == "Customer Success Playbook", KnowledgeBaseModel.name == "playbook"
                     )
-                ).limit(1)  # Just get one record
+                )
+                .limit(1)  # Just get one record
             )
             playbook_record = result.scalar_one_or_none()
 

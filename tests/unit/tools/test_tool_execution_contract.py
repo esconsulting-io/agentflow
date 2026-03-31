@@ -96,8 +96,7 @@ async def test_async_generator_tool_forwards_event_chunks_directly():
 
     # Ensure question event is not wrapped as a DELTA payload.
     assert not any(
-        e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("id") == "q1"
-        for e in events
+        e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("id") == "q1" for e in events
     )
 
 
@@ -216,9 +215,7 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
 
     assert not any(_is_wrapped_question_delta(e) for e in events)
     assert any(
-        e.type == EventType.DELTA
-        and isinstance(e.content, dict)
-        and e.content.get("status") == "answered"
+        e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("status") == "answered"
         for e in events
     )
 
@@ -461,5 +458,3 @@ async def test_async_generator_uses_remaining_timeout_after_execution_phase():
     assert isinstance(content, dict)
     assert content.get("error_type") == "ToolExecutionError"
     assert "timed out" in str(content.get("error_message", "")).lower()
-
-

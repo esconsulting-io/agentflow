@@ -206,12 +206,12 @@ def test_live_sse_grok4_streaming():
         print(f"   Issues: {', '.join(accuracy_metrics['issues'])}")
 
     # STRICT ACCURACY REQUIREMENTS
-    assert (
-        accuracy_metrics["relevance_score"] >= 0.7
-    ), f"Response relevance too low: {accuracy_metrics['relevance_score']:.3f}"
-    assert (
-        accuracy_metrics["coherence_score"] >= 0.6
-    ), f"Response coherence too low: {accuracy_metrics['coherence_score']:.3f}"
+    assert accuracy_metrics["relevance_score"] >= 0.7, (
+        f"Response relevance too low: {accuracy_metrics['relevance_score']:.3f}"
+    )
+    assert accuracy_metrics["coherence_score"] >= 0.6, (
+        f"Response coherence too low: {accuracy_metrics['coherence_score']:.3f}"
+    )
     assert accuracy_metrics["valid"], f"Response quality issues: {accuracy_metrics['issues']}"
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds

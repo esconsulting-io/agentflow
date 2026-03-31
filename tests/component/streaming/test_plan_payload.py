@@ -44,11 +44,7 @@ class TestParsePartialDraftPlanXml:
         assert parsed["steps"][0]["status"] == "in_progress"
 
     def test_ignores_incomplete_inner_step_content(self):
-        xml_fragment = (
-            "<draft_plan>"
-            "<title>Launch plan</title>"
-            "<steps><step><content>Scope work"
-        )
+        xml_fragment = "<draft_plan><title>Launch plan</title><steps><step><content>Scope work"
 
         parsed = parse_partial_draft_plan_xml(xml_fragment)
         assert parsed == {"title": "Launch plan"}

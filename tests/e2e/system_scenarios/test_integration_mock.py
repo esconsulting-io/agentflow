@@ -389,7 +389,7 @@ def edge_case_calculator(operation: str, a: float, b: float) -> str:
     elif operation == "divide":
         return f"Result: {a / b}"
     elif operation == "sqrt":
-        return f"Result: {a ** 0.5}"
+        return f"Result: {a**0.5}"
     else:
         raise ValueError(f"Unsupported operation: {operation}")
 
@@ -578,9 +578,9 @@ async def test_basic_tool_functionality(
 
         # Validate mathematical result
         result_content = str(events[-1].content)
-        assert validate_mathematical_result(
-            result_content, expected
-        ), f"Expected result {expected} not found in: {result_content}"
+        assert validate_mathematical_result(result_content, expected), (
+            f"Expected result {expected} not found in: {result_content}"
+        )
 
     # Test 4: Error handling with pytest.raises
     with pytest.raises(Exception) as exc_info:
@@ -882,9 +882,9 @@ async def test_hierarchical_agent_tool_delegation_regression(
     unique_call_ids = set(call_ids)
 
     # Should have events from multiple call IDs (sub-agent wrapper, sub-agent execution, tool execution)
-    assert (
-        len(unique_call_ids) >= 2
-    ), f"Expected events from multiple execution levels, got {len(unique_call_ids)} unique call IDs"
+    assert len(unique_call_ids) >= 2, (
+        f"Expected events from multiple execution levels, got {len(unique_call_ids)} unique call IDs"
+    )
 
     print("   ✅ Hierarchical delegation regression test PASSED!")
     print(f"   ✅ Validated: {len(events)} events, {len(start_events)} starts, {len(delta_events)} deltas")
@@ -1073,9 +1073,9 @@ async def test_invalid_input_handling(
         "invalid",
     ]
 
-    assert any(
-        pattern in error_message for pattern in expected_error_patterns
-    ), f"Error message should contain validation information: {error_message}"
+    assert any(pattern in error_message for pattern in expected_error_patterns), (
+        f"Error message should contain validation information: {error_message}"
+    )
 
 
 @pytest.mark.parametrize(

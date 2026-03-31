@@ -308,15 +308,15 @@ def test_metadata_enrichment_with_pydantic_metadata():
         print(f"   Issues: {', '.join(enrichment_accuracy['issues'])}")
 
     # STRICT ACCURACY REQUIREMENTS
-    assert (
-        enrichment_accuracy["enrichment_completeness"] >= 0.8
-    ), f"Enrichment completeness too low: {enrichment_accuracy['enrichment_completeness']:.3f}"
-    assert (
-        enrichment_accuracy["enrichment_accuracy"] >= 0.9
-    ), f"Enrichment accuracy too low: {enrichment_accuracy['enrichment_accuracy']:.3f}"
-    assert (
-        enrichment_accuracy["enrichment_quality"] >= 0.2
-    ), f"Enrichment quality too low: {enrichment_accuracy['enrichment_quality']:.3f}"  # Lower threshold for basic test
+    assert enrichment_accuracy["enrichment_completeness"] >= 0.8, (
+        f"Enrichment completeness too low: {enrichment_accuracy['enrichment_completeness']:.3f}"
+    )
+    assert enrichment_accuracy["enrichment_accuracy"] >= 0.9, (
+        f"Enrichment accuracy too low: {enrichment_accuracy['enrichment_accuracy']:.3f}"
+    )
+    assert enrichment_accuracy["enrichment_quality"] >= 0.2, (
+        f"Enrichment quality too low: {enrichment_accuracy['enrichment_quality']:.3f}"
+    )  # Lower threshold for basic test
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
     assert enrichment_accuracy["overall_quality"] in [

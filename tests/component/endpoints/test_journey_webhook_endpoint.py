@@ -35,27 +35,30 @@ def test_execute_scheduled_task_returns_already_processed_when_execution_exists(
     app = _build_test_app()
     client = TestClient(app)
 
-    mock_db = SimpleNamespace(
-        get_parts_by_call_id=AsyncMock(return_value=[SimpleNamespace(part_id="agent_part_1")])
-    )
+    mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=[SimpleNamespace(part_id="agent_part_1")]))
 
-    with patch.dict(
-        "os.environ",
-        {"JOURNEY_WEBHOOK_BEARER_TOKEN": "internal-secret"},
-        clear=False,
-    ), patch.object(
-        journey_webhook.ConversationService,
-        "get_conversation",
-        new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
-    ), patch.object(
-        journey_webhook,
-        "get_database",
-        new=AsyncMock(return_value=mock_db),
-    ), patch.object(
-        journey_webhook.ConversationService,
-        "add_user_message_part",
-        new=AsyncMock(),
-    ) as add_user_message_part_mock:
+    with (
+        patch.dict(
+            "os.environ",
+            {"JOURNEY_WEBHOOK_BEARER_TOKEN": "internal-secret"},
+            clear=False,
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
+        ),
+        patch.object(
+            journey_webhook,
+            "get_database",
+            new=AsyncMock(return_value=mock_db),
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "add_user_message_part",
+            new=AsyncMock(),
+        ) as add_user_message_part_mock,
+    ):
         response = client.post(
             "/internal/journey/scheduled-task",
             json=_scheduled_task_payload(),
@@ -80,32 +83,40 @@ def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
     fake_agent = SimpleNamespace(run=Mock(return_value=_empty_stream()))
     mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=[]))
 
-    with patch.dict(
-        "os.environ",
-        {"JOURNEY_WEBHOOK_BEARER_TOKEN": "internal-secret"},
-        clear=False,
-    ), patch.object(
-        journey_webhook.ConversationService,
-        "get_conversation",
-        new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
-    ), patch.object(
-        journey_webhook,
-        "get_database",
-        new=AsyncMock(return_value=mock_db),
-    ), patch.object(
-        journey_webhook.ConversationService,
-        "reserve_seq_block",
-        new=AsyncMock(return_value=42),
-    ), patch.object(
-        journey_webhook.ConversationService,
-        "add_user_message_part",
-        new=AsyncMock(),
-    ) as add_user_message_part_mock, patch(
-        "framework.agents.agent_factory.AgentFactory.create_from_db",
-        new=AsyncMock(return_value=fake_agent),
-    ), patch(
-        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-        new=AsyncMock(return_value=["history"]),
+    with (
+        patch.dict(
+            "os.environ",
+            {"JOURNEY_WEBHOOK_BEARER_TOKEN": "internal-secret"},
+            clear=False,
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
+        ),
+        patch.object(
+            journey_webhook,
+            "get_database",
+            new=AsyncMock(return_value=mock_db),
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "reserve_seq_block",
+            new=AsyncMock(return_value=42),
+        ),
+        patch.object(
+            journey_webhook.ConversationService,
+            "add_user_message_part",
+            new=AsyncMock(),
+        ) as add_user_message_part_mock,
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=AsyncMock(return_value=fake_agent),
+        ),
+        patch(
+            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            new=AsyncMock(return_value=["history"]),
+        ),
     ):
         response = client.post(
             "/internal/journey/scheduled-task",

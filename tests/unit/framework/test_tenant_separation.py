@@ -19,6 +19,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_agent_config(name: str, agent_id: str) -> Mock:
     """Create a mock AgentConfig."""
     cfg = Mock()
@@ -58,6 +59,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.fixture
     def registry(self):
         from framework.agents.database_registry import DatabaseBackedRegistry
+
         return DatabaseBackedRegistry(cache_ttl=300)
 
     @pytest.fixture
@@ -274,6 +276,7 @@ class TestTenantToolState:
     @pytest.fixture
     def tool_state(self):
         from framework.registry import TenantToolState
+
         return TenantToolState()
 
     def test_get_tools_for_agent_with_assignments(self, tool_state):
@@ -374,6 +377,7 @@ class TestGlobalToolRegistryTenantState:
     @pytest.fixture
     def tool_registry(self):
         from framework.registry import GlobalToolRegistry
+
         return GlobalToolRegistry()
 
     @pytest.mark.asyncio
@@ -411,6 +415,7 @@ class TestGlobalToolRegistryTenantState:
 
         # Create a pre-loaded tenant state
         from framework.registry import TenantToolState
+
         state = TenantToolState()
         state._loaded = True
         state._user_tools["user_tool"] = user_tool
@@ -426,6 +431,7 @@ class TestGlobalToolRegistryTenantState:
     def test_clear_removes_tenant_states(self, tool_registry):
         """clear() removes all tenant states."""
         from framework.registry import TenantToolState
+
         tool_registry._tenant_states["t1"] = TenantToolState()
         tool_registry._tenant_states["t2"] = TenantToolState()
 
@@ -435,6 +441,7 @@ class TestGlobalToolRegistryTenantState:
     def test_invalidate_tenant_state_current_tenant(self, tool_registry):
         """invalidate_tenant_state() removes current tenant's state."""
         from framework.registry import TenantToolState
+
         state_a = TenantToolState()
         state_a._loaded = True
         state_b = TenantToolState()
@@ -451,6 +458,7 @@ class TestGlobalToolRegistryTenantState:
     def test_invalidate_tenant_state_global(self, tool_registry):
         """invalidate_tenant_state(global_invalidation=True) clears all."""
         from framework.registry import TenantToolState
+
         tool_registry._tenant_states["t1"] = TenantToolState()
         tool_registry._tenant_states["t2"] = TenantToolState()
 
@@ -470,6 +478,7 @@ class TestKnowledgeBaseTenantIsolation:
     def clean_kb_registry(self):
         """Clear KnowledgeBase class-level registries before/after each test."""
         from framework.knowledge.knowledge_base import KnowledgeBase
+
         KnowledgeBase._knowledge_bases.clear()
         KnowledgeBase._name_to_id.clear()
         yield
@@ -641,6 +650,7 @@ class TestTenantAgnosticStartup:
         mock_db.health_check = AsyncMock(return_value=True)
 
         from framework.registry import TenantToolState
+
         mock_state = TenantToolState()
         mock_state._loaded = True
 
@@ -663,7 +673,11 @@ class TestTenantAgnosticStartup:
 
             with (
                 patch("core.startup.DatabaseBackedRegistry", return_value=mock_registry),
-                patch("framework.registry.global_tool_registry.get_tenant_state", new_callable=AsyncMock, return_value=mock_state),
+                patch(
+                    "framework.registry.global_tool_registry.get_tenant_state",
+                    new_callable=AsyncMock,
+                    return_value=mock_state,
+                ),
             ):
                 await app.startup()
 
@@ -691,6 +705,7 @@ class TestBackwardCompatibility:
     def test_kb_default_tenant_fallback(self):
         """KB registry uses _default when no tenant is set."""
         from framework.knowledge.knowledge_base import KnowledgeBase
+
         with patch("framework.database.connection.get_current_tenant", return_value=None):
             assert KnowledgeBase._tenant_key() == "_default"
 

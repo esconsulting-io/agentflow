@@ -281,9 +281,9 @@ if __name__ == "__main__":
                 "json",
             ]
             if "chunking_strategy" in expected:
-                assert (
-                    expected["chunking_strategy"] in valid_strategies
-                ), f"Invalid strategy: {expected['chunking_strategy']}"
+                assert expected["chunking_strategy"] in valid_strategies, (
+                    f"Invalid strategy: {expected['chunking_strategy']}"
+                )
 
             # ML processing should make sense for file types
             if "enable_ml_processing" in expected:

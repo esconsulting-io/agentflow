@@ -9,10 +9,7 @@ def test_mainagent_relationship_sync_uses_explicit_master_agent_metadata():
         build_agent_data(cls, config)["name"]
         for _, cls, config in discovered
         if issubclass(cls, SubAgent)
-        and "MainAgent"
-        in getattr(cls, "_sub_agent_registration", {}).get(
-            "target_master_agent_names", []
-        )
+        and "MainAgent" in getattr(cls, "_sub_agent_registration", {}).get("target_master_agent_names", [])
     ]
 
     assert "RecordsAgent" in child_names

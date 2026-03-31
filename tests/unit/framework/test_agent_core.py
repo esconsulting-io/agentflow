@@ -256,7 +256,6 @@ class TestAgentCapabilities:
         capabilities = agent.get_capabilities()
         assert capabilities["planning"] is True
 
-
     def test_reflection_capability(self, full_test_environment):
         """Test reflection capability enablement."""
         agent = Agent(name="TestAgent", enable_reflection=True)

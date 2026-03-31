@@ -19,7 +19,7 @@ class TestAssertions:
 
         for expected_type in expected_types:
             assert expected_type in received_types, (
-                f"Expected chunk type '{expected_type}' not found. " f"Received types: {received_types}"
+                f"Expected chunk type '{expected_type}' not found. Received types: {received_types}"
             )
 
     @staticmethod
@@ -34,7 +34,7 @@ class TestAssertions:
 
         for expected_tool in expected_tools:
             assert expected_tool in tool_calls, (
-                f"Expected tool '{expected_tool}' was not called. " f"Tools called: {tool_calls}"
+                f"Expected tool '{expected_tool}' was not called. Tools called: {tool_calls}"
             )
 
     @staticmethod

@@ -75,13 +75,17 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
 
     conv_id = "conv_checkpoint_reuse"
     history_v1 = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
 
     pruned_v1 = await manager.manage_conversation_history(
-        history_v1, conversation_id=conv_id, seq_map=_seq_map_for(history_v1),
+        history_v1,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history_v1),
     )
     assert len(llm.prompts) == 1
     assert "<conversation_summary>" in pruned_v1[1]["content"]
@@ -89,20 +93,27 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
 
     # Same history should reuse checkpoint without another summarize call.
     pruned_v1_repeat = await manager.manage_conversation_history(
-        history_v1, conversation_id=conv_id, seq_map=_seq_map_for(history_v1),
+        history_v1,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history_v1),
     )
     assert len(llm.prompts) == 1
     assert pruned_v1_repeat[1]["content"] == pruned_v1[1]["content"]
 
     # Extend history so only the new evicted slice is summarized.
     history_v2 = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
-        ("user", "u3"), ("assistant", "a3"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+        ("assistant", "a3"),
         ("user", "u4"),
     )
     pruned_v2 = await manager.manage_conversation_history(
-        history_v2, conversation_id=conv_id, seq_map=_seq_map_for(history_v2),
+        history_v2,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history_v2),
     )
     assert len(llm.prompts) == 2
     assert "Existing summary:" in llm.prompts[1]
@@ -142,18 +153,24 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
     )
     conv_id = "conv_force_refresh"
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
 
     await manager.manage_conversation_history(
-        history, conversation_id=conv_id, seq_map=_seq_map_for(history),
+        history,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history),
     )
     assert len(llm.prompts) == 1
 
     await manager.manage_conversation_history(
-        history, conversation_id=conv_id, seq_map=_seq_map_for(history),
+        history,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history),
         force_refresh_summary=True,
     )
     assert len(llm.prompts) == 2
@@ -163,6 +180,7 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
 @pytest.mark.asyncio
 async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
     """Without seq_map, checkpoint is neither loaded nor persisted."""
+
     async def _unexpected_get(_conversation_id: str):
         raise AssertionError("checkpoint load should not run without seq_map")
 
@@ -170,7 +188,9 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
         raise AssertionError("checkpoint save should not run without seq_map")
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_unexpected_get))
-    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_unexpected_compare_and_set))
+    monkeypatch.setattr(
+        ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_unexpected_compare_and_set)
+    )
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
@@ -183,8 +203,10 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
     )
 
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
     pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_seq")
@@ -203,8 +225,10 @@ async def test_summarization_failure_falls_back_to_recent_messages():
         llm_service=_FailingLLMService(),
     )
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
 
@@ -250,20 +274,26 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     )
     conv_id = "conv_missing_seq"
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
     seq_map: list[int | None] = [None] * len(history)
 
     pruned_first = await manager.manage_conversation_history(
-        history, conversation_id=conv_id, seq_map=seq_map,
+        history,
+        conversation_id=conv_id,
+        seq_map=seq_map,
     )
     assert len(llm.prompts) == 1
     assert checkpoint_store[conv_id]["covered_until_seq"] > 0
 
     pruned_second = await manager.manage_conversation_history(
-        history, conversation_id=conv_id, seq_map=seq_map,
+        history,
+        conversation_id=conv_id,
+        seq_map=seq_map,
     )
     assert len(llm.prompts) == 1
     assert pruned_second[1]["content"] == pruned_first[1]["content"]
@@ -308,7 +338,9 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     seq_map: list[int | None] = [None, 1, 50, None, 51, 52]
 
     await manager.manage_conversation_history(
-        history, conversation_id=conv_id, seq_map=seq_map,
+        history,
+        conversation_id=conv_id,
+        seq_map=seq_map,
     )
 
     assert len(llm.prompts) == 1
@@ -355,12 +387,16 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     }
 
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
     pruned = await manager.manage_conversation_history(
-        history, conversation_id=conv_id, seq_map=_seq_map_for(history),
+        history,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history),
     )
 
     assert len(llm.prompts) == 1
@@ -419,14 +455,19 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     )
 
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
-        ("user", "u3"), ("assistant", "a3"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+        ("assistant", "a3"),
         ("user", "u4"),
     )
 
     await manager.manage_conversation_history(
-        history, conversation_id="conv_retry", seq_map=_seq_map_for(history),
+        history,
+        conversation_id="conv_retry",
+        seq_map=_seq_map_for(history),
     )
     assert cas_calls["count"] >= 2
     assert checkpoint_store["conv_retry"]["covered_until_seq"] == 5
@@ -467,8 +508,10 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     )
 
     history = _history(
-        ("user", "u1"), ("assistant", "a1"),
-        ("user", "u2"), ("assistant", "a2"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
         ("user", "u3"),
     )
     conv_id = "conv_lock_cleanup"

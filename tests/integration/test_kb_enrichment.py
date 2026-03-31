@@ -162,4 +162,3 @@ class TestKBEnrichment:
         finally:
             os.unlink(temp_path)
             KnowledgeBase.clear()
-

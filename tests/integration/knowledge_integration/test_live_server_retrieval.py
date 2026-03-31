@@ -267,15 +267,15 @@ class TestLiveServerRetrieval:
         print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            accuracy_metrics["precision"] >= 0.6
-        ), f"Live retrieval precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics["content_integrity"][
-            "valid"
-        ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-        assert accuracy_metrics[
-            "irrelevance_check"
-        ], f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        assert accuracy_metrics["precision"] >= 0.6, (
+            f"Live retrieval precision too low: {accuracy_metrics['precision']:.3f}"
+        )
+        assert accuracy_metrics["content_integrity"]["valid"], (
+            f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+        )
+        assert accuracy_metrics["irrelevance_check"], (
+            f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        )
 
         print(f"✅ Non-streaming retrieval: {len(kbs_searched)} KBs, {len(results)} results")
 

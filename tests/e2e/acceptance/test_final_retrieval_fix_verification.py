@@ -92,9 +92,9 @@ async def test_retrieval_through_agent_framework():
             assert hasattr(result, "results"), "❌ RetrievalResult missing results"
             assert hasattr(result, "search_metadata"), "❌ RetrievalResult missing search_metadata"
             assert "query" in result.search_metadata, "❌ Missing query in metadata"
-            assert (
-                result.search_metadata["query"] == query
-            ), f"❌ Query mismatch: {result.search_metadata['query']} != {query}"
+            assert result.search_metadata["query"] == query, (
+                f"❌ Query mismatch: {result.search_metadata['query']} != {query}"
+            )
 
         # Success!
         logger.info("🎉 VERIFICATION SUCCESS: Retrieval tool streaming works correctly!")

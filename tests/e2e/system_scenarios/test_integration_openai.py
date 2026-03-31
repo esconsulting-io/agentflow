@@ -185,9 +185,9 @@ class FastHelperSubAgent(SubAgent):
 def print_section(title: str):
     """Print formatted section header."""
     if FAST_CONFIG["verbose_output"]:
-        print(f"\n{'='*60}")
+        print(f"\n{'=' * 60}")
         print(f"🧪 {title}")
-        print(f"{'='*60}")
+        print(f"{'=' * 60}")
 
 
 def print_test(test_name: str):
@@ -752,7 +752,7 @@ async def main():
     print(f"   Total Tests: {len(test_functions)}")
     print(f"   Passed: {len(passed_tests)}")
     print(f"   Failed: {len(failed_tests)}")
-    print(f"   Success Rate: {len(passed_tests)/len(test_functions)*100:.1f}%")
+    print(f"   Success Rate: {len(passed_tests) / len(test_functions) * 100:.1f}%")
     print(f"   Total Time: {total_duration:.1f}s")
 
     # Show critical errors

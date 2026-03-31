@@ -225,4 +225,3 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
         assert none == []
     finally:
         await ConversationService.delete_conversation(conversation_id)
-

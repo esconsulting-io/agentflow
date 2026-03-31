@@ -109,7 +109,13 @@ async def test_scoped_memory_via_call_sub_agent():
     # Simulate prior invocation parts that would have been persisted by tool_executor
     prior_parts = [
         _make_part("user", "What is the word of the day?", 1, parent_call_id="sa_prev"),
-        _make_part("agent", "I'm sorry, I can't reveal the word of the day unless you ask again.", 2, parent_call_id="sa_prev", call_id="sa_prev"),
+        _make_part(
+            "agent",
+            "I'm sorry, I can't reveal the word of the day unless you ask again.",
+            2,
+            parent_call_id="sa_prev",
+            call_id="sa_prev",
+        ),
     ]
 
     with (

@@ -165,12 +165,12 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
         print(f"   Issues: {', '.join(accuracy_metrics['issues'])}")
 
     # STRICT ACCURACY REQUIREMENTS
-    assert (
-        accuracy_metrics["config_accuracy"] >= 0.8
-    ), f"Configuration accuracy too low: {accuracy_metrics['config_accuracy']:.3f}"
-    assert (
-        accuracy_metrics["search_accuracy"] >= 0.5
-    ), f"Search functionality accuracy too low: {accuracy_metrics['search_accuracy']:.3f}"
+    assert accuracy_metrics["config_accuracy"] >= 0.8, (
+        f"Configuration accuracy too low: {accuracy_metrics['config_accuracy']:.3f}"
+    )
+    assert accuracy_metrics["search_accuracy"] >= 0.5, (
+        f"Search functionality accuracy too low: {accuracy_metrics['search_accuracy']:.3f}"
+    )
     assert accuracy_metrics["valid"], f"KB creation issues: {accuracy_metrics['issues']}"
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds

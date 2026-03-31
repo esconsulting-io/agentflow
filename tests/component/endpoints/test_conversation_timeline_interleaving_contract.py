@@ -132,19 +132,17 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
     assert isinstance(events, list) and events
 
     pre_delta = next(
-        e for e in events
-        if e.get("type") == "delta" and e.get("content") == "I can pull any section you want."
+        e for e in events if e.get("type") == "delta" and e.get("content") == "I can pull any section you want."
     )
     tool_start = next(
-        e for e in events
-        if e.get("type") == "start" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
+        e for e in events if e.get("type") == "start" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
     )
     tool_end = next(
-        e for e in events
-        if e.get("type") == "end" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
+        e for e in events if e.get("type") == "end" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
     )
     post_delta = next(
-        e for e in events
+        e
+        for e in events
         if e.get("type") == "delta" and e.get("content") == "Here is what is in the guide at a high level."
     )
 

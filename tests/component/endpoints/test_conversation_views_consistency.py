@@ -212,10 +212,14 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     # Invariant 1: user turns are identical across both views.
     timeline_user_texts = [m["content"] for m in timeline_messages if m["role"] == "user"]
     llm_user_texts = [m["content"] for m in llm_messages if m["role"] == "user"]
-    assert timeline_user_texts == llm_user_texts == [
-        "Please list files",
-        "What did you find?",
-    ]
+    assert (
+        timeline_user_texts
+        == llm_user_texts
+        == [
+            "Please list files",
+            "What did you find?",
+        ]
+    )
 
     # Invariant 2: llm-format preserves assistant->tool->assistant causality.
     llm_roles = [m["role"] for m in llm_messages]
@@ -236,14 +240,10 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     # Invariant 4: timeline unifiedEvents keep tool start/end ordering.
     first_turn_events = timeline_assistants[0].get("unifiedEvents") or []
     tool_start_idx = next(
-        i
-        for i, e in enumerate(first_turn_events)
-        if e.get("type") == "start" and e.get("call_type") == "tool"
+        i for i, e in enumerate(first_turn_events) if e.get("type") == "start" and e.get("call_type") == "tool"
     )
     tool_end_idx = next(
-        i
-        for i, e in enumerate(first_turn_events)
-        if e.get("type") == "end" and e.get("call_type") == "tool"
+        i for i, e in enumerate(first_turn_events) if e.get("type") == "end" and e.get("call_type") == "tool"
     )
     assert tool_start_idx < tool_end_idx
 
@@ -258,10 +258,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
 
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     enriched_user_input = (
-        '<KB name="Accounts">\n'
-        '<RESULT index="1">Adams Group summary</RESULT>\n'
-        "</KB>\n\n"
-        "What about Adams Group?"
+        '<KB name="Accounts">\n<RESULT index="1">Adams Group summary</RESULT>\n</KB>\n\nWhat about Adams Group?'
     )
     parts = [
         _part(
@@ -336,7 +333,4 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     assert timeline_messages[0]["content"] == "What about Adams Group?"
     assert llm_messages[0]["role"] == "user"
     assert llm_messages[0]["content"] == enriched_user_input
-    assert raw_parts[0]["enrichment_data"][TURN_INPUT_ENRICHMENT_KEY] == build_turn_input_artifact(
-        enriched_user_input
-    )
-
+    assert raw_parts[0]["enrichment_data"][TURN_INPUT_ENRICHMENT_KEY] == build_turn_input_artifact(enriched_user_input)

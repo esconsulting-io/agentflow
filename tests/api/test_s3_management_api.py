@@ -185,7 +185,9 @@ class TestS3ManagementAPI:
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/s3/migrate-attachments", json=migration_data, timeout=60  # Migration might take longer
+            f"{BASE_URL}/api/s3/migrate-attachments",
+            json=migration_data,
+            timeout=60,  # Migration might take longer
         )
 
         if response.status_code == 404:
@@ -285,7 +287,9 @@ class TestS3ManagementAPI:
         import_data = {"prefix": "attachments/", "sync_mode": "metadata_only", "update_existing": False}
 
         response = requests.post(
-            f"{BASE_URL}/api/s3/import-attachments", json=import_data, timeout=60  # Import might take longer
+            f"{BASE_URL}/api/s3/import-attachments",
+            json=import_data,
+            timeout=60,  # Import might take longer
         )
 
         if response.status_code == 404:
@@ -462,9 +466,9 @@ class TestS3ManagementAPI:
             else:
                 # File may not exist, but encoding should be handled
                 expected_codes = [200, 404, 400]  # 400 for encoding issues
-                assert (
-                    response.status_code in expected_codes
-                ), f"Unexpected status for '{file_key}': {response.status_code}"
+                assert response.status_code in expected_codes, (
+                    f"Unexpected status for '{file_key}': {response.status_code}"
+                )
                 print(f"  ✅ Handled encoding: {response.status_code}")
 
         print("✅ File key encoding test completed")

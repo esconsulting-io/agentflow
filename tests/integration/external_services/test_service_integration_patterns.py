@@ -272,15 +272,15 @@ class TestServiceIntegrationPatterns:
             print(f"   Issues: {', '.join(integration_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            registration_accuracy["registration_completeness"] >= 0.6
-        ), f"Service registration completeness too low: {registration_accuracy['registration_completeness']:.3f}"
-        assert (
-            registration_accuracy["service_accessibility"] >= 0.8
-        ), f"Service accessibility too low: {registration_accuracy['service_accessibility']:.3f}"
-        assert (
-            registration_accuracy["registry_integrity"] >= 0.9
-        ), f"Registry integrity too low: {registration_accuracy['registry_integrity']:.3f}"
+        assert registration_accuracy["registration_completeness"] >= 0.6, (
+            f"Service registration completeness too low: {registration_accuracy['registration_completeness']:.3f}"
+        )
+        assert registration_accuracy["service_accessibility"] >= 0.8, (
+            f"Service accessibility too low: {registration_accuracy['service_accessibility']:.3f}"
+        )
+        assert registration_accuracy["registry_integrity"] >= 0.9, (
+            f"Registry integrity too low: {registration_accuracy['registry_integrity']:.3f}"
+        )
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert registration_accuracy["overall_quality"] in [
