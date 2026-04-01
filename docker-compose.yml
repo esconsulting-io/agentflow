@@ -29,6 +29,7 @@ services:
       - DD_ENV=local
       - DD_LLMOBS_ENABLED=${DD_LLMOBS_ENABLED:-false}
       - DD_LLMOBS_ML_APP=${DD_LLMOBS_ML_APP:-agentflow}
+      - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
       - DD_RUNTIME_METRICS_ENABLED=true
     volumes:
       # Persistent storage for uploads and knowledge bases
@@ -87,6 +88,7 @@ services:
       - DD_ENV=local
       - DD_LLMOBS_ENABLED=${DD_LLMOBS_ENABLED:-false}
       - DD_LLMOBS_ML_APP=${DD_LLMOBS_ML_APP:-agentflow}
+      - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
       - DD_RUNTIME_METRICS_ENABLED=true
     volumes:
       # Mount source code for hot reload

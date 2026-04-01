@@ -754,8 +754,8 @@ async def _gather_recipient_context(
         return ""
 
     from tools.records.records_tools import (
-        GET_CONTACT_QUERY,
         GET_ACCOUNT_QUERY,
+        GET_CONTACT_QUERY,
         SEARCH_SYNCLY_CONTACTS_QUERY,
         SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
     )

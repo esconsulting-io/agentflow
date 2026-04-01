@@ -1,5 +1,4 @@
 import httpx
-
 import pytest
 
 from tools.calls import call_tools

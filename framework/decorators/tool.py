@@ -551,8 +551,8 @@ def _register_cache_ref_artifact(
     the artifact label from the tool label (strip ``Get `` prefix), and
     the inline title from the artifact label (sentence-case).
     """
-    from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, _CacheConfig, _REGISTRY
     from framework.artifacts.artifact import ARTIFACTS, Artifact
+    from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, _CacheConfig
 
     artifact_type = tool_name.removeprefix("get_")
     artifact_label = tool_label.removeprefix("Get ").strip()

@@ -11,8 +11,6 @@ This module implements the integration testing standards defined in:
 """
 
 import asyncio
-import re
-from typing import Any
 
 import pytest
 
@@ -26,7 +24,6 @@ from framework.knowledge.chunking import (
 )
 
 # Framework imports
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import metadata_extractor
 
 

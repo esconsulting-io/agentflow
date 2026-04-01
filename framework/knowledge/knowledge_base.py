@@ -1306,7 +1306,19 @@ class KnowledgeBase:
 
         _kb_search_type = params.search_type or "default"
 
+        from framework.models.executable import start_llmobs_span as _kb_start_llmobs_span
         from framework.observability.tracing import start_span as _kb_start_span
+
+        _kb_llmobs_handle = _kb_start_llmobs_span(
+            "retrieval",
+            name=f"kb.search:{self.name or 'unknown'}",
+            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow",
+            input_data=query,
+            tags={
+                "kb.name": self.name or "unknown",
+                "search_type": _kb_search_type,
+            },
+        )
 
         with _kb_start_span(
             "kb.search",
@@ -1362,6 +1374,35 @@ class KnowledgeBase:
                 _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
             except Exception:
                 pass
+
+        # Annotate and close the LLMObs retrieval span
+        if _kb_llmobs_handle is not None:
+            try:
+                from framework.models.executable import annotate_llmobs_span as _kb_annotate_llmobs
+
+                _kb_annotate_llmobs(
+                    span=_kb_llmobs_handle.span,
+                    output_data=[
+                        {
+                            "id": getattr(doc, "id", None),
+                            "name": getattr(doc, "name", None) or (doc.metadata.get("title") if doc.metadata else None),
+                            "score": doc.metadata.get("score") if doc.metadata else None,
+                            "text": ((doc.content[:500] + "...") if len(doc.content) > 500 else doc.content)
+                            if doc.content
+                            else None,
+                        }
+                        for doc in final_documents[:10]
+                    ],
+                    metrics={"duration_seconds": _kb_search_duration, "results_count": float(len(final_documents))},
+                    tags={
+                        "kb.name": self.name or "unknown",
+                        "search_type": _kb_search_type,
+                        "results_count": str(len(final_documents)),
+                    },
+                )
+            except Exception:
+                pass
+            _kb_llmobs_handle.close()
 
         return final_documents
 

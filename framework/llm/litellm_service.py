@@ -239,6 +239,7 @@ class LiteLLMService:
         llmobs_input_data: list[dict[str, Any]] | None = None,
         llmobs_model_provider: str | None = None,
         llmobs_reasoning_summary: str | None = None,
+        llmobs_operation: str = "responses_api",
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -433,7 +434,7 @@ class LiteLLMService:
                         metadata={
                             "model_name": model,
                             "model_provider": llmobs_model_provider,
-                            "operation": "responses_api",
+                            "operation": llmobs_operation,
                         },
                         metrics=_build_llmobs_metrics(
                             input_tokens=input_tokens,
@@ -448,7 +449,7 @@ class LiteLLMService:
                         tags={
                             "llm.model": model,
                             "llm.stream": str(stream),
-                            "llm.operation": "responses_api",
+                            "llm.operation": llmobs_operation,
                         },
                     )
                 finally:
@@ -623,13 +624,59 @@ class LiteLLMService:
             "llm.operation": operation_type,
         }
 
+        # --- LLMObs instrumentation (mirrors create_response pattern) ---
+        _cc_model_provider = target_model.split("/")[0] if "/" in target_model else "openai"
+        _cc_llmobs_prompt = _build_llmobs_prompt_metadata(
+            messages=normalized_messages,
+            model=target_model,
+            stream=stream,
+            tool_choice=tool_choice if tools else None,
+            tool_count=len(tools or []),
+            reasoning_effort=effective_reasoning_effort,
+            reasoning_summary=None,
+            operation="create_chat_completion",
+        )
+        _cc_llmobs_input_data = _build_llmobs_input_data(normalized_messages)
+        _cc_llmobs_tags = {
+            "llm.model": target_model,
+            "llm.stream": str(stream),
+            "llm.operation": "chat_completion",
+        }
+        _cc_llmobs_span_handle: LLMObsSpanHandle | None = None
+
         if stream:
             # For streaming: manually manage the span so it stays open until
             # the stream is fully consumed in _wrap_stream_with_metrics.
             _llm_span_cm = _obs_start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
             _llm_span = _llm_span_cm.__enter__()
             try:
-                result = await litellm.acompletion(**litellm_params)
+                with _llmobs_annotation_context(prompt=_cc_llmobs_prompt):
+                    _cc_llmobs_span_handle = _start_llmobs_span(
+                        name="llm",
+                        ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
+                        model_name=target_model,
+                        model_provider=_cc_model_provider,
+                        input_data=_cc_llmobs_input_data,
+                        metadata={
+                            "model_name": target_model,
+                            "model_provider": _cc_model_provider,
+                            "stream": stream,
+                            "operation": "chat_completion",
+                        },
+                        tags=_cc_llmobs_tags,
+                    )
+                    _llmobs_annotate(
+                        span=_cc_llmobs_span_handle.span,
+                        input_data=_cc_llmobs_input_data,
+                        metadata={
+                            "model_name": target_model,
+                            "model_provider": _cc_model_provider,
+                            "stream": stream,
+                            "operation": "chat_completion",
+                        },
+                        tags=_cc_llmobs_tags,
+                    )
+                    result = await litellm.acompletion(**litellm_params)
 
                 request_end = time.perf_counter()
                 request_duration = request_end - request_start
@@ -648,10 +695,16 @@ class LiteLLMService:
                     reasoning_effort=litellm_params.get("reasoning_effort"),
                     span=_llm_span,
                     span_cm=_llm_span_cm,
+                    llmobs_span=_cc_llmobs_span_handle,
+                    llmobs_input_data=_cc_llmobs_input_data,
+                    llmobs_model_provider=_cc_model_provider,
+                    llmobs_operation="chat_completion",
                 )
             except Exception as e:
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*_sys.exc_info())
+                if _cc_llmobs_span_handle is not None:
+                    _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=_sys.exc_info())
                 logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
                 raise
         else:
@@ -659,7 +712,33 @@ class LiteLLMService:
             # is fully available when the block exits.
             with _obs_start_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
                 try:
-                    result = await litellm.acompletion(**litellm_params)
+                    with _llmobs_annotation_context(prompt=_cc_llmobs_prompt):
+                        _cc_llmobs_span_handle = _start_llmobs_span(
+                            name="llm",
+                            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
+                            model_name=target_model,
+                            model_provider=_cc_model_provider,
+                            input_data=_cc_llmobs_input_data,
+                            metadata={
+                                "model_name": target_model,
+                                "model_provider": _cc_model_provider,
+                                "stream": stream,
+                                "operation": "chat_completion",
+                            },
+                            tags=_cc_llmobs_tags,
+                        )
+                        _llmobs_annotate(
+                            span=_cc_llmobs_span_handle.span,
+                            input_data=_cc_llmobs_input_data,
+                            metadata={
+                                "model_name": target_model,
+                                "model_provider": _cc_model_provider,
+                                "stream": stream,
+                                "operation": "chat_completion",
+                            },
+                            tags=_cc_llmobs_tags,
+                        )
+                        result = await litellm.acompletion(**litellm_params)
 
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start
@@ -671,9 +750,16 @@ class LiteLLMService:
                         total_tokens = input_tokens + output_tokens
 
                         cost = 0.0
+                        input_cost_val: float | None = None
+                        output_cost_val: float | None = None
                         if self.enable_cost_tracking and result:
                             try:
-                                cost = _litellm_completion_cost(completion_response=result, model=target_model)
+                                input_cost_val, output_cost_val = _litellm_cost_breakdown(
+                                    model=target_model,
+                                    prompt_tokens=input_tokens,
+                                    completion_tokens=output_tokens,
+                                )
+                                cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
                             except Exception as e:
                                 logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
 
@@ -697,6 +783,49 @@ class LiteLLMService:
                             label="non-stream",
                         )
 
+                        # Annotate the LLMObs span with output data and metrics
+                        if _cc_llmobs_span_handle is not None:
+                            try:
+                                _result_content = None
+                                _result_tool_calls = None
+                                if hasattr(result, "choices") and result.choices:
+                                    _choice = result.choices[0]
+                                    _msg = getattr(_choice, "message", None)
+                                    if _msg:
+                                        _result_content = getattr(_msg, "content", None)
+                                        _raw_tc = getattr(_msg, "tool_calls", None)
+                                        if isinstance(_raw_tc, list) and _raw_tc:
+                                            _result_tool_calls = []
+                                            for _tc in _raw_tc:
+                                                _tc_dict = (
+                                                    _tc
+                                                    if isinstance(_tc, dict)
+                                                    else (_tc.model_dump() if hasattr(_tc, "model_dump") else {})
+                                                )
+                                                _result_tool_calls.append(_tc_dict)
+                                _llmobs_annotate(
+                                    span=_cc_llmobs_span_handle.span,
+                                    output_data=_build_llmobs_output_data(
+                                        content=_result_content,
+                                        reasoning_summary=None,
+                                        tool_calls=_result_tool_calls,
+                                    ),
+                                    metrics=_build_llmobs_metrics(
+                                        input_tokens=input_tokens,
+                                        output_tokens=output_tokens,
+                                        total_cost=cost if cost else None,
+                                        input_cost=input_cost_val,
+                                        output_cost=output_cost_val,
+                                    ),
+                                    tags={
+                                        **_cc_llmobs_tags,
+                                        "llm.operation": "chat_completion",
+                                    },
+                                )
+                            finally:
+                                _finish_llmobs_span(_cc_llmobs_span_handle)
+                                _cc_llmobs_span_handle = None
+
                     # Emit DD metrics for non-streaming completion
                     _llm_span.set_tag("llm.ttft_seconds", request_duration)
                     _obs_m = _ObsMetricsClient.get()
@@ -719,6 +848,8 @@ class LiteLLMService:
                     return result
 
                 except Exception as e:
+                    if _cc_llmobs_span_handle is not None:
+                        _finish_llmobs_span(_cc_llmobs_span_handle, exc_info=_sys.exc_info())
                     logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
                     raise
 

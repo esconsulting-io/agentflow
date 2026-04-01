@@ -13,9 +13,9 @@ import sqlalchemy as sa
 from framework.prompts.blocks.capabilities.cached_results import CACHED_RESULTS
 from framework.prompts.blocks.capabilities.capabilities_summary import CAPABILITIES
 from framework.prompts.blocks.capabilities.citations import CITATIONS
+from framework.prompts.blocks.capabilities.crm_operations import CRM_OPERATIONS
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.mentions import MENTIONS
-from framework.prompts.blocks.capabilities.crm_operations import CRM_OPERATIONS
 from framework.prompts.blocks.capabilities.structured_output_enforcement import (
     STRUCTURED_OUTPUT_ENFORCEMENT,
     get_structured_output_enforcement,

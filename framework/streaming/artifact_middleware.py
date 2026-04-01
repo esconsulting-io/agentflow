@@ -20,7 +20,6 @@ import json
 import re
 from typing import Any
 
-from framework.artifacts import ARTIFACTS
 from framework.attachments import search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService

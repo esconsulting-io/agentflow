@@ -5,6 +5,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 """
 
 import asyncio
+import os
 import time
 from collections.abc import AsyncIterator
 from functools import cached_property
@@ -1209,7 +1210,22 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             "tools": cached_tools,
         }
 
+        from framework.models.executable import annotate_llmobs_span as _do_annotate_llmobs
+        from framework.models.executable import start_llmobs_span as _do_start_llmobs
         from framework.observability.tracing import start_span as _agent_start_span
+
+        _do_llmobs_handle = _do_start_llmobs(
+            "agent",
+            name=f"agent.conversation:{self.name}",
+            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
+            session_id=context.conversation_id or context.root_call_id or context.call_id,
+            input_data=input,
+            tags={
+                "agent.name": self.name,
+                "agent.max_turns": str(max_turns),
+                "conversation_id": context.conversation_id or "",
+            },
+        )
 
         while turn < max_turns:
             turn += 1
@@ -1479,6 +1495,30 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     context.conversation_id,
                     exc_info=True,
                 )
+
+        # Close the agent-level LLMObs span
+        if _do_llmobs_handle is not None:
+            try:
+                _do_llm = context.get_llm_metrics()
+                _do_annotate_llmobs(
+                    span=_do_llmobs_handle.span,
+                    output_data=f"completed={completed}, turns={turn}",
+                    metrics={
+                        "turns": float(turn),
+                        "duration_seconds": time.perf_counter() - execution_start,
+                        "input_tokens": float(_do_llm.get("input_tokens", 0)),
+                        "output_tokens": float(_do_llm.get("output_tokens", 0)),
+                        "total_cost": float(_do_llm.get("total_cost", 0.0)),
+                    },
+                    tags={
+                        "agent.name": self.name,
+                        "agent.completed": str(completed),
+                        "agent.turns": str(turn),
+                    },
+                )
+            except Exception:
+                pass
+            _do_llmobs_handle.close()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""

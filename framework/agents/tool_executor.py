@@ -374,22 +374,25 @@ class ToolExecutor:
             cached_summary: dict | None = None
             tool_blocking: bool = True
             tool_start_time = time.perf_counter()
+            is_sub_agent_call = tool_name in self.sub_agents if tool_name else False
+            _llmobs_span_kind = "agent" if is_sub_agent_call else "tool"
+            _llmobs_exec_role = "sub_agent" if is_sub_agent_call else "tool"
             tool_llmobs_handle = start_llmobs_span(
-                "tool",
+                _llmobs_span_kind,
                 name=tool_name or "<unknown>",
                 ml_app=os.getenv("DD_LLMOBS_ML_APP") or os.getenv("DD_SERVICE") or self.agent_name,
                 session_id=context.conversation_id or context.root_call_id or context.call_id,
                 tags=build_llmobs_context_tags(
                     context,
                     executable_name=tool_name or "<unknown>",
-                    executable_role="tool",
+                    executable_role=_llmobs_exec_role,
                     request_context=request_context,
                 ),
             )
             tool_llmobs_tags = build_llmobs_context_tags(
                 context,
                 executable_name=tool_name or "<unknown>",
-                executable_role="tool",
+                executable_role=_llmobs_exec_role,
                 request_context=request_context,
             )
             terminal_error_result: dict[str, Any] | None = None

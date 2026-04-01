@@ -16,7 +16,6 @@ from typing import Any
 from framework.artifacts.artifact import artifact
 from framework.tools.result_summarizers import _summarize_records, _summarize_slack_messages
 
-
 # ---------------------------------------------------------------------------
 # Draft summarizers (same (dict, str) -> dict interface)
 # ---------------------------------------------------------------------------

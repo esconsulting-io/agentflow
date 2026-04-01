@@ -252,6 +252,7 @@ class Application:
         manual seed_system_agents.py runs.
         """
         try:
+            from framework.agents.sub_agent import SubAgent as SubAgentBase
             from scripts.seed_system_agents import (
                 AGENT_IDS,
                 AGENT_NAME_ALIASES,
@@ -261,7 +262,6 @@ class Application:
                 _sync_agent_relationships,
                 discover_agent_classes,
             )
-            from framework.agents.sub_agent import SubAgent as SubAgentBase
 
             discovered = discover_agent_classes()
             if not discovered:

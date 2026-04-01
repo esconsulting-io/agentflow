@@ -7,7 +7,6 @@ when DATABASE_URL is configured. Skipped if DATABASE_URL isn't configured.
 """
 
 import os
-
 import uuid
 
 import pytest
