@@ -20,11 +20,146 @@ import time
 import uuid
 
 import httpx
+from dotenv import load_dotenv
 
 from scripts.eval.models import EvalDataset, EvalRunResult
 
+load_dotenv(override=True)
+
 DEFAULT_BASE_URL = os.environ.get("AGENTFLOW_URL", "http://localhost:8000")
 DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
+
+# ---------------------------------------------------------------------------
+# Preflight checks
+# ---------------------------------------------------------------------------
+
+_PASS = "\033[32m[ok]\033[0m"
+_FAIL = "\033[31m[FAIL]\033[0m"
+_WARN = "\033[33m[WARN]\033[0m"
+
+
+async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
+    """Verify the agentflow server is reachable and healthy."""
+    try:
+        resp = await client.get(f"{base_url}/health", timeout=10.0)
+        data = resp.json() if resp.status_code == 200 else {}
+        status = data.get("status", "unknown")
+        if resp.status_code == 200 and status in ("healthy", "degraded"):
+            checks = data.get("checks", {})
+            details = []
+            for name, info in checks.items():
+                s = info.get("status", "unknown") if isinstance(info, dict) else info
+                if s != "healthy":
+                    details.append(f"{name}={s}")
+            suffix = f"  ({', '.join(details)})" if details else ""
+            label = _PASS if status == "healthy" else _WARN
+            print(f"  {label} Agentflow server: {status}{suffix}")
+            return True
+        print(f"  {_FAIL} Agentflow server: HTTP {resp.status_code} — {status}")
+        return False
+    except httpx.ConnectError:
+        print(f"  {_FAIL} Agentflow server: connection refused at {base_url}")
+        return False
+    except Exception as exc:
+        print(f"  {_FAIL} Agentflow server: {exc}")
+        return False
+
+
+async def _check_graphql() -> bool:
+    """Verify the GraphQL API is reachable and the bearer token is valid."""
+    gql_url = os.getenv("GRAPHQL_DEFAULT_URL") or os.getenv("TASKS_GRAPHQL_URL")
+    token = os.getenv("GRAPHQL_DEFAULT_BEARER_TOKEN") or os.getenv("BEARER_TOKEN")
+    if not gql_url:
+        print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_URL not set")
+        return False
+    if not token:
+        print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_BEARER_TOKEN not set")
+        return False
+
+    async with httpx.AsyncClient() as client:
+        try:
+            resp = await client.post(
+                gql_url,
+                json={"query": "{ __typename }"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
+                timeout=10.0,
+            )
+            data = resp.json()
+            if resp.status_code == 200 and "data" in data:
+                print(f"  {_PASS} GraphQL API: reachable, token valid")
+                return True
+            errors = data.get("errors", [])
+            msg = errors[0].get("message", str(data)) if errors else str(data)
+            if resp.status_code == 401 or "unauthorized" in msg.lower() or "jwt" in msg.lower():
+                print(f"  {_FAIL} GraphQL API: token expired or invalid — {msg[:120]}")
+            else:
+                print(f"  {_FAIL} GraphQL API: HTTP {resp.status_code} — {msg[:120]}")
+            return False
+        except httpx.ConnectError:
+            print(f"  {_FAIL} GraphQL API: connection refused at {gql_url}")
+            return False
+        except Exception as exc:
+            print(f"  {_FAIL} GraphQL API: {exc}")
+            return False
+
+
+async def _check_openai() -> bool:
+    """Verify the OpenAI API key is set and valid."""
+    key = os.getenv("OPENAI_API_KEY")
+    if not key:
+        print(f"  {_FAIL} OpenAI API: OPENAI_API_KEY not set")
+        return False
+
+    async with httpx.AsyncClient() as client:
+        try:
+            resp = await client.get(
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=10.0,
+            )
+            if resp.status_code == 200:
+                print(f"  {_PASS} OpenAI API: authenticated")
+                return True
+            print(f"  {_FAIL} OpenAI API: HTTP {resp.status_code} — key may be invalid")
+            return False
+        except Exception as exc:
+            print(f"  {_FAIL} OpenAI API: {exc}")
+            return False
+
+
+async def _check_perplexity() -> bool:
+    """Verify the Perplexity API key is set (needed for research scenarios)."""
+    key = os.getenv("PERPLEXITY_API_KEY")
+    if not key:
+        print(f"  {_WARN} Perplexity API: PERPLEXITY_API_KEY not set (research scenarios will fail)")
+        return False
+    print(f"  {_PASS} Perplexity API: key configured")
+    return True
+
+
+async def run_preflight(client: httpx.AsyncClient, base_url: str) -> bool:
+    """Run all preflight checks. Returns True if hard dependencies pass."""
+    print("\n--- Preflight ---")
+
+    server_ok, gql_ok, openai_ok = await asyncio.gather(
+        _check_server(client, base_url),
+        _check_graphql(),
+        _check_openai(),
+    )
+    # Perplexity is optional — run after the parallel batch
+    perplexity_ok = await _check_perplexity()
+
+    all_hard = server_ok and gql_ok and openai_ok
+    if not all_hard:
+        print(f"\n  {_FAIL} Preflight failed — fix the errors above before running evals.")
+    else:
+        soft_warnings = "" if perplexity_ok else " (with warnings)"
+        print(f"\n  {_PASS} Preflight passed{soft_warnings}")
+    print()
+    return all_hard
 
 
 def _write_tsv_header(path: str) -> None:
@@ -146,7 +281,10 @@ async def _replay_turn(
 
                 elif etype == "error":
                     content = event.get("content", {})
-                    error_msg = content.get("error_message", str(content)) if isinstance(content, dict) else str(content)
+                    if isinstance(content, dict):
+                        error_msg = content.get("error_message", str(content))
+                    else:
+                        error_msg = str(content)
 
     except httpx.TimeoutException:
         error_msg = "Request timed out (300s)"
@@ -197,6 +335,7 @@ async def main():
     parser.add_argument("--agent-id", default=DEFAULT_AGENT_ID, help="Agent ID (UUID)")
     parser.add_argument("--agent-name", default="MainAgent", help="Agent name (resolved if --agent-id not set)")
     parser.add_argument("--auth-token", default=None, help="Bearer token (omit for dev bypass)")
+    parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
     args = parser.parse_args()
 
     with open(args.dataset) as f:
@@ -207,6 +346,10 @@ async def main():
     _write_tsv_header(args.output)
 
     async with httpx.AsyncClient() as client:
+        # --- Preflight checks ---
+        if not args.skip_preflight and not await run_preflight(client, args.base_url):
+            sys.exit(1)
+
         agent_id = args.agent_id
         if not agent_id:
             agent_id = await _resolve_agent_id(client, args.base_url, args.agent_name)
@@ -214,12 +357,26 @@ async def main():
 
         total_turns = 0
         total_errors = 0
+        consecutive_instant_failures = 0
 
-        for ds in datasets:
+        for ds_idx, ds in enumerate(datasets):
+            # Liveness check between scenarios (skip before the first one)
+            if ds_idx > 0:
+                try:
+                    health = await client.get(f"{args.base_url}/health", timeout=5.0)
+                    if health.status_code != 200:
+                        print(f"\n  {_FAIL} Server returned HTTP {health.status_code} — aborting remaining scenarios.")
+                        break
+                except (httpx.ConnectError, httpx.TimeoutException):
+                    print(f"\n  {_FAIL} Server unreachable between scenarios — aborting remaining scenarios.")
+                    break
+                consecutive_instant_failures = 0
+
             print(f"Replaying {ds.id} ({len(ds.turns)} turns)...")
 
             conversation_id = f"eval_{ds.id}_{uuid.uuid4().hex[:8]}"
 
+            scenario_aborted = False
             for i, turn in enumerate(ds.turns):
                 result = await _replay_turn(
                     client=client,
@@ -246,6 +403,21 @@ async def main():
                 total_turns += 1
                 if result.error:
                     total_errors += 1
+                    # Detect cascading instant failures (server died)
+                    if result.latency_ms < 100:
+                        consecutive_instant_failures += 1
+                    else:
+                        consecutive_instant_failures = 0
+                else:
+                    consecutive_instant_failures = 0
+
+                if consecutive_instant_failures >= 3:
+                    print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
+                    scenario_aborted = True
+                    break
+
+            if scenario_aborted:
+                break
 
     print(f"\nDone: {total_turns} turns, {total_errors} errors")
     print(f"Results: {args.output}")
