@@ -250,6 +250,7 @@ def build_prompt_metadata(
     tool_count: int,
     reasoning_effort: str | None,
     reasoning_summary: str | None,
+    operation: str = "create_response",
 ) -> dict[str, Any]:
     """Build prompt/version metadata for LLM prompt tracking."""
     system_messages = []
@@ -274,7 +275,7 @@ def build_prompt_metadata(
     template_text = json.dumps(prompt_template, sort_keys=True, ensure_ascii=False)
     version = hashlib.sha256(template_text.encode("utf-8")).hexdigest()[:12]
     return {
-        "id": "agentflow.litellm_service.create_response",
+        "id": f"agentflow.litellm_service.{operation}",
         "chat_template": template_text,
         "version": f"sha256:{version}",
         "variables": {

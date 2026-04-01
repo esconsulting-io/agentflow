@@ -481,7 +481,6 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
 
     # The stale-but-usable checkpoint triggers background summarization.
     # Wait for the background task to complete so CAS retries are exercised.
-    import asyncio
 
     for task in list(manager._background_tasks):
         await task

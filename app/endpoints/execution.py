@@ -15,7 +15,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
-
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -42,6 +41,7 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
+from framework.context.entity_resolvers import resolve_entities
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
@@ -51,7 +51,6 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.settings_service import get_settings_service
-from framework.context.entity_resolvers import resolve_entities
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
@@ -176,7 +175,7 @@ def _render_page_context(data: dict[str, Any]) -> str | None:
         return None
 
     page_label = data.get("page_label", page_id)
-    lines: list[str] = [f"<page_context>"]
+    lines: list[str] = ["<page_context>"]
     lines.append(f"  page: {page_label} ({page_id})")
 
     route = data.get("route")

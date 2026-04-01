@@ -331,3 +331,348 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     assert output_data["result"]["error_message"]
     complete_kwargs = complete_part.await_args.kwargs
     assert complete_kwargs["status"] == "cancelled"
+
+
+# ---------------------------------------------------------------------------
+# Sub-agent uses "agent" span kind instead of "tool"
+# ---------------------------------------------------------------------------
+
+
+class _FakeSubAgent:
+    """Minimal sub-agent stub for testing."""
+
+    name = "delegate_agent"
+    icon = None
+    icon_color = None
+    animation_type = None
+    inferred_content_type = "json"
+    label = "delegate_agent"
+    description = None
+    source_type = None
+    requires_approval = False
+
+    def get_display_metadata(self):
+        return {}
+
+    async def run(self, **kwargs):  # noqa: ANN003
+        yield Event.end(
+            call_id=kwargs["call_id"],
+            result={"answer": "delegated response"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_sub_agent_uses_agent_span_kind():
+    """When a tool call targets a sub-agent, the LLMObs span kind should be 'agent', not 'tool'."""
+    sub_agent = _FakeSubAgent()
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager({"delegate_agent": sub_agent}),
+        sub_agents={"delegate_agent": sub_agent},
+        memory_manager=_FakeMemoryManager(),
+        agent_name="ParentAgent",
+    )
+    execution_context = ExecutionContext(
+        call_id="agent-root-sa",
+        root_call_id="agent-root-sa",
+        conversation_id="conv-sa-test",
+        message_id="msg-sa-test",
+    )
+    tool_calls = [
+        {
+            "id": "tc-sa-1",
+            "type": "function",
+            "function": {
+                "name": "delegate_agent",
+                "arguments": '{"query":"hello","blocking":true}',
+            },
+        }
+    ]
+
+    llmobs_calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        llmobs_calls.append((kind, dict(kwargs)))
+        return _FakeLLMObsHandle(kind, dict(kwargs))
+
+    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
+        pass
+
+    with (
+        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("framework.services.execution_service.ExecutionService.record_delegated_query", new=AsyncMock()),
+        patch(
+            "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
+
+    # The first LLMObs span should use kind="agent" for a sub-agent
+    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls[0][0] == "agent", f"Expected span kind 'agent' for sub-agent, got '{llmobs_calls[0][0]}'"
+
+
+# ---------------------------------------------------------------------------
+# Regular tool still uses "tool" span kind
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_regular_tool_uses_tool_span_kind():
+    """When a tool call targets a regular tool (not sub-agent), the LLMObs span kind should be 'tool'."""
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager({"search_web": _FakeTool()}),
+        sub_agents={},
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    execution_context = ExecutionContext(
+        call_id="agent-root-rt",
+        root_call_id="agent-root-rt",
+        conversation_id="conv-rt-test",
+        message_id="msg-rt-test",
+    )
+    tool_calls = [
+        {
+            "id": "tc-rt-1",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":true}',
+            },
+        }
+    ]
+
+    llmobs_calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        llmobs_calls.append((kind, dict(kwargs)))
+        return _FakeLLMObsHandle(kind, dict(kwargs))
+
+    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
+        pass
+
+    with (
+        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+    ):
+        _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
+
+    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls[0][0] == "tool", f"Expected span kind 'tool' for regular tool, got '{llmobs_calls[0][0]}'"
+
+
+# ---------------------------------------------------------------------------
+# build_prompt_metadata operation parameter
+# ---------------------------------------------------------------------------
+
+
+def test_build_prompt_metadata_uses_operation_parameter():
+    """build_prompt_metadata should embed the operation name in the prompt ID."""
+    from framework.observability.llmobs import build_prompt_metadata
+
+    meta_default = build_prompt_metadata(
+        messages=[{"role": "user", "content": "hello"}],
+        model="openai/gpt-5.4",
+        stream=True,
+        tool_choice=None,
+        tool_count=0,
+        reasoning_effort=None,
+        reasoning_summary=None,
+    )
+    assert meta_default["id"] == "agentflow.litellm_service.create_response"
+
+    meta_custom = build_prompt_metadata(
+        messages=[{"role": "user", "content": "hello"}],
+        model="openai/gpt-5.4",
+        stream=True,
+        tool_choice=None,
+        tool_count=0,
+        reasoning_effort=None,
+        reasoning_summary=None,
+        operation="create_chat_completion",
+    )
+    assert meta_custom["id"] == "agentflow.litellm_service.create_chat_completion"
+
+
+# ---------------------------------------------------------------------------
+# CapabilityMixin: plan(), retrieve(), reflect() LLMObs span tests
+# ---------------------------------------------------------------------------
+
+
+class _FakeCapabilityTool:
+    """Minimal tool stub that yields a single END event."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    async def run(self, **kwargs):  # noqa: ANN003
+        yield Event.end(call_id=kwargs.get("call_id", "test"), result={"status": "ok"})
+
+
+class _FakeCapabilityToolManager:
+    """ToolManager stub that returns capability tools by name."""
+
+    def __init__(self, tools: dict[str, object]):
+        self._tools = tools
+
+    def get_tool(self, name: str):
+        return self._tools.get(name)
+
+
+class _CapabilityMixinHost:
+    """Minimal host class that combines CapabilityMixin with required attributes."""
+
+    def __init__(self):
+        from framework.agents._capability_mixin import CapabilityMixin
+
+        self.name = "TestAgent"
+        self._registered_knowledge_bases: list[str] = []
+        self.tool_manager = _FakeCapabilityToolManager(
+            {
+                "planning": _FakeCapabilityTool("planning"),
+                "retrieval": _FakeCapabilityTool("retrieval"),
+                "reflection": _FakeCapabilityTool("reflection"),
+            }
+        )
+        # Dynamically bind CapabilityMixin methods to this instance
+        for method_name in ("plan", "retrieve", "reflect", "_run_capability"):
+            import types
+
+            method = getattr(CapabilityMixin, method_name)
+            setattr(self, method_name, types.MethodType(method, self))
+
+    def _ensure_initialized(self):
+        pass
+
+    def list_tools(self):
+        return list(self.tool_manager._tools.keys())
+
+
+@pytest.mark.asyncio
+async def test_plan_creates_task_llmobs_span():
+    """plan() should open an LLMObs span with kind='task' and name='agent.plan'."""
+    host = _CapabilityMixinHost()
+
+    llmobs_calls: list[tuple[str, dict[str, object]]] = []
+    annotate_calls: list[dict[str, object]] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        llmobs_calls.append((kind, dict(kwargs)))
+        return _FakeLLMObsHandle(kind, dict(kwargs))
+
+    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
+        annotate_calls.append(dict(kwargs))
+
+    with (
+        patch("framework.agents._capability_mixin.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents._capability_mixin.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+    ):
+        events = [event async for event in host.plan("What should I do?", conversation_id="conv-plan")]
+
+    assert events, "Expected at least one event from plan()"
+    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls[0][0] == "task", f"Expected span kind 'task' for plan, got '{llmobs_calls[0][0]}'"
+    assert llmobs_calls[0][1]["name"] == "agent.plan"
+    assert llmobs_calls[0][1]["session_id"] == "conv-plan"
+    # Completion annotation should mark status=completed
+    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
+    assert completed_annotations, "Expected a completion annotation with status=completed"
+    assert completed_annotations[0]["tags"]["capability"] == "planning"
+
+
+@pytest.mark.asyncio
+async def test_retrieve_creates_retrieval_llmobs_span():
+    """retrieve() should open an LLMObs span with kind='retrieval' and name='agent.retrieve'."""
+    host = _CapabilityMixinHost()
+
+    llmobs_calls: list[tuple[str, dict[str, object]]] = []
+    annotate_calls: list[dict[str, object]] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        llmobs_calls.append((kind, dict(kwargs)))
+        return _FakeLLMObsHandle(kind, dict(kwargs))
+
+    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
+        annotate_calls.append(dict(kwargs))
+
+    with (
+        patch("framework.agents._capability_mixin.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents._capability_mixin.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+    ):
+        events = [event async for event in host.retrieve("Find relevant docs", conversation_id="conv-ret")]
+
+    assert events, "Expected at least one event from retrieve()"
+    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls[0][0] == "retrieval", f"Expected span kind 'retrieval', got '{llmobs_calls[0][0]}'"
+    assert llmobs_calls[0][1]["name"] == "agent.retrieve"
+    assert llmobs_calls[0][1]["session_id"] == "conv-ret"
+    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
+    assert completed_annotations, "Expected a completion annotation with status=completed"
+    assert completed_annotations[0]["tags"]["capability"] == "retrieval"
+
+
+@pytest.mark.asyncio
+async def test_reflect_creates_task_llmobs_span():
+    """reflect() should open an LLMObs span with kind='task' and name='agent.reflect'."""
+    host = _CapabilityMixinHost()
+
+    llmobs_calls: list[tuple[str, dict[str, object]]] = []
+    annotate_calls: list[dict[str, object]] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        llmobs_calls.append((kind, dict(kwargs)))
+        return _FakeLLMObsHandle(kind, dict(kwargs))
+
+    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
+        annotate_calls.append(dict(kwargs))
+
+    with (
+        patch("framework.agents._capability_mixin.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents._capability_mixin.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+    ):
+        events = [
+            event
+            async for event in host.reflect(
+                response="Here is my answer",
+                original_query="What is the meaning of life?",
+                conversation_id="conv-refl",
+            )
+        ]
+
+    assert events, "Expected at least one event from reflect()"
+    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls[0][0] == "task", f"Expected span kind 'task' for reflect, got '{llmobs_calls[0][0]}'"
+    assert llmobs_calls[0][1]["name"] == "agent.reflect"
+    assert llmobs_calls[0][1]["session_id"] == "conv-refl"
+    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
+    assert completed_annotations, "Expected a completion annotation with status=completed"
+    assert completed_annotations[0]["tags"]["capability"] == "reflection"
+
+
+# ---------------------------------------------------------------------------
+# _wrap_stream_with_metrics: operation label passthrough
+# ---------------------------------------------------------------------------
+
+
+def test_wrap_stream_with_metrics_defaults_to_responses_api_operation():
+    """_wrap_stream_with_metrics should default llmobs_operation to 'responses_api'."""
+    import inspect
+
+    from framework.llm.litellm_service import LiteLLMService
+
+    sig = inspect.signature(LiteLLMService._wrap_stream_with_metrics)
+    param = sig.parameters.get("llmobs_operation")
+    assert param is not None, "Expected llmobs_operation parameter"
+    assert param.default == "responses_api", f"Expected default 'responses_api', got '{param.default}'"

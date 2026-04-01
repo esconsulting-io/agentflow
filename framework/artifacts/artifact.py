@@ -8,8 +8,9 @@ and the ``/artifact-types`` API endpoint.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 Summarizer = Callable[[dict[str, Any], str], dict[str, Any]]
 

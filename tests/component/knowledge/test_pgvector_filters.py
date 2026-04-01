@@ -7,7 +7,6 @@ Skips when DATABASE_URL is not configured.
 """
 
 import os
-
 import uuid
 
 import pytest

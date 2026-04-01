@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, ExecutionContext, annotate_llmobs_span, start_llmobs_span
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
@@ -81,15 +82,35 @@ class CapabilityMixin:
         temperature_override: float | None = None,
     ) -> AsyncIterator[Event]:
         """Execute planning capability."""
-        async for event in self._run_capability(
-            "planning",
-            {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
-            call_id=call_id, verbose=verbose, parent_call_id=parent_call_id,
-            root_call_id=root_call_id, conversation_id=conversation_id,
-            message_id=message_id, conversation_history=conversation_history,
-            model_override=model_override, temperature_override=temperature_override,
-        ):
-            yield event
+        _plan_handle = start_llmobs_span(
+            "task",
+            name="agent.plan",
+            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or getattr(self, "name", "agent"),
+            session_id=conversation_id or root_call_id or call_id,
+            input_data=query,
+            tags={"capability": "planning", "agent.name": getattr(self, "name", "unknown")},
+        )
+        try:
+            async for event in self._run_capability(
+                "planning",
+                {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
+                call_id=call_id,
+                verbose=verbose,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                model_override=model_override,
+                temperature_override=temperature_override,
+            ):
+                yield event
+        except BaseException:
+            _plan_handle.close()
+            raise
+        else:
+            annotate_llmobs_span(span=_plan_handle.span, tags={"capability": "planning", "status": "completed"})
+            _plan_handle.close()
 
     async def retrieve(
         self,
@@ -103,14 +124,33 @@ class CapabilityMixin:
         message_id: str | None = None,
     ) -> AsyncIterator[Event]:
         """Execute retrieval capability."""
-        async for event in self._run_capability(
+        _retrieve_handle = start_llmobs_span(
             "retrieval",
-            {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
-            call_id=call_id, verbose=verbose, parent_call_id=parent_call_id,
-            root_call_id=root_call_id, conversation_id=conversation_id,
-            message_id=message_id, conversation_history=conversation_history,
-        ):
-            yield event
+            name="agent.retrieve",
+            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or getattr(self, "name", "agent"),
+            session_id=conversation_id or root_call_id or call_id,
+            input_data=query,
+            tags={"capability": "retrieval", "agent.name": getattr(self, "name", "unknown")},
+        )
+        try:
+            async for event in self._run_capability(
+                "retrieval",
+                {"query": query, "conversation_history": conversation_history or [], "agent_name": self.name},
+                call_id=call_id,
+                verbose=verbose,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+            ):
+                yield event
+        except BaseException:
+            _retrieve_handle.close()
+            raise
+        else:
+            annotate_llmobs_span(span=_retrieve_handle.span, tags={"capability": "retrieval", "status": "completed"})
+            _retrieve_handle.close()
 
     async def reflect(
         self,
@@ -127,20 +167,40 @@ class CapabilityMixin:
         temperature_override: float | None = None,
     ) -> AsyncIterator[Event]:
         """Execute reflection capability."""
-        async for event in self._run_capability(
-            "reflection",
-            {
-                "response": response,
-                "original_query": original_query,
-                "conversation_history": conversation_history or [],
-                "agent_name": self.name,
-            },
-            call_id=call_id, verbose=verbose, parent_call_id=parent_call_id,
-            root_call_id=root_call_id, conversation_id=conversation_id,
-            message_id=message_id, conversation_history=conversation_history,
-            model_override=model_override, temperature_override=temperature_override,
-        ):
-            yield event
+        _reflect_handle = start_llmobs_span(
+            "task",
+            name="agent.reflect",
+            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or getattr(self, "name", "agent"),
+            session_id=conversation_id or root_call_id or call_id,
+            input_data=f"query={original_query}",
+            tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
+        )
+        try:
+            async for event in self._run_capability(
+                "reflection",
+                {
+                    "response": response,
+                    "original_query": original_query,
+                    "conversation_history": conversation_history or [],
+                    "agent_name": self.name,
+                },
+                call_id=call_id,
+                verbose=verbose,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                model_override=model_override,
+                temperature_override=temperature_override,
+            ):
+                yield event
+        except BaseException:
+            _reflect_handle.close()
+            raise
+        else:
+            annotate_llmobs_span(span=_reflect_handle.span, tags={"capability": "reflection", "status": "completed"})
+            _reflect_handle.close()
 
     async def call_tool(
         self, tool_or_name: str | Tool, arguments: dict[str, Any], context: ExecutionContext | None = None
