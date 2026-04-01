@@ -168,17 +168,15 @@ query GetView($uuid: ID!) {
 GET_ACCOUNT_QUERY = """
 query GetSynclyAccount($accountId: String!) {
   synclyAccount(accountId: $accountId) {
-    id
+    accountId
     uuid
-    name
-    domain
+    accountName
+    website
     ownerUserId
     sourceRecord
     customFields
     metrics
     externalIds
-    createdAt
-    updatedAt
   }
 }
 """
