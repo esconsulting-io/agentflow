@@ -169,7 +169,6 @@ GET_ACCOUNT_QUERY = """
 query GetSynclyAccount($accountId: String!) {
   synclyAccount(accountId: $accountId) {
     accountId
-    uuid
     accountName
     website
     ownerUserId
@@ -339,26 +338,8 @@ query FieldByName($name: String!, $objectType: String!) {
 """
 
 ENTITY_UPLOADS_QUERY = """
-query EntityUploads(
-  $entityUuid: String!
-  $parentId: String
-  $accountUuid: String
-  $filters: JSON
-  $sorting: JSON
-  $offset: Int
-  $limit: Int
-  $fetchChildSchema: Boolean
-) {
-  entityUploads(
-    entityUuid: $entityUuid
-    parentId: $parentId
-    accountUuid: $accountUuid
-    filters: $filters
-    sorting: $sorting
-    offset: $offset
-    limit: $limit
-    fetchChildSchema: $fetchChildSchema
-  ) {
+query EntityUploads($input: EntityUploadsInput!) {
+  entityUploads(input: $input) {
     status
     data {
       uuid
@@ -2342,7 +2323,7 @@ async def describe_picklist(
 )
 async def search_custom_objects(
     entity_uuid: str,
-    account_uuid: str | None = None,
+    account_id: str | None = None,
     parent_id: str | None = None,
     filters: dict[str, Any] | None = None,
     sorting: dict[str, Any] | None = None,
@@ -2354,7 +2335,7 @@ async def search_custom_objects(
 
     Args:
         entity_uuid: The entity schema UUID (identifies which custom object type to query).
-        account_uuid: Optional account UUID to scope results to a specific account.
+        account_id: Optional account ID to scope results to a specific account.
         parent_id: Optional parent record ID for child entity lookups.
         filters: Optional ES filter JSON.
         sorting: Optional sorting specification.
@@ -2372,9 +2353,9 @@ async def search_custom_objects(
         "offset": normalized_offset,
         "limit": normalized_limit,
     }
-    if account_uuid is not None:
-        variables["accountUuid"] = _require_non_empty_string(
-            account_uuid, field_name="account_uuid", tool_name="search_custom_objects"
+    if account_id is not None:
+        variables["accountId"] = _require_non_empty_string(
+            account_id, field_name="account_id", tool_name="search_custom_objects"
         )
     if parent_id is not None:
         variables["parentId"] = _require_non_empty_string(
@@ -2388,7 +2369,7 @@ async def search_custom_objects(
     response = await execute_graphql(
         "EntityUploads",
         ENTITY_UPLOADS_QUERY,
-        variables,
+        {"input": variables},
         tool_name="search_custom_objects",
     )
     payload = _extract_required_payload(response, "entityUploads", tool_name="search_custom_objects")

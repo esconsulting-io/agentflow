@@ -471,7 +471,7 @@ async def list_tasks(
     assignee_user_ids: list[str] | None = None,
     created_by_user_ids: list[str] | None = None,
     meeting_uuid: str | None = None,
-    account_uuid: str | None = None,
+    account_id: str | None = None,
     opportunity_uuid: str | None = None,
     lead_uuid: str | None = None,
     due_at_lower_bound: str | None = None,
@@ -487,7 +487,7 @@ async def list_tasks(
         assignee_user_ids: Filter by assignee user IDs.
         created_by_user_ids: Filter by creator user IDs.
         meeting_uuid: Filter to tasks linked to a specific meeting.
-        account_uuid: Filter to tasks linked to a specific account.
+        account_id: Filter to tasks linked to a specific account.
         opportunity_uuid: Filter to tasks linked to a specific opportunity.
         lead_uuid: Filter to tasks linked to a specific lead.
         due_at_lower_bound: Tasks due at or after this ISO 8601 datetime. Required when due_at_operator is "after" or "between".
@@ -506,8 +506,8 @@ async def list_tasks(
         query_payload["createdBy"] = created_by_user_ids
     if meeting_uuid is not None:
         query_payload["meetingUuid"] = meeting_uuid
-    if account_uuid is not None:
-        query_payload["accountUuid"] = account_uuid
+    if account_id is not None:
+        query_payload["accountId"] = account_id
     if opportunity_uuid is not None:
         query_payload["opportunityUuid"] = opportunity_uuid
     if lead_uuid is not None:

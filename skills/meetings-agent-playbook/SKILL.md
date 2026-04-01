@@ -34,9 +34,9 @@ Stay grounded in actual meeting data. The caller owns the final user-facing acti
 ## Tool Contracts This Skill Relies On
 
 1. **Entity information tools** provide rich account or contact context without delegating to another agent.
-   - `get_account_information(account_id=...)` requires an account UUID. Returns profile, key contacts, open opportunities, engagement data (including recent and upcoming meetings), and support tickets.
+   - `get_account_information(account_id=...)` requires an account ID. Returns profile, key contacts, open opportunities, engagement data (including recent and upcoming meetings), and support tickets.
    - `get_contact_information(contact_id=...)` requires a contact UUID. Returns profile, associated account, and engagement data.
-   - These require a UUID. If you only have a name, email, or domain, use `search_records` first to resolve it to a UUID, then pass that UUID to the information tool.
+   - These require a resolved record ID. If you only have a name, email, or domain, use `search_records` first to resolve it to the right ID, then pass that ID to the information tool.
 2. `search_meetings(...)` is the primary lookup tool.
    - Use `recordName` directly for account-scoped meeting lookup when the account name is known.
    - Use `meetingUuids` for exact meeting detail when a specific meeting is already identified.
@@ -82,7 +82,7 @@ Always state the window when you conclude that a meeting is missing or overdue.
 ### 1) Find customer meetings for an account, contact, or rep
 
 Preferred path:
-1. If you only have a name, domain, or contact email, use `search_records(query=..., objects=["accounts"])` or `search_records(query=..., objects=["contacts"])` to resolve the entity UUID first. If you also need a comprehensive engagement snapshot before searching meetings, call `get_account_information(account_id=...)` or `get_contact_information(contact_id=...)` with the resolved UUID.
+1. If you only have a name, domain, or contact email, use `search_records(query=..., objects=["accounts"])` or `search_records(query=..., objects=["contacts"])` to resolve the entity ID first. If you also need a comprehensive engagement snapshot before searching meetings, call `get_account_information(account_id=...)` or `get_contact_information(contact_id=...)` with the resolved ID.
 2. If the account name is known, use `search_meetings(recordName=..., startDateTime=..., endDateTime=..., externalOnly=true)`.
 3. If the task is about a specific contact, use `attendeeEmail`.
 4. If the task is about the rep's schedule around a customer account, use the account filter first and add rep scoping only if the task calls for it.

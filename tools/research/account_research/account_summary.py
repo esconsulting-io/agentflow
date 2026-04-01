@@ -141,7 +141,13 @@ async def account_summary(
             error_type="NOT_FOUND",
         )
 
-    account_name = prompt_data.get("accountName", "Unknown")
+    account_name = prompt_data.get("accountName")
+    if not account_name:
+        raise ToolError(
+            f"Account name missing for account {account_id}.",
+            tool_name="account_summary",
+            error_type="NOT_FOUND",
+        )
 
     if not force_refresh:
         cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")

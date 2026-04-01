@@ -419,8 +419,8 @@ async def emails(
 
     Args:
         rep_ids: Rep scope. Pass ["self"] for current user, explicit IDs, or ["all"] for managed team.
-        account_ids: Account UUIDs to scope by multiple accounts.
-        account_id: Single account UUID convenience filter. Use account_ids for multiple.
+        account_ids: Account IDs to scope by multiple accounts.
+        account_id: Single account ID convenience filter. Use account_ids for multiple.
         linked_only: When true, only return emails linked to a CRM account.
         sender_email: Exact sender email address filter.
         recipient_email: Exact recipient email address filter (matches to/cc).
@@ -488,7 +488,7 @@ async def email_threads(
 
     Args:
         record_id: Integration record UUID. Uses date-window filtering via days. Provide record_id or account_id.
-        account_id: Account UUID. Uses offset/limit pagination. Provide record_id or account_id.
+        account_id: Account ID. Uses offset/limit pagination. Provide record_id or account_id.
         days: Lookback window in days when using record_id.
         offset: Pagination offset when using account_id.
         limit: Pagination limit when using account_id.

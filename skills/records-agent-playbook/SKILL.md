@@ -31,9 +31,9 @@ Stay grounded in actual tool output. The caller owns the final user-facing actio
    - Do not invent Salesforce field semantics if the warehouse metadata does not support them.
 3. **Entity information tools** return a comprehensive briefing for a single entity in one call. Use these when the task requires understanding an entity, not just fetching a record row.
    - `get_contact_information(contact_id=...)` requires the contact UUID. Returns profile, associated account, and engagement data (recent emails with body previews, email counts, recent and upcoming meetings).
-   - `get_account_information(account_id=...)` requires the account UUID. Returns profile (revenue, health, renewal date, owner), key contacts, open opportunities, engagement data, support tickets, and segments.
+   - `get_account_information(account_id=...)` requires the account ID. Returns profile (revenue, health, renewal date, owner), key contacts, open opportunities, engagement data, support tickets, and segments.
    - `get_opportunity_information(opportunity_id=...)` requires the opportunity UUID. Returns deal details, parent account, associated contacts, and engagement data.
-   - All three require a UUID. Use `search_records` first to resolve a human-readable name, email, or domain to the UUID, then pass it to the information tool.
+   - All three require the resolved record ID. Use `search_records` first to resolve a human-readable name, email, or domain to the right ID, then pass it to the information tool.
    - These tools do not replace `search_records` for fuzzy name resolution or `list_records` for filtered lists.
 4. `search_records(...)` is the default resolver when the user starts with a fuzzy name or is not sure whether the target is an account, contact, or opportunity.
    - `objects` is required.
@@ -152,8 +152,8 @@ For deeper response examples, load:
 ## Default Decision Order
 
 1. Resolve the object type.
-2. If the task is about understanding a specific entity and you already have the UUID, call the matching `get_*_information` tool directly. This returns profile, engagement, related entities, and support context in a single call.
-3. If you have a human-readable name, email, or domain but not a UUID, use `search_records(...)` first to resolve it, then pass the UUID to the information tool. If the task is about filtering or listing records, use `list_records(...)`.
+2. If the task is about understanding a specific entity and you already have the record ID, call the matching `get_*_information` tool directly. This returns profile, engagement, related entities, and support context in a single call.
+3. If you have a human-readable name, email, or domain but not a record ID, use `search_records(...)` first to resolve it, then pass the resolved ID to the information tool. If the task is about filtering or listing records, use `list_records(...)`.
 4. Resolve the exact record ID when needed for further operations.
 5. Load field metadata only if custom columns, metric fields, picklist options, or unfamiliar fields matter.
 6. Fetch the detail record via `get_record(...)` only when the information tools are not sufficient and search results do not cover the need.
@@ -169,12 +169,12 @@ Use this when the task is about understanding an entity: "tell me about this acc
 
 Preferred path:
 1. Determine which entity type the request targets.
-2. If you already have the UUID, call the information tool directly.
+2. If you already have the record ID, call the information tool directly.
 3. If you only have a name, email, or domain, resolve it first:
-   - `search_records(query="Acme Corp", objects=["accounts"])` → use the returned `id` as the account UUID
+   - `search_records(query="Acme Corp", objects=["accounts"])` → use the returned `id` as the account ID
    - `search_records(query="john@acme.com", objects=["contacts"])` → use the returned `id` as the contact UUID
    - `search_records(query="Acme Upsell Q2", objects=["opportunities"])` → use the returned `id` as the opportunity UUID
-4. Call the matching information tool with the resolved UUID:
+4. Call the matching information tool with the resolved ID:
    - `get_contact_information(contact_id=<uuid>)`
    - `get_account_information(account_id=<uuid>)`
    - `get_opportunity_information(opportunity_id=<uuid>)`
@@ -274,8 +274,8 @@ Only call these when the request is explicitly mutating data.
 ### "Tell me about this account/contact/opportunity"
 
 Path:
-1. Resolve the entity UUID via `search_records(...)` if you only have a name, email, or domain.
-2. Call the matching information tool with the UUID: `get_account_information(account_id=...)`, `get_contact_information(contact_id=...)`, or `get_opportunity_information(opportunity_id=...)`.
+1. Resolve the entity ID via `search_records(...)` if you only have a name, email, or domain.
+2. Call the matching information tool with the resolved ID: `get_account_information(account_id=...)`, `get_contact_information(contact_id=...)`, or `get_opportunity_information(opportunity_id=...)`.
 3. Report the key profile fields, engagement summary, related entities, and any notable signals (upcoming meetings, open tickets, stale engagement).
 
 ### "Find this account/contact/opportunity"
