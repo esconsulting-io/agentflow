@@ -105,8 +105,8 @@ class CapabilityMixin:
                 temperature_override=temperature_override,
             ):
                 yield event
-        except Exception:
-            _plan_handle.close(exc_info=(None, None, None))
+        except BaseException:
+            _plan_handle.close()
             raise
         else:
             annotate_llmobs_span(span=_plan_handle.span, tags={"capability": "planning", "status": "completed"})
@@ -145,8 +145,8 @@ class CapabilityMixin:
                 conversation_history=conversation_history,
             ):
                 yield event
-        except Exception:
-            _retrieve_handle.close(exc_info=(None, None, None))
+        except BaseException:
+            _retrieve_handle.close()
             raise
         else:
             annotate_llmobs_span(span=_retrieve_handle.span, tags={"capability": "retrieval", "status": "completed"})
@@ -195,8 +195,8 @@ class CapabilityMixin:
                 temperature_override=temperature_override,
             ):
                 yield event
-        except Exception:
-            _reflect_handle.close(exc_info=(None, None, None))
+        except BaseException:
+            _reflect_handle.close()
             raise
         else:
             annotate_llmobs_span(span=_reflect_handle.span, tags={"capability": "reflection", "status": "completed"})
