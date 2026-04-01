@@ -7,6 +7,8 @@ Extracted from Agent to reduce complexity and improve maintainability.
 import asyncio
 import contextlib
 import dataclasses
+import os
+import time
 from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import JobMetadata, create_job, get_status
@@ -14,7 +16,17 @@ from framework.cancellation import OperationCancelled
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import (
+    USER_INTERACTION_EVENT_TYPES,
+    Event,
+    EventMetadata,
+    EventType,
+    ExecutionContext,
+    annotate_llmobs_span,
+    build_llmobs_context_tags,
+    sanitize_llmobs_value,
+    start_llmobs_span,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -360,6 +372,27 @@ class ToolExecutor:
             display_metadata: dict[str, Any] | None = None
             terminal_part_seq: int | None = None
             cached_summary: dict | None = None
+            tool_blocking: bool = True
+            tool_start_time = time.perf_counter()
+            tool_llmobs_handle = start_llmobs_span(
+                "tool",
+                name=tool_name or "<unknown>",
+                ml_app=os.getenv("DD_LLMOBS_ML_APP") or os.getenv("DD_SERVICE") or self.agent_name,
+                session_id=context.conversation_id or context.root_call_id or context.call_id,
+                tags=build_llmobs_context_tags(
+                    context,
+                    executable_name=tool_name or "<unknown>",
+                    executable_role="tool",
+                    request_context=request_context,
+                ),
+            )
+            tool_llmobs_tags = build_llmobs_context_tags(
+                context,
+                executable_name=tool_name or "<unknown>",
+                executable_role="tool",
+                request_context=request_context,
+            )
+            terminal_error_result: dict[str, Any] | None = None
 
             try:
                 if not tool_name or not tool_call_id:
@@ -376,6 +409,25 @@ class ToolExecutor:
                 tool_blocking = tool_args.get("blocking", True)
                 if not isinstance(tool_blocking, bool):
                     raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
+
+                with contextlib.suppress(Exception):
+                    annotate_llmobs_span(
+                        span=tool_llmobs_handle.span,
+                        input_data=sanitize_llmobs_value(
+                            {
+                                "tool_call_id": tool_call_id,
+                                "tool_name": tool_name,
+                                "blocking": tool_blocking,
+                                "arguments": tool_args,
+                                "raw_arguments": {"length": len(raw_args), "present": bool(raw_args)},
+                                "conversation_id": context.conversation_id,
+                                "message_id": context.message_id,
+                                "tenant_id": context.tenant_id,
+                                "user_id": context.user_id,
+                            }
+                        ),
+                        tags={**tool_llmobs_tags, "tool.blocking": str(tool_blocking).lower()},
+                    )
 
                 # Record execution start in database
                 _start_part_coro = None
@@ -705,6 +757,7 @@ class ToolExecutor:
 
                 if (retryable := getattr(e, "is_retryable", None)) is not None:
                     error_result["retryable"] = retryable
+                terminal_error_result = error_result
 
                 # Signal sibling tasks to cancel if opt-in mode is enabled
                 if sibling_failure_event and not sibling_failure_event.is_set():
@@ -741,45 +794,61 @@ class ToolExecutor:
             finally:
                 # Record execution completion — derive cancellation state from the
                 # in-memory token and result payload
+                tool_result_data = tool_results.get(tool_call_id, {}) if tool_call_id else {}
+                result = tool_result_data.get("result", terminal_error_result)
+                if isinstance(result, dict):
+                    output_data = result
+                elif isinstance(result, str):
+                    output_data = {"result": result, "type": "string"}
+                elif result is not None:
+                    output_data = {"result": str(result), "type": "other"}
+                else:
+                    output_data = None
+                was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
+                is_background_pending = (
+                    isinstance(result, dict)
+                    and result.get("mode") == "non_blocking"
+                    and str(result.get("status")) in {"running", "queued", "processing"}
+                )
+                is_cancelled_result = (
+                    isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
+                )
+                is_cancelled = is_cancelled_result or (
+                    was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
+                )
+                if is_cancelled and not is_cancelled_result:
+                    if isinstance(output_data, dict):
+                        output_data["cancelled"] = True
+                    else:
+                        output_data = {"cancelled": True}
+                exec_status = (
+                    "cancelled" if is_cancelled else ("completed" if tool_result_data.get("success") else "failed")
+                )
+                exec_error = (
+                    {"error_message": str(result)}
+                    if (not tool_result_data.get("success") and exec_status != "cancelled")
+                    else None
+                )
+                if tool_llmobs_handle is not None:
+                    with contextlib.suppress(Exception):
+                        annotate_llmobs_span(
+                            span=tool_llmobs_handle.span,
+                            output_data=sanitize_llmobs_value(
+                                {
+                                    "status": exec_status,
+                                    "result": output_data,
+                                    "error": exec_error,
+                                    "tool_call_id": tool_call_id,
+                                    "tool_name": tool_name,
+                                }
+                            ),
+                            metrics={"duration_ms": (time.perf_counter() - tool_start_time) * 1000},
+                            tags={**tool_llmobs_tags, "status": exec_status},
+                        )
+                    tool_llmobs_handle.close()
+
                 if context.conversation_id and tool_call_id:
                     try:
-                        tool_result_data = tool_results.get(tool_call_id, {})
-                        result = tool_result_data.get("result")
-                        was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
-                        is_background_pending = (
-                            isinstance(result, dict)
-                            and result.get("mode") == "non_blocking"
-                            and str(result.get("status")) in {"running", "queued", "processing"}
-                        )
-                        is_cancelled_result = (
-                            isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
-                        )
-                        is_cancelled = is_cancelled_result or (
-                            was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
-                        )
-                        if isinstance(result, dict):
-                            output_data = result
-                        elif isinstance(result, str):
-                            output_data = {"result": result, "type": "string"}
-                        elif result is not None:
-                            output_data = {"result": str(result), "type": "other"}
-                        else:
-                            output_data = None
-                        if is_cancelled and not is_cancelled_result:
-                            if isinstance(output_data, dict):
-                                output_data["cancelled"] = True
-                            else:
-                                output_data = {"cancelled": True}
-                        exec_status = (
-                            "cancelled"
-                            if is_cancelled
-                            else ("completed" if tool_result_data.get("success") else "failed")
-                        )
-                        exec_error = (
-                            {"error_message": str(result)}
-                            if (not tool_result_data.get("success") and exec_status != "cancelled")
-                            else None
-                        )
                         if not is_background_pending or is_cancelled:
                             if terminal_part_seq is None:
                                 terminal_part_seq = context.next_seq()

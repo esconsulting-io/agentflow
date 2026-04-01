@@ -28,6 +28,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to 1.82.6. Versions 1.82.7/1.82.8 were compromised (supply chain attack, 2026-03-24). Do not upgrade without verification.
+- **Datadog LLM Observability**: Keep `ddtrace>=3.17.0` for `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
 - **Python**: 3.12 in CI/Docker. 3.11+ minimum local.
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.

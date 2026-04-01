@@ -109,5 +109,5 @@ croniter>=1.3.0  # Cron expression evaluation for scheduled jobs
 # =============================================================================
 # OBSERVABILITY - DataDog APM and metrics
 # =============================================================================
-ddtrace>=2.14.0  # DataDog APM tracing (no-op when DD_TRACE_ENABLED is not set)
+ddtrace>=3.17.0  # DataDog APM + LLM Observability (annotation_context, prompt tracking, Responses.parse)
 datadog>=0.49.0  # DogStatsD client for custom metrics

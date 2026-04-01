@@ -190,6 +190,8 @@ class Settings(BaseSettings):
     DD_ENV: str = "dev"
     DD_AGENT_HOST: str = "localhost"
     DD_DOGSTATSD_PORT: int = 8125
+    DD_LLMOBS_ENABLED: bool = False
+    DD_LLMOBS_ML_APP: str | None = None
 
     # NewsAPI
     NEWSAPI_API_KEY: str | None = None

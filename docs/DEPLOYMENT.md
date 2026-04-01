@@ -107,6 +107,24 @@ The application determines tenant from the request:
 
 ## Deployment Checklist
 
+### Datadog LLM Observability
+
+If you want production LLM traces, do this alongside the normal deployment:
+
+1. Set the runtime flags in the app container.
+   - `DD_TRACE_ENABLED=true`
+   - `DD_LLMOBS_ENABLED=true`
+   - `DD_LLMOBS_ML_APP=agentflow` or another lowercase app name
+2. Keep `ddtrace` on the minimum supported version.
+   - This repo should stay on `ddtrace>=3.17.0` so the Python SDK exposes `LLMObs.annotation_context()`, prompt tracking, and modern Responses API helpers.
+3. Decide whether the deployment uses the Datadog Agent or agentless submission.
+   - With the local Datadog Agent in `docker-compose.yml`, the app container only needs the tracing/LLMObs flags.
+   - If you switch to agentless submission, also provide `DD_SITE` and `DD_API_KEY`.
+4. Make sure the code paths are instrumented.
+   - `framework/llm/litellm_service.py` should annotate model calls with token, cost, and TTFT metrics.
+   - `framework/agents/tool_executor.py` should wrap tool calls in tool spans.
+   - `framework/models/executable.py` should keep root execution spans tagged with session/user context.
+
 ### Pre-Deployment
 
 - [ ] Aurora cluster is running and accessible from ECS

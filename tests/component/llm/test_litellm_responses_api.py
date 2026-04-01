@@ -3,8 +3,9 @@ Tests for LiteLLMService.create_response() -- single aresponses() path for all p
 stream adapter, and reasoning capture.
 """
 
+from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -1083,3 +1084,246 @@ class TestCreateResponse:
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert "tools" not in call_kwargs
             assert "tool_choice" not in call_kwargs
+
+
+class TestCreateResponseLLMObs:
+    @pytest.mark.asyncio
+    async def test_llmobs_annotations_cover_prompt_input_output_and_metrics(self):
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="Hello")
+            yield SimpleNamespace(
+                type="response.output_item.added",
+                output_index=0,
+                item=SimpleNamespace(
+                    type="function_call",
+                    call_id="call_weather_1",
+                    id="fc_1",
+                    name="get_weather",
+                    arguments="",
+                    model_dump=lambda: {
+                        "type": "function_call",
+                        "call_id": "call_weather_1",
+                        "id": "fc_1",
+                        "name": "get_weather",
+                        "arguments": "",
+                    },
+                ),
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=0,
+                item_id="fc_1",
+                delta='{"city":"Paris"}',
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.done",
+                output_index=0,
+                item_id="fc_1",
+                arguments='{"city":"Paris"}',
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_llmobs",
+                    output=[
+                        SimpleNamespace(
+                            type="reasoning",
+                            summary=[SimpleNamespace(text="Use the weather tool.")],
+                            content=[],
+                        )
+                    ],
+                    usage=SimpleNamespace(input_tokens=5, output_tokens=7, total_tokens=12),
+                ),
+            )
+
+        fake_span = SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock())
+        fake_llmobs_span = SimpleNamespace(span=fake_span)
+        recorded: list[tuple[str, dict | None, dict | None]] = []
+
+        @contextmanager
+        def fake_annotation_context(*, prompt=None, tags=None):
+            recorded.append(("enter", prompt, tags))
+            try:
+                yield None
+            finally:
+                recorded.append(("exit", prompt, tags))
+
+        @contextmanager
+        def fake_resp_span(*args, **kwargs):  # noqa: ARG001
+            yield SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock())
+
+        class DummyMetrics:
+            def histogram(self, *args, **kwargs):  # noqa: ARG002
+                pass
+
+            def increment(self, *args, **kwargs):  # noqa: ARG002
+                pass
+
+        meta: dict = {}
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch(
+                "framework.llm.litellm_service._llmobs_annotation_context",
+                side_effect=fake_annotation_context,
+            ) as mock_annotation_context,
+            patch(
+                "framework.llm.litellm_service._start_llmobs_span",
+                return_value=fake_llmobs_span,
+            ) as mock_start_llmobs_span,
+            patch("framework.llm.litellm_service._llmobs_annotate") as mock_llmobs_annotate,
+            patch("framework.llm.litellm_service._finish_llmobs_span") as mock_finish_llmobs_span,
+            patch("framework.llm.litellm_service._litellm_cost_breakdown", return_value=(0.125, 0.25)),
+            patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
+            patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "system", "content": "Be helpful."},
+                    {"role": "user", "content": "What is the weather in Paris?"},
+                ],
+                model="openai/gpt-5.2",
+                temperature=0.7,
+                stream=True,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "description": "Get weather for a city",
+                            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                        },
+                    }
+                ],
+                response_metadata=meta,
+            )
+
+            chunks = []
+            async for chunk in stream:
+                chunks.append(chunk)
+
+            assembled_content = ""
+            for chunk in chunks:
+                if hasattr(chunk, "choices") and chunk.choices:
+                    delta_content = getattr(chunk.choices[0].delta, "content", None)
+                    if isinstance(delta_content, str):
+                        assembled_content += delta_content
+
+            assert assembled_content == "Hello"
+            assert chunks[-1].choices[0].finish_reason == "tool_calls"
+            assert meta["response_id"] == "resp_llmobs"
+            assert meta["reasoning_summary"] == "Use the weather tool."
+
+            mock_annotation_context.assert_called_once()
+            prompt = mock_annotation_context.call_args.kwargs["prompt"]
+            assert prompt["id"] == "agentflow.litellm_service.create_response"
+            assert prompt["version"].startswith("sha256:")
+            assert recorded[0][0] == "enter"
+            assert recorded[-1][0] == "exit"
+
+            mock_start_llmobs_span.assert_called_once()
+            first_annotation = mock_llmobs_annotate.call_args_list[0].kwargs
+            assert first_annotation["input_data"] == [
+                {"role": "system", "content": "Be helpful."},
+                {"role": "user", "content": "What is the weather in Paris?"},
+            ]
+            final_annotation = mock_llmobs_annotate.call_args_list[-1].kwargs
+            assert final_annotation["output_data"] == [
+                {
+                    "role": "assistant",
+                    "content": "Hello",
+                    "tool_calls": [
+                        {
+                            "name": "get_weather",
+                            "arguments": '{"city":"Paris"}',
+                            "tool_id": "call_weather_1",
+                            "type": "function",
+                        }
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": "Use the weather tool.",
+                    "metadata": {"content_type": "reasoning"},
+                },
+            ]
+            assert final_annotation["metrics"]["input_tokens"] == 5.0
+            assert final_annotation["metrics"]["output_tokens"] == 7.0
+            assert final_annotation["metrics"]["total_tokens"] == 12.0
+            assert final_annotation["metrics"]["time_to_first_token"] > 0.0
+            assert final_annotation["metrics"]["total_cost"] == 0.375
+            assert final_annotation["metrics"]["input_cost"] == 0.125
+            assert final_annotation["metrics"]["output_cost"] == 0.25
+            assert final_annotation["tags"] == {
+                "llm.model": "openai/gpt-5.2",
+                "llm.stream": "True",
+                "llm.operation": "responses_api",
+            }
+            mock_finish_llmobs_span.assert_called_once_with(fake_llmobs_span)
+
+    @pytest.mark.asyncio
+    async def test_llmobs_span_is_finished_when_aresponses_raises(self):
+        service = LiteLLMService()
+
+        fake_llmobs_span = SimpleNamespace(span=SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock()))
+        finished = []
+
+        @contextmanager
+        def fake_annotation_context(*, prompt=None, tags=None):  # noqa: ARG001
+            yield None
+
+        @contextmanager
+        def fake_resp_span(*args, **kwargs):  # noqa: ARG001
+            yield SimpleNamespace(set_tag=MagicMock(), set_metric=MagicMock())
+
+        class DummyMetrics:
+            def histogram(self, *args, **kwargs):  # noqa: ARG002
+                pass
+
+            def increment(self, *args, **kwargs):  # noqa: ARG002
+                pass
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch(
+                "framework.llm.litellm_service._llmobs_annotation_context",
+                side_effect=fake_annotation_context,
+            ),
+            patch(
+                "framework.llm.litellm_service._start_llmobs_span",
+                return_value=fake_llmobs_span,
+            ),
+            patch("framework.llm.litellm_service._llmobs_annotate"),
+            patch(
+                "framework.llm.litellm_service._finish_llmobs_span",
+                side_effect=lambda *args, **kwargs: finished.append((args, kwargs)),
+            ),
+            patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
+            patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
+        ):
+            mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError("provider blew up"))
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            with pytest.raises(RuntimeError):
+                await service.create_response(
+                    messages=[{"role": "user", "content": "Hi"}],
+                    model="openai/gpt-5.2",
+                    temperature=0.7,
+                    stream=True,
+                    response_metadata={},
+                )
+
+        assert finished
+        assert finished[0][0][0] == fake_llmobs_span

@@ -72,6 +72,48 @@ AgentFlow features a sophisticated tool sharing system that eliminates duplicati
 
 **API Documentation:** `http://localhost:8000/docs`
 
+## Datadog LLM Observability
+
+AgentFlow already runs with `ddtrace-run` in Docker and has baseline APM wiring. To get useful LLM Observability data, treat the implementation as six explicit steps:
+
+1. Enable the runtime flags.
+   - Set `DD_TRACE_ENABLED=true`.
+   - Set `DD_LLMOBS_ENABLED=true`.
+   - Set `DD_LLMOBS_ML_APP` to a lowercase application name, usually `agentflow`.
+   - If you use Datadog Agentless submission, also set `DD_SITE` and `DD_API_KEY`.
+2. Raise the Datadog client floor.
+   - Keep `ddtrace` at `>=3.17.0` so the Python SDK supports `LLMObs.annotation_context()`, prompt tracking, session tags, and the Responses API features this repo relies on.
+3. Instrument the primary LLM path.
+   - `framework/llm/litellm_service.py` should emit an LLM span around the `litellm.aresponses()` path.
+   - Annotate `input_data`, `output_data`, and `metrics` so Datadog can derive token/cost dashboards.
+   - Capture `time_to_first_token` for streamed calls and total cost when the provider exposes it.
+4. Instrument tool execution.
+   - `framework/agents/tool_executor.py` should emit per-tool spans with sanitized inputs and outputs.
+   - Keep approval payloads, raw args, and tool results redacted or summarized if they may contain sensitive data.
+5. Attach session and user context.
+   - Root spans should include conversation/session identifiers plus user and tenant tags from `ExecutionContext` and request context.
+   - This is what makes LLM traces searchable per user and per conversation.
+6. Track prompt versions.
+   - Use `LLMObs.annotation_context(prompt=...)` immediately before the provider call.
+   - Include stable prompt IDs and versions so prompt changes are visible in Datadog over time.
+
+Recommended code touchpoints for the implementation work:
+
+- `framework/observability/llmobs.py`
+- `framework/llm/litellm_service.py`
+- `framework/agents/tool_executor.py`
+- `framework/models/executable.py`
+- `app/endpoints/execution.py`
+- `app/endpoints/llm.py`
+- `framework/agents/_prompt_mixin.py`
+
+The practical outcome should be:
+
+- One root workflow/agent trace per user request.
+- One LLM span per model call with token, cost, and TTFT metrics.
+- One tool span per tool call with safe input/output capture.
+- Prompt metadata that allows version-by-version comparison in Datadog.
+
 ## 🗄️ **Database Setup (Optional)**
 
 AgentFlow supports PostgreSQL with PGVector for persistent storage of agents, conversations, and execution history. Database persistence is **optional** - the application works perfectly without it using in-memory storage.
