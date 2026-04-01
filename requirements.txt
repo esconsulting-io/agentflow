@@ -8,6 +8,7 @@ PyJWT>=2.8.0  # JWT decoding for Auth0 token parsing (local decode without verif
 beautifulsoup4>=4.0.0
 requests
 httpx
+brotli  # Enables brotli (br) Accept-Encoding for httpx and aiohttp response decompression
 pydantic-settings>=2.0.0
 tenacity>=8.2.3
 aiohttp
