@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from framework.exceptions import ToolError
 from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
@@ -101,26 +102,35 @@ async def write_account_field(
     """Write a value to an account custom field via GQL.
 
     Caches field ID lookups in-process to avoid repeated queries.
-    Failures are logged and swallowed -- callers should not depend on success.
-    """
-    try:
-        field_id = await _resolve_field_id(field_name, tool_name=tool_name)
-        if not field_id:
-            logger.warning("Field %s not found, skipping write", field_name)
-            return
 
-        await execute_graphql(
-            "UpsertFieldObjectValue",
-            UPSERT_FIELD_VALUE_MUTATION,
-            {
-                "input": {
-                    "fieldUuid": field_id,
-                    "objectType": "accounts",
-                    "objectUuid": account_id,
-                    "value": value,
-                }
-            },
+    Raises when persistence fails so callers can log and surface real write
+    failures instead of silently pretending the cache was saved.
+    """
+    field_id = await _resolve_field_id(field_name, tool_name=tool_name)
+    if not field_id:
+        raise ToolError(
+            f"Field {field_name} not found for account writeback.",
             tool_name=tool_name,
+            error_type="NOT_FOUND",
         )
-    except Exception as e:
-        logger.warning("Failed to write field %s for account %s: %s", field_name, account_id, e)
+
+    response = await execute_graphql(
+        "UpsertFieldObjectValue",
+        UPSERT_FIELD_VALUE_MUTATION,
+        {
+            "input": {
+                "fieldUuid": field_id,
+                "objectType": "accounts",
+                "objectUuid": account_id,
+                "value": value,
+            }
+        },
+        tool_name=tool_name,
+    )
+    payload = (response or {}).get("upsertFieldObjectValue") or {}
+    if not payload.get("success"):
+        raise ToolError(
+            f"Failed to persist {field_name} for account {account_id}.",
+            tool_name=tool_name,
+            error_type="WRITE_FAILED",
+        )
