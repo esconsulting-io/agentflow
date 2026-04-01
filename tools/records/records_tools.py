@@ -176,6 +176,8 @@ query GetSynclyAccount($accountId: String!) {
     customFields
     metrics
     externalIds
+    createdAt
+    updatedAt
   }
 }
 """
@@ -1145,9 +1147,9 @@ def _resolve_search_field(
 
 _DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str]]] = {
     "accounts": [
-        ("id", "id"),
-        ("name", "name"),
-        ("domain", "domain"),
+        ("id", "accountId"),
+        ("name", "accountName"),
+        ("domain", "website"),
         ("owner_user_id", "ownerUserId"),
     ],
     "contacts": [
