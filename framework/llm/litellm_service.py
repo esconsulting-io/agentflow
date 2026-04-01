@@ -16,16 +16,6 @@ from typing import Any, cast
 
 import litellm
 
-# LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
-# When serializing non-streaming responses, Pydantic warns that Choices doesn't match
-# StreamingChoices. This is a benign upstream type-definition issue in LiteLLM.
-warnings.filterwarnings(
-    "ignore",
-    message=r"Pydantic serializer warnings",
-    category=UserWarning,
-    module=r"pydantic\.main",
-)
-
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
@@ -36,7 +26,44 @@ from framework.cancellation import OperationCancelled
 from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import get_model_context_window, get_model_spec, map_reasoning_effort_for_model
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.llmobs import (
+    LLMObsSpanHandle,
+)
+from framework.observability.llmobs import (
+    annotate_llm_span as _llmobs_annotate,
+)
+from framework.observability.llmobs import (
+    annotation_context as _llmobs_annotation_context,
+)
+from framework.observability.llmobs import (
+    build_input_data as _build_llmobs_input_data,
+)
+from framework.observability.llmobs import (
+    build_metrics as _build_llmobs_metrics,
+)
+from framework.observability.llmobs import (
+    build_output_data as _build_llmobs_output_data,
+)
+from framework.observability.llmobs import (
+    build_prompt_metadata as _build_llmobs_prompt_metadata,
+)
+from framework.observability.llmobs import (
+    finish_llm_span as _finish_llmobs_span,
+)
+from framework.observability.llmobs import (
+    start_llm_span as _start_llmobs_span,
+)
 from framework.services.tenant_llm_service import TenantLLMService
+
+# LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
+# When serializing non-streaming responses, Pydantic warns that Choices doesn't match
+# StreamingChoices. This is a benign upstream type-definition issue in LiteLLM.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Pydantic serializer warnings",
+    category=UserWarning,
+    module=r"pydantic\.main",
+)
 
 logger = get_logger()
 
@@ -65,6 +92,14 @@ def _litellm_cost_per_token(*, model: str, prompt_tokens: int, completion_tokens
         return 0.0
     prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
     return float(prompt_cost + completion_cost)
+
+
+def _litellm_cost_breakdown(*, model: str, prompt_tokens: int, completion_tokens: int) -> tuple[float, float]:
+    fn = getattr(_litellm_any, "cost_per_token", None)
+    if not callable(fn):
+        return 0.0, 0.0
+    prompt_cost, completion_cost = fn(model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    return float(prompt_cost or 0.0), float(completion_cost or 0.0)
 
 
 def _litellm_completion_cost(*, completion_response: Any, model: str) -> float:
@@ -102,7 +137,6 @@ class InvalidPreviousResponseIdError(RuntimeError):
         super().__init__(
             f"Responses API previous_response_id '{previous_response_id}' was not found for model '{model}'"
         )
-
 
 
 class LiteLLMService:
@@ -195,11 +229,16 @@ class LiteLLMService:
         messages,
         model,
         context,
+        stream: bool,
         request_start=None,
         reasoning_effort: str | None = None,
         response_metadata: dict | None = None,
         span: Any | None = None,
         span_cm: Any | None = None,
+        llmobs_span: LLMObsSpanHandle | None = None,
+        llmobs_input_data: list[dict[str, Any]] | None = None,
+        llmobs_model_provider: str | None = None,
+        llmobs_reasoning_summary: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -207,9 +246,38 @@ class LiteLLMService:
         (surfaced via response_metadata["_usage"]) rather than manual counting.
         This avoids blocking the first token on expensive token_counter calls.
         """
+
+        def _serialize_tool_call(tool_call: Any) -> dict[str, Any]:
+            if isinstance(tool_call, dict):
+                tool_dict = dict(tool_call)
+            elif hasattr(tool_call, "model_dump"):
+                tool_dict = dict(tool_call.model_dump())  # type: ignore[attr-defined]
+            elif hasattr(tool_call, "__dict__"):
+                tool_dict = dict(tool_call.__dict__)
+            else:
+                tool_dict = {}
+
+            function = tool_dict.get("function")
+            if not isinstance(function, dict) and hasattr(function, "__dict__"):
+                function = dict(function.__dict__)
+            function = function if isinstance(function, dict) else {}
+
+            return {
+                "id": tool_dict.get("id"),
+                "type": tool_dict.get("type", "function"),
+                "function": {
+                    "name": function.get("name"),
+                    "arguments": function.get("arguments", ""),
+                },
+            }
+
         first_token_time = None
         stream_start = request_start or time.perf_counter()
         last_chunk_usage = None
+        collected_content: list[str] = []
+        collected_reasoning: list[str] = []
+        collected_tool_calls: list[dict[str, Any]] = []
+        completed = False
 
         try:
             async for chunk in stream_generator:
@@ -222,114 +290,171 @@ class LiteLLMService:
                 ):
                     raise OperationCancelled(getattr(context, "call_id", "unknown"))
 
-                # Track first token timing
                 if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
                     first_token_time = time.perf_counter()
                     ttft = first_token_time - stream_start
                     logger.info(f"First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
 
-                # Capture usage from the final chunk (most providers include it)
                 usage = getattr(chunk, "usage", None)
                 if usage:
                     last_chunk_usage = usage
 
+                if chunk and hasattr(chunk, "choices") and chunk.choices:
+                    delta = getattr(chunk.choices[0], "delta", None)
+                    if delta is not None:
+                        content = getattr(delta, "content", None)
+                        if isinstance(content, str) and content:
+                            collected_content.append(content)
+                        reasoning = getattr(delta, "reasoning_content", None)
+                        if isinstance(reasoning, str) and reasoning:
+                            collected_reasoning.append(reasoning)
+                        tool_calls = getattr(delta, "tool_calls", None)
+                        if isinstance(tool_calls, list) and tool_calls:
+                            collected_tool_calls = [_serialize_tool_call(tool_call) for tool_call in tool_calls]
+
                 yield chunk
+
+            completed = True
         except OperationCancelled:
             raise
         except Exception as stream_error:
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
             raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
-
-        # --- Post-stream metrics using provider-reported usage ---
-        if context is None or not hasattr(context, "add_llm_metrics"):
-            return
-
-        # Extract usage from the response.completed event (set by _adapt_responses_stream).
-        provider_usage = (response_metadata or {}).get("_usage")
-        if provider_usage:
-            input_tokens = provider_usage.get("input_tokens", 0)
-            output_tokens = provider_usage.get("output_tokens", 0)
-        elif last_chunk_usage:
-            # Standard chat completion path: use usage from the final streamed chunk
-            input_tokens = (
-                getattr(last_chunk_usage, "prompt_tokens", 0) or getattr(last_chunk_usage, "input_tokens", 0) or 0
-            )
-            output_tokens = (
-                getattr(last_chunk_usage, "completion_tokens", 0) or getattr(last_chunk_usage, "output_tokens", 0) or 0
-            )
-        else:
-            # Last resort: count input tokens manually; output stays 0
-            input_tokens = 0
-            output_tokens = 0
-            if self.enable_token_counting and messages:
-                try:
-                    input_tokens = _litellm_token_counter(model=model, messages=messages)
-                except Exception as e:
-                    logger.warning(f"Fallback token counting failed: {e}")
-
-        total_tokens = input_tokens + output_tokens
-
-        # Context window usage
-        context_window = get_model_context_window(model) if self.enable_token_counting else None
-        context_usage_percentage = (total_tokens / context_window * 100.0) if context_window and total_tokens else None
-
-        total_cost = 0.0
-        if self.enable_cost_tracking and total_tokens > 0 and model:
-            try:
-                total_cost = _litellm_cost_per_token(
-                    model=model, prompt_tokens=input_tokens, completion_tokens=output_tokens
+        finally:
+            # Extract usage from the response.completed event (set by _adapt_responses_stream).
+            provider_usage = (response_metadata or {}).get("_usage")
+            if provider_usage:
+                input_tokens = provider_usage.get("input_tokens", 0)
+                output_tokens = provider_usage.get("output_tokens", 0)
+            elif last_chunk_usage:
+                input_tokens = (
+                    getattr(last_chunk_usage, "prompt_tokens", 0) or getattr(last_chunk_usage, "input_tokens", 0) or 0
                 )
-            except Exception as e:
-                logger.warning(f"Failed to calculate cost for streaming request: {e}")
+                output_tokens = (
+                    getattr(last_chunk_usage, "completion_tokens", 0)
+                    or getattr(last_chunk_usage, "output_tokens", 0)
+                    or 0
+                )
+            else:
+                input_tokens = 0
+                output_tokens = 0
+                if self.enable_token_counting and messages:
+                    try:
+                        input_tokens = _litellm_token_counter(model=model, messages=messages)
+                    except Exception as e:
+                        logger.warning(f"Fallback token counting failed: {e}")
 
-        context.add_llm_metrics(
-            input_tokens,
-            output_tokens,
-            total_cost,
-            model,
-            context_window,
-            context_usage_percentage,
-        )
+            total_tokens = input_tokens + output_tokens
+            context_window = get_model_context_window(model) if self.enable_token_counting else None
+            context_usage_percentage = (
+                (total_tokens / context_window * 100.0) if context_window and total_tokens else None
+            )
 
-        self._record_primary_metrics(
-            context,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=total_tokens,
-            model=model,
-            context_window_size=context_window,
-            context_usage_percentage=context_usage_percentage,
-            reasoning_effort=reasoning_effort,
-            label="streaming",
-        )
+            total_cost: float | None = None
+            input_cost: float | None = None
+            output_cost: float | None = None
+            if self.enable_cost_tracking and total_tokens > 0 and model:
+                try:
+                    input_cost, output_cost = _litellm_cost_breakdown(
+                        model=model,
+                        prompt_tokens=input_tokens,
+                        completion_tokens=output_tokens,
+                    )
+                    total_cost = input_cost + output_cost
+                except Exception as e:
+                    logger.warning(f"Failed to calculate cost for streaming request: {e}")
 
-        # Emit DD metrics for streaming completion
-        try:
-            from framework.observability.metrics import MetricsClient as _StreamMetrics
+            if completed and context is not None and hasattr(context, "add_llm_metrics"):
+                context.add_llm_metrics(
+                    input_tokens,
+                    output_tokens,
+                    total_cost,
+                    model,
+                    context_window,
+                    context_usage_percentage,
+                )
 
-            _sm = _StreamMetrics.get()
-            _sm_tags = [f"model:{model}"]
-            _sm.histogram("llm.input_tokens", input_tokens, tags=_sm_tags)
-            _sm.histogram("llm.output_tokens", output_tokens, tags=_sm_tags)
-            if total_cost is not None:
-                _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
-            if first_token_time is not None:
-                _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
-        except Exception:
-            pass
+                self._record_primary_metrics(
+                    context,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    total_tokens=total_tokens,
+                    model=model,
+                    context_window_size=context_window,
+                    context_usage_percentage=context_usage_percentage,
+                    reasoning_effort=reasoning_effort,
+                    label="streaming",
+                )
 
-        # Close the LLM span after the stream is fully consumed
-        try:
-            if span is not None:
-                span.set_tag("llm.input_tokens", input_tokens)
-                span.set_tag("llm.output_tokens", output_tokens)
-                span.set_tag("llm.cost", total_cost)
+            try:
+                from framework.observability.metrics import MetricsClient as _StreamMetrics
+
+                _sm = _StreamMetrics.get()
+                _sm_tags = [f"model:{model}"]
+                _sm.histogram("llm.input_tokens", input_tokens, tags=_sm_tags)
+                _sm.histogram("llm.output_tokens", output_tokens, tags=_sm_tags)
+                if total_cost is not None:
+                    _sm.histogram("llm.cost", total_cost, tags=_sm_tags)
                 if first_token_time is not None:
-                    span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
-            if span_cm is not None:
-                span_cm.__exit__(None, None, None)
-        except Exception:
-            pass
+                    _sm.histogram("llm.ttft_seconds", first_token_time - stream_start, tags=_sm_tags)
+            except Exception:
+                pass
+
+            try:
+                if span is not None:
+                    span.set_tag("llm.input_tokens", input_tokens)
+                    span.set_tag("llm.output_tokens", output_tokens)
+                    if total_cost is not None:
+                        span.set_tag("llm.cost", total_cost)
+                    if first_token_time is not None:
+                        span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
+                if span_cm is not None:
+                    span_cm.__exit__(None, None, None)
+            except Exception:
+                pass
+
+            if llmobs_span is not None and completed:
+                try:
+                    output_text = "".join(collected_content) if collected_content else None
+                    reasoning_text = (
+                        llmobs_reasoning_summary
+                        or (response_metadata or {}).get("reasoning_summary")
+                        or "".join(collected_reasoning)
+                        or None
+                    )
+                    _llmobs_annotate(
+                        span=llmobs_span.span,
+                        input_data=llmobs_input_data,
+                        output_data=_build_llmobs_output_data(
+                            content=output_text,
+                            reasoning_summary=reasoning_text,
+                            tool_calls=collected_tool_calls or None,
+                        ),
+                        metadata={
+                            "model_name": model,
+                            "model_provider": llmobs_model_provider,
+                            "operation": "responses_api",
+                        },
+                        metrics=_build_llmobs_metrics(
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            total_cost=total_cost,
+                            input_cost=input_cost,
+                            output_cost=output_cost,
+                            time_to_first_token=(
+                                (first_token_time - stream_start) if first_token_time is not None else None
+                            ),
+                        ),
+                        tags={
+                            "llm.model": model,
+                            "llm.stream": str(stream),
+                            "llm.operation": "responses_api",
+                        },
+                    )
+                finally:
+                    _finish_llmobs_span(llmobs_span)
+            elif llmobs_span is not None:
+                _finish_llmobs_span(llmobs_span)
 
     async def create_chat_completion(
         self,
@@ -482,7 +607,9 @@ class LiteLLMService:
         tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get("tools") else ", tools=0"
         tool_choice_info = f", tool_choice={litellm_params.get('tool_choice', 'none')}"
         logger.info(
-            f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}{tools_info}{tool_choice_info}"
+            f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s "
+            f"with temperature {litellm_params.get('temperature', 'default')}"
+            f"{reasoning_info}{tools_info}{tool_choice_info}"
         )
 
         import sys as _sys
@@ -516,6 +643,7 @@ class LiteLLMService:
                     messages,
                     target_model,
                     context,
+                    stream,
                     request_start,
                     reasoning_effort=litellm_params.get("reasoning_effort"),
                     span=_llm_span,
@@ -668,7 +796,6 @@ class LiteLLMService:
         message = str(error).lower()
         response_marker = f"response with id={previous_response_id}".lower()
         return "not found" in message and (response_marker in message or "response with id=" in message)
-
 
     @staticmethod
     def _normalize_message_role(raw_role: Any) -> str:
@@ -893,9 +1020,14 @@ class LiteLLMService:
             elif "output_item.added" in et:
                 item = getattr(event, "item", None)
                 item_dict = (
-                    item if isinstance(item, dict)
-                    else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
-                ) if item else None
+                    (
+                        item
+                        if isinstance(item, dict)
+                        else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
+                    )
+                    if item
+                    else None
+                )
                 if item_dict is not None and item_dict.get("type") == "function_call":
                     idx = getattr(event, "output_index", 0)
                     _call_id = item_dict.get("call_id", item_dict.get("id", ""))
@@ -1022,6 +1154,27 @@ class LiteLLMService:
             response_metadata = {}
         previous_response_id = response_metadata.get("previous_response_id")
 
+        normalized_messages: list[dict[str, Any]] = []
+        for i, msg in enumerate(messages):
+            if not isinstance(msg, dict):
+                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+
+            role = msg.get("role")
+            if not role:
+                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+
+            if hasattr(role, "value"):
+                role = role.value  # type: ignore[assignment]
+
+            if not isinstance(role, str):
+                raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
+
+            normalized_message = dict(msg)
+            normalized_message["role"] = role
+            if role != "user" and "name" in normalized_message:
+                normalized_message.pop("name", None)
+            normalized_messages.append(normalized_message)
+
         # Build input: minimal continuation for server-side state, full history otherwise
         use_previous = previous_response_id and self._supports_previous_response_id(target_model)
         if use_previous:
@@ -1093,6 +1246,24 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
+        llmobs_model_provider = target_model.split("/")[0] if "/" in target_model else "openai"
+        llmobs_prompt = _build_llmobs_prompt_metadata(
+            messages=normalized_messages,
+            model=target_model,
+            stream=stream,
+            tool_choice=tool_choice,
+            tool_count=len(tools or []),
+            reasoning_effort=reasoning_effort,
+            reasoning_summary=reasoning_summary,
+        )
+        llmobs_input_data = _build_llmobs_input_data(normalized_messages)
+        llmobs_tags = {
+            "llm.model": target_model,
+            "llm.stream": str(stream),
+            "llm.operation": "responses_api",
+        }
+        llmobs_span_handle: LLMObsSpanHandle | None = None
+        _resp_span_cm = None
         logger.info(
             f"Starting responses-api request to '{target_model}' "
             f"(previous_response_id={'yes' if previous_response_id else 'no'}, "
@@ -1102,23 +1273,44 @@ class LiteLLMService:
         from framework.observability.metrics import MetricsClient as _RespMetricsClient
         from framework.observability.tracing import start_span as _resp_start_span
 
-        _resp_span_cm = _resp_start_span(
-            "llm.response",
-            resource=target_model,
-            tags={
-                "llm.model": target_model,
-                "llm.stream": str(stream),
-                "llm.operation": "responses_api",
-            },
-        )
-        _resp_span = _resp_span_cm.__enter__()
-
         try:
-            raw_stream = await _litellm_any.aresponses(
-                **params,
-                num_retries=3,
-                retry_strategy="exponential_backoff_retry",
+            _resp_span_cm = _resp_start_span(
+                "llm.response",
+                resource=target_model,
+                tags=llmobs_tags,
             )
+            _resp_span = _resp_span_cm.__enter__()
+            with _llmobs_annotation_context(prompt=llmobs_prompt):
+                llmobs_span_handle = _start_llmobs_span(
+                    name="llm",
+                    ml_app=os.environ.get("DD_LLMOBS_ML_APP") or None,
+                    model_name=target_model,
+                    model_provider=llmobs_model_provider,
+                    input_data=llmobs_input_data,
+                    metadata={
+                        "model_name": target_model,
+                        "model_provider": llmobs_model_provider,
+                        "stream": stream,
+                        "operation": "responses_api",
+                    },
+                    tags=llmobs_tags,
+                )
+                _llmobs_annotate(
+                    span=llmobs_span_handle.span,
+                    input_data=llmobs_input_data,
+                    metadata={
+                        "model_name": target_model,
+                        "model_provider": llmobs_model_provider,
+                        "stream": stream,
+                        "operation": "responses_api",
+                    },
+                    tags=llmobs_tags,
+                )
+                raw_stream = await _litellm_any.aresponses(
+                    **params,
+                    num_retries=3,
+                    retry_strategy="exponential_backoff_retry",
+                )
             request_duration = time.perf_counter() - request_start
             logger.info(
                 f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
@@ -1138,17 +1330,25 @@ class LiteLLMService:
                 messages,
                 target_model,
                 context,
+                stream,
                 request_start,
                 reasoning_effort=reasoning_effort,
                 response_metadata=response_metadata,
                 span=_resp_span,
                 span_cm=_resp_span_cm,
+                llmobs_span=llmobs_span_handle,
+                llmobs_input_data=llmobs_input_data,
+                llmobs_model_provider=llmobs_model_provider,
+                llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
             )
         except Exception as e:
             import sys as _sys
 
-            with contextlib.suppress(Exception):
-                _resp_span_cm.__exit__(*_sys.exc_info())
+            if _resp_span_cm is not None:
+                with contextlib.suppress(Exception):
+                    _resp_span_cm.__exit__(*_sys.exc_info())
+            if llmobs_span_handle is not None:
+                _finish_llmobs_span(llmobs_span_handle, exc_info=_sys.exc_info())
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                 logger.warning(
                     "Responses API previous_response_id '%s' was not found for '%s'",
