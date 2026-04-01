@@ -115,8 +115,8 @@ async def company_news(
         tool_name="company_news",
     )
     account = (data or {}).get("synclyAccount") or {}
-    company_name = account.get("name")
-    domain: str | None = account.get("domain")
+    company_name = account.get("accountName")
+    domain: str | None = account.get("website")
     if not company_name:
         raise ToolError(
             f"Could not resolve company name for account {account_id}.",

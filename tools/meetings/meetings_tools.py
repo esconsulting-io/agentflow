@@ -172,7 +172,7 @@ query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
 
 
 async def _resolve_record_id(record_name: str) -> str:
-    """Resolve a record name to its Syncly account UUID via ES search."""
+    """Resolve a record name to its Syncly account ID via ES search."""
     data = await execute_graphql(
         "SearchSynclyAccounts",
         RESOLVE_ACCOUNT_QUERY,
@@ -452,7 +452,7 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     label="Search Meetings",
     description=(
         "Search meetings by date range, name, account, or attendee. "
-        "Pass recordId (Syncly account UUID) when available for fastest results. "
+        "Pass recordId (Syncly account ID) when available for fastest results. "
         "Falls back to recordName for name-based lookup. "
         "Returns meetings with attendees and account info."
     ),
@@ -484,9 +484,10 @@ async def search_meetings(
     Args:
         meetingUuids: Look up specific meetings by UUID. Bypasses date-range scoping.
         name: Filter by meeting name (contains match).
-        recordName: Account name for name-based lookup (e.g. "Apple"). Use recordId instead when the Syncly account UUID is available.
-        recordId: Syncly account UUID (preferred over recordName). Provide recordId or recordIds, not both.
-        recordIds: Syncly account UUIDs. Only one ID supported per call.
+        recordName: Account name for name-based lookup (e.g. "Apple").
+            Use recordId instead when the Syncly account ID is available.
+        recordId: Syncly account ID (preferred over recordName). Provide recordId or recordIds, not both.
+        recordIds: Syncly account IDs. Only one ID supported per call.
         startDateTime: Range start in ISO 8601. Omit both start/end to search all time.
         endDateTime: Range end in ISO 8601. Omit both start/end to search all time.
         attendeeEmail: Filter to meetings where this email is an attendee.
@@ -946,7 +947,7 @@ async def get_transcript(
 
     Args:
         meetingId: Meeting UUID — fetches transcript with text in one round-trip via Recall.
-        accountId: Account UUID to list transcripts (metadata only, use meetingId for full text).
+        accountId: Account ID to list transcripts (metadata only, use meetingId for full text).
         botId: Specific Recall bot ID to get transcript text directly.
     """
     if botId:

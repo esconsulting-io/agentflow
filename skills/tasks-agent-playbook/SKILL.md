@@ -35,7 +35,7 @@ Stay grounded in the delegated request. The caller owns prioritization and follo
    - `completed=false` for outstanding tasks only.
    - `assignee_user_ids` for tasks assigned to specific users.
    - `meeting_uuid` for tasks linked to a specific meeting.
-   - `account_uuid` or `opportunity_uuid` for record-scoped tasks.
+   - `account_id` or `opportunity_uuid` for record-scoped tasks.
    - `due_at_lower_bound` / `due_at_upper_bound` for date-range filtering.
 2. `create_task(name=...)` creates a task. `name` is required; all other fields are optional.
    - `dueAt` accepts ISO 8601 (e.g. `"2026-04-01T09:00:00Z"`).
@@ -65,7 +65,7 @@ Stay grounded in the delegated request. The caller owns prioritization and follo
 Preferred path:
 1. `list_tasks(completed=false)` for all incomplete tasks.
 2. Add `assignee_user_ids` if the request is about "my tasks."
-3. Add `account_uuid` if the request is scoped to a specific account.
+3. Add `account_id` if the request is scoped to a specific account.
 4. Present results concisely: name, status, due date, assignees, UUID.
 
 ### 2) Create a task from a meeting or request

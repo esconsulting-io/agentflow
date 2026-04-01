@@ -236,7 +236,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     description=(
         "Get comprehensive information about an account including profile, key contacts,"
         " open opportunities, and recent engagement (emails, meetings)."
-        " Requires an account UUID — use search_records to resolve a name or domain first."
+        " Requires an account ID — use search_records to resolve a name or domain first."
     ),
     tags=["records", "accounts", "information", "graphql"],
     group="Records",
@@ -248,7 +248,7 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     Get rich context about an account for agent decision-making.
 
     Args:
-        account_id: Account UUID from the warehouse. Use search_records to resolve a name or domain first.
+        account_id: Account ID from the warehouse. Use search_records to resolve a name or domain first.
     """
     tool_name = "get_account_information"
     normalized = _require_non_empty_string(account_id, field_name="account_id", tool_name=tool_name)
