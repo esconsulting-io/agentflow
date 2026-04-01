@@ -1414,6 +1414,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                             metrics_err,
                             exc_info=True,
                         )
+                if _do_llmobs_handle is not None:
+                    _do_llmobs_handle.close()
                 return
 
         if not completed and turn >= max_turns:
@@ -1444,6 +1446,8 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     seq=context.next_seq(),
                     metadata=context.metadata,
                 )
+                if _do_llmobs_handle is not None:
+                    _do_llmobs_handle.close()
                 return
 
             text_parent = context.call_id if context.parent_call_id else None

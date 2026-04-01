@@ -743,26 +743,27 @@ class LiteLLMService:
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start
 
+                    # Extract token/cost metrics — used for both context tracking and LLMObs annotation.
+                    usage = getattr(result, "usage", None)
+                    input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+                    output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+                    total_tokens = input_tokens + output_tokens
+
+                    cost = 0.0
+                    input_cost_val: float | None = None
+                    output_cost_val: float | None = None
+                    if self.enable_cost_tracking and result:
+                        try:
+                            input_cost_val, output_cost_val = _litellm_cost_breakdown(
+                                model=target_model,
+                                prompt_tokens=input_tokens,
+                                completion_tokens=output_tokens,
+                            )
+                            cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
+                        except Exception as e:
+                            logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
+
                     if context and hasattr(context, "add_llm_metrics"):
-                        usage = getattr(result, "usage", None)
-                        input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
-                        output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
-                        total_tokens = input_tokens + output_tokens
-
-                        cost = 0.0
-                        input_cost_val: float | None = None
-                        output_cost_val: float | None = None
-                        if self.enable_cost_tracking and result:
-                            try:
-                                input_cost_val, output_cost_val = _litellm_cost_breakdown(
-                                    model=target_model,
-                                    prompt_tokens=input_tokens,
-                                    completion_tokens=output_tokens,
-                                )
-                                cost = (input_cost_val or 0.0) + (output_cost_val or 0.0)
-                            except Exception as e:
-                                logger.warning(f"Cost calculation failed for model '{target_model}': {e}")
-
                         context_window = get_model_context_window(target_model) if self.enable_token_counting else None
                         context_usage_pct = (
                             (total_tokens / context_window * 100.0) if context_window and total_tokens else None
@@ -783,48 +784,50 @@ class LiteLLMService:
                             label="non-stream",
                         )
 
-                        # Annotate the LLMObs span with output data and metrics
-                        if _cc_llmobs_span_handle is not None:
-                            try:
-                                _result_content = None
-                                _result_tool_calls = None
-                                if hasattr(result, "choices") and result.choices:
-                                    _choice = result.choices[0]
-                                    _msg = getattr(_choice, "message", None)
-                                    if _msg:
-                                        _result_content = getattr(_msg, "content", None)
-                                        _raw_tc = getattr(_msg, "tool_calls", None)
-                                        if isinstance(_raw_tc, list) and _raw_tc:
-                                            _result_tool_calls = []
-                                            for _tc in _raw_tc:
-                                                _tc_dict = (
-                                                    _tc
-                                                    if isinstance(_tc, dict)
-                                                    else (_tc.model_dump() if hasattr(_tc, "model_dump") else {})
-                                                )
-                                                _result_tool_calls.append(_tc_dict)
-                                _llmobs_annotate(
-                                    span=_cc_llmobs_span_handle.span,
-                                    output_data=_build_llmobs_output_data(
-                                        content=_result_content,
-                                        reasoning_summary=None,
-                                        tool_calls=_result_tool_calls,
-                                    ),
-                                    metrics=_build_llmobs_metrics(
-                                        input_tokens=input_tokens,
-                                        output_tokens=output_tokens,
-                                        total_cost=cost if cost else None,
-                                        input_cost=input_cost_val,
-                                        output_cost=output_cost_val,
-                                    ),
-                                    tags={
-                                        **_cc_llmobs_tags,
-                                        "llm.operation": "chat_completion",
-                                    },
-                                )
-                            finally:
-                                _finish_llmobs_span(_cc_llmobs_span_handle)
-                                _cc_llmobs_span_handle = None
+                    # Annotate and close the LLMObs span unconditionally — this must
+                    # run regardless of whether ``context`` is present to avoid leaking
+                    # an open Datadog span when callers pass context=None.
+                    if _cc_llmobs_span_handle is not None:
+                        try:
+                            _result_content = None
+                            _result_tool_calls = None
+                            if hasattr(result, "choices") and result.choices:
+                                _choice = result.choices[0]
+                                _msg = getattr(_choice, "message", None)
+                                if _msg:
+                                    _result_content = getattr(_msg, "content", None)
+                                    _raw_tc = getattr(_msg, "tool_calls", None)
+                                    if isinstance(_raw_tc, list) and _raw_tc:
+                                        _result_tool_calls = []
+                                        for _tc in _raw_tc:
+                                            _tc_dict = (
+                                                _tc
+                                                if isinstance(_tc, dict)
+                                                else (_tc.model_dump() if hasattr(_tc, "model_dump") else {})
+                                            )
+                                            _result_tool_calls.append(_tc_dict)
+                            _llmobs_annotate(
+                                span=_cc_llmobs_span_handle.span,
+                                output_data=_build_llmobs_output_data(
+                                    content=_result_content,
+                                    reasoning_summary=None,
+                                    tool_calls=_result_tool_calls,
+                                ),
+                                metrics=_build_llmobs_metrics(
+                                    input_tokens=input_tokens,
+                                    output_tokens=output_tokens,
+                                    total_cost=cost if cost else None,
+                                    input_cost=input_cost_val,
+                                    output_cost=output_cost_val,
+                                ),
+                                tags={
+                                    **_cc_llmobs_tags,
+                                    "llm.operation": "chat_completion",
+                                },
+                            )
+                        finally:
+                            _finish_llmobs_span(_cc_llmobs_span_handle)
+                            _cc_llmobs_span_handle = None
 
                     # Emit DD metrics for non-streaming completion
                     _llm_span.set_tag("llm.ttft_seconds", request_duration)
