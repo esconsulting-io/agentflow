@@ -114,7 +114,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
             kb_info_list.append(kb_info)
 
         if stats_errors:
-            logger.warning("KB listing: %d stat/file-count lookups failed", stats_errors)
+            logger.warning(f"KB listing: {stats_errors} stat/file-count lookups failed")
         logger.info(f"Returning {len(kb_info_list)} knowledge bases")
         return kb_info_list
     except HTTPException:
