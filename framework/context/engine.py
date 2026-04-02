@@ -146,9 +146,11 @@ class ContextBlockRegistry:
         )
 
         results: dict[str, str] = {}
+        had_builder_failure = False
         block_timings: list[str] = []
-        for reg, result in zip(candidates, built):
+        for reg, result in zip(candidates, built, strict=True):
             if isinstance(result, Exception):
+                had_builder_failure = True
                 logger.warning("Context block '%s' failed: %s", reg.name, result)
                 continue
             content, elapsed_ms = result
@@ -164,7 +166,7 @@ class ContextBlockRegistry:
             ", ".join(block_timings),
         )
 
-        if cache_key:
+        if cache_key and not had_builder_failure:
             _evict_expired_context()
             _maybe_evict_lru_context()
             _context_cache[cache_key] = (dict(results), time.time())
