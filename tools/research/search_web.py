@@ -134,18 +134,21 @@ async def search_web(
                     # First result is AI synthesis, rest are individual sources
                     if i == 0 and ai_synthesis and content.startswith("**AI Research Overview**"):
                         # AI synthesis metadata
+                        synthesis_metadata = {
+                            "source_type": "ai_synthesis",
+                            "source_title": "Perplexity AI Research Overview",
+                            "source_date": "",
+                            "word_count": len(content.split()),
+                            "result_rank": 0,
+                            "is_ai_generated": True,
+                            "synthesis_sources": len(search_results),
+                            "citations": citations,
+                        }
+                        if citations:
+                            synthesis_metadata["source_url"] = citations[0]
                         result_with_metadata = {
                             "content": content,
-                            "metadata": {
-                                "source_type": "ai_synthesis",
-                                "source_url": "",
-                                "source_title": "Perplexity AI Research Overview",
-                                "source_date": "",
-                                "word_count": len(content.split()),
-                                "result_rank": 0,  # Special rank for AI synthesis
-                                "is_ai_generated": True,
-                                "synthesis_sources": len(search_results),
-                            },
+                            "metadata": synthesis_metadata,
                         }
                     else:
                         # Individual source metadata
