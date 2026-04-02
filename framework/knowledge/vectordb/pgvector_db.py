@@ -28,6 +28,7 @@ logger = get_logger()
 
 _shared_pools: dict[str, asyncpg.Pool] = {}
 _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
+_shared_pool_lock = asyncio.Lock()
 _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "10"))
 
 
@@ -105,14 +106,21 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             self._pool = cached
             return
 
-        if cached is not None:
-            with contextlib.suppress(Exception):
-                await cached.close()
+        async with _shared_pool_lock:
+            cached = _shared_pools.get(dsn)
+            cached_loop = _shared_pool_loops.get(dsn)
+            if cached is not None and cached_loop is current_loop:
+                self._pool = cached
+                return
 
-        pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=_SHARED_POOL_MAX_SIZE)
-        _shared_pools[dsn] = pool
-        _shared_pool_loops[dsn] = current_loop
-        self._pool = pool
+            if cached is not None:
+                with contextlib.suppress(Exception):
+                    await cached.close()
+
+            pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=_SHARED_POOL_MAX_SIZE)
+            _shared_pools[dsn] = pool
+            _shared_pool_loops[dsn] = current_loop
+            self._pool = pool
 
     @staticmethod
     def _parse_row_metadata(row: dict, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
