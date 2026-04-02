@@ -21,6 +21,9 @@ def _enable_llmobs() -> None:
     """Enable Datadog LLM Observability if configured."""
     if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
         return
+    # ddtrace expects DD_API_KEY; our CI/CD injects DATADOG_API_KEY
+    if not os.environ.get("DD_API_KEY") and os.environ.get("DATADOG_API_KEY"):
+        os.environ["DD_API_KEY"] = os.environ["DATADOG_API_KEY"]
     try:
         from ddtrace.llmobs import LLMObs
 
