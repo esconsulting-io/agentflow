@@ -62,7 +62,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
                 try:
                     await kb.initialize()
                 except Exception as e:
-                    logger.warning(f"Could not initialize KB '{kb.name}': {e}")
+                    logger.debug(f"Could not initialize KB '{kb.name}': {e}")
             return kb
 
         loaded = await asyncio.gather(*(_load_kb(r.id) for r in kb_records), return_exceptions=True)
@@ -75,9 +75,10 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
         )
 
         kb_info_list = []
+        stats_errors = 0
         for kb, kb_stats in zip(all_kbs, all_stats, strict=True):
             if isinstance(kb_stats, Exception):
-                logger.warning(f"Could not get stats for KB '{kb.name}': {kb_stats}")
+                stats_errors += 1
                 kb_stats = {}
 
             kb_info = kb.to_dict()
@@ -90,8 +91,8 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
                     file_count = len(documents)
                 else:
                     file_count = len(kb.source_paths)
-            except Exception as e:
-                logger.warning(f"Could not get file count for KB '{kb.name}': {e}")
+            except Exception:
+                stats_errors += 1
                 file_count = len(kb.source_paths)
 
             kb_info.update(
@@ -112,6 +113,8 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
 
             kb_info_list.append(kb_info)
 
+        if stats_errors:
+            logger.warning("KB listing: %d stat/file-count lookups failed", stats_errors)
         logger.info(f"Returning {len(kb_info_list)} knowledge bases")
         return kb_info_list
     except HTTPException:
