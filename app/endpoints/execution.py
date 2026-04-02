@@ -41,13 +41,15 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryConfig,
 )
+from framework.context.engine import global_context_registry
 from framework.context.entity_resolvers import resolve_entities
+from framework.context.tool_context import set_personalization
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.prompts.context_aggregation import add_prompt_context, build_turn_input_artifact
-from framework.services.access_control_service import require_conversation_access
+from framework.services.access_control_service import require_conversation_access, verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.settings_service import get_settings_service
@@ -132,42 +134,6 @@ async def _init_authenticated_request(
     return user_settings, agent
 
 
-async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch basic user profile (title, department, manager status) from the Syncly API."""
-    try:
-        from framework.context.tool_context import get_bearer_token
-        from tools.graphql.client_singleton import get_graphql_client
-
-        bearer = get_bearer_token()
-        gql = await get_graphql_client()
-        if gql is None:
-            return {}
-
-        data = await gql.execute(
-            "MeProfile",
-            "query MeProfile { me { title department managedReps { userId } } }",
-            bearer_token_override=bearer,
-        )
-        me = (data or {}).get("me") if isinstance(data, dict) else None
-        if not isinstance(me, dict):
-            return {}
-
-        profile: dict[str, Any] = {}
-        for key in ("title", "department"):
-            val = me.get(key)
-            if isinstance(val, str) and val.strip():
-                profile[key] = val.strip()
-
-        managed_reps = me.get("managedReps")
-        if isinstance(managed_reps, list) and len(managed_reps) > 0:
-            profile["is_manager"] = True
-
-        return profile
-    except Exception as e:
-        logger.debug(f"User profile fetch failed (non-fatal): {e}")
-        return {}
-
-
 def _render_page_context(data: dict[str, Any]) -> str | None:
     """Render the 'page' session context key into an XML-ish prompt block."""
     page_id = data.get("page_id")
@@ -234,7 +200,6 @@ def _build_request_context(
     current_user: Auth0User,
     user_settings: dict[str, Any],
     client_timezone: str | None,
-    user_profile: dict[str, Any] | None = None,
     session_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build per-request context used for system prompt injection."""
@@ -245,14 +210,6 @@ def _build_request_context(
         "user_timezone": client_timezone,
     }
 
-    if user_profile:
-        if user_profile.get("title"):
-            request_context["user_title"] = user_profile["title"]
-        if user_profile.get("department"):
-            request_context["user_department"] = user_profile["department"]
-        if user_profile.get("is_manager"):
-            request_context["user_is_manager"] = True
-
     personalization = user_settings.get("personalization")
     if isinstance(personalization, dict):
         personalization_data = {
@@ -261,7 +218,6 @@ def _build_request_context(
             "aboutUser": personalization.get("aboutUser", ""),
         }
         request_context["personalization"] = personalization_data
-        from framework.context.tool_context import set_personalization
         set_personalization(personalization_data)
 
     prompt_configurations = user_settings.get("prompt_configurations")
@@ -431,9 +387,8 @@ async def _ensure_conversation_exists(
     Returns:
         True when this request created the conversation, False when it already existed.
     """
-    existing_conv = await ConversationService.get_conversation(conversation_id)
-    if existing_conv:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+    has_access = await verify_conversation_access(conversation_id, current_user.auth0_user_id)
+    if has_access:
         return False
 
     _, was_created = await ConversationService.ensure_conversation(
@@ -447,6 +402,38 @@ async def _ensure_conversation_exists(
     if not was_created:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
     return was_created
+
+
+async def _resolve_checkpoint_window(
+    agent: Any,
+    conversation_id: str,
+) -> tuple[int | None, str | None]:
+    """Check if a compatible memory checkpoint can window the parts query.
+
+    Returns (min_seq, summary_text).  If no usable checkpoint exists, both
+    are None and the caller should do a full parts load.
+    """
+    try:
+        raw = await ConversationService.get_memory_checkpoint(conversation_id)
+        if not isinstance(raw, dict) or not raw.get("summary_text"):
+            return None, None
+
+        agent_cfg = agent.config
+        if (
+            raw.get("max_conversation_messages") != agent_cfg.max_conversation_messages
+            or raw.get("target_conversation_messages") != agent_cfg.target_conversation_messages
+            or raw.get("preserve_recent_turns") != agent_cfg.preserve_recent_turns
+        ):
+            return None, None
+
+        covered_until_seq = raw.get("covered_until_seq")
+        if not isinstance(covered_until_seq, int) or covered_until_seq <= 0:
+            return None, None
+
+        return covered_until_seq, raw["summary_text"]
+    except Exception as e:
+        logger.debug("Checkpoint window check failed for '%s': %s", conversation_id, e)
+        return None, None
 
 
 # =============================================================================
@@ -511,6 +498,36 @@ async def _generate_title_background(conversation_id: str, user_message: str):
 
 
 # =============================================================================
+# CONTEXT PRE-WARM
+# =============================================================================
+
+
+@router.post("/context/warm")
+async def warm_context(
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    """Pre-warm context blocks for the current user.
+
+    Called by the frontend when the user opens the chat page so context data
+    (CRM profile, tasks, knowledge bases) is cached before the first message.
+    """
+    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    user_settings = await _load_user_settings(current_user.auth0_user_id)
+
+    personalization = user_settings.get("personalization")
+    if isinstance(personalization, dict):
+        set_personalization({
+            "baseStyleTone": personalization.get("baseStyleTone", "default"),
+            "customInstructions": personalization.get("customInstructions", ""),
+            "aboutUser": personalization.get("aboutUser", ""),
+        })
+
+    await global_context_registry.build_blocks("MainAgent")
+    return {"status": "ok"}
+
+
+# =============================================================================
 # AGENT EXECUTION
 # =============================================================================
 
@@ -540,15 +557,30 @@ async def chat_with_agent(
             request.model_override = selected_model
         conversation_id, message_id = extract_client_ids(request)
 
+        # Set personalization contextvar early so context blocks can read it
+        # during the parallel gather below.
+        personalization = user_settings.get("personalization")
+        if isinstance(personalization, dict):
+            set_personalization({
+                "baseStyleTone": personalization.get("baseStyleTone", "default"),
+                "customInstructions": personalization.get("customInstructions", ""),
+                "aboutUser": personalization.get("aboutUser", ""),
+            })
+
         # --- Parallel pre-LLM setup ---
         # Conversation ensure, history rebuild, attachment processing, CRM
-        # entities, KB search, user profile, and CRM context block are all
+        # entities, KB search, and context block building are all
         # independent and run concurrently.
 
         agent_config = getattr(agent, "config_as_json", None)
 
         async def _ensure_and_rebuild_history():
-            """Ensure conversation exists, then rebuild history if not new."""
+            """Ensure conversation exists, then rebuild history if not new.
+
+            Uses the memory checkpoint to window the parts query when possible:
+            if a compatible checkpoint exists, only parts newer than its
+            covered_until_seq are loaded and the checkpoint summary is prepended.
+            """
             session_ctx = getattr(request, "session_context", None) or {}
             page_data = session_ctx.get("page") or {}
             conv_metadata: dict[str, Any] = {
@@ -569,12 +601,31 @@ async def chat_with_agent(
             if not is_new:
                 from framework.agents.agent import Agent
 
+                checkpoint_min_seq, summary_text = await _resolve_checkpoint_window(
+                    agent, conversation_id,
+                )
+
                 try:
                     history, seq_map = await Agent._rebuild_llm_history_from_parts(
                         conversation_id,
                         parent_call_id=None,
                         include_seq_map=True,
+                        min_seq=checkpoint_min_seq,
                     )
+                    if summary_text and history is not None:
+                        # Only inject the summary when the history is short enough
+                        # that the memory manager will short-circuit (return as-is).
+                        # If it exceeds the threshold, the memory manager loads the
+                        # checkpoint and handles summary injection itself.
+                        max_msgs = getattr(agent.config, "max_conversation_messages", 50)
+                        if len(history) + 2 <= max_msgs:
+                            summary_msg = {
+                                "role": "system",
+                                "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
+                            }
+                            history.insert(0, summary_msg)
+                            if seq_map is not None:
+                                seq_map.insert(0, None)
                     return is_new, history, seq_map
                 except ValueError as e:
                     logger.warning(
@@ -618,13 +669,13 @@ async def chat_with_agent(
             file_contents,
             all_entities,
             kb_results,
-            user_profile,
+            context_blocks_snapshot,
         ) = await asyncio.gather(
             _ensure_and_rebuild_history(),
             _fetch_attachments(),
             _resolve_context_refs(),
             _search_kb(),
-            _fetch_user_profile(),
+            global_context_registry.build_blocks(agent.name),
         )
 
         is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result
@@ -698,9 +749,10 @@ async def chat_with_agent(
             current_user=current_user,
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
-            user_profile=user_profile,
             session_context=getattr(request, "session_context", None),
         )
+        if context_blocks_snapshot:
+            request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
 
         # Reserve a unique seq range and persist the raw user message once.
         initial_seq = await _reserve_seq_and_persist_user_message(

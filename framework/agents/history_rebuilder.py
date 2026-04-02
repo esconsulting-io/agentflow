@@ -34,16 +34,21 @@ async def rebuild(
     conversation_id: str,
     parent_call_id: str | None = None,
     include_seq_map: bool = False,
+    min_seq: int | None = None,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
     """Rebuild LLM-compatible conversation history from conversation_parts.
 
-    Fetches ALL parts for the conversation, then filters to the relevant
-    scope.  For root-level (parent_call_id=None), includes user/agent parts
-    at root AND their direct children (tool/sub-agent results).
+    Fetches parts for the conversation, then filters to the relevant scope.
+    For root-level (parent_call_id=None), includes user/agent parts at root
+    AND their direct children (tool/sub-agent results).
+
+    If min_seq is provided, only parts with seq > min_seq are loaded —
+    used when a memory checkpoint already covers older messages.
     """
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
+        min_seq=min_seq,
     )
     if not all_parts:
         return ([], []) if include_seq_map else []
