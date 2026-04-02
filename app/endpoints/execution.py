@@ -656,19 +656,13 @@ async def chat_with_agent(
                         min_seq=checkpoint_min_seq,
                     )
                     if summary_text and history is not None:
-                        # Only inject the summary when the history is short enough
-                        # that the memory manager will short-circuit (return as-is).
-                        # If it exceeds the threshold, the memory manager loads the
-                        # checkpoint and handles summary injection itself.
-                        max_msgs = getattr(agent.config, "max_conversation_messages", 50)
-                        if len(history) + 2 <= max_msgs:
-                            summary_msg = {
-                                "role": "system",
-                                "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
-                            }
-                            history.insert(0, summary_msg)
-                            if seq_map is not None:
-                                seq_map.insert(0, None)
+                        summary_msg = {
+                            "role": "system",
+                            "content": f"<conversation_summary>\n{summary_text}\n</conversation_summary>",
+                        }
+                        history.insert(0, summary_msg)
+                        if seq_map is not None:
+                            seq_map.insert(0, None)
                     return is_new, history, seq_map
                 except ValueError as e:
                     logger.warning(
