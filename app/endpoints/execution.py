@@ -36,6 +36,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
+    MASTER_AGENT_NAME,
 )
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -114,6 +115,49 @@ async def _load_user_settings(user_id: str) -> dict[str, Any]:
     settings_service = await get_settings_service()
     settings = await settings_service.get_settings(user_id=user_id)
     return settings if isinstance(settings, dict) else {}
+
+
+def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:
+    """Extract personalization data from user settings, or None if absent."""
+    personalization = user_settings.get("personalization")
+    if not isinstance(personalization, dict):
+        return None
+    return {
+        "baseStyleTone": personalization.get("baseStyleTone", "default"),
+        "customInstructions": personalization.get("customInstructions", ""),
+        "aboutUser": personalization.get("aboutUser", ""),
+    }
+
+
+async def _fetch_user_profile() -> dict[str, Any]:
+    """Fetch title, department, and manager status from core API."""
+    try:
+        from framework.context.tool_context import get_bearer_token
+        from tools.graphql.client_singleton import get_graphql_client
+
+        client = await get_graphql_client()
+        if client is None:
+            return {}
+        data = await client.execute(
+            "MeProfile",
+            "query MeProfile { me { title department managedReps { userId } } }",
+            bearer_token_override=get_bearer_token(),
+        )
+        me = (data or {}).get("me") if isinstance(data, dict) else None
+        if not isinstance(me, dict):
+            return {}
+        profile: dict[str, Any] = {}
+        for key in ("title", "department"):
+            val = me.get(key)
+            if isinstance(val, str) and val.strip():
+                profile[key] = val.strip()
+        managed_reps = me.get("managedReps")
+        if isinstance(managed_reps, list) and len(managed_reps) > 0:
+            profile["is_manager"] = True
+        return profile
+    except Exception:  # noqa: BLE001 — best-effort GraphQL fetch; any failure returns empty
+        logger.debug("Failed to load user profile", exc_info=True)
+        return {}
 
 
 async def _init_authenticated_request(
@@ -200,9 +244,14 @@ def _build_request_context(
     current_user: Auth0User,
     user_settings: dict[str, Any],
     client_timezone: str | None,
+    user_profile: dict[str, Any] | None = None,
     session_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build per-request context used for system prompt injection."""
+    """Build per-request context used for system prompt injection.
+
+    Does NOT call set_personalization(); callers that need the contextvar
+    for context-block building must call it explicitly before build_blocks().
+    """
     request_context: dict[str, Any] = {
         "user_name": current_user.name,
         "user_email": current_user.email,
@@ -210,15 +259,17 @@ def _build_request_context(
         "user_timezone": client_timezone,
     }
 
-    personalization = user_settings.get("personalization")
-    if isinstance(personalization, dict):
-        personalization_data = {
-            "baseStyleTone": personalization.get("baseStyleTone", "default"),
-            "customInstructions": personalization.get("customInstructions", ""),
-            "aboutUser": personalization.get("aboutUser", ""),
-        }
+    if isinstance(user_profile, dict):
+        if user_profile.get("title"):
+            request_context["user_title"] = user_profile["title"]
+        if user_profile.get("department"):
+            request_context["user_department"] = user_profile["department"]
+        if user_profile.get("is_manager"):
+            request_context["user_is_manager"] = True
+
+    personalization_data = _extract_personalization(user_settings)
+    if personalization_data is not None:
         request_context["personalization"] = personalization_data
-        set_personalization(personalization_data)
 
     prompt_configurations = user_settings.get("prompt_configurations")
     if isinstance(prompt_configurations, dict):
@@ -268,7 +319,7 @@ async def _persist_user_message(
                 ),
                 return_exceptions=True,
             )
-            for file_id, result in zip(attachment_ids, results):
+            for file_id, result in zip(attachment_ids, results, strict=True):
                 if isinstance(result, Exception):
                     logger.error(
                         "Failed to link attachment file_id=%s to message_id=%s: %s",
@@ -296,7 +347,7 @@ def _format_message_timestamp(client_timezone: str | None) -> str:
             now_local = now_utc.astimezone(ZoneInfo(client_timezone))
             ts = now_local.strftime("[%a %Y-%m-%d %H:%M")
             return f"{ts} {client_timezone}]"
-        except Exception:
+        except (KeyError, ValueError, OverflowError):
             pass
     return now_utc.strftime("[%a %Y-%m-%d %H:%M UTC]")
 
@@ -331,8 +382,8 @@ async def _reserve_seq_and_persist_user_message(
                 attachment_ids=attachment_ids,
             )
             initial_seq += 1
-        except Exception:
-            pass  # Logged by _persist_user_message; agent proceeds without persisted user part
+        except Exception:  # noqa: BLE001 — logged by _persist_user_message; agent proceeds
+            pass
 
     return initial_seq
 
@@ -431,7 +482,7 @@ async def _resolve_checkpoint_window(
             return None, None
 
         return covered_until_seq, raw["summary_text"]
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — DB read + dict access; any failure returns (None, None)
         logger.debug("Checkpoint window check failed for '%s': %s", conversation_id, e)
         return None, None
 
@@ -515,15 +566,11 @@ async def warm_context(
     _set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.auth0_user_id)
 
-    personalization = user_settings.get("personalization")
-    if isinstance(personalization, dict):
-        set_personalization({
-            "baseStyleTone": personalization.get("baseStyleTone", "default"),
-            "customInstructions": personalization.get("customInstructions", ""),
-            "aboutUser": personalization.get("aboutUser", ""),
-        })
+    personalization_data = _extract_personalization(user_settings)
+    if personalization_data is not None:
+        set_personalization(personalization_data)
 
-    await global_context_registry.build_blocks("MainAgent")
+    await global_context_registry.build_blocks(MASTER_AGENT_NAME)
     return {"status": "ok"}
 
 
@@ -559,13 +606,9 @@ async def chat_with_agent(
 
         # Set personalization contextvar early so context blocks can read it
         # during the parallel gather below.
-        personalization = user_settings.get("personalization")
-        if isinstance(personalization, dict):
-            set_personalization({
-                "baseStyleTone": personalization.get("baseStyleTone", "default"),
-                "customInstructions": personalization.get("customInstructions", ""),
-                "aboutUser": personalization.get("aboutUser", ""),
-            })
+        personalization_data = _extract_personalization(user_settings)
+        if personalization_data is not None:
+            set_personalization(personalization_data)
 
         # --- Parallel pre-LLM setup ---
         # Conversation ensure, history rebuild, attachment processing, CRM
@@ -654,7 +697,7 @@ async def chat_with_agent(
                 )
                 if search_result.get("results") and search_result["total_results"] > 0:
                     return search_result
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
                 logger.warning("Knowledge base search failed (non-fatal): %s", e)
             return None
 
@@ -670,12 +713,14 @@ async def chat_with_agent(
             all_entities,
             kb_results,
             context_blocks_snapshot,
+            user_profile,
         ) = await asyncio.gather(
             _ensure_and_rebuild_history(),
             _fetch_attachments(),
             _resolve_context_refs(),
             _search_kb(),
             global_context_registry.build_blocks(agent.name),
+            _fetch_user_profile(),
         )
 
         is_new_conversation, conversation_history, conversation_history_seq_map = conv_history_result
@@ -749,6 +794,7 @@ async def chat_with_agent(
             current_user=current_user,
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
+            user_profile=user_profile,
             session_context=getattr(request, "session_context", None),
         )
         if context_blocks_snapshot:
@@ -918,19 +964,26 @@ async def run_sub_agent_directly(
             include_llm_overrides=True,
         )
 
-        # Reserve seq and build request context — independent, run in parallel.
-        initial_seq = await _reserve_seq_and_persist_user_message(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content=request.message,
-            log_label="direct sub-agent",
-            turn_input=build_turn_input_artifact(request.message),
+        personalization_data = _extract_personalization(user_settings)
+        if personalization_data is not None:
+            set_personalization(personalization_data)
+
+        initial_seq, user_profile = await asyncio.gather(
+            _reserve_seq_and_persist_user_message(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content=request.message,
+                log_label="direct sub-agent",
+                turn_input=build_turn_input_artifact(request.message),
+            ),
+            _fetch_user_profile(),
         )
 
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
             client_timezone=getattr(request, "client_timezone", None),
+            user_profile=user_profile,
             session_context=getattr(request, "session_context", None),
         )
 
@@ -981,7 +1034,10 @@ async def get_conversation_title(
         if title is None:
             raise HTTPException(
                 status_code=404,
-                detail=f"Conversation title not found for {conversation_id}. Title may still be generating or generation failed.",
+                detail=(
+                    f"Conversation title not found for {conversation_id}."
+                    " Title may still be generating or generation failed."
+                ),
             )
         return {"conversation_id": conversation_id, "title": title}
     except HTTPException:
@@ -1287,8 +1343,8 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-        except Exception as e:
-            logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
+        except Exception as e:  # noqa: BLE001 — SSE generator must yield error event, not crash
+            logger.error("Error compressing conversation %s: %s", conversation_id, e, exc_info=True)
             yield Event.error(
                 call_id=call_id,
                 error_message=str(e),
