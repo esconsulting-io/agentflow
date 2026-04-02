@@ -125,10 +125,8 @@ class LiteLLMReranker:
 
             return reranked_docs
 
-        except Exception as e:
-            logger.error(f"LiteLLM reranking failed: {e}", exc_info=True)
-            # Fallback: return original documents
-            logger.warning("Reranking failed - returning original document order")
+        except Exception as e:  # noqa: BLE001 — reranking is optional; degrade to unreranked results on API failure
+            logger.error(f"LiteLLM reranking failed, returning unreranked results: {e}", exc_info=True)
             return documents[:top_n]
 
 

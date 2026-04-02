@@ -134,7 +134,7 @@ async def _expand_context_batched(
                     if doc.id not in expanded_docs:
                         expanded_results.append((doc, score))
                         expanded_docs.add(doc.id)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — batch fetch resilience; fall back to sequential
             logger.warning(f"Batch fetch failed, falling back to sequential: {e}")
             # Fall back to sequential for remaining docs
             for doc, score in docs_needing_fetch:
@@ -176,7 +176,7 @@ async def _expand_context_sequential(
                         source_chunks = await chunk_fetcher.fetch_neighbor_chunks(
                             document_id, center, max(5, context_window)
                         )
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — per-document isolation in expansion loop
                     logger.debug(f"Failed to fetch chunks for document {document_id}: {e}")
                     source_chunks = None
 
@@ -302,7 +302,7 @@ async def _fetch_neighbor_fallback(
 
                 expanded_results.append((context_doc, cscore))
                 expanded_docs.add(chunk.id)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — neighbor fetch fallback
         logger.debug(f"Neighbor fetch fallback failed: {e}")
         # Include original if not already included
         if doc.id not in expanded_docs:

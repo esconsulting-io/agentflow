@@ -431,7 +431,7 @@ class SemanticChunker(BaseChunker):
 
         try:
             self.semantic_splitter = LC_SemanticChunker(embeddings=embedder)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — SemanticChunker init depends on LangChain internals
             logger.error(f"Failed to initialize SemanticChunker: {e}")
             self.semantic_splitter = None
 
@@ -571,7 +571,7 @@ class TokenAwareChunker(BaseChunker):
                 logger.debug(f"Failed to split chunk at depth {split_depth}")
                 return None
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — splitter errors vary; return None for caller to handle
             logger.warning(f"Failed to split chunk: {e}")
             return None
 

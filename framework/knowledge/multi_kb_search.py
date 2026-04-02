@@ -216,7 +216,7 @@ async def search_multiple_kbs(
                 logger.warning(f"KB '{kb.name}' search timed out after {kb_timeout}s")
                 return kb.name, [], duration_ms
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-KB search isolation; one KB failure shouldn't fail all
                 duration_ms = round((time.time() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {

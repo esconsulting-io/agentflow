@@ -55,6 +55,8 @@ class HybridSearchMixin(MetadataFilterMixin):
         threshold: float,
         metadata_filters: dict | None = None,
         filters_sql: str | None = None,
+        title_alpha: float | None = None,
+        query_title_embedding: list[float] | None = None,
     ) -> list[tuple[Document, float]]:
         """Perform semantic search using vector similarity."""
         pass
@@ -85,8 +87,8 @@ class HybridSearchMixin(MetadataFilterMixin):
         rrf_k: int | None = None,
         freshness_boost: bool | None = None,
         freshness_half_life_days: float | None = None,
-        title_alpha: float | None = None,  # noqa: ARG002 – public search API; handled by PGVector in SQL
-        query_title_embedding: list[float] | None = None,  # noqa: ARG002 – public search API; handled by PGVector in SQL
+        title_alpha: float | None = None,
+        query_title_embedding: list[float] | None = None,
         field_alphas: dict[str, float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
     ) -> list[tuple[Document, float]]:
@@ -115,11 +117,10 @@ class HybridSearchMixin(MetadataFilterMixin):
         """
         if search_type == "semantic":
             results = await self._semantic_search(
-                query_embedding, top_k, threshold, metadata_filters, filters_sql=filters_sql
+                query_embedding, top_k, threshold, metadata_filters,
+                filters_sql=filters_sql, title_alpha=title_alpha,
+                query_title_embedding=query_title_embedding,
             )
-            # Fallback to keyword if semantic returns nothing
-            if not results:
-                results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         elif search_type == "keyword":
             results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         else:  # hybrid
@@ -132,6 +133,8 @@ class HybridSearchMixin(MetadataFilterMixin):
                 filters_sql=filters_sql,
                 alpha=alpha,
                 rrf_k=rrf_k,
+                title_alpha=title_alpha,
+                query_title_embedding=query_title_embedding,
                 field_alphas=field_alphas,
                 query_field_embeddings=query_field_embeddings,
             )
@@ -168,13 +171,17 @@ class HybridSearchMixin(MetadataFilterMixin):
         filters_sql: str | None,
         alpha: float | None,
         rrf_k: int | None,
+        title_alpha: float | None,
+        query_title_embedding: list[float] | None,
         field_alphas: dict[str, float] | None,
         query_field_embeddings: dict[str, list[float]] | None,
     ) -> list[tuple[Document, float]]:
         """Execute hybrid search with both semantic and keyword."""
         # Run both searches in parallel
         semantic_task = self._semantic_search(
-            query_embedding, top_k, threshold, metadata_filters, filters_sql=filters_sql
+            query_embedding, top_k, threshold, metadata_filters,
+            filters_sql=filters_sql, title_alpha=title_alpha,
+            query_title_embedding=query_title_embedding,
         )
         keyword_task = self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
@@ -247,30 +254,13 @@ class HybridSearchMixin(MetadataFilterMixin):
         filters_sql: str | None,
     ) -> list[tuple[Document, float]]:
         """Apply field blending using PGVector field columns."""
-        try:
-            for field, alpha_field in field_alphas.items():
-                q_emb = None
-                if query_field_embeddings and field in query_field_embeddings:
-                    q_emb = query_field_embeddings[field]
-                if q_emb is None:
-                    q_emb = query_embedding
+        for field, alpha_field in field_alphas.items():
+            q_emb = query_embedding
+            if query_field_embeddings and field in query_field_embeddings:
+                q_emb = query_field_embeddings[field]
 
-                field_scores = await self.get_field_scores(field, q_emb, top_k * 2, metadata_filters, filters_sql)
-
-                semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
-        except Exception as e:
-            logger.warning(f"PGVector field blending failed: {e}")
+            field_scores = await self.get_field_scores(field, q_emb, top_k * 2, metadata_filters, filters_sql)
+            semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
 
         return semantic_results
 
-    # Keep _expand_context_window as a compatibility wrapper
-    async def _expand_context_window(
-        self, results: list[tuple[Document, float]], context_window: int
-    ) -> list[tuple[Document, float]]:
-        """Expand results to include surrounding chunks (compatibility wrapper)."""
-        return await expand_context_window(
-            results,
-            context_window,
-            source_doc_map=self.source_doc_map,
-            chunk_fetcher=self,
-        )

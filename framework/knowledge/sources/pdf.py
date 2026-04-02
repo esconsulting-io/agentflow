@@ -102,7 +102,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     }
                 )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
                 logger.error(f"Error loading PDF file {file_path}: {e}")
                 continue
 
@@ -132,7 +132,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     else:
                         logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
         # Step 3: Chunk and yield documents
@@ -148,6 +148,6 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                 for chunk in chunks:
                     yield Document(id=chunk.id, content=chunk.content, metadata=chunk.metadata)
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
                 logger.error(f"Error processing PDF file {file_data['path']}: {e}")
                 continue

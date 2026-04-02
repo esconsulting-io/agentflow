@@ -27,7 +27,7 @@ class SentenceTransformerReranker(BaseReranker):
         # FlashRank expects valid model identifiers; fall back to a known working default if needed
         try:
             self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — model init; falls back to smaller model
             logger.warning(
                 f"Failed to initialize reranker with '{model_name}': {e}. Falling back to 'ms-marco-TinyBERT-L-2-v2'"
             )

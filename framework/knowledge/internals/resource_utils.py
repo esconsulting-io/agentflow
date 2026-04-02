@@ -84,7 +84,7 @@ class ResourceManager:
                     if hasattr(resource, "get_stats"):
                         resource_stats = await resource.get_stats()
                         detailed_stats[resource.__class__.__name__] = resource_stats
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — resource stats collection
                     logger.warning(f"Failed to get stats from {resource}: {e}")
 
             return {
@@ -154,7 +154,7 @@ class ResourceManager:
                 await asyncio.sleep(delay)
             try:
                 await cleanup_func()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — cleanup task; don't propagate
                 logger.error(f"Error during scheduled cleanup: {e}")
 
         if not self._shutdown_event.is_set():
@@ -195,7 +195,7 @@ async def managed_connection(
             try:
                 await cleanup_func(connection)
                 resource_manager.unregister_resource(resource_type, connection)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — connection cleanup; track error and continue
                 resource_manager._stats[resource_type].cleanup_errors += 1
                 logger.error(f"Error cleaning up {resource_type} connection: {e}")
 
@@ -235,7 +235,7 @@ async def pooled_connection(
             try:
                 await release_func(pool, connection)
                 resource_manager.unregister_resource(f"{resource_type}_connection", connection)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — connection release; track error and continue
                 resource_manager._stats[f"{resource_type}_connection"].cleanup_errors += 1
                 logger.error(f"Error releasing {resource_type} connection: {e}")
 
@@ -287,7 +287,7 @@ class ConnectionPool:
             for connection in self._pool:
                 try:
                     await self.cleanup(connection)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — pool cleanup; log and continue
                     logger.error(f"Error closing pooled connection: {e}")
             self._pool.clear()
             self._created_count = 0

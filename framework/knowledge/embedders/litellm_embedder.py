@@ -101,7 +101,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                     self._embedding_dim = len(test_response.data[0]["embedding"])
                     logger.info(f"LiteLLM embedder ready: {self.model} (dim={self._embedding_dim})")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — probe call to detect embedding dimension; external API
                 logger.warning(f"Failed to initialize LiteLLM embedder: {e}")
                 # Set default dimension based on model
                 if "text-embedding-3-small" in self.model or "text-embedding-ada-002" in self.model:

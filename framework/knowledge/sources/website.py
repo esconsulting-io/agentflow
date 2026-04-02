@@ -203,7 +203,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
                 return main_content, metadata
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — HTTP fetch; various network errors
             logger.error(f"Error fetching {url}: {e}")
             return "", {
                 "url": url,
@@ -255,7 +255,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
                                         if self._should_crawl_url(clean_url, current_depth + 1):
                                             self.urls_to_visit.append((clean_url, current_depth + 1))
-                        except Exception as e:
+                        except Exception as e:  # noqa: BLE001 — link extraction; skip on parse errors
                             logger.warning(f"Error extracting links from {current_url}: {e}")
 
                 # Rate limiting - add delay between requests
@@ -314,7 +314,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     else:
                         logger.warning(f"Enrichment failed for {page_data['url']}: {result.get('warnings', [])}")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
         # Step 3: Process and yield documents from enriched pages
@@ -339,7 +339,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             try:
                 if self.kb_metadata:
                     chunking_metadata.update(self.kb_metadata)
-            except Exception:
+            except Exception:  # noqa: BLE001 — metadata merge; non-critical
                 pass
 
             # Split content into chunks

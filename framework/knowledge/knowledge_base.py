@@ -562,7 +562,7 @@ class KnowledgeBase:
                     batch_size=self.contextual_batch_size,
                 )
                 self._contextual_processor = ContxtProcessor(config)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — optional LLM-dependent feature
                 logger.warning(f"Failed to initialize contextual processor: {e}")
         return self._contextual_processor
 
@@ -685,7 +685,7 @@ class KnowledgeBase:
                                 with open(path, "rb") as f:
                                     file_hash = hashlib.sha256(f.read()).hexdigest()
                                 break
-                            except Exception:
+                            except OSError:
                                 pass
 
                     if not file_hash:
@@ -1363,7 +1363,7 @@ class KnowledgeBase:
             try:
                 _kb_span.set_tag("kb.results_count", len(final_documents))
                 _kb_span.set_metric("kb.search_duration_seconds", _kb_search_duration)
-            except Exception:
+            except Exception:  # noqa: BLE001 — observability tagging, non-critical
                 pass
             try:
                 from framework.observability.metrics import MetricsClient as _KBMetrics
@@ -1372,7 +1372,7 @@ class KnowledgeBase:
                 _kb_tags = [f"kb:{self.name}"]
                 _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
                 _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
-            except Exception:
+            except Exception:  # noqa: BLE001 — observability metrics, non-critical
                 pass
 
         # Annotate and close the LLMObs retrieval span
