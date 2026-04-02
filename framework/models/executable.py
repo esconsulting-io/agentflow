@@ -1049,7 +1049,7 @@ class Executable(ABC):
                 try:
                     from framework.services.execution_service import ExecutionService
 
-                    error_content = f"**Error**: {str(e)}"
+                    error_content = "**Error**: Something went wrong while processing your request."
                     await ExecutionService.record_text_segment(
                         conversation_id=context.conversation_id,
                         call_id=call_id,

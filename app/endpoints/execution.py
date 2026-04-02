@@ -855,7 +855,7 @@ async def chat_with_agent(
                     call_id=f"err_{uuid.uuid4().hex[:12]}",
                     parent_call_id=None,
                     root_call_id=None,
-                    content=f"**Error**: {e}",
+                    content="**Error**: Something went wrong while processing your request.",
                     seq=_persisted_initial_seq + 1,
                     extra_metadata={
                         "is_error": True,
@@ -1044,7 +1044,7 @@ async def run_sub_agent_directly(
                     call_id=f"err_{uuid.uuid4().hex[:12]}",
                     parent_call_id=None,
                     root_call_id=None,
-                    content=f"**Error**: {e}",
+                    content="**Error**: Something went wrong while processing your request.",
                     seq=_persisted_initial_seq + 1,
                     extra_metadata={
                         "is_error": True,

@@ -157,7 +157,7 @@ class ContextBlockRegistry:
                 results[reg.name] = content.strip()
 
         wall_ms = (time.perf_counter() - wall_start) * 1000
-        logger.info(
+        logger.debug(
             "build_blocks(%s): %.0fms wall [%s]",
             agent_name,
             wall_ms,

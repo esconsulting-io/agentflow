@@ -240,7 +240,7 @@ class PromptMixin:
         ctx["runtime_prompt_blocks"] = blocks
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
-        logger.info(
+        logger.debug(
             "_prepare_request_context(%s): %.0fms total "
             "[engine=%.0fms %s, runtime_builders=%.0fms keys=%s]",
             self.name,
