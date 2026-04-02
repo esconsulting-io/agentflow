@@ -229,17 +229,21 @@ class HybridSearchMixin(MetadataFilterMixin):
         # Normalize alphas
         field_alphas = normalize_field_alphas(field_alphas)
 
-        # PGVector field scores path
+        # PGVector field scores path — optional enrichment; DB errors (missing
+        # field column, connection failure) should not crash the core search.
         if hasattr(self, "get_field_scores") and callable(self.get_field_scores):
-            return await self._apply_pgvector_field_blending(
-                semantic_results,
-                query_embedding,
-                field_alphas,
-                query_field_embeddings,
-                top_k,
-                metadata_filters,
-                filters_sql,
-            )
+            try:
+                return await self._apply_pgvector_field_blending(
+                    semantic_results,
+                    query_embedding,
+                    field_alphas,
+                    query_field_embeddings,
+                    top_k,
+                    metadata_filters,
+                    filters_sql,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning("PGVector field blending failed, skipping: %s", e)
 
         return semantic_results
 

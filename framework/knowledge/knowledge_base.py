@@ -1350,14 +1350,17 @@ class KnowledgeBase:
                             raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
                         document_score_tuples.append((doc, score))
 
-                    mmr_results = await apply_maximal_marginal_relevance(
-                        document_score_tuples,
-                        query_embedding,
-                        top_k=params.top_k,
-                        lambda_param=params.mmr_lambda,
-                        embedder=self.embedder,
-                    )
-                    final_documents = [doc for doc, _ in mmr_results]
+                    try:
+                        mmr_results = await apply_maximal_marginal_relevance(
+                            document_score_tuples,
+                            query_embedding,
+                            top_k=params.top_k,
+                            lambda_param=params.mmr_lambda,
+                            embedder=self.embedder,
+                        )
+                        final_documents = [doc for doc, _ in mmr_results]
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning("MMR reranking failed, returning unranked results: %s", e)
 
             _kb_search_duration = _time.perf_counter() - _kb_search_start
             try:
