@@ -593,6 +593,7 @@ async def chat_with_agent(
     """
     # Streaming and non-streaming paths share most prep logic
     _persisted_conversation_id: str | None = None
+    _execution_handed_off = False
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -827,12 +828,14 @@ async def chat_with_agent(
 
         # Return response
         if request.stream:
+            _execution_handed_off = True
             if is_new_conversation:
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
                 _background_tasks.add(_title_task)
                 _title_task.add_done_callback(_background_tasks.discard)
             return create_sse_response(event_generator)
         else:
+            _execution_handed_off = True
             events = await collect_events_to_json(event_generator)
             if is_new_conversation:
                 _title_task = asyncio.create_task(_generate_title_background(conversation_id, request.message))
@@ -844,7 +847,7 @@ async def chat_with_agent(
         raise
     except Exception as e:
         logger.exception("Error chatting with agent")
-        if _persisted_conversation_id:
+        if _persisted_conversation_id and not _execution_handed_off:
             try:
                 from framework.services.execution_service import ExecutionService
 
@@ -954,6 +957,7 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
+    _execution_handed_off = False
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -1028,15 +1032,17 @@ async def run_sub_agent_directly(
 
         # Return streaming or collected response based on user preference
         if request.stream:
+            _execution_handed_off = True
             return create_sse_response(event_generator)
         else:
+            _execution_handed_off = True
             events = await collect_events_to_json(event_generator)
             return {"events": events}
     except HTTPException:
         raise
     except Exception as e:
         logger.exception("Error running sub-agent")
-        if _persisted_conversation_id:
+        if _persisted_conversation_id and not _execution_handed_off:
             try:
                 from framework.services.execution_service import ExecutionService
 
