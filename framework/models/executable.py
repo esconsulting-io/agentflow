@@ -24,9 +24,12 @@ from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.exceptions import FrameworkError
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
+
+logger = get_logger()
 
 
 class EventType(str, Enum):
@@ -1061,8 +1064,13 @@ class Executable(ABC):
                             "error_info": error_info,
                         },
                     )
-                except Exception:
-                    pass  # Don't let persistence errors block error event streaming
+                except Exception as persist_err:
+                    logger.error(
+                        "Failed to persist error text conversation_id=%s call_id=%s: %s",
+                        context.conversation_id,
+                        call_id,
+                        persist_err,
+                    )
 
             # Preserve stable keys (error_message/error_type) while adding minimal context
             # for debugging and downstream handling.

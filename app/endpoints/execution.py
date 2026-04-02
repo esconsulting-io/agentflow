@@ -592,6 +592,8 @@ async def chat_with_agent(
     Requires authentication. Bearer token is propagated to tools that need user context.
     """
     # Streaming and non-streaming paths share most prep logic
+    _persisted_conversation_id: str | None = None
+    _persisted_initial_seq: int = 0
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -804,6 +806,8 @@ async def chat_with_agent(
             turn_input=persisted_turn_input,
             attachment_ids=request.attachment_ids,
         )
+        _persisted_conversation_id = conversation_id
+        _persisted_initial_seq = initial_seq
 
         runtime_call_id = build_call_id("agent")
         event_generator = agent.run(
@@ -842,6 +846,29 @@ async def chat_with_agent(
         raise
     except Exception as e:
         logger.exception("Error chatting with agent")
+        if _persisted_conversation_id:
+            try:
+                from framework.services.execution_service import ExecutionService
+
+                await ExecutionService.record_text_segment(
+                    conversation_id=_persisted_conversation_id,
+                    call_id=f"err_{uuid.uuid4().hex[:12]}",
+                    parent_call_id=None,
+                    root_call_id=None,
+                    content=f"**Error**: {e}",
+                    seq=_persisted_initial_seq + 1,
+                    extra_metadata={
+                        "is_error": True,
+                        "error_type": type(e).__name__,
+                        "error_message": str(e),
+                    },
+                )
+            except Exception as persist_err:
+                logger.error(
+                    "Failed to persist endpoint-level error for conversation_id=%s: %s",
+                    _persisted_conversation_id,
+                    persist_err,
+                )
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
@@ -923,6 +950,8 @@ async def run_sub_agent_directly(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
+    _persisted_conversation_id: str | None = None
+    _persisted_initial_seq: int = 0
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -972,6 +1001,8 @@ async def run_sub_agent_directly(
             ),
             _fetch_user_profile(),
         )
+        _persisted_conversation_id = conversation_id
+        _persisted_initial_seq = initial_seq
 
         request_context = _build_request_context(
             current_user=current_user,
@@ -1004,6 +1035,29 @@ async def run_sub_agent_directly(
         raise
     except Exception as e:
         logger.exception("Error running sub-agent")
+        if _persisted_conversation_id:
+            try:
+                from framework.services.execution_service import ExecutionService
+
+                await ExecutionService.record_text_segment(
+                    conversation_id=_persisted_conversation_id,
+                    call_id=f"err_{uuid.uuid4().hex[:12]}",
+                    parent_call_id=None,
+                    root_call_id=None,
+                    content=f"**Error**: {e}",
+                    seq=_persisted_initial_seq + 1,
+                    extra_metadata={
+                        "is_error": True,
+                        "error_type": type(e).__name__,
+                        "error_message": str(e),
+                    },
+                )
+            except Exception as persist_err:
+                logger.error(
+                    "Failed to persist endpoint-level error for conversation_id=%s: %s",
+                    _persisted_conversation_id,
+                    persist_err,
+                )
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
