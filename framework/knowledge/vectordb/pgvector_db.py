@@ -939,7 +939,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         results.append((doc, similarity))
             except Exception as e:
                 logger.error(f"PGVector semantic search failed: {e}", exc_info=True)
-                return []
+                raise
 
         return results
 
@@ -1014,7 +1014,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
-                return []
+                raise
 
         return results
 
