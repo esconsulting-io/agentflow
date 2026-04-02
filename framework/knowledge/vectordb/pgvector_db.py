@@ -26,6 +26,10 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+_shared_pools: dict[str, asyncpg.Pool] = {}
+_shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
+_SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "10"))
+
 
 class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     """
@@ -61,7 +65,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
 
         self._pool: asyncpg.Pool | None = None
-        self._pool_loop = None  # Track owning event loop for the pool
         self.table_name = table_name
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
@@ -94,13 +97,22 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
-        # Recreate pool if missing or bound to a different event loop (pytest may change loops per test)
-        if self._pool is None or self._pool_loop is not current_loop:
-            if self._pool is not None:
-                with contextlib.suppress(Exception):
-                    await self._pool.close()
-            self._pool = await asyncpg.create_pool(dsn=self._dsn, min_size=1, max_size=5)
-            self._pool_loop = current_loop
+        dsn = self._dsn
+        cached = _shared_pools.get(dsn)
+        cached_loop = _shared_pool_loops.get(dsn)
+
+        if cached is not None and cached_loop is current_loop:
+            self._pool = cached
+            return
+
+        if cached is not None:
+            with contextlib.suppress(Exception):
+                await cached.close()
+
+        pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=_SHARED_POOL_MAX_SIZE)
+        _shared_pools[dsn] = pool
+        _shared_pool_loops[dsn] = current_loop
+        self._pool = pool
 
     @staticmethod
     def _parse_row_metadata(row: dict, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1314,9 +1326,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         Clean up database connection pool and unregister from resource manager.
         """
         try:
-            if self._pool:
-                await self._pool.close()
-                self._pool = None
+            self._pool = None
 
             # Unregister from resource manager
             from framework.knowledge.internals.resource_utils import resource_manager
