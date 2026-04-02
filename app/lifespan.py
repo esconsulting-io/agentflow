@@ -17,10 +17,25 @@ _expired_cache_cleanup_task: asyncio.Task | None = None
 _scheduled_job_worker_task: asyncio.Task | None = None
 
 
+def _enable_llmobs() -> None:
+    """Enable Datadog LLM Observability if configured."""
+    if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+    try:
+        from ddtrace.llmobs import LLMObs
+
+        ml_app = os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow"
+        LLMObs.enable(ml_app=ml_app)
+        logger.info("Datadog LLM Observability enabled (ml_app=%s)", ml_app)
+    except Exception:
+        logger.warning("Failed to enable Datadog LLM Observability", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
     logger.info("Starting application initialization...")
+    _enable_llmobs()
 
     # Initialize with new database-driven architecture
     from core.startup import initialize_application
