@@ -27,6 +27,7 @@ services:
       - DD_SERVICE=agentflow
       - DD_AGENT_HOST=datadog-agent
       - DD_ENV=local
+      - DD_SITE=${DD_SITE:-datadoghq.com}
       - DD_LLMOBS_ENABLED=${DD_LLMOBS_ENABLED:-false}
       - DD_LLMOBS_ML_APP=${DD_LLMOBS_ML_APP:-agentflow}
       - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
@@ -86,6 +87,7 @@ services:
       - DD_SERVICE=agentflow
       - DD_AGENT_HOST=datadog-agent
       - DD_ENV=local
+      - DD_SITE=${DD_SITE:-datadoghq.com}
       - DD_LLMOBS_ENABLED=${DD_LLMOBS_ENABLED:-false}
       - DD_LLMOBS_ML_APP=${DD_LLMOBS_ML_APP:-agentflow}
       - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
