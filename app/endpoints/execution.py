@@ -593,7 +593,6 @@ async def chat_with_agent(
     """
     # Streaming and non-streaming paths share most prep logic
     _persisted_conversation_id: str | None = None
-    _persisted_initial_seq: int = 0
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -807,7 +806,6 @@ async def chat_with_agent(
             attachment_ids=request.attachment_ids,
         )
         _persisted_conversation_id = conversation_id
-        _persisted_initial_seq = initial_seq
 
         runtime_call_id = build_call_id("agent")
         event_generator = agent.run(
@@ -850,20 +848,25 @@ async def chat_with_agent(
             try:
                 from framework.services.execution_service import ExecutionService
 
+                error_seq = await ConversationService.reserve_seq_block(
+                    _persisted_conversation_id,
+                    block_size=1,
+                )
+
                 await ExecutionService.record_text_segment(
                     conversation_id=_persisted_conversation_id,
                     call_id=f"err_{uuid.uuid4().hex[:12]}",
                     parent_call_id=None,
                     root_call_id=None,
                     content="**Error**: Something went wrong while processing your request.",
-                    seq=_persisted_initial_seq + 1,
+                    seq=error_seq,
                     extra_metadata={
                         "is_error": True,
                         "error_type": type(e).__name__,
                         "error_message": str(e),
                     },
                 )
-            except Exception as persist_err:
+            except Exception as persist_err:  # noqa: BLE001 — must not mask original endpoint failure
                 logger.error(
                     "Failed to persist endpoint-level error for conversation_id=%s: %s",
                     _persisted_conversation_id,
@@ -951,7 +954,6 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
-    _persisted_initial_seq: int = 0
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -1002,7 +1004,6 @@ async def run_sub_agent_directly(
             _fetch_user_profile(),
         )
         _persisted_conversation_id = conversation_id
-        _persisted_initial_seq = initial_seq
 
         request_context = _build_request_context(
             current_user=current_user,
@@ -1039,20 +1040,25 @@ async def run_sub_agent_directly(
             try:
                 from framework.services.execution_service import ExecutionService
 
+                error_seq = await ConversationService.reserve_seq_block(
+                    _persisted_conversation_id,
+                    block_size=1,
+                )
+
                 await ExecutionService.record_text_segment(
                     conversation_id=_persisted_conversation_id,
                     call_id=f"err_{uuid.uuid4().hex[:12]}",
                     parent_call_id=None,
                     root_call_id=None,
                     content="**Error**: Something went wrong while processing your request.",
-                    seq=_persisted_initial_seq + 1,
+                    seq=error_seq,
                     extra_metadata={
                         "is_error": True,
                         "error_type": type(e).__name__,
                         "error_message": str(e),
                     },
                 )
-            except Exception as persist_err:
+            except Exception as persist_err:  # noqa: BLE001 — must not mask original endpoint failure
                 logger.error(
                     "Failed to persist endpoint-level error for conversation_id=%s: %s",
                     _persisted_conversation_id,
