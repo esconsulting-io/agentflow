@@ -58,6 +58,19 @@ def _maybe_evict_lru_context() -> None:
             _context_cache.pop(k, None)
 
 
+def invalidate_user_context_cache() -> None:
+    """Remove all cache entries for the current user/tenant."""
+    from framework.context.tool_context import get_tenant_id, get_user_id
+    user_id = get_user_id()
+    if not user_id:
+        return
+    tenant_id = get_tenant_id() or "_"
+    prefix = f"{tenant_id}:{user_id}:"
+    stale = [k for k in _context_cache if k.startswith(prefix)]
+    for k in stale:
+        _context_cache.pop(k, None)
+
+
 def _get_cache_key(agent_name: str) -> str | None:
     from framework.context.tool_context import get_tenant_id, get_user_id
     user_id = get_user_id()
