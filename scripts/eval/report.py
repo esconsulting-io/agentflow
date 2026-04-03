@@ -153,7 +153,7 @@ def _print_single(stats: RunStats, gate: float) -> None:
     )
 
 
-def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> None:
+def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float, simpler: bool = False) -> None:
     b, e = baseline, experiment
     b_pr, e_pr = b.pass_rate(gate), e.pass_rate(gate)
 
@@ -194,12 +194,18 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> 
     elif not tool_f1_held:
         keep = False
         verdict = "DISCARD — tool accuracy regression"
+    elif e.avg_quality > b.avg_quality + 0.02:
+        keep = True
+        verdict = "KEEP — quality improved"
     elif latency_improved:
         keep = True
         verdict = "KEEP — faster without quality loss"
+    elif simpler:
+        keep = True
+        verdict = "KEEP — same quality, simpler"
     else:
         keep = False
-        verdict = "DISCARD — not faster"
+        verdict = "DISCARD — no improvement"
 
     print(f"\n**Verdict:** {verdict}")
     _last_verdict["keep"] = keep
@@ -263,6 +269,11 @@ def main():
     parser.add_argument("--history", default=None, help="Path to history.tsv to append experiment summary")
     parser.add_argument("--commit", default="unknown", help="Git commit hash for history logging")
     parser.add_argument("--description", default="", help="Experiment description for history logging")
+    parser.add_argument(
+        "--simpler",
+        action="store_true",
+        help="Indicate the experiment reduces complexity (favors KEEP at same quality)",
+    )
     args = parser.parse_args()
 
     rows = _parse_scored_tsv(args.results)
@@ -283,7 +294,7 @@ def main():
         if e_tag not in groups:
             print(f"Experiment tag '{e_tag}' not found. Available: {list(groups.keys())}", file=sys.stderr)
             sys.exit(1)
-        _print_comparison(groups[b_tag], groups[e_tag], gate)
+        _print_comparison(groups[b_tag], groups[e_tag], gate, simpler=args.simpler)
         active_tag = e_tag
 
     elif args.baseline:
@@ -296,7 +307,7 @@ def main():
                 _print_single(stats, gate)
                 active_tag = tag
             else:
-                _print_comparison(baseline_stats, stats, gate)
+                _print_comparison(baseline_stats, stats, gate, simpler=args.simpler)
                 active_tag = tag
 
     else:

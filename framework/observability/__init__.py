@@ -1,4 +1,4 @@
-"""Observability module for DataDog APM tracing and custom metrics."""
+"""Observability module for DataDog APM tracing, custom metrics, and ATIF trajectory capture."""
 
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
@@ -18,10 +18,26 @@ from framework.observability.tracing import (
     start_span,
     tag_span,
 )
+from framework.observability.trajectory import (
+    AgentInfo,
+    AgentTrajectory,
+    ToolCallRecord,
+    TrajectoryCollector,
+    TrajectoryMetrics,
+    TrajectoryMetricsExtra,
+    TrajectoryStep,
+)
 
 __all__ = [
-    "MetricsClient",
+    "AgentInfo",
+    "AgentTrajectory",
     "LLMObsSpanHandle",
+    "MetricsClient",
+    "ToolCallRecord",
+    "TrajectoryCollector",
+    "TrajectoryMetrics",
+    "TrajectoryMetricsExtra",
+    "TrajectoryStep",
     "annotate_llm_span",
     "annotation_context",
     "build_input_data",

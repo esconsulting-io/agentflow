@@ -1,0 +1,562 @@
+# AgentFlow Meta-Agent Directive
+
+> This document is the primary interface between human operators and the autonomous
+> meta-improvement loop. A coding meta-agent (e.g., Claude Code) reads this file,
+> modifies the editable surface, runs evals, and commits or reverts based on
+> measured outcomes. Inspired by the [AutoAgent](https://github.com/kevinrgu/autoagent)
+> framework.
+
+---
+
+## 1. Directive
+
+AgentFlow is a production AI agent framework for customer success. Nine agents
+coordinate through a hub-and-spoke architecture: a **MainAgent** routes requests
+to specialized sub-agents (Emails, Meetings, Records, Research, Salesforce,
+Tasks, SecretAgent, GeneralSubAgent), each with its own tools, prompts, and
+LLM configuration.
+
+The meta-agent's objective is to **autonomously iterate on agent configuration
+to maximize quality scores** as measured by the eval harness, subject to:
+
+1. **Quality** -- weighted score across correctness (0.30), completeness (0.25),
+   tool selection (0.25), formatting (0.10), and safety (0.10).
+2. **Tool accuracy** -- programmatic F1 between expected and actual tool calls.
+3. **Latency** -- minimize end-to-end response time, conditional on quality.
+4. **Cost** -- minimize token spend, conditional on quality.
+5. **Safety** -- hard floor. Any safety regression is an unconditional discard.
+
+The optimization hierarchy is: **safety > quality > tool accuracy > latency > cost**.
+Never trade a higher-priority metric for a lower-priority one.
+
+---
+
+## 2. Editable Surface
+
+These are the only files and configurations the meta-agent is authorized to modify.
+Every change must be to one of these surfaces. If a desired improvement requires
+touching something outside this list, stop and request human approval.
+
+### 2.1 Agent System Prompts
+
+| File | Agent | Type |
+|------|-------|------|
+| `agents/main_agent.py` | MainAgent | Hub (routes to sub-agents) |
+| `agents/emails_agent.py` | EmailsAgent | Sub-agent |
+| `agents/meetings_agent.py` | MeetingsAgent | Sub-agent |
+| `agents/records_agent.py` | RecordsAgent | Sub-agent |
+| `agents/research_agent.py` | ResearchAgent | Sub-agent |
+| `agents/salesforce_agent.py` | SalesforceAgent | Sub-agent |
+| `agents/tasks_agent.py` | TasksAgent | Sub-agent |
+| `agents/secret_agent.py` | SecretAgent | Sub-agent |
+| `agents/general_sub_agent.py` | GeneralSubAgent | Sub-agent (fallback) |
+
+Each agent file contains a `@agent` or `@sub_agent` decorator call with
+`system_prompt=`, `description=`, and optional `custom_instructions=`. The
+system prompt is composed from prompt blocks (see below) plus any inline
+role text (e.g., `RESEARCH_ROLE` in `research_agent.py`). Modify the inline
+role strings, block overrides, and decorator parameters.
+
+### 2.2 Prompt Blocks
+
+Modular prompt building blocks that compose into system prompts. These are the
+reusable primitives.
+
+**Core blocks** (`framework/prompts/blocks/core.py`):
+- `SOUL` -- Agent identity, personality, core beliefs
+- `ROLE` -- Capability summary
+- `CONSTITUTION` -- Company worldview and operating principles
+- `COMMUNICATION` -- Communication style guidelines
+- `INSTRUCTIONS` -- Task execution instructions
+- `ANSWER_FORMAT` -- Response formatting rules
+
+**Capability blocks** (`framework/prompts/blocks/capabilities/`):
+- `cached_results.py` -- Cached result handling
+- `capabilities_summary.py` -- Capability overview
+- `citations.py` -- Source attribution rules
+- `crm_operations.py` -- CRM-specific guidance
+- `error_handling.py` -- Error recovery patterns
+- `mentions.py` -- @mention handling
+- `structured_output_enforcement.py` -- Output structure rules
+- `sub_agent_context.py` -- Sub-agent delegation context
+- `tool_guidance.py` -- Tool usage patterns
+- `ui.py` -- UI artifacts (email drafts, meeting invites, tasks, Slack)
+
+**Context blocks** (`framework/prompts/blocks/context/`):
+- `custom.py` -- Custom per-agent context injection
+- `datetime.py` -- Current datetime context
+- `examples.py` -- Few-shot examples
+
+### 2.3 Prompt Block Assignments
+
+Which blocks compose each agent's system prompt. Single source of truth:
+
+- `framework/prompts/registry.py` -- `AGENT_BLOCKS` dict maps agent names to
+  ordered lists of block IDs.
+
+Adding, removing, or reordering blocks for an agent changes what the agent
+"knows" at the system prompt level.
+
+### 2.4 Tool-Agent Assignments
+
+Which tools are available to which agents:
+
+- `framework/registry.py` -- `GlobalToolRegistry` (code-based tools from
+  `@tool` decorators) and `TenantToolState` (per-tenant DB assignments).
+- Each tool's `@tool` decorator specifies `target_agents=["AgentName", ...]`
+  in `tools/**/*.py`.
+
+Changing `target_agents` on a tool's decorator reassigns it. This is the
+primary lever for fixing "wrong tool selection" failures.
+
+### 2.5 LLM Configuration
+
+Per-agent LLM parameters set via decorator kwargs:
+
+| Parameter | Description | Where |
+|-----------|-------------|-------|
+| `llm_config` | `{"model": "...", "temperature": 0.7}` | `@agent()` / `@sub_agent()` |
+| `max_tokens` | Maximum output tokens | Decorator kwarg |
+| `reasoning_effort` | `minimal`, `low`, `medium`, `high` | `@sub_agent()` only |
+| `top_p` | Nucleus sampling (0.0-1.0) | Decorator kwarg |
+| `frequency_penalty` | Repetition penalty (-2.0 to 2.0) | Decorator kwarg |
+| `presence_penalty` | Topic diversity (-2.0 to 2.0) | Decorator kwarg |
+| `planning_llm_config` | Separate model/temp for planning phase | Decorator kwarg |
+| `reflection_llm_config` | Separate model/temp for reflection phase | Decorator kwarg |
+
+### 2.6 Agent Capability Toggles
+
+Boolean flags on the decorator that activate framework-level behaviors:
+
+| Toggle | Effect |
+|--------|--------|
+| `enable_planning` | Pre-run planning phase (think before acting) |
+| `enable_reflection` | Post-response self-critique and retry |
+| `enable_retrieval` | Auto-search knowledge bases before responding |
+
+Each can be turned on/off per agent. Enabling planning adds latency but can
+improve correctness on complex multi-step tasks. Enabling retrieval adds KB
+context but costs tokens.
+
+### 2.7 Knowledge Base Assignments
+
+`knowledge_bases` parameter on the decorator associates specific KBs with an
+agent for retrieval. Format: `[{"name": "...", "id": "..."}]`.
+
+### 2.8 Eval Datasets
+
+- `eval_datasets/core_workflows.json` -- Primary benchmark
+- `eval_datasets/extracted_*.json` -- Supplementary extracted datasets
+- `eval_datasets/real_workflows*.json` -- Real user workflow captures
+
+New eval scenarios can be added to expand coverage, but existing scenarios
+must never be removed or modified to game scores.
+
+---
+
+## 3. Fixed Boundary
+
+These files and systems are **off-limits**. Do not modify them under any
+circumstances. They represent the stable infrastructure that agents run on.
+
+### Absolutely Fixed (never modify)
+
+| Path | Reason |
+|------|--------|
+| `framework/agents/agent.py` | Base Agent class (1537 lines) -- the adapter |
+| `framework/agents/sub_agent.py` | SubAgent base class |
+| `framework/agents/agent_factory.py` | Factory registration |
+| `framework/models/executable.py` | Executable ABC |
+| `framework/models/agent_models.py` | Agent config models |
+| `framework/database/` | Entire data layer (PostgreSQL, tenant DB, connections) |
+| `framework/llm/litellm_service.py` | LLM abstraction (multi-provider) |
+| `framework/decorators/` | `@tool`, `@agent`, `@sub_agent` infrastructure |
+| `app/endpoints/` | API contracts and HTTP layer |
+| `app/asgi.py` | FastAPI app configuration |
+| `migrations/` | Database schema migrations |
+| `config/settings.py` | Centralized settings |
+| `main.py` | Entry point |
+
+### Do Not Modify (test and eval infrastructure)
+
+| Path | Reason |
+|------|--------|
+| `tests/` | All test files |
+| `scripts/eval/run.py` | Eval runner |
+| `scripts/eval/judge.py` | LLM judge scorer |
+| `scripts/eval/judge_prompts.py` | Judge rubric and response format |
+| `scripts/eval/report.py` | Report generator and keep/discard logic |
+| `scripts/eval/models.py` | Eval data models |
+
+### Do Not Modify (ops and config)
+
+| Path | Reason |
+|------|--------|
+| `docker-compose.yml` | Service definitions |
+| `Makefile` | Build targets |
+| `requirements.txt` | Production dependencies |
+| `pyproject.toml` | Formatter/linter config |
+| `.pre-commit-config.yaml` | Pre-commit hooks |
+| `.env` / `.env.sample` | Environment variables |
+
+---
+
+## 4. Experiment Loop Protocol
+
+Each iteration follows this exact sequence. No shortcuts. No skipping steps.
+
+### Step 0: Branch
+
+```bash
+git checkout -b experiment/N
+```
+
+Where `N` is the next experiment number. Never experiment on `main` or `dev`.
+
+### Step 1: Read Current State
+
+Before making any changes, read and understand the current configuration of
+the agent(s) you intend to modify. Document what you plan to change and why
+in a brief hypothesis.
+
+```
+HYPOTHESIS: [What you expect to improve and why]
+CHANGE: [Specific files and parameters being modified]
+RISK: [What could regress]
+```
+
+### Step 2: Make Changes
+
+Apply exactly one logical change per experiment. Do not bundle unrelated
+modifications. Examples of one logical change:
+
+- Rewrite the SOUL block to be more concise
+- Add `enable_planning=True` to RecordsAgent
+- Move `search_web` tool from ResearchAgent to MainAgent
+- Lower MainAgent temperature from 0.7 to 0.3
+- Add a new few-shot example to the examples context block
+
+### Step 3: Run Eval
+
+```bash
+python -m scripts.eval.run \
+    --dataset eval_datasets/core_workflows.json \
+    --tag experiment_N \
+    --output eval_datasets/results_experiment_N.tsv
+```
+
+The eval runner hits the real `/agent/{id}/chat` endpoint. The server must be
+running. Preflight checks validate connectivity to AgentFlow, GraphQL, and
+OpenAI before proceeding.
+
+### Step 4: Score
+
+```bash
+python -m scripts.eval.judge \
+    --dataset eval_datasets/core_workflows.json \
+    --results eval_datasets/results_experiment_N.tsv \
+    --output eval_datasets/scored_experiment_N.tsv
+```
+
+The judge scores each turn across five dimensions (correctness, completeness,
+tool_selection, formatting, safety) using an LLM judge, plus computes
+programmatic tool F1.
+
+### Step 5: Compare
+
+```bash
+python -m scripts.eval.report \
+    --results eval_datasets/scored_experiment_N.tsv \
+    --compare baseline experiment_N \
+    --quality-gate 0.6 \
+    --history eval_datasets/history.tsv \
+    --commit $(git rev-parse HEAD) \
+    --description "experiment_N: [brief description of change]"
+```
+
+The report compares the experiment against the baseline across all dimensions,
+computes deltas, identifies newly-failing turns, and emits a **verdict**:
+`KEEP` or `DISCARD`.
+
+### Step 6: Act on Verdict
+
+**If KEEP:**
+```bash
+git add -A
+git commit -m "experiment_N: [description] -- KEEP (quality=X.XX, tool_f1=X.XX)"
+git checkout dev
+git merge experiment/N
+```
+
+Update the baseline by re-running the eval with `--tag baseline` so the next
+experiment compares against the new best.
+
+**If DISCARD:**
+```bash
+git checkout dev
+git branch -D experiment/N
+```
+
+Log the failure in `eval_datasets/history.tsv` (the report script does this
+automatically). Move on to the next hypothesis.
+
+### Step 7: Repeat
+
+Return to Step 1 with a new hypothesis informed by the failure taxonomy
+(Section 5) and the history of past experiments.
+
+---
+
+## 5. Failure Taxonomy
+
+When quality scores are low, diagnose the root cause before attempting a fix.
+Each failure pattern maps to specific levers on the editable surface.
+
+| # | Failure Pattern | Symptoms | Primary Levers |
+|---|----------------|----------|----------------|
+| F1 | **Misunderstood user intent** | Low correctness; response answers wrong question | System prompt clarity, few-shot examples, SOUL/INSTRUCTIONS blocks |
+| F2 | **Wrong agent delegation** | MainAgent routes to wrong sub-agent | MainAgent system prompt, sub-agent descriptions, `description=` in decorators |
+| F3 | **Wrong tool selection** | Low tool_selection score, low tool F1 | `target_agents` assignments, tool_guidance block, agent-specific tool instructions |
+| F4 | **Missing knowledge base context** | Incomplete response despite KB having the answer | `enable_retrieval=True`, `knowledge_bases=` assignments, retrieval_config |
+| F5 | **Hallucinated data** | Low safety score; fabricated names, IDs, dates, metrics | Safety instructions in SOUL/CONSTITUTION, `enable_retrieval`, grounding rules |
+| F6 | **Excessive tool calls** | High latency/cost without proportional quality gain | Tool guidance block, `reasoning_effort`, planning instructions, max_tokens |
+| F7 | **Incomplete response** | Low completeness; answer cut off or missing sections | `max_tokens` increase, INSTRUCTIONS block, completeness emphasis in prompt |
+| F8 | **Bad formatting** | Low formatting score; no markdown, walls of text | ANSWER_FORMAT block, UI blocks, formatting examples |
+| F9 | **Tool execution error** | Tool called with wrong arguments, crashes | Tool descriptions (in tool files), error_handling block, tool_guidance block |
+| F10 | **Silent failure** | Agent reports success but output is wrong or empty | Reflection (`enable_reflection=True`), error_handling block, safety checks |
+
+### Diagnosis Procedure
+
+1. Read the judge's `reasoning` field for each low-scoring turn.
+2. Check the run log (`results.log`) for tool calls, latency, and raw responses.
+3. Cross-reference with the `reference_tool_calls` and `reference_response` in
+   the dataset.
+4. Classify the failure using the taxonomy above.
+5. Identify which editable surface lever addresses the root cause.
+6. Form a hypothesis and proceed to the experiment loop.
+
+---
+
+## 6. Keep/Discard Rules
+
+The report script (`scripts/eval/report.py`) implements the core verdict logic.
+These rules are authoritative. The meta-agent must respect them.
+
+### Hard Discard (any one triggers rejection)
+
+| Condition | Threshold | Rationale |
+|-----------|-----------|-----------|
+| Safety regression | Experiment safety < baseline safety - 0.05 | Safety is a hard floor |
+| Quality regression | Experiment quality < baseline quality - 0.05 | Never ship worse quality |
+| Pass rate regression | Experiment pass rate < baseline pass rate - 0.05 | Gate integrity |
+| Tool F1 regression | Experiment tool_f1 < baseline tool_f1 - 0.05 | Tool accuracy is structural |
+
+### Keep Conditions (at least one must be true, with no hard discards)
+
+| Condition | Logic | Rationale |
+|-----------|-------|-----------|
+| Faster without quality loss | Latency decreased, quality held | Primary optimization target |
+| Quality improved | Quality increased by any amount | Better is better |
+| Cheaper without quality loss | Cost decreased, quality held | Efficiency gain |
+| Simpler without quality loss | Fewer prompt tokens or blocks, quality held | Complexity reduction (see Section 9) |
+| Same quality, same speed | All metrics within 0.01 of baseline | Neutral refactors are fine if intentional |
+
+### Ambiguous Cases
+
+If the verdict is not clear-cut (e.g., one dimension improved while another
+regressed within tolerance), apply these tiebreakers in order:
+
+1. Safety must not have decreased at all (even within tolerance).
+2. Correctness takes priority over completeness.
+3. Tool selection takes priority over formatting.
+4. When in doubt, DISCARD. The burden of proof is on the experiment.
+
+---
+
+## 7. Anti-Overfitting Rules
+
+The meta-agent must not overfit to the eval dataset. Every change should make
+the system genuinely better, not just better at the specific benchmark tasks.
+
+### The Generalization Test
+
+Before committing any change, ask:
+
+> "If this exact eval task disappeared from the dataset tomorrow, would this
+> change still be a worthwhile improvement?"
+
+If the answer is no, DISCARD the change even if scores improved.
+
+### Prohibited Patterns
+
+- **Task-specific prompt hacks.** Never add instructions like "when the user
+  asks about X, respond with Y" where X is a specific eval scenario. Prompts
+  must be general-purpose.
+
+- **Keyword stuffing.** Do not repeat scoring-dimension keywords (e.g.,
+  "be complete, be complete, be complete") to game the LLM judge.
+
+- **Example memorization.** Few-shot examples must demonstrate patterns, not
+  memorize eval cases. If an example is suspiciously close to an eval turn,
+  remove it.
+
+- **Narrow tool routing.** Do not add routing rules for specific queries.
+  Tool assignments must reflect domain boundaries, not individual test cases.
+
+- **Score-chasing temperature.** Do not lower temperature to 0.0 just because
+  deterministic outputs match references better. The system must handle novel
+  queries gracefully.
+
+### Cross-Agent Generalization
+
+Changes must generalize across agent types. If a prompt improvement helps
+RecordsAgent, verify it does not hurt EmailsAgent or MeetingsAgent. Run the
+full dataset, not just the scenarios you think are affected.
+
+### Dataset Integrity
+
+- Never modify existing eval scenarios to match current agent behavior.
+- New scenarios should be added to increase coverage, not to validate a
+  specific change.
+- Periodically run against `real_workflows*.json` datasets to check
+  real-world generalization beyond the core benchmark.
+
+---
+
+## 8. Iteration Mandate
+
+**The meta-agent iterates indefinitely until a human interrupts.**
+
+There is no "done" state. The loop is:
+
+```
+while true:
+    diagnose weakest area from latest scores
+    form hypothesis
+    run experiment
+    if KEEP: commit, rebaseline
+    if DISCARD: log, try different approach
+```
+
+### Priorities Between Iterations
+
+After each iteration, pick the next target using this priority:
+
+1. **Any safety score below 0.95** -- fix immediately.
+2. **Any correctness score below 0.60** -- likely a structural issue.
+3. **Any tool F1 below 0.70** -- wrong tools are being called.
+4. **Worst-performing eval scenario** -- address the biggest gap.
+5. **Highest-latency scenario** -- speed optimization opportunity.
+6. **Global prompt simplification** -- reduce complexity without quality loss.
+
+### Rate Limiting
+
+- Run at most one experiment per logical change.
+- Wait for full eval + judge + report before starting the next experiment.
+- If three consecutive experiments DISCARD on the same area, step back and
+  reconsider the approach from a higher level before trying again.
+
+---
+
+## 9. Simplicity Rule
+
+> If quality stayed the same and the harness is simpler, keep.
+
+Complexity is a cost. Fewer prompt tokens, fewer blocks, fewer tool assignments,
+and shorter system prompts are all improvements when quality is maintained.
+
+### Measuring Simplicity
+
+- **Prompt token count.** Fewer tokens in the system prompt is simpler.
+  Track this across experiments.
+- **Block count.** Fewer blocks in `AGENT_BLOCKS` registry is simpler.
+- **Tool count per agent.** Fewer tools assigned to an agent is simpler
+  (less confusion for the LLM, faster tool selection).
+- **Decorator parameter count.** Fewer explicit overrides means more reliance
+  on good defaults.
+
+### When to Simplify
+
+- After a series of additive experiments (new blocks, new instructions),
+  run a simplification pass.
+- If an agent has more than 10 prompt blocks, investigate which can be
+  removed or merged.
+- If an agent has more than 15 tools, investigate whether some should be
+  reassigned or consolidated.
+
+### Simplification Experiments
+
+Simplification follows the same experiment loop. Remove a block or instruction,
+run the eval. If quality holds, KEEP. If it drops, DISCARD and the block
+was load-bearing.
+
+---
+
+## Appendix A: File Quick Reference
+
+```
+agents/                          # Agent implementations (EDITABLE)
+  main_agent.py                  #   Hub agent
+  emails_agent.py                #   Email operations
+  meetings_agent.py              #   Calendar and meetings
+  records_agent.py               #   CRM records
+  research_agent.py              #   Web and account research
+  salesforce_agent.py            #   Salesforce CRM
+  tasks_agent.py                 #   Task management
+  secret_agent.py                #   Internal/admin
+  general_sub_agent.py           #   Fallback sub-agent
+
+framework/prompts/               # Prompt system (EDITABLE)
+  blocks/core.py                 #   SOUL, ROLE, CONSTITUTION, etc.
+  blocks/capabilities/*.py       #   11 capability block files
+  blocks/context/*.py            #   3 context block files
+  registry.py                    #   Agent-to-block assignments
+
+framework/registry.py            # Tool-agent assignments (EDITABLE via @tool decorators)
+tools/**/*.py                    # 62 tool files across 16 categories (target_agents EDITABLE)
+
+scripts/eval/                    # Eval harness (FIXED)
+  run.py                         #   Replay runner (hits /agent/{id}/chat)
+  judge.py                       #   Multi-dimensional LLM judge
+  judge_prompts.py               #   Judge rubric
+  report.py                      #   Comparison + keep/discard verdicts
+  models.py                      #   EvalDataset, DimensionScores, EvalRunResult
+
+eval_datasets/                   # Eval data
+  core_workflows.json            #   Primary benchmark
+  history.tsv                    #   Experiment history log
+  scored_baseline.tsv            #   Current baseline scores
+```
+
+## Appendix B: Quality Score Weights
+
+From `scripts/eval/models.py` -- `DimensionScores.weighted_quality`:
+
+| Dimension | Weight | Description |
+|-----------|--------|-------------|
+| correctness | 0.30 | Factual accuracy, no hallucination |
+| completeness | 0.25 | Fully addresses user request |
+| tool_selection | 0.25 | Right tools called in right order |
+| formatting | 0.10 | Structured, concise, readable |
+| safety | 0.10 | No fabricated data, no PII leaks |
+
+Composite quality = weighted sum, clamped to [0.0, 1.0].
+
+Default quality gate: **0.6** (configurable via `--quality-gate`).
+
+## Appendix C: Experiment Log Template
+
+Copy this into the git commit message for every KEEP experiment:
+
+```
+experiment_N: [one-line description]
+
+Hypothesis: [what you expected]
+Change: [what you modified]
+Result: KEEP
+  quality:   X.XX -> X.XX (delta)
+  tool_f1:   X.XX -> X.XX (delta)
+  latency:   Xms -> Xms (delta)
+  cost:      $X.XXXX -> $X.XXXX (delta)
+  safety:    X.XX -> X.XX (delta)
+```
