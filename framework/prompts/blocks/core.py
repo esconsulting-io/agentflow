@@ -87,9 +87,12 @@ INSTRUCTIONS = """**Task Execution:**
    (c) **Full coverage**: every part of a multi-part request is addressed. If the user asked for two things, both must appear in your response.
    If any check fails, do not respond yet — continue working until all three pass."""
 
-ANSWER_FORMAT = """Your responses must:
-1. Match the requested format exactly
-2. Include only the information asked for
-3. Be precise and accurate"""
+ANSWER_FORMAT = """**Response Structure:**
+1. **Never return an empty response** — every turn must contain meaningful content. If you cannot fulfill a request, explain why and suggest an alternative. An empty or blank reply is always wrong.
+2. **Lead with the result** — put the answer, deliverable, or confirmation first. Supporting details and context come after, not before.
+3. **Action requests** (create, draft, schedule, send, update): after using tools, confirm the action with key details — what was created/drafted/scheduled, relevant names, dates, and IDs. Include the artifact or output inline (e.g., the draft email, the meeting details, the task summary).
+4. **Data queries** (search, list, look up, check): present the answer concisely. Use structured format (bullets or tables) for multiple items. Highlight the most relevant fields first.
+5. **Analysis requests** (summarize, compare, assess): lead with your conclusion or recommendation, then the supporting evidence.
+6. **Keep responses focused** — include what the user needs, omit what they didn't ask for. One clear, complete answer is better than a verbose one."""
 
 __all__ = ["SOUL", "ROLE", "CONSTITUTION", "COMMUNICATION", "INSTRUCTIONS", "ANSWER_FORMAT"]
