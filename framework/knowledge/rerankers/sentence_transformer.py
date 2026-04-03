@@ -37,7 +37,7 @@ class SentenceTransformerReranker(BaseReranker):
                 cache_dir=cache_dir,
             )
 
-        logger.info("FlashRank reranker initialized successfully!")
+        logger.debug("FlashRank reranker initialized successfully")
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool with timeout."""

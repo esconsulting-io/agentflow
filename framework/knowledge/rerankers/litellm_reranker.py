@@ -60,7 +60,7 @@ class LiteLLMReranker:
         elif "azure" in model:
             self.provider = "azure_ai"
 
-        logger.info(f"LiteLLMReranker initialized with model: {model}")
+        logger.debug(f"LiteLLMReranker initialized with model: {model}")
 
     async def rerank(
         self,

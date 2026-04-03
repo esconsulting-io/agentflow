@@ -66,7 +66,7 @@ class AgentFactory:
             return
 
         cls._implementations[agent_name] = implementation_class
-        logger.info(f"Registered agent implementation: {agent_name} -> {implementation_class.__name__}")
+        logger.debug(f"Registered agent implementation: {agent_name} -> {implementation_class.__name__}")
 
     @classmethod
     async def create_from_db(cls, agent_id: str, llm_service: Any = None) -> Agent:
@@ -333,7 +333,7 @@ class AgentFactory:
                     master_agent.register_sub_agent_id(child_id)
                 if hasattr(master_agent, "register_sub_agent"):
                     master_agent.register_sub_agent(sub_agent)
-                    logger.info(f"Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'")
+                    logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'")
                 else:
                     logger.warning("Master agent missing register_sub_agent method")
 
