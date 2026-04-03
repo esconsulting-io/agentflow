@@ -296,6 +296,54 @@ def diagnose_failures(
         return json.load(f)
 
 
+def _get_tool_context(failures: list[dict]) -> str:
+    """Build tool-agent mapping context when failures involve tool selection issues.
+
+    Runs scripts.eval.tool_map to get the current mapping and filters to agents
+    referenced in the failures.
+    """
+    # Collect agent names from failures (from actual and reference tools)
+    agents_involved: set[str] = set()
+    for f in failures:
+        for tool_name in f.get("actual_tools", []) + f.get("reference_tools", []):
+            if tool_name.endswith("Agent"):
+                agents_involved.add(tool_name)
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "scripts.eval.tool_map", "--format", "json"],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            return ""
+        data = json.loads(result.stdout)
+        agent_map = data.get("agent_map", {})
+    except (OSError, json.JSONDecodeError, subprocess.TimeoutExpired):
+        return ""
+
+    lines = ["## Current Tool-Agent Mapping\n"]
+    lines.append("Tools assigned to agents involved in failures:\n")
+
+    # Always include MainAgent (it routes)
+    agents_involved.add("MainAgent")
+
+    for agent in sorted(agents_involved):
+        tools = agent_map.get(agent, [])
+        if not tools:
+            continue
+        lines.append(f"### {agent} ({len(tools)} tools)")
+        for t in sorted(tools, key=lambda x: x["name"]):
+            desc = t["description"][:100] + "..." if len(t["description"]) > 100 else t["description"]
+            lines.append(f"- `{t['name']}`: {desc}")
+            lines.append(f"  File: `{t['file']}:{t['line']}`")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
 def generate_proposal(
     failures_report: dict,
     program_md: str,
@@ -344,6 +392,13 @@ def generate_proposal(
     editable_surface = _extract_section(program_md, "## 2. Editable Surface", "## 3.")
     failure_taxonomy = _extract_section(program_md, "## 5. Failure Taxonomy", "## 6.")
 
+    # Include tool context when failures involve tool selection issues
+    tool_patterns = {"wrong_tools", "missing_tools", "unnecessary_tools"}
+    has_tool_failures = any(p["pattern"] in tool_patterns for p in patterns)
+    tool_context = ""
+    if has_tool_failures or consecutive_discards >= MAX_CONSECUTIVE_DISCARDS:
+        tool_context = _get_tool_context(failures)
+
     proposal = textwrap.dedent(f"""\
     # Meta-Loop Improvement Proposal — Iteration {iteration_num}
 
@@ -367,6 +422,8 @@ def generate_proposal(
 
     {approach_axis}
 
+    {tool_context}
+
     ## Editable Surface Reference
 
     {editable_surface[:3000] if editable_surface else "(meta/program.md not available)"}
@@ -382,7 +439,9 @@ def generate_proposal(
     3. Modify ONLY files from the editable surface (Section 2 of program.md).
     4. Do NOT modify files in the fixed boundary (Section 3 of program.md).
     5. Make the smallest change that could plausibly improve the weakest area.
-    6. After making changes, the eval pipeline will run automatically.
+    6. For tool-related failures, consider changing tool `description` or `agent` assignment
+       in the `@tool()` decorator — not just prompt blocks.
+    7. After making changes, the eval pipeline will run automatically.
     """)
 
     with open(proposal_path, "w") as f:
@@ -397,11 +456,13 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
     if consecutive_discards >= MAX_CONSECUTIVE_DISCARDS:
         return (
             f"WARNING: {consecutive_discards} consecutive discards detected. "
-            "Previous approach axis is not working. Consider:\n"
-            "- Switching to a completely different failure pattern\n"
-            "- Trying a simplification pass instead of an additive change\n"
-            "- Adjusting LLM configuration (temperature, model) rather than prompts\n"
-            "- Reviewing whether the eval dataset expectations are realistic"
+            "Previous approach axis is not working. **Switch to a different lever type**:\n"
+            "- **Tool-level changes**: Edit `description=` or `agent=` in `@tool()` decorators "
+            "in `tools/**/*.py` to fix tool selection (see tool mapping below)\n"
+            "- **LLM configuration**: Adjust temperature, reasoning_effort, or model in agent decorators\n"
+            "- **Simplification**: Remove unused prompt blocks to reduce token spend and noise\n"
+            "- **Agent capability toggles**: Try enable_planning=True or enable_reflection=True\n"
+            "- Do NOT repeat the same kind of prompt block edit that was already discarded"
         )
 
     if not patterns:
@@ -432,18 +493,33 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
         ),
         "wrong_tools": (
             f"Found {count}x wrong-tool-selection failures.\n"
-            "Levers: target_agents assignments in @tool decorators, tool_guidance block, "
-            "MainAgent routing prompt."
+            "Levers (in priority order):\n"
+            "1. **Tool descriptions** — Edit `description=` in `@tool()` decorators in `tools/**/*.py` "
+            "to make the tool's purpose clearer to the LLM\n"
+            "2. **Tool agent assignments** — Edit `agent=` in `@tool()` to move a tool to the right agent\n"
+            "3. **tool_guidance prompt block** — Adjust tool usage instructions\n"
+            "4. **MainAgent routing prompt** — Improve sub-agent delegation descriptions\n"
+            "(See tool mapping below for current assignments)"
         ),
         "missing_tools": (
             f"Found {count}x missing-tool failures.\n"
-            "Levers: target_agents assignments, tool_guidance block, enable_retrieval, "
-            "agent-specific tool instructions."
+            "Levers (in priority order):\n"
+            "1. **Tool agent assignments** — The tool may not be assigned to the agent that needs it. "
+            "Edit `agent=` in the `@tool()` decorator in `tools/**/*.py`\n"
+            "2. **Tool descriptions** — The LLM may not recognize the tool as relevant. "
+            "Edit `description=` in `@tool()`\n"
+            "3. **tool_guidance prompt block** — Add explicit instructions to use specific tools\n"
+            "4. **enable_retrieval** — Turn on KB retrieval for missing context\n"
+            "(See tool mapping below for current assignments)"
         ),
         "unnecessary_tools": (
             f"Found {count}x unnecessary-tool-call failures.\n"
-            "Levers: tool_guidance block, reasoning_effort, planning instructions, "
-            "temperature reduction."
+            "Levers (in priority order):\n"
+            "1. **Tool descriptions** — Tighten `description=` in `@tool()` to narrow when the tool "
+            "should be used (add 'Only use when...' clauses)\n"
+            "2. **tool_guidance prompt block** — Add guidance on when NOT to call tools\n"
+            "3. **reasoning_effort** — Increase to `medium` or `high` for better judgment\n"
+            "4. **Temperature** — Lower temperature for less exploratory tool calling"
         ),
         "hallucination": (
             f"Found {count}x hallucination failures.\n"
@@ -585,11 +661,21 @@ def _invoke_autonomous_agent(proposal_path: str) -> None:
 
     RULES:
     - Only modify files listed in the Editable Surface section.
-    - Do NOT modify files in the Fixed Boundary (framework/agents/, framework/database/,
-      framework/decorators/, framework/llm/, app/endpoints/, tests/, scripts/eval/, etc.).
+    - Do NOT modify files in the Fixed Boundary (framework/agents/agent.py, framework/database/,
+      framework/decorators/, framework/llm/, app/endpoints/, tests/, scripts/eval/).
     - Make the smallest change that addresses the dominant failure pattern.
     - Do not add task-specific prompt hacks or keyword-stuff scoring dimensions.
     - Use absolute imports only. Line length 120 (ruff format).
+
+    EDITABLE FILE TYPES (pick ONE lever per iteration):
+    1. Prompt blocks: framework/prompts/blocks/**/*.py (content of prompt strings)
+    2. Prompt registry: framework/prompts/registry.py (which blocks go to which agents)
+    3. Agent decorators: agents/*.py (enable_reflection, enable_planning, llm_config, description)
+    4. Tool metadata: tools/**/*.py — ONLY the @tool() decorator kwargs:
+       - description= (what the LLM sees to decide when to call the tool)
+       - agent= (which agent(s) have access to the tool)
+       - label= (display name)
+       Do NOT modify tool function bodies, parameters, or implementation logic.
 
     PROPOSAL:
     {proposal_content}

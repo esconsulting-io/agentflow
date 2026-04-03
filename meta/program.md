@@ -97,17 +97,40 @@ Which blocks compose each agent's system prompt. Single source of truth:
 Adding, removing, or reordering blocks for an agent changes what the agent
 "knows" at the system prompt level.
 
-### 2.4 Tool-Agent Assignments
+### 2.4 Tool-Agent Assignments and Tool Metadata
 
 Which tools are available to which agents:
 
 - `framework/registry.py` -- `GlobalToolRegistry` (code-based tools from
   `@tool` decorators) and `TenantToolState` (per-tenant DB assignments).
-- Each tool's `@tool` decorator specifies `target_agents=["AgentName", ...]`
+- Each tool's `@tool` decorator specifies `agent=["AgentName", ...]`
   in `tools/**/*.py`.
 
-Changing `target_agents` on a tool's decorator reassigns it. This is the
-primary lever for fixing "wrong tool selection" failures.
+**Editable tool properties** (in the `@tool()` decorator):
+
+| Property | Effect | When to change |
+|----------|--------|---------------|
+| `agent` / `target_agents` | Which agent(s) can call this tool | `wrong_tools` — tool assigned to wrong agent |
+| `description` | LLM sees this to decide when to call the tool | `wrong_tools` / `missing_tools` — misleading description |
+| `label` | Human-readable display name | `bad_format` — unclear tool name in UI |
+
+**Do NOT modify**: tool function bodies, GraphQL queries, API call logic,
+parameter schemas, return types. These are core implementation, not configuration.
+
+**Key tool files by agent**:
+
+| Agent | File | Tools |
+|-------|------|-------|
+| EmailsAgent | `tools/emails/emails_tools.py` | emails, get_email, email_threads, draft_email, send_email, manage_email, get_thread_participants |
+| MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, create_meeting, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
+| RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_contact |
+| TasksAgent | `tools/tasks/tasks_tools.py` | create_task, get_task, update_task, delete_task, toggle_task, list_tasks |
+| ResearchAgent | `tools/research/search_web.py`, `tools/research/deep_research.py` | search_web, deep_research |
+| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news |
+| Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |
+
+To introspect the current tool-agent mapping programmatically, run:
+`python -m scripts.eval.tool_map`
 
 ### 2.5 LLM Configuration
 
