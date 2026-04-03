@@ -990,7 +990,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # Flag 32 enables length normalization so scores are comparable across chunks.
         sql = f"""
             SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
-                   ts_rank_cd(content_tsvector, plainto_tsquery('english', $1), 32) as rank
+                   ts_rank_cd(content_tsvector, replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery, 32) as rank
             FROM {self.table_name}
             WHERE {where_clause}
             ORDER BY rank DESC, id ASC
