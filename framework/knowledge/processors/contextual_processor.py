@@ -117,7 +117,7 @@ class ContxtProcessor:
                     f"Summarized document ({len(document_content)} chars → {len(summary)} chars) for contextual retrieval"
                 )
                 return summary
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
             logger.warning(f"Document summarization failed, using truncated content: {e}")
 
         # Fallback: truncate rather than sending the full oversized document per-chunk
@@ -140,7 +140,7 @@ class ContxtProcessor:
             async with semaphore:
                 try:
                     return await self._generate_context_for_chunk(document_text, chunk)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
                     logger.warning(
                         "Context generation failed for chunk %s of document %s: %s",
                         getattr(chunk, "chunk_index", "?"),

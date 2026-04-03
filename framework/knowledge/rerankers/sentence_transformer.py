@@ -27,7 +27,7 @@ class SentenceTransformerReranker(BaseReranker):
         # FlashRank expects valid model identifiers; fall back to a known working default if needed
         try:
             self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — model init; falls back to smaller model
             logger.warning(
                 f"Failed to initialize reranker with '{model_name}': {e}. Falling back to 'ms-marco-TinyBERT-L-2-v2'"
             )
@@ -37,7 +37,7 @@ class SentenceTransformerReranker(BaseReranker):
                 cache_dir=cache_dir,
             )
 
-        logger.info("FlashRank reranker initialized successfully!")
+        logger.debug("FlashRank reranker initialized successfully")
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool with timeout."""

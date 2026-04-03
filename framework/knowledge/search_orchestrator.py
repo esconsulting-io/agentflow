@@ -172,7 +172,7 @@ class QueryProcessor:
                 pipeline.add_processor(MultiQueryProcessor(config=multi_config))
                 processors_added.append("multi_query")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — query processors are optional enhancements; degrade to original query
             logger.warning(f"Failed to initialize query processors: {e}")
             return [query]
 
@@ -202,7 +202,7 @@ class QueryProcessor:
             else:
                 return [query]
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — pipeline processing is optional; degrade to original query
             logger.warning(f"Pipeline processing failed, using original query: {e}")
             return [query]
 
@@ -279,7 +279,7 @@ class SearchExecutor:
         async def _safe_embed_query(q: str) -> list[float] | None:
             try:
                 return await self.kb.embedder.embed_query(q)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — pre-embed for dedup; query will be embedded later if needed
                 logger.warning(f"Failed to pre-embed query for deduplication: {e}")
                 return None
 
@@ -504,13 +504,7 @@ class ResultProcessor:
         """Sort results by score and apply initial limiting."""
 
         # Deterministic sort: score desc, document id asc
-        def _doc_id(result: SearchResult) -> str:
-            try:
-                return str(getattr(result.document, "id", ""))
-            except Exception:
-                return ""
-
-        results.sort(key=lambda r: (-float(r.score or 0.0), _doc_id(r)))
+        results.sort(key=lambda r: (-float(r.score or 0.0), str(getattr(r.document, "id", ""))))
 
         # Keep extra results for potential reranking (3x if reranker configured)
         expansion_factor = RERANKER_EXPANSION_FACTOR if self.kb.reranker else 1

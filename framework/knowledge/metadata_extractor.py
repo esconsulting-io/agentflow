@@ -393,7 +393,7 @@ class MetadataExtractor:
             # Simple readability approximation
             score = 206.835 - (1.015 * avg_words_per_sentence) - (84.6 * avg_chars_per_word / avg_words_per_sentence)
             return max(0.0, min(100.0, score))
-        except Exception:
+        except (ZeroDivisionError, ValueError):
             return 0.0
 
     async def _extract_pdf_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
@@ -455,7 +455,7 @@ class MetadataExtractor:
                 parts = content.split("---", 2)
                 if len(parts) >= 3:
                     frontmatter = yaml.safe_load(parts[1])
-            except Exception:
+            except Exception:  # noqa: BLE001 — yaml may not be installed; various parse errors possible
                 pass
 
         # Extract structure
@@ -469,18 +469,15 @@ class MetadataExtractor:
 
         # Extract meta tags
         meta_data = {}
-        try:
-            import re
+        import re
 
-            # Extract meta tags
-            meta_pattern = r'<meta[^>]+name=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']'
-            for match in re.finditer(meta_pattern, content, re.IGNORECASE):
-                name = match.group(1).lower()
-                content_val = match.group(2)
-                if name in ["description", "keywords", "author"]:
-                    meta_data[name] = content_val
-        except Exception:
-            pass
+        # Extract meta tags
+        meta_pattern = r'<meta[^>]+name=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']'
+        for match in re.finditer(meta_pattern, content, re.IGNORECASE):
+            name = match.group(1).lower()
+            content_val = match.group(2)
+            if name in ["description", "keywords", "author"]:
+                meta_data[name] = content_val
 
         return {**structure, **meta_data, "extraction_method": "html_parser"}
 

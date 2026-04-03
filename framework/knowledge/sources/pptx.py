@@ -126,7 +126,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                     }
                 )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
                 logger.error(f"Error loading PowerPoint file {file_path}: {e}")
                 continue
 
@@ -156,7 +156,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                     else:
                         logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
         # Step 3: Chunk and yield documents
@@ -183,6 +183,6 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                         },
                     )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
                 logger.error(f"Error processing PowerPoint file {file_data['path']}: {e}")
                 continue

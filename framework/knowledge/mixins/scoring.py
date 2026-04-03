@@ -34,7 +34,7 @@ def apply_freshness_boost(
                 dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
                 age_days = max((now - dt).total_seconds() / 86400.0, 0.0)
                 score *= math.exp(-decay_lambda * age_days)
-            except Exception:
+            except (ValueError, TypeError):
                 pass
         boosted.append((doc, score))
 

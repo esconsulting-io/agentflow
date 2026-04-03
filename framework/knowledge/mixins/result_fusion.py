@@ -29,87 +29,80 @@ async def apply_maximal_marginal_relevance(
     if not results or len(results) <= 1 or not embedder:
         return results[:top_k] if top_k else results
 
-    try:
-        docs = [doc for doc, _ in results]
-        embedding_dim = len(query_embedding)
+    docs = [doc for doc, _ in results]
+    embedding_dim = len(query_embedding)
 
-        # Build doc embeddings, preferring cached embeddings from metadata
-        doc_embeddings = []
-        for doc in docs:
-            cached_embedding = doc.metadata.get("embedding")
-            if cached_embedding and len(cached_embedding) == embedding_dim:
-                doc_embeddings.append(cached_embedding)
-            else:
-                doc_embeddings.append(None)
+    # Build doc embeddings, preferring cached embeddings from metadata
+    doc_embeddings = []
+    for doc in docs:
+        cached_embedding = doc.metadata.get("embedding")
+        if cached_embedding and len(cached_embedding) == embedding_dim:
+            doc_embeddings.append(cached_embedding)
+        else:
+            doc_embeddings.append(None)
 
-        # Batch-embed all documents that lack cached embeddings
-        docs_to_embed_indices = [i for i, emb in enumerate(doc_embeddings) if emb is None]
-        if docs_to_embed_indices:
-            try:
-                texts = [docs[i].content[:10000] for i in docs_to_embed_indices]
-                batch_embeddings = await embedder.embed_documents(texts)
-                for idx, emb in zip(docs_to_embed_indices, batch_embeddings, strict=False):
-                    doc_embeddings[idx] = emb
-            except Exception as e:
-                logger.warning(f"Batch embedding for MMR failed, using zero vectors: {e}")
-            for i in range(len(doc_embeddings)):
-                if doc_embeddings[i] is None:
-                    doc_embeddings[i] = [0.0] * embedding_dim
+    # Batch-embed all documents that lack cached embeddings
+    docs_to_embed_indices = [i for i, emb in enumerate(doc_embeddings) if emb is None]
+    if docs_to_embed_indices:
+        texts = [docs[i].content[:10000] for i in docs_to_embed_indices]
+        batch_embeddings = await embedder.embed_documents(texts)
+        for idx, emb in zip(docs_to_embed_indices, batch_embeddings, strict=False):
+            doc_embeddings[idx] = emb
+        for i in range(len(doc_embeddings)):
+            if doc_embeddings[i] is None:
+                doc_embeddings[i] = [0.0] * embedding_dim
 
-        query_emb = np.array(query_embedding)
-        query_norm = np.linalg.norm(query_emb)
-        if query_norm == 0:
-            return results[:top_k] if top_k else results
-
-        selected_docs = []
-        remaining_indices = list(range(len(results)))
-        mmr_scores = []
-
-        while remaining_indices and (top_k is None or len(selected_docs) < top_k):
-            best_score = -float("inf")
-            best_idx = None
-
-            for idx in remaining_indices:
-                doc_emb = np.array(doc_embeddings[idx])
-                doc_norm = np.linalg.norm(doc_emb)
-                relevance = 0.0 if doc_norm == 0 else float(np.dot(query_emb, doc_emb) / (query_norm * doc_norm))
-
-                max_similarity = 0.0
-                if selected_docs:
-                    for s in selected_docs:
-                        s_emb = np.array(doc_embeddings[s])
-                        s_norm = np.linalg.norm(s_emb)
-                        if doc_norm > 0 and s_norm > 0:
-                            sim = float(np.dot(doc_emb, s_emb) / (doc_norm * s_norm))
-                            if sim > max_similarity:
-                                max_similarity = sim
-
-                mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
-
-                if mmr_score > best_score:
-                    best_score = mmr_score
-                    best_idx = idx
-
-            if best_idx is not None:
-                selected_docs.append(best_idx)
-                remaining_indices.remove(best_idx)
-                mmr_scores.append(best_score)
-
-        mmr_results = []
-        for i, doc_idx in enumerate(selected_docs):
-            doc, original_score = results[doc_idx]
-            doc.metadata = {
-                **doc.metadata,
-                "mmr_score": float(mmr_scores[i]),
-                "mmr_lambda": lambda_param,
-                "original_score": original_score,
-            }
-            mmr_results.append((doc, mmr_scores[i]))
-
-        return mmr_results
-    except Exception as e:
-        logger.warning(f"MMR failed: {e}")
+    query_emb = np.array(query_embedding)
+    query_norm = np.linalg.norm(query_emb)
+    if query_norm == 0:
         return results[:top_k] if top_k else results
+
+    selected_docs = []
+    remaining_indices = list(range(len(results)))
+    mmr_scores = []
+
+    while remaining_indices and (top_k is None or len(selected_docs) < top_k):
+        best_score = -float("inf")
+        best_idx = None
+
+        for idx in remaining_indices:
+            doc_emb = np.array(doc_embeddings[idx])
+            doc_norm = np.linalg.norm(doc_emb)
+            relevance = 0.0 if doc_norm == 0 else float(np.dot(query_emb, doc_emb) / (query_norm * doc_norm))
+
+            max_similarity = 0.0
+            if selected_docs:
+                for s in selected_docs:
+                    s_emb = np.array(doc_embeddings[s])
+                    s_norm = np.linalg.norm(s_emb)
+                    if doc_norm > 0 and s_norm > 0:
+                        sim = float(np.dot(doc_emb, s_emb) / (doc_norm * s_norm))
+                        if sim > max_similarity:
+                            max_similarity = sim
+
+            mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
+
+            if mmr_score > best_score:
+                best_score = mmr_score
+                best_idx = idx
+
+        if best_idx is not None:
+            selected_docs.append(best_idx)
+            remaining_indices.remove(best_idx)
+            mmr_scores.append(best_score)
+
+    mmr_results = []
+    for i, doc_idx in enumerate(selected_docs):
+        doc, original_score = results[doc_idx]
+        doc.metadata = {
+            **doc.metadata,
+            "mmr_score": float(mmr_scores[i]),
+            "mmr_lambda": lambda_param,
+            "original_score": original_score,
+        }
+        mmr_results.append((doc, mmr_scores[i]))
+
+    return mmr_results
 
 
 class ReciprocalRankFusion:

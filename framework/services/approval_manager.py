@@ -39,7 +39,7 @@ class ApprovalManager:
         self.approval_stats: dict[str, ApprovalStats] = {}
         self.auto_approval_cache: set[str] = set()
         self.default_config = ApprovalConfig()
-        logger.info("ApprovalManager initialized")
+        logger.debug("ApprovalManager initialized")
 
     async def register_pending_request(
         self,

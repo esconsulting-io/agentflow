@@ -244,11 +244,13 @@ class DatabaseInterface(ABC):
         parent_call_id: str | None = "__unset__",
         limit: int | None = None,
         offset: int = 0,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq ASC.
 
         If parent_call_id is "__unset__", no parent_call_id filter is applied.
         If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
+        If min_seq is provided, only parts with seq > min_seq are returned.
         """
         pass
 

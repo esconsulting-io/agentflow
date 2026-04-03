@@ -260,7 +260,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             agent_tools = global_tool_registry.get_tools_for_agent(self.name)
             tools_registered = self._register_tools(agent_tools)
             if tools_registered > 0:
-                logger.info(f"Registered {tools_registered} tools for '{self.name}'")
+                logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
         except Exception as e:
             logger.warning(f"Failed to register agent-specific tools for '{self.name}': {e}")
 

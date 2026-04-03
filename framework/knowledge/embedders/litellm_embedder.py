@@ -63,7 +63,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
 
-        logger.info(f"LiteLLMEmbedder initialized with model: {model}")
+        logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
 
     def _check_input_type_support(self, model: str) -> bool:
         """
@@ -99,9 +99,9 @@ class LiteLLMEmbedder(BaseEmbedder):
 
                 if test_response.data and len(test_response.data) > 0:
                     self._embedding_dim = len(test_response.data[0]["embedding"])
-                    logger.info(f"LiteLLM embedder ready: {self.model} (dim={self._embedding_dim})")
+                    logger.debug(f"LiteLLM embedder ready: {self.model} (dim={self._embedding_dim})")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — probe call to detect embedding dimension; external API
                 logger.warning(f"Failed to initialize LiteLLM embedder: {e}")
                 # Set default dimension based on model
                 if "text-embedding-3-small" in self.model or "text-embedding-ada-002" in self.model:

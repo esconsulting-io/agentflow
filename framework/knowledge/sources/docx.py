@@ -134,7 +134,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                     }
                 )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
                 logger.error(f"Error loading DOCX file {file_path}: {e}")
                 continue
 
@@ -164,7 +164,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                     else:
                         logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
         # Step 3: Chunk and yield documents
@@ -191,6 +191,6 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                         },
                     )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
                 logger.error(f"Error processing DOCX file {file_data['path']}: {e}")
                 continue

@@ -273,11 +273,13 @@ class ConversationService:
         parent_call_id: str | None = "__unset__",
         limit: int | None = None,
         offset: int = 0,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
+        If min_seq is provided, only parts with seq > min_seq are returned.
         """
         db = await get_database()
         return await db.get_conversation_parts(
@@ -285,6 +287,7 @@ class ConversationService:
             parent_call_id=parent_call_id,
             limit=limit,
             offset=offset,
+            min_seq=min_seq,
         )
 
     @staticmethod

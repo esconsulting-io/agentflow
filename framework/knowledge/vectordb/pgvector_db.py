@@ -5,13 +5,6 @@ This implementation integrates PostgreSQL with the pgvector extension as a
 vector database backend, while reusing the HybridSearchMixin to provide
 keyword search via PostgreSQL full-text search (FTS), result fusion, and
 context-window features consistent with other backends.
-
-Notes:
-- We use asyncpg for async operations.
-- On initialization, we ensure the vector extension and required tables/indexes
-  exist. These operations are idempotent.
-- Embeddings are stored as pgvector type with cosine distance.
-- Keyword search uses PostgreSQL FTS (tsvector/tsquery) for persistent, scalable search.
 """
 
 from __future__ import annotations
@@ -32,6 +25,11 @@ from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+_shared_pools: dict[str, asyncpg.Pool] = {}
+_shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
+_shared_pool_lock = asyncio.Lock()
+_SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "10"))
 
 
 class PGVectorDB(BaseVectorDB, HybridSearchMixin):
@@ -68,7 +66,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
 
         self._pool: asyncpg.Pool | None = None
-        self._pool_loop = None  # Track owning event loop for the pool
         self.table_name = table_name
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
@@ -101,13 +98,29 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
-        # Recreate pool if missing or bound to a different event loop (pytest may change loops per test)
-        if self._pool is None or self._pool_loop is not current_loop:
-            if self._pool is not None:
+        dsn = self._dsn
+        cached = _shared_pools.get(dsn)
+        cached_loop = _shared_pool_loops.get(dsn)
+
+        if cached is not None and cached_loop is current_loop:
+            self._pool = cached
+            return
+
+        async with _shared_pool_lock:
+            cached = _shared_pools.get(dsn)
+            cached_loop = _shared_pool_loops.get(dsn)
+            if cached is not None and cached_loop is current_loop:
+                self._pool = cached
+                return
+
+            if cached is not None:
                 with contextlib.suppress(Exception):
-                    await self._pool.close()
-            self._pool = await asyncpg.create_pool(dsn=self._dsn, min_size=1, max_size=5)
-            self._pool_loop = current_loop
+                    await cached.close()
+
+            pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=_SHARED_POOL_MAX_SIZE)
+            _shared_pools[dsn] = pool
+            _shared_pool_loops[dsn] = current_loop
+            self._pool = pool
 
     @staticmethod
     def _parse_row_metadata(row: dict, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -120,7 +133,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if isinstance(md_raw, str):
             try:
                 md = json.loads(md_raw)
-            except Exception:
+            except (json.JSONDecodeError, TypeError):
                 md = {}
         else:
             md = md_raw if isinstance(md_raw, dict) else {}
@@ -169,21 +182,18 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             )
 
             await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
-            with contextlib.suppress(Exception):
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx ON {self.table_name}(kb_id, document_id, chunk_index);"
-                )
-            with contextlib.suppress(Exception):
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx ON {self.table_name}(kb_id, source_file, chunk_index);"
-                )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx ON {self.table_name}(kb_id, document_id, chunk_index);"
+            )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx ON {self.table_name}(kb_id, source_file, chunk_index);"
+            )
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_meta ON {self.table_name} USING GIN (chunk_metadata);"
             )
-            with contextlib.suppress(Exception):
-                await conn.execute(
-                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts ON {self.table_name} USING GIN (content_tsvector);"
-                )
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_fts ON {self.table_name} USING GIN (content_tsvector);"
+            )
 
             # Create vector index for ANN search
             await self._create_vector_index(conn)
@@ -191,78 +201,25 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             # Create additional vector columns for configured fields
             for field in set(self.additional_vector_fields):
                 col = f"{field}_embedding"
-                with contextlib.suppress(Exception):
-                    await conn.execute(
-                        f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} VECTOR{vec_dim_clause};"
-                    )
-                with contextlib.suppress(Exception):
-                    await conn.execute(
-                        f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_ivf ON {self.table_name} USING ivfflat ({col} vector_cosine_ops) WITH (lists = 100);"
-                    )
+                await conn.execute(
+                    f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} VECTOR{vec_dim_clause};"
+                )
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_hnsw "
+                    f"ON {self.table_name} USING hnsw ({col} vector_cosine_ops) "
+                    f"WITH (m = 24, ef_construction = 200);"
+                )
 
     async def _create_vector_index(self, conn) -> None:
-        """
-        Create optimal vector index for ANN search.
+        """Create HNSW vector index for ANN search."""
+        index_name = f"idx_{self.table_name}_emb_hnsw"
 
-        Tries HNSW first (better performance), falls back to IVFFlat if unavailable.
-        """
-        index_name_hnsw = f"idx_{self.table_name}_emb_hnsw"
-        index_name_ivf = f"idx_{self.table_name}_emb_ivf"
-
-        # Check if HNSW index already exists
-        index_exists = await conn.fetchval(f"""
-            SELECT EXISTS (
-                SELECT 1 FROM pg_indexes
-                WHERE indexname = '{index_name_hnsw}'
-            );
+        await conn.execute(f"""
+            CREATE INDEX IF NOT EXISTS {index_name}
+            ON {self.table_name}
+            USING hnsw (embedding vector_cosine_ops)
+            WITH (m = 24, ef_construction = 200);
         """)
-
-        # Try HNSW first (better recall and performance)
-        try:
-            if not index_exists:
-                logger.info(f"Creating HNSW index for {self.table_name}...")
-
-            await conn.execute(f"""
-                CREATE INDEX IF NOT EXISTS {index_name_hnsw}
-                ON {self.table_name}
-                USING hnsw (embedding vector_cosine_ops)
-                WITH (m = 24, ef_construction = 200);
-            """)
-
-            if not index_exists:
-                logger.info("HNSW index created successfully")
-            else:
-                logger.debug(f"HNSW index already exists for {self.table_name}")
-            return
-        except Exception as e:
-            logger.warning(f"HNSW index creation failed (may not be supported): {e}")
-
-        # Fall back to IVFFlat
-        try:
-            # Calculate optimal lists parameter based on dataset size
-            count_result = await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
-            total_records = count_result or 0
-
-            # Dynamic lists calculation (from Agno)
-            if total_records < 1000:
-                num_lists = max(int(total_records / 100), 1)
-            elif total_records < 1000000:
-                num_lists = max(int(total_records / 1000), 1)
-            else:
-                from math import sqrt
-
-                num_lists = max(int(sqrt(total_records)), 1)
-
-            logger.info(f"Creating IVFFlat index with {num_lists} lists for {total_records} records...")
-            await conn.execute(f"""
-                CREATE INDEX IF NOT EXISTS {index_name_ivf}
-                ON {self.table_name}
-                USING ivfflat (embedding vector_cosine_ops)
-                WITH (lists = {num_lists});
-            """)
-            logger.info("IVFFlat index created successfully")
-        except Exception as e:
-            logger.warning(f"Vector index creation failed: {e}")
 
     async def fetch_document_chunks(self, document_id: str) -> list[Document]:
         """
@@ -357,7 +314,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 center_index = int(idx_str)
                 base_prefix = f"{kb_part}:{doc_uuid}"
                 ids = [f"{base_prefix}:{i}" for i in range(max(center_index - window, 0), center_index + window + 1)]
-            except Exception:
+            except (ValueError, IndexError):
                 ids = []
         elif "_" in chunk_id:
             # Legacy underscore format: <prefix>_<index>
@@ -365,7 +322,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 prefix, idx_str = chunk_id.rsplit("_", 1)
                 center_index = int(idx_str)
                 ids = [f"{prefix}_{i}" for i in range(max(center_index - window, 0), center_index + window + 1)]
-            except Exception:
+            except (ValueError, IndexError):
                 ids = []
         else:
             ids = []
@@ -390,7 +347,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             if "chunk_index" not in md:
                 try:
                     md["chunk_index"] = int(r["id"].rsplit(":" if ":" in r["id"] else "_", 1)[1])
-                except Exception:
+                except (ValueError, IndexError):
                     pass
             docs.append(Document(id=r["id"], content=r["content"], metadata=md))
         return docs
@@ -482,17 +439,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     updates = []
                     for i, emb in enumerate(title_embeddings):
                         updates.append((canonical_ids[i], emb))
-                    try:
-                        # Ensure we cast to vector explicitly
-                        updates_vec = [
-                            (doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates
-                        ]
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates_vec,
-                        )
-                    except Exception:
-                        logger.warning("Failed to update title embeddings for %s", col, exc_info=True)
+                    updates_vec = [
+                        (doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates
+                    ]
+                    await conn.executemany(
+                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                        updates_vec,
+                    )
 
             # Update generic additional field embeddings
             if additional_field_embeddings:
@@ -503,16 +456,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     updates = []
                     for i, emb in enumerate(embs):
                         updates.append((canonical_ids[i], emb))
-                    try:
-                        updates_vec = [
-                            (doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates
-                        ]
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates_vec,
-                        )
-                    except Exception:
-                        logger.warning("Failed to update field embeddings for %s", col, exc_info=True)
+                    updates_vec = [
+                        (doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates
+                    ]
+                    await conn.executemany(
+                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                        updates_vec,
+                    )
 
     # Incremental update methods for document-level operations
     async def add_document_chunks(
@@ -642,11 +592,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
                         updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
-                    with contextlib.suppress(Exception):
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
+                    await conn.executemany(
+                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                        updates,
+                    )
 
             # Update generic additional field embeddings
             if additional_field_embeddings:
@@ -658,11 +607,10 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
                         updates.append((canonical_id, "[" + ", ".join(str(float(x)) for x in (emb or [])) + "]"))
-                    with contextlib.suppress(Exception):
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
+                    await conn.executemany(
+                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                        updates,
+                    )
 
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
 
@@ -989,23 +937,18 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 async with conn.transaction():
                     await conn.execute(f"SET LOCAL hnsw.ef_search = {int(_ef_search)}")
                     rows = await conn.fetch(sql_final, *bind_params)
-                unfiltered: list[tuple[Document, float]] = []
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
                     md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
                     if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                         continue
-                    doc = Document(id=row["id"], content=row["content"], metadata=md)
-                    unfiltered.append((doc, similarity))
                     if similarity >= threshold:
+                        doc = Document(id=row["id"], content=row["content"], metadata=md)
                         results.append((doc, similarity))
             except Exception as e:
                 logger.error(f"PGVector semantic search failed: {e}", exc_info=True)
-                return []
+                raise
 
-        # If threshold filtered out everything, fall back to returning top_k best matches
-        if not results and unfiltered:
-            results = unfiltered[: top_k if top_k and top_k > 0 else len(unfiltered)]
         return results
 
     async def _keyword_search(
@@ -1029,7 +972,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             return []
 
         params: list[Any] = [query.strip()]
-        where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)"]
+        where_parts: list[str] = [
+            "content_tsvector @@ replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery"
+        ]
 
         if self.kb_id:
             params.append(self.kb_id)
@@ -1045,7 +990,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # Flag 32 enables length normalization so scores are comparable across chunks.
         sql = f"""
             SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
-                   ts_rank_cd(content_tsvector, websearch_to_tsquery('english', $1), 32) as rank
+                   ts_rank_cd(content_tsvector, replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery, 32) as rank
             FROM {self.table_name}
             WHERE {where_clause}
             ORDER BY rank DESC, id ASC
@@ -1079,7 +1024,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
-                return []
+                raise
 
         return results
 
@@ -1161,7 +1106,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     sim = float(row["similarity"]) if row["similarity"] is not None else 0.0
                     if sim > 0.0:
                         results[row["id"]] = sim
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — supplementary field scores; return empty on DB failure
                 logger.warning(f"PG get_field_scores failed for field={field}: {e}")
         return results
 
@@ -1178,7 +1123,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 else:
                     row = await conn.fetchrow(f"SELECT COUNT(*) AS c FROM {self.table_name}")
                 return int(row["c"]) if row and row["c"] is not None else 0
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — diagnostic; return 0 on DB failure
                 logger.warning(f"PG document_count failed: {e}")
                 return 0
 
@@ -1201,7 +1146,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     return None  # type: ignore
                 md = self._parse_row_metadata(row)
                 return Document(id=row["id"], content=row["content"], metadata=md)
-            except Exception:
+            except Exception:  # noqa: BLE001 — called in loops; one failed fetch shouldn't crash context expansion
                 return None  # type: ignore
 
     async def search(
@@ -1256,7 +1201,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 if is_date_field and isinstance(v, str):
                     try:
                         return datetime.date.fromisoformat(v)
-                    except Exception:
+                    except ValueError:
                         return v
                 return v
 
@@ -1375,7 +1320,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         }
                     )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — diagnostic stats collection
             logger.warning(f"Failed to get PGVector stats: {e}")
             pgvector_stats = {
                 "total_documents": 0,
@@ -1391,9 +1336,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         Clean up database connection pool and unregister from resource manager.
         """
         try:
-            if self._pool:
-                await self._pool.close()
-                self._pool = None
+            self._pool = None
 
             # Unregister from resource manager
             from framework.knowledge.internals.resource_utils import resource_manager
@@ -1402,6 +1345,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
             logger.debug(f"PGVector database connection closed for KB {self.kb_id}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — teardown; don't mask other cleanup errors
             logger.error(f"Error during PGVector database cleanup: {e}")
             # Don't re-raise to avoid masking other cleanup errors
