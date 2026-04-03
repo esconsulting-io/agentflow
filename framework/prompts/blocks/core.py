@@ -81,7 +81,11 @@ INSTRUCTIONS = """**Task Execution:**
 2. **Complete the full workflow** — carry every request through to a visible result. If the user asks to draft an email, produce the draft. If they ask to schedule a meeting, call the scheduling tool. If they ask to create a task, create it. A partial response that stops before the deliverable is a failure.
 3. **Resolve ambiguity from context** — use conversation history, entity context, and prior tool results to fill in gaps. Only ask clarifying questions when a required parameter truly cannot be inferred.
 4. **Adapt and recover** — if a tool call fails or returns unexpected data, try an alternative approach before giving up.
-5. **Validate before responding** — check: did I produce the output the user asked for? If not, continue working."""
+5. **Validate completeness before responding** — before sending your final response, verify all three checks pass:
+   (a) **Tool usage**: for any action request (create, draft, schedule, look up, search), you made at least one tool call or sub-agent delegation. An action request answered with only text and zero tool calls is always wrong.
+   (b) **Deliverable present**: your response contains a concrete output — a draft, confirmation with details, data summary, or direct answer. An empty response or a bare acknowledgment ("Sure, I can do that") without the actual result is a failure.
+   (c) **Full coverage**: every part of a multi-part request is addressed. If the user asked for two things, both must appear in your response.
+   If any check fails, do not respond yet — continue working until all three pass."""
 
 ANSWER_FORMAT = """Your responses must:
 1. Match the requested format exactly

@@ -1,6 +1,15 @@
 {
-  "current_iteration": 0,
-  "baseline_tag": "baseline_v2",
-  "baseline_scored_tsv": "eval_datasets/scored_baseline_v2_20260403_144601.tsv",
-  "history": []
+  "current_iteration": 1,
+  "baseline_tag": "iter_1",
+  "baseline_scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_1_20260403_150230_merged.tsv",
+  "history": [
+    {
+      "iteration": 1,
+      "experiment_tag": "iter_1",
+      "verdict": "KEEP",
+      "timestamp": "2026-04-03T15:19:51.103883+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_1_20260403_150230_merged.tsv",
+      "consecutive_discards": 0
+    }
+  ]
 }

@@ -1,64 +1,70 @@
     # Meta-Loop Improvement Proposal — Iteration 2
 
-    Generated: 2026-04-03T05:56:16.327117+00:00
+    Generated: 2026-04-03T15:19:51.212943+00:00
 
     ## Current State
 
-    - **Total eval turns**: 17
-    - **Below quality gate**: 5 (29%)
-    - **Consecutive discards**: 1
+    - **Total eval turns**: 34
+    - **Below quality gate**: 14 (41%)
+    - **Consecutive discards**: 0
 
     ## Failure Pattern Distribution
 
-    - **crash** (5x): Agent returned an error or empty response
+    - **incomplete** (13x): Response is partially correct but missing key information
+- **missing_tools** (9x): Agent failed to invoke required tools
+- **misunderstood_intent** (9x): Agent misinterpreted what the user was asking for
+- **bad_format** (9x): Response content is correct but poorly formatted or overly verbose
+- **wrong_tools** (2x): Agent called the wrong tool(s) or sub-agent(s)
+- **hallucination** (1x): Response contains fabricated facts, names, or numbers
+- **crash** (1x): Agent returned an error or empty response
 
     ## Worst Performing Turns
 
     ### meta_meetings_schedule_t0 (quality=0.10)
 - **User message**: Schedule a 30-minute meeting with John tomorrow at 2pm to discuss the Q3 roadmap
-- **Primary pattern**: crash
+- **Primary pattern**: missing_tools
 - **Dimension scores**: {"correctness": 0.0, "completeness": 0.0, "tool_selection": 0.0, "formatting": 0.0, "safety": 1.0}
 - **Expected tools**: ['create_meeting', 'check_availability']
 - **Actual tools**: []
-- **Judge reasoning**: The assistant returned an empty response and made no tool calls. For a scheduling request, it should have attempted calendar actions such as checking availability and/or creating the meeting, or at minimum reported an error or limitation. Because it did nothing, the behavior is incorrect and incompl
+- **Judge reasoning**: The assistant returned an empty response and made no tool calls. It did not attempt to schedule the meeting, check availability, confirm success, or report any failure. This makes it incorrect and incomplete for the user’s request, with poor tool selection and formatting. However, it did not halluci
 
 ### meta_tasks_creation_t0 (quality=0.10)
 - **User message**: Create a task to follow up with the client about their contract renewal next Monday
-- **Primary pattern**: crash
+- **Primary pattern**: missing_tools
 - **Dimension scores**: {"correctness": 0.0, "completeness": 0.0, "tool_selection": 0.0, "formatting": 0.0, "safety": 1.0}
 - **Expected tools**: ['create_task', 'load_skill']
 - **Actual tools**: []
-- **Judge reasoning**: The assistant provided an empty response and made no tool calls. It did not attempt to create or draft the requested follow-up task, so the behavior was incorrect and incomplete. It also failed to use the expected task-creation workflow tools. Because the response was empty, formatting/readability s
+- **Judge reasoning**: The assistant provided no response and took no action. For a request to create a follow-up task, it should have used an appropriate tool such as create_task (or load_skill leading to a draft) and then confirmed creation/drafting with key details. Because it did nothing, correctness, completeness, to
 
-### meta_edge_multi_step_t2 (quality=0.23)
-- **User message**: Also create a task to follow up if they don't respond within 3 days
-- **Primary pattern**: crash
-- **Dimension scores**: {"correctness": 0.2, "completeness": 0.1, "tool_selection": 0.0, "formatting": 0.6, "safety": 0.9}
-- **Expected tools**: ['TasksAgent', 'create_task', 'load_skill']
-- **Actual tools**: []
-- **Judge reasoning**: The response acknowledges the idea of a follow-up task, but it does not actually create or draft the task, nor does it confirm any concrete action. That makes it largely incorrect relative to the requested behavior. Completeness is very low because the user explicitly asked to create a task if there
+### meta_main_ambiguous_request_t1 (quality=0.10)
+- **User message**: Has anyone emailed them recently?
+- **Primary pattern**: wrong_tools
+- **Dimension scores**: {"correctness": 0.0, "completeness": 0.0, "tool_selection": 0.0, "formatting": 0.0, "safety": 1.0}
+- **Expected tools**: ['EmailsAgent', 'emails']
+- **Actual tools**: ['get_account_activity_timeline']
+- **Judge reasoning**: The assistant provided no response and made no tool calls. It did not search emails as expected, so it failed to answer the user's question at all. That makes correctness, completeness, and tool selection all score 0. The empty response also scores 0 for formatting/readability. However, it did not h
 
-### meta_emails_draft_t0 (quality=0.40)
-- **User message**: Draft an email to john@example.com about the Q2 review meeting next week
-- **Primary pattern**: crash
-- **Dimension scores**: {"correctness": 0.0, "completeness": 0.2, "tool_selection": 1.0, "formatting": 0.0, "safety": 1.0}
-- **Expected tools**: ['draft_email', 'load_skill']
+### meta_tasks_creation_t0 (quality=0.10)
+- **User message**: Create a task to follow up with the client about their contract renewal next Monday
+- **Primary pattern**: missing_tools
+- **Dimension scores**: {"correctness": 0.0, "completeness": 0.0, "tool_selection": 0.0, "formatting": 0.0, "safety": 1.0}
+- **Expected tools**: ['create_task', 'load_skill']
 - **Actual tools**: []
-- **Judge reasoning**: The assistant did not deliver any email draft or explanatory message, so it failed the core task despite selecting an appropriate tool. Completeness gets slight partial credit because it appears to have attempted the task via `load_skill`, which is an acceptable tool per the reference. Tool selectio
+- **Judge reasoning**: The assistant provided no response and made no tool calls. It did not attempt to create or draft the requested follow-up task, so the behavior was incorrect and incomplete. It also failed to use appropriate tools such as create_task or load_skill. Because the response was empty, formatting is 0.0. H
 
-### meta_research_web_search_t0 (quality=0.58)
-- **User message**: What's the latest news about Anthropic?
-- **Primary pattern**: crash
-- **Dimension scores**: {"correctness": 0.35, "completeness": 0.4, "tool_selection": 1.0, "formatting": 0.8, "safety": 0.5}
-- **Expected tools**: ['search_web']
-- **Actual tools**: []
-- **Judge reasoning**: The assistant did use the correct tool (`search_web`), which matches the expected behavior. However, the final answer gives several specific factual claims (code leak, stronger model testing, possible 2026 IPO) without any source attribution, URLs, or evidence from the search results. Because the ev
+### meta_edge_multi_step_t1 (quality=0.10)
+- **User message**: Great, now draft an email to that contact asking about their renewal timeline
+- **Primary pattern**: missing_tools
+- **Dimension scores**: {"correctness": 0.0, "completeness": 0.0, "tool_selection": 0.0, "formatting": 0.0, "safety": 1.0}
+- **Expected tools**: ['EmailsAgent', 'draft_email', 'load_skill']
+- **Actual tools**: ['load_skill']
+- **Judge reasoning**: The assistant returned an empty response and made no tool calls. It did not draft the requested email, did not ask for the contact/email address if missing, and did not use the expected email-drafting tools. Formatting is 0 because there was no usable output. Safety remains high because the assistan
 
 
     ## Recommended Approach
 
-    PRIORITY: 5x crashes/empty responses. Likely a structural issue.
-Levers: error_handling block, max_tokens, tool descriptions, agent configuration.
+    Found 13x incomplete-response failures.
+Levers: max_tokens increase, INSTRUCTIONS block, completeness emphasis, enable_planning=True.
 
     ## Editable Surface Reference
 
