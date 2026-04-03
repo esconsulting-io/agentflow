@@ -119,7 +119,7 @@ def _load_search_config() -> SearchConfig:
         logger.debug(f"Loaded search configuration with {len(quality_presets)} quality presets")
         return config
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — config load fallback to defaults
         logger.warning(f"Failed to load search config from {config_path}: {e}")
         # Fallback to minimal default config
         return _create_fallback_config()

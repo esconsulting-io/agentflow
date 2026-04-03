@@ -11,10 +11,7 @@ from datetime import datetime, timezone
 
 from config.settings import MASTER_AGENT_NAME
 from framework.context.engine import context_block
-from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
-
-logger = get_logger()
 
 _TASKS_COUNT_QUERY = """\
 query TasksQuery($query: QueryPayload) {
@@ -42,21 +39,17 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
 )
 async def build_tasks_overview_block() -> str:
     """Outstanding and overdue task counts for the current user."""
-    try:
-        outstanding, overdue = await asyncio.gather(
-            _get_task_count(completed=False),
-            _get_task_count(completed=False, overdue=True),
-        )
+    outstanding, overdue = await asyncio.gather(
+        _get_task_count(completed=False),
+        _get_task_count(completed=False, overdue=True),
+    )
 
-        if outstanding == 0:
-            return ""
-
-        lines = ["<tasks_overview>"]
-        lines.append(f"  outstanding: {outstanding}")
-        if overdue > 0:
-            lines.append(f"  overdue: {overdue}")
-        lines.append("</tasks_overview>")
-        return "\n".join(lines).strip()
-    except Exception as e:
-        logger.warning("Failed to build tasks overview block: %s", e)
+    if outstanding == 0:
         return ""
+
+    lines = ["<tasks_overview>"]
+    lines.append(f"  outstanding: {outstanding}")
+    if overdue > 0:
+        lines.append(f"  overdue: {overdue}")
+    lines.append("</tasks_overview>")
+    return "\n".join(lines).strip()

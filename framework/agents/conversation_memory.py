@@ -509,22 +509,28 @@ class ConversationMemoryManager:
             msg_count += 1
         count = max(msg_count, self.config.target_conversation_messages)
 
-        # Expand to include orphaned tool results: if the pruning boundary
-        # lands between a tool-call and its result, pull the pair into recent.
+        # Never split inside an assistant+tool turn. Loop until the boundary
+        # is clean: no tool at the start of recent, no assistant-with-tool_calls
+        # at the end of old. The single-pass version only moved one message and
+        # could leave orphaned tool parts at the checkpoint boundary.
         split = len(messages) - count
-        if 0 < split < len(messages):
-            boundary_msg = messages[split]
-            role = boundary_msg.get("role")
-            # If the first "old" message is a tool result, its preceding
-            # assistant tool_call is already in recent — pull the result too.
-            if role in ("tool", MessageRole.TOOL if hasattr(MessageRole, "TOOL") else "tool"):
+        while 0 < split < len(messages):
+            role = messages[split].get("role")
+            if hasattr(role, "value"):
+                role = role.value
+            if role == "tool":
                 count += 1
-            # If the last "old" message is an assistant with tool_calls,
-            # the tool result is the first recent msg — pull the call too.
-            elif split > 0:
-                prev = messages[split - 1]
-                if prev.get("role") == "assistant" and prev.get("tool_calls"):
+                split -= 1
+                continue
+            if split > 0:
+                prev_role = messages[split - 1].get("role")
+                if hasattr(prev_role, "value"):
+                    prev_role = prev_role.value
+                if prev_role == "assistant" and messages[split - 1].get("tool_calls"):
                     count += 1
+                    split -= 1
+                    continue
+            break
 
         return min(count, len(messages))
 

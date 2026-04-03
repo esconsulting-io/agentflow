@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import time
 from datetime import datetime, timezone
 from functools import cached_property
 from typing import Any
@@ -171,6 +172,7 @@ class PromptMixin:
         request_context["_context_snapshots"]). Each agent gets its own
         snapshot so sub-agents receive their own registered blocks.
         """
+        prepare_start = time.perf_counter()
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
 
         raw_blocks = ctx.get("runtime_prompt_blocks")
@@ -187,6 +189,8 @@ class PromptMixin:
         # Phase 1: Context engine blocks (per-agent snapshot).
         # Keyed by agent name so sub-agents build their own blocks
         # instead of inheriting the parent agent's snapshot.
+        phase1_start = time.perf_counter()
+        cache_hit = False
         try:
             from framework.context.engine import global_context_registry
 
@@ -198,6 +202,7 @@ class PromptMixin:
             snapshot = all_snapshots.get(self.name)
             if isinstance(snapshot, dict):
                 engine_blocks = snapshot
+                cache_hit = True
             else:
                 engine_blocks = await global_context_registry.build_blocks(self.name)
                 all_snapshots[self.name] = engine_blocks
@@ -207,9 +212,11 @@ class PromptMixin:
                     blocks[key] = value
         except Exception as exc:
             logger.warning("Context engine failed for agent '%s': %s", self.name, exc)
+        phase1_ms = (time.perf_counter() - phase1_start) * 1000
 
         # Phase 2: Run agent-specific runtime_prompt_block_builders for any
         # keys still missing (e.g. available_skills).
+        phase2_start = time.perf_counter()
         block_builders = (
             self.runtime_prompt_block_builders if isinstance(self.runtime_prompt_block_builders, dict) else {}
         )
@@ -228,8 +235,21 @@ class PromptMixin:
                     continue
                 if isinstance(result, str) and result.strip():
                     blocks[key] = result.strip()
+        phase2_ms = (time.perf_counter() - phase2_start) * 1000
 
         ctx["runtime_prompt_blocks"] = blocks
+
+        total_ms = (time.perf_counter() - prepare_start) * 1000
+        logger.debug(
+            "_prepare_request_context(%s): %.0fms total "
+            "[engine=%.0fms %s, runtime_builders=%.0fms keys=%s]",
+            self.name,
+            total_ms,
+            phase1_ms,
+            "hit" if cache_hit else "miss",
+            phase2_ms,
+            ",".join(missing_keys) if missing_keys else "none",
+        )
         return ctx
 
     def _build_request_context_block(self, request_context: dict[str, Any] | None) -> str | None:

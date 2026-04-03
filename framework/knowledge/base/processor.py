@@ -290,7 +290,7 @@ class CompositeProcessor(BaseDocumentProcessor):
                 output_elements=sum(len(doc.layout_elements) for doc in current_documents if isinstance(doc, Document)),
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — pipeline stage isolation
             end_time = time.perf_counter()
             total_time = (end_time - start_time) * 1000
             return self._create_error_result(e, total_time)

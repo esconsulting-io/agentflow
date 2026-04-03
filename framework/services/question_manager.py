@@ -24,7 +24,7 @@ class QuestionManager:
         self.pending_requests: dict[str, QuestionRequest] = {}
         self.response_futures: dict[str, asyncio.Future] = {}
         self.timeout_tasks: dict[str, asyncio.Task] = {}
-        logger.info("QuestionManager initialized")
+        logger.debug("QuestionManager initialized")
 
     def register_request(
         self,

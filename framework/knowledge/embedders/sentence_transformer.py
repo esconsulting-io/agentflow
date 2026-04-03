@@ -7,7 +7,7 @@ from config import settings as _settings  # noqa: F401
 
 try:
     from sentence_transformers import SentenceTransformer  # type: ignore
-except Exception:
+except ImportError:
     SentenceTransformer = None  # Fallback handled in __init__
 # Global cache for SentenceTransformer models to avoid re-downloading
 import threading
@@ -31,8 +31,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
 
             torch.set_num_threads(1)
             torch.set_num_interop_threads(1)
-        except Exception:
-            # If torch is not available or these functions are unsupported, silently continue.
+        except (ImportError, AttributeError):
             pass
         self.model_name = model_name  # Store model name for identification
         self.model = None  # Lazy init in initialize()
@@ -58,7 +57,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                 # Cache it globally with thread safety
                 with _MODEL_CACHE_LOCK:
                     _MODEL_CACHE[self.model_name] = self.model
-        except Exception:
+        except Exception:  # noqa: BLE001 — model loading can fail in various ways
             self.model = None
         if self.model is None:
             # Lightweight fallback model compatible with encode() API used in tests
@@ -74,10 +73,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                     vec = [0.0] * self.dim
                     # Simple hashed bag-of-words embedding for deterministic non-zero vectors
                     for token in (text or "").lower().split():
-                        try:
-                            idx = hash(token) % self.dim
-                        except Exception:
-                            idx = 0
+                        idx = hash(token) % self.dim
                         vec[idx] += 1.0
                     # L2 normalize to unit length when possible
                     try:
@@ -85,7 +81,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
 
                         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
                         vec = [v / norm for v in vec]
-                    except Exception:
+                    except (ZeroDivisionError, OverflowError):
                         pass
                     return _Vector(vec)
 
@@ -142,5 +138,5 @@ class SentenceTransformerEmbedder(BaseEmbedder):
             # Fallback model exposes dim
             dim = getattr(self.model, "dim", None)
             return int(dim) if dim else None
-        except Exception:
+        except (TypeError, ValueError):
             return None

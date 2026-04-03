@@ -17,15 +17,18 @@ class PersistenceMixin:
         conversation_id: str,
         parent_call_id: str | None = None,
         include_seq_map: bool = False,
+        min_seq: int | None = None,
     ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
         Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
         breaks the reconstruction into independently testable stages.
+
+        If min_seq is provided, only parts with seq > min_seq are loaded.
         """
         from framework.agents.history_rebuilder import rebuild
 
-        return await rebuild(conversation_id, parent_call_id, include_seq_map)
+        return await rebuild(conversation_id, parent_call_id, include_seq_map, min_seq=min_seq)
 
     async def _record_text_segment_safe(
         self,

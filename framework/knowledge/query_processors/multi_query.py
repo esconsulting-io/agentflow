@@ -193,7 +193,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
                 },
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
             processing_time = (time.time() - start_time) * 1000
 
             if isinstance(e, QueryProcessorError):
@@ -221,7 +221,7 @@ class MultiQueryProcessor(BaseQueryProcessor):
 
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — config validation; return False on unexpected errors
             logger.error(f"Config validation failed: {e}")
             return False
 

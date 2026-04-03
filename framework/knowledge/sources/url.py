@@ -113,7 +113,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
 
                 return "\n".join(text_parts), metadata
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — HTTP fetch; various network errors
             logger.error(f"Error fetching {url}: {e}")
             return "", {}
 
@@ -154,7 +154,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         }
                     )
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — per-URL isolation; continue to next URL
                     logger.error(f"Error fetching URL {url}: {e}")
                     continue
 
@@ -181,7 +181,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                     else:
                         logger.warning(f"Enrichment failed for {url_data['url']}: {result.get('warnings', [])}")
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure
                 logger.warning(f"Batch enrichment failed, skipping: {e}")
 
         # Step 3: Chunk and yield documents
@@ -208,6 +208,6 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         },
                     )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-URL isolation; continue to next URL
                 logger.error(f"Error processing URL {url_data['url']}: {e}")
                 continue

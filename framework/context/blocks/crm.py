@@ -11,10 +11,7 @@ from typing import Any
 
 from config.settings import MASTER_AGENT_NAME
 from framework.context.engine import context_block
-from framework.logging.enhanced_logger import get_logger
 from tools.internal.graphql_helper import execute_graphql
-
-logger = get_logger()
 
 
 def _safe_str(value: Any) -> str:
@@ -56,7 +53,11 @@ query GetMappings {
 
 
 async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
-    """Fetch user/org context entirely via GraphQL."""
+    """Fetch user/org context entirely via GraphQL.
+
+    Only Me must be sequential (provides user_id for OwnedAccounts).
+    All other queries run in a single parallel gather.
+    """
     from framework.context.tool_context import get_bearer_token
     from tools.graphql.client_singleton import get_graphql_client
 
@@ -71,7 +72,18 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
         return None
     user_id = _safe_str(me.get("userId")).strip()
 
-    integrations_data = await gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer)
+    integrations_data, hierarchy_data, fiscal, owned_accounts_data = await asyncio.gather(
+        gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer),
+        gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer),
+        gql.execute("GetAllFiscalQuarters", _FISCAL_QUARTERS_QUERY, bearer_token_override=bearer),
+        gql.execute(
+            "GetOwnedAccounts",
+            _OWNED_ACCOUNTS_QUERY,
+            variables={"query": {"userId": user_id}},
+            bearer_token_override=bearer,
+        ),
+    )
+
     integrations = (integrations_data or {}).get("integrations", []) if isinstance(integrations_data, dict) else []
     crm_user_id: str | None = None
     for integration in integrations:
@@ -82,11 +94,6 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
             if isinstance(identity, dict):
                 crm_user_id = _safe_str(identity.get("userId") or identity.get("user_id")).strip() or None
             break
-
-    hierarchy_task = gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer)
-    fiscal_task = gql.execute("GetAllFiscalQuarters", _FISCAL_QUARTERS_QUERY, bearer_token_override=bearer)
-
-    hierarchy_data, fiscal = await asyncio.gather(hierarchy_task, fiscal_task)
 
     rep_h = (hierarchy_data or {}).get("getRepHierarchy") if isinstance(hierarchy_data, dict) else None
     reps = rep_h.get("reps") if isinstance(rep_h, dict) else None
@@ -99,30 +106,19 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
             direct_report_ids = [_safe_str(x) for x in maybe if _safe_str(x).strip()]
 
     q_list = (fiscal or {}).get("getAllFiscalQuarters") if isinstance(fiscal, dict) else None
-    is_manager = bool(direct_report_ids)
 
-    owned_accounts_count = await _fetch_owned_accounts_count(gql, bearer, user_id)
+    accounts = (owned_accounts_data or {}).get("getOwnedAccounts")
+    owned_accounts_count = len(accounts) if isinstance(accounts, list) else 0
 
     return {
         "me": me,
         "crm_user_id": crm_user_id,
         "owned_accounts_count": owned_accounts_count,
-        "is_manager": is_manager,
+        "is_manager": bool(direct_report_ids),
         "direct_report_ids": direct_report_ids,
         "reps": reps,
         "fiscal_quarters": q_list,
     }
-
-
-async def _fetch_owned_accounts_count(gql, bearer: str | None, user_id: str) -> int:
-    data = await gql.execute(
-        "GetOwnedAccounts",
-        _OWNED_ACCOUNTS_QUERY,
-        variables={"query": {"userId": user_id}},
-        bearer_token_override=bearer,
-    )
-    accounts = (data or {}).get("getOwnedAccounts")
-    return len(accounts) if isinstance(accounts, list) else 0
 
 
 def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
@@ -180,23 +176,19 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
 )
 async def build_crm_context_block() -> str:
     """User's CRM profile, owned account count, rep hierarchy, fiscal quarters."""
-    try:
-        data = await _fetch_crm_user_context_data()
-        if data is None:
-            return ""
-
-        lines: list[str] = ["<crm_context>"]
-        if data.get("crm_user_id"):
-            lines.append(f"  crm_user_id: {data['crm_user_id']}")
-        lines.extend(_render_user_context_lines(data))
-        lines.append("</crm_context>")
-
-        if len(lines) <= 2:
-            return ""
-        return "\n".join(lines).strip()
-    except Exception as e:
-        logger.warning("Failed to build CRM context block: %s", e)
+    data = await _fetch_crm_user_context_data()
+    if data is None:
         return ""
+
+    lines: list[str] = ["<crm_context>"]
+    if data.get("crm_user_id"):
+        lines.append(f"  crm_user_id: {data['crm_user_id']}")
+    lines.extend(_render_user_context_lines(data))
+    lines.append("</crm_context>")
+
+    if len(lines) <= 2:
+        return ""
+    return "\n".join(lines).strip()
 
 
 @context_block(
@@ -205,34 +197,30 @@ async def build_crm_context_block() -> str:
 )
 async def build_crm_field_mappings_block() -> str:
     """CRM field schema and object-to-field mappings."""
-    try:
-        data = await execute_graphql("GetMappings", _MAPPINGS_QUERY, tool_name="crm_field_mappings")
-        items = (data or {}).get("mappings", [])
-        if not items:
-            return ""
-
-        normalized: dict[str, dict[str, str]] = {}
-        for item in items:
-            obj = item.get("fieldObject")
-            fname = item.get("fieldName")
-            loc = item.get("fieldLocator")
-            if not obj or not fname or loc is None:
-                continue
-            normalized.setdefault(obj, {})[fname] = str(loc)
-
-        if not normalized:
-            return ""
-
-        lines: list[str] = ["<crm_field_mappings>"]
-        for obj_name, field_map in normalized.items():
-            if not field_map:
-                continue
-            lines.append(f"  {obj_name}:")
-            for field_name, locator in field_map.items():
-                if locator.strip():
-                    lines.append(f"    {field_name}: {locator.strip()}")
-        lines.append("</crm_field_mappings>")
-        return "\n".join(lines).strip()
-    except Exception as e:
-        logger.warning("Failed to build CRM field mappings block: %s", e)
+    data = await execute_graphql("GetMappings", _MAPPINGS_QUERY, tool_name="crm_field_mappings")
+    items = (data or {}).get("mappings", [])
+    if not items:
         return ""
+
+    normalized: dict[str, dict[str, str]] = {}
+    for item in items:
+        obj = item.get("fieldObject")
+        fname = item.get("fieldName")
+        loc = item.get("fieldLocator")
+        if not obj or not fname or loc is None:
+            continue
+        normalized.setdefault(obj, {})[fname] = str(loc)
+
+    if not normalized:
+        return ""
+
+    lines: list[str] = ["<crm_field_mappings>"]
+    for obj_name, field_map in normalized.items():
+        if not field_map:
+            continue
+        lines.append(f"  {obj_name}:")
+        for field_name, locator in field_map.items():
+            if locator.strip():
+                lines.append(f"    {field_name}: {locator.strip()}")
+    lines.append("</crm_field_mappings>")
+    return "\n".join(lines).strip()

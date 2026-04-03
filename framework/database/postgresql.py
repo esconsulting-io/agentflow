@@ -403,6 +403,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         parent_call_id: str | None = "__unset__",
         limit: int | None = None,
         offset: int = 0,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
 
@@ -413,10 +414,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                 If a string, return parts with that specific parent_call_id.
             limit: Max number of parts to return. `None` returns all parts.
             offset: Offset for pagination.
+            min_seq: If provided, only return parts with seq > min_seq.
         """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ConversationPart).where(ConversationPart.conversation_id == conversation_id)
+                if min_seq is not None:
+                    stmt = stmt.where(ConversationPart.seq > min_seq)
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))

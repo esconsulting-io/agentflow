@@ -4,6 +4,7 @@ import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.shared import get_agent_registry
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -21,17 +22,10 @@ def _agents_using_kb(kb_name: str, loaded_agents: list) -> list[str]:
 
 
 async def _load_agents_for_kb_usage() -> list:
-    """Load all active agents for KB-usage lookups."""
+    """Load lightweight agent configs for KB-usage lookups."""
     try:
-        from app.endpoints.shared import get_agent_registry
-
         registry = get_agent_registry()
-        agent_configs = await registry.list_active_agents()
-        results = await asyncio.gather(
-            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
-            return_exceptions=True,
-        )
-        return [a for a in results if a is not None and not isinstance(a, Exception)]
+        return await registry.list_active_agents()
     except Exception as e:
         logger.warning(f"Could not load agents for KB usage lookup: {e}")
         return []
@@ -62,7 +56,7 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
                 try:
                     await kb.initialize()
                 except Exception as e:
-                    logger.warning(f"Could not initialize KB '{kb.name}': {e}")
+                    logger.debug(f"Could not initialize KB '{kb.name}': {e}")
             return kb
 
         loaded = await asyncio.gather(*(_load_kb(r.id) for r in kb_records), return_exceptions=True)
@@ -75,9 +69,10 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
         )
 
         kb_info_list = []
+        stats_errors = 0
         for kb, kb_stats in zip(all_kbs, all_stats, strict=True):
             if isinstance(kb_stats, Exception):
-                logger.warning(f"Could not get stats for KB '{kb.name}': {kb_stats}")
+                stats_errors += 1
                 kb_stats = {}
 
             kb_info = kb.to_dict()
@@ -90,8 +85,8 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
                     file_count = len(documents)
                 else:
                     file_count = len(kb.source_paths)
-            except Exception as e:
-                logger.warning(f"Could not get file count for KB '{kb.name}': {e}")
+            except Exception:
+                stats_errors += 1
                 file_count = len(kb.source_paths)
 
             kb_info.update(
@@ -112,6 +107,8 @@ async def list_knowledge_bases(current_user: Auth0User | None = Depends(get_opti
 
             kb_info_list.append(kb_info)
 
+        if stats_errors:
+            logger.warning(f"KB listing: {stats_errors} stat/file-count lookups failed")
         logger.info(f"Returning {len(kb_info_list)} knowledge bases")
         return kb_info_list
     except HTTPException:

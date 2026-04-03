@@ -40,6 +40,6 @@ class LLMQueryRewriter(BaseQueryRewriter):
             )
             rewritten = completion.choices[0].message.content.strip()
             return rewritten if rewritten else query
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — query rewriting is optional; degrade to original query
             logger.warning(f"Query rewrite failed: {e}")
             return query

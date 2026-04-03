@@ -356,7 +356,7 @@ class CompositeExtractor(BaseContentExtractor):
                 all_errors.extend(result.errors)
                 models_used.extend(result.models_used)
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — per-extractor isolation; errors collected in list
                 error_msg = f"Extractor {extractor.extractor_name} failed: {str(e)}"
                 all_errors.append(error_msg)
                 self.logger.error(error_msg)

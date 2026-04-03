@@ -74,7 +74,7 @@ class TenantToolState:
                 agent_name = row.agent_name
                 self._tool_target_agents[tool_name].add(agent_name)
 
-            logger.info(f"Loaded {len(assignments)} tool-agent assignments for tenant")
+            logger.debug(f"Loaded {len(assignments)} tool-agent assignments for tenant")
         except Exception as e:
             logger.error(f"Failed to load tool assignments: {e}")
 
@@ -116,7 +116,7 @@ class TenantToolState:
                         logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
                         continue
 
-                logger.info(f"Loaded {len(self._user_tools)} user-created tools for tenant")
+                logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
         except Exception as e:
             logger.warning(f"Error loading user tools: {e}")
 
@@ -258,7 +258,7 @@ class TenantToolState:
                 if assignments_pruned:
                     parts.append(f"{assignments_pruned} stale assignments deactivated")
                 if parts:
-                    logger.info(f"Auto-synced tools to DB: {', '.join(parts)}")
+                    logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
         except Exception as e:
             logger.warning(f"Failed to sync decorator tools to DB: {e}")
 
