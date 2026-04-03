@@ -21,17 +21,12 @@ def _agents_using_kb(kb_name: str, loaded_agents: list) -> list[str]:
 
 
 async def _load_agents_for_kb_usage() -> list:
-    """Load all active agents for KB-usage lookups."""
+    """Load lightweight agent configs for KB-usage lookups."""
     try:
         from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
-        agent_configs = await registry.list_active_agents()
-        results = await asyncio.gather(
-            *(registry.get_agent_by_id(cfg.agent_id, use_cache=True) for cfg in agent_configs),
-            return_exceptions=True,
-        )
-        return [a for a in results if a is not None and not isinstance(a, Exception)]
+        return await registry.list_active_agents()
     except Exception as e:
         logger.warning(f"Could not load agents for KB usage lookup: {e}")
         return []
