@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -199,6 +200,99 @@ def _append_run_log(path: str, result: EvalRunResult) -> None:
         f.write("---\n\n")
 
 
+_ARTIFACT_MARKER_RE = re.compile(r"\[artifact:([^:]+):([^:]+):[^\]]*\]")
+
+
+def _strip_artifact_markers(text: str) -> str:
+    """Remove all artifact marker tags from text, leaving any surrounding prose."""
+    return _ARTIFACT_MARKER_RE.sub("", text).strip()
+
+
+def _extract_artifact_ids(text: str) -> list[tuple[str, str]]:
+    """Extract (artifact_type, artifact_id) pairs from artifact markers in text."""
+    seen: set[str] = set()
+    results: list[tuple[str, str]] = []
+    for match in _ARTIFACT_MARKER_RE.finditer(text):
+        artifact_type, artifact_id = match.group(1), match.group(2)
+        if artifact_id not in seen:
+            seen.add(artifact_id)
+            results.append((artifact_type, artifact_id))
+    return results
+
+
+def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
+    """Build a human-readable summary from artifact content for eval scoring."""
+    if artifact_type == "draft_email":
+        parts = []
+        if content.get("to"):
+            parts.append(f"To: {content['to']}")
+        if content.get("subject"):
+            parts.append(f"Subject: {content['subject']}")
+        if content.get("body"):
+            body = content["body"]
+            if len(body) > 500:
+                body = body[:500] + "..."
+            parts.append(f"Body: {body}")
+        return "[Email Draft]\n" + "\n".join(parts) if parts else "[Email Draft] (empty)"
+
+    if artifact_type in ("draft_task", "draft_scheduled_task"):
+        parts = []
+        if content.get("title"):
+            parts.append(f"Title: {content['title']}")
+        if content.get("description"):
+            parts.append(f"Description: {content['description']}")
+        if content.get("due_date"):
+            parts.append(f"Due: {content['due_date']}")
+        if content.get("assignee"):
+            parts.append(f"Assignee: {content['assignee']}")
+        return "[Task Draft]\n" + "\n".join(parts) if parts else "[Task Draft] (empty)"
+
+    if artifact_type == "draft_meeting_invite":
+        parts = []
+        if content.get("title"):
+            parts.append(f"Title: {content['title']}")
+        if content.get("start_time"):
+            parts.append(f"Start: {content['start_time']}")
+        if content.get("duration_minutes"):
+            parts.append(f"Duration: {content['duration_minutes']}min")
+        if content.get("attendees"):
+            parts.append(f"Attendees: {content['attendees']}")
+        return "[Meeting Invite]\n" + "\n".join(parts) if parts else "[Meeting Invite] (empty)"
+
+    # Fallback: dump keys with values
+    summary_parts = [f"{k}: {v}" for k, v in content.items() if v and k not in ("id", "created_at", "updated_at")]
+    return f"[{artifact_type}]\n" + "\n".join(summary_parts[:10]) if summary_parts else f"[{artifact_type}] (empty)"
+
+
+async def _fetch_artifact_summaries(
+    client: httpx.AsyncClient,
+    base_url: str,
+    text: str,
+    headers: dict[str, str],
+) -> str:
+    """Extract artifact IDs from response text, fetch their content, and return a readable summary."""
+    artifact_refs = _extract_artifact_ids(text)
+    if not artifact_refs:
+        return text
+
+    summaries: list[str] = []
+    for artifact_type, artifact_id in artifact_refs:
+        try:
+            resp = await client.get(f"{base_url}/artifacts/{artifact_id}", headers=headers, timeout=10.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                content = data.get("content", {})
+                summaries.append(_summarize_artifact_content(artifact_type, content))
+        except Exception:
+            summaries.append(f"[{artifact_type}] (fetch failed)")
+
+    # Combine any non-marker prose with artifact summaries
+    prose = _strip_artifact_markers(text)
+    parts = [prose] if prose else []
+    parts.extend(summaries)
+    return "\n\n".join(parts) if parts else text
+
+
 async def _replay_turn(
     client: httpx.AsyncClient,
     base_url: str,
@@ -290,6 +384,13 @@ async def _replay_turn(
         error_msg = "Request timed out (300s)"
     except Exception as exc:
         error_msg = str(exc)
+
+    # Resolve artifact markers into readable content
+    if response_text and _ARTIFACT_MARKER_RE.search(response_text):
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            response_text = await _fetch_artifact_summaries(client, base_url, response_text, headers)
 
     elapsed_ms = (time.perf_counter() - start) * 1000
 
