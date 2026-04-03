@@ -59,11 +59,12 @@ def _maybe_evict_lru_context() -> None:
 
 
 def _get_cache_key(agent_name: str) -> str | None:
-    from framework.context.tool_context import get_user_id
+    from framework.context.tool_context import get_tenant_id, get_user_id
     user_id = get_user_id()
     if not user_id:
         return None
-    return f"{user_id}:{agent_name}"
+    tenant_id = get_tenant_id() or "_"
+    return f"{tenant_id}:{user_id}:{agent_name}"
 
 
 @dataclass(slots=True)
@@ -125,7 +126,7 @@ class ContextBlockRegistry:
                 blocks, cached_at = cached
                 age_sec = time.time() - cached_at
                 if age_sec < _CONTEXT_CACHE_TTL_SEC:
-                    logger.info(
+                    logger.debug(
                         "build_blocks(%s): cache HIT (age=%.0fs)", agent_name, age_sec,
                     )
                     return dict(blocks)

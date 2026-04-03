@@ -50,7 +50,7 @@ from framework.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.enums import FileType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.prompts.context_aggregation import add_prompt_context, build_turn_input_artifact
-from framework.services.access_control_service import require_conversation_access, verify_conversation_access
+from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.settings_service import get_settings_service
@@ -438,8 +438,9 @@ async def _ensure_conversation_exists(
     Returns:
         True when this request created the conversation, False when it already existed.
     """
-    has_access = await verify_conversation_access(conversation_id, current_user.auth0_user_id)
-    if has_access:
+    existing = await ConversationService.get_conversation(conversation_id)
+    if existing:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
         return False
 
     _, was_created = await ConversationService.ensure_conversation(
