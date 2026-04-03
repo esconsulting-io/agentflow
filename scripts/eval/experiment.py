@@ -91,6 +91,9 @@ def main() -> int:
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
     parser.add_argument("--output-dir", default=None, help="Directory for results (default: same dir as dataset)")
     parser.add_argument(
+        "--baseline-scored", default=None, help="Path to existing scored baseline TSV to merge for comparison"
+    )
+    parser.add_argument(
         "--history", default="eval_datasets/history.tsv", help="Path to history.tsv for experiment tracking"
     )
     args = parser.parse_args()
@@ -175,6 +178,27 @@ def main() -> int:
         return 2
 
     # -----------------------------------------------------------------------
+    # Step 2.5: Merge baseline scored data if provided
+    # -----------------------------------------------------------------------
+    merged_tsv = scored_tsv
+    if args.baseline_scored and os.path.exists(args.baseline_scored):
+        merged_tsv = scored_tsv.replace(".tsv", "_merged.tsv")
+        with open(args.baseline_scored) as bf:
+            baseline_lines = bf.readlines()
+        with open(scored_tsv) as ef:
+            experiment_lines = ef.readlines()
+        with open(merged_tsv, "w") as mf:
+            # Write header from experiment file
+            mf.write(experiment_lines[0])
+            # Write baseline data rows
+            for line in baseline_lines[1:]:
+                mf.write(line)
+            # Write experiment data rows
+            for line in experiment_lines[1:]:
+                mf.write(line)
+        print(f"\n  Merged baseline + experiment into {merged_tsv}")
+
+    # -----------------------------------------------------------------------
     # Step 3: Report with comparison + history append
     # -----------------------------------------------------------------------
     report_cmd = [
@@ -182,7 +206,7 @@ def main() -> int:
         "-m",
         "scripts.eval.report",
         "--results",
-        scored_tsv,
+        merged_tsv,
         "--compare",
         args.baseline_tag,
         args.experiment_tag,

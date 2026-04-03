@@ -489,6 +489,7 @@ def run_experiment(
     agent_name: str,
     base_url: str | None,
     skip_preflight: bool,
+    baseline_scored_tsv: str | None = None,
 ) -> tuple[bool, str | None]:
     """Run the full experiment pipeline (run -> judge -> report).
 
@@ -522,6 +523,8 @@ def run_experiment(
         cmd.append("--simpler")
     if skip_preflight:
         cmd.append("--skip-preflight")
+    if baseline_scored_tsv:
+        cmd.extend(["--baseline-scored", baseline_scored_tsv])
 
     result = _run(cmd, f"Experiment: {experiment_tag}")
 
@@ -808,6 +811,7 @@ def main_loop(args: argparse.Namespace) -> int:
             agent_name=args.agent_name,
             base_url=args.base_url,
             skip_preflight=True,  # Already verified at startup
+            baseline_scored_tsv=baseline_scored_tsv,
         )
 
         # Step 6: Apply verdict
