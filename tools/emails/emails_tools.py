@@ -373,7 +373,7 @@ async def _fetch_email_detail(
     description="Get a specific email by email_id. Returns {email: {email_id, subject, from, to, cc, body, direction, timestamp, attachments, ...}}.",
     tags=["emails", "read", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
@@ -392,15 +392,20 @@ async def get_email(email_id: str) -> dict[str, Any]:
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="emails",
-    label="List Emails",
-    description="List recent emails with flexible filters (rep, account, sender, recipient, direction, date range). Returns {emails: [...], count: int}. Each email has email_id, subject, from, to, direction, timestamp.",
+    label="Search Emails",
+    description=(
+        "Search and filter emails. Supports keyword search (subject + preview) and structured filters "
+        "(rep, account, sender, recipient, direction, date range). "
+        "Returns {emails: [...], count: int}. Each email has email_id, subject, from, to, direction, timestamp."
+    ),
     tags=["emails", "search", "filter", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
 async def emails(
+    query: str | None = None,
     rep_ids: list[str] | None = None,
     account_ids: list[str] | None = None,
     linked_only: bool | None = None,
@@ -415,9 +420,10 @@ async def emails(
     offset: int | None = 0,
 ) -> dict[str, Any]:
     """
-    Fetch emails with flexible DB-backed filters.
+    Search and filter emails. Supports keyword search and structured filters.
 
     Args:
+        query: Keyword search across email subject and preview text.
         rep_ids: Rep scope. Pass ["self"] for current user, explicit IDs, or ["all"] for managed team.
         account_ids: Account IDs to scope by multiple accounts.
         account_id: Single account ID convenience filter. Use account_ids for multiple.
@@ -432,6 +438,7 @@ async def emails(
         offset: Pagination offset.
     """
     field_map: dict[str, Any] = {
+        "query": query,
         "repIds": rep_ids,
         "accountIds": account_ids,
         "linkedOnly": linked_only,
@@ -472,7 +479,7 @@ async def emails(
     description="Get email threads for a record or account. Pass record_id for CRM record threads or account_id for account-level threads with pagination. Returns {threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count: int}.",
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
@@ -554,7 +561,7 @@ async def email_threads(
     description="Perform common inbox actions in one call: mark read/unread, star/unstar, trash, or restore. Returns {success, action, message_id}.",
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )
@@ -643,13 +650,13 @@ async def manage_email(
     name="draft_email",
     label="Draft Email",
     description=(
-        "Create an email draft in your inbox (Gmail or Outlook). Works for both new emails and "
+        "Create an email draft in your inbox. Works for both new emails and "
         "replies — pass in_reply_to and thread_id to create a reply draft in an existing thread. "
         "Returns {success, draft_id}."
     ),
     tags=["emails", "draft", "compose", "reply", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
 )
 async def draft_email(
@@ -676,7 +683,7 @@ async def draft_email(
         attachments: Attachment file IDs from prior email results.
         in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
         references: Space-separated Message-IDs for threading (from the email headers).
-        thread_id: Provider thread ID (e.g. Gmail threadId from thread data). Ensures draft appears in the thread.
+        thread_id: Provider thread ID (from thread data). Ensures draft appears in the thread.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="draft_email")
@@ -733,13 +740,13 @@ async def draft_email(
     name="send_email",
     label="Send Email",
     description=(
-        "Send an email via your connected provider (Gmail or Outlook). Works for both new emails "
+        "Send an email via your connected email provider. Works for both new emails "
         "and replies — pass in_reply_to and thread_id to send a reply in an existing thread. "
         "Returns {success, message_id}."
     ),
     tags=["emails", "send", "reply", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
 )
 async def send_email(
@@ -754,7 +761,7 @@ async def send_email(
     thread_id: str | None = None,
 ) -> dict[str, Any]:
     """
-    Send an email using the connected email integration (Google or Microsoft).
+    Send an email using the connected email integration.
     For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
 
     Args:
@@ -766,7 +773,7 @@ async def send_email(
         attachments: Attachment file IDs from prior email results.
         in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
         references: Space-separated Message-IDs for threading.
-        thread_id: Provider thread ID (e.g. Gmail threadId). Ensures email appears in the thread.
+        thread_id: Provider thread ID. Ensures email appears in the thread.
     """
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="send_email")
@@ -938,7 +945,7 @@ async def _resolve_thread_participants(
     ),
     tags=["emails", "contacts", "thread", "graphql"],
     group="Emails",
-    icon="gmail",
+    icon="emails",
     icon_type="custom",
     source_type="emails",
 )

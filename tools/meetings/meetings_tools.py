@@ -74,11 +74,15 @@ def _format_meeting(meeting: dict) -> dict:
         result["attendees_count"] = len(attendees)
         result["internalOnly"] = all(a.get("isInternal") for a in attendees)
         result["attendees"] = [
-            {k: v for k, v in {
-                "name": a.get("name"),
-                "email": a.get("email"),
-                "internal": a.get("isInternal"),
-            }.items() if v is not None}
+            {
+                k: v
+                for k, v in {
+                    "name": a.get("name"),
+                    "email": a.get("email"),
+                    "internal": a.get("isInternal"),
+                }.items()
+                if v is not None
+            }
             for a in attendees[:8]
         ]
 
@@ -101,8 +105,10 @@ async def _fetch_meeting_detail(uuid: str) -> dict[str, Any] | None:
     """Fetch a single meeting's full details via ``meeting(uuid)``."""
     try:
         data = await execute_graphql(
-            "MeetingDetail", MEETING_DETAIL_QUERY,
-            {"uuid": uuid}, tool_name="search_meetings",
+            "MeetingDetail",
+            MEETING_DETAIL_QUERY,
+            {"uuid": uuid},
+            tool_name="search_meetings",
         )
         return data.get("meeting") if isinstance(data, dict) else None
     except Exception:
@@ -120,8 +126,10 @@ async def _fetch_meetings_by_uuid(
         return [] if return_raw else {"count": 0, "meetings": []}
     try:
         data = await execute_graphql(
-            "MeetingsByUuids", MEETINGS_BATCH_QUERY,
-            {"uuids": uuids}, tool_name="search_meetings",
+            "MeetingsByUuids",
+            MEETINGS_BATCH_QUERY,
+            {"uuids": uuids},
+            tool_name="search_meetings",
         )
         meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
     except Exception:
@@ -274,20 +282,14 @@ def _resolve_meeting_purpose_value(
         raise ToolError("purposeName cannot be empty", tool_name=tool_name)
 
     exact = next(
-        (
-            opt for opt in options
-            if opt["label"].lower() == needle or opt["value"].lower() == needle
-        ),
+        (opt for opt in options if opt["label"].lower() == needle or opt["value"].lower() == needle),
         None,
     )
     if exact:
         return exact
 
     partial = next(
-        (
-            opt for opt in options
-            if needle in opt["label"].lower() or needle in opt["value"].lower()
-        ),
+        (opt for opt in options if needle in opt["label"].lower() or needle in opt["value"].lower()),
         None,
     )
     if partial:
@@ -337,20 +339,17 @@ query MeetingsByUuids($uuids: [ID!]!) {
 }
 """
 
-CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
-mutation CreateMeetingInGoogleCalendar($input: CreateMeetingInGoogleCalendarInput!) {
-  createMeetingInGoogleCalendar(input: $input) {
-    success
-    eventId
+CREATE_MEETING_MUTATION = """
+mutation NewMeeting($input: NewMeetingInput!) {
+  newMeeting(input: $input) {
     meeting { uuid name meetingLink timezone startDateTime endDateTime isRecurring }
-    errors
   }
 }
 """
 
-UPDATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
-mutation UpdateMeetingInGoogleCalendar($input: UpdateMeetingInGoogleCalendarInput!) {
-  updateMeetingInGoogleCalendar(input: $input) {
+UPDATE_MEETING_MUTATION = """
+mutation UpdateMeeting($input: UpdateMeetingCalendarInput!) {
+  updateMeeting(input: $input) {
     success
     updatedEventId
     meeting { uuid name meetingLink timezone startDateTime endDateTime isRecurring }
@@ -359,9 +358,9 @@ mutation UpdateMeetingInGoogleCalendar($input: UpdateMeetingInGoogleCalendarInpu
 }
 """
 
-DELETE_MEETING_IN_GOOGLE_CALENDAR_MUTATION = """
-mutation DeleteMeetingInGoogleCalendar($input: DeleteMeetingInGoogleCalendarInput!) {
-  deleteMeetingInGoogleCalendar(input: $input) {
+DELETE_MEETING_MUTATION = """
+mutation DeleteMeeting($input: DeleteMeetingCalendarInput!) {
+  deleteMeeting(input: $input) {
     success
     deletedEventId
     deletedMeetingsCount
@@ -423,6 +422,22 @@ query MeetingTranscript($uuid: ID!) {
 }
 """
 
+SEARCH_TRANSCRIPTS_QUERY = """
+query SearchTranscripts($input: SearchTranscriptsInput!) {
+  searchTranscripts(input: $input) {
+    results {
+      meetingId
+      meetingName
+      botId
+      timestamp
+      snippet
+      participantNames
+    }
+    total
+  }
+}
+"""
+
 AVAILABILITY_SEARCH_QUERY = """
 query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
   searchSynclyMeetings(input: $input) {
@@ -458,7 +473,7 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     ),
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
     source_type="meetings",
 )
@@ -505,9 +520,7 @@ async def search_meetings(
         recordId = recordId.strip() or None
 
     normalized_record_ids = [
-        candidate.strip()
-        for candidate in (recordIds or [])
-        if isinstance(candidate, str) and candidate.strip()
+        candidate.strip() for candidate in (recordIds or []) if isinstance(candidate, str) and candidate.strip()
     ]
 
     if recordId is not None and normalized_record_ids:
@@ -554,8 +567,10 @@ async def search_meetings(
     search_input["sorting"] = {"field": "startDateTime", "order": "asc"}
 
     data = await execute_graphql(
-        "SearchSynclyMeetings", SEARCH_MEETINGS_QUERY,
-        {"input": search_input}, tool_name="search_meetings",
+        "SearchSynclyMeetings",
+        SEARCH_MEETINGS_QUERY,
+        {"input": search_input},
+        tool_name="search_meetings",
     )
     payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
     raw = payload.get("data") or []
@@ -564,9 +579,15 @@ async def search_meetings(
         return {"count": 0, "meetings": []}
 
     # Attendee-based filters require full meeting details (not in the search index).
-    needs_detail = any(v is not None for v in (
-        attendeeEmail, externalOnly, internalOnly, responseStatus,
-    ))
+    needs_detail = any(
+        v is not None
+        for v in (
+            attendeeEmail,
+            externalOnly,
+            internalOnly,
+            responseStatus,
+        )
+    )
 
     if needs_detail:
         accounts_by_uuid: dict[str, Any] = {}
@@ -628,7 +649,7 @@ async def search_meetings(
     ),
     tags=["meetings", "calendar", "availability", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def check_availability(
@@ -653,7 +674,8 @@ async def check_availability(
         "limit": 200,
     }
     data = await execute_graphql(
-        "AvailabilitySearch", AVAILABILITY_SEARCH_QUERY,
+        "AvailabilitySearch",
+        AVAILABILITY_SEARCH_QUERY,
         {"input": search_input},
         tool_name="check_availability",
     )
@@ -697,19 +719,23 @@ async def check_availability(
 
     for busy_start, busy_end in merged:
         if busy_start > cursor and (busy_start - cursor) >= min_delta:
-            free_slots.append({
-                "start": cursor.isoformat(),
-                "end": busy_start.isoformat(),
-                "duration_min": int((busy_start - cursor).total_seconds() / 60),
-            })
+            free_slots.append(
+                {
+                    "start": cursor.isoformat(),
+                    "end": busy_start.isoformat(),
+                    "duration_min": int((busy_start - cursor).total_seconds() / 60),
+                }
+            )
         cursor = max(cursor, busy_end)
 
     if cursor < range_end and (range_end - cursor) >= min_delta:
-        free_slots.append({
-            "start": cursor.isoformat(),
-            "end": range_end.isoformat(),
-            "duration_min": int((range_end - cursor).total_seconds() / 60),
-        })
+        free_slots.append(
+            {
+                "start": cursor.isoformat(),
+                "end": range_end.isoformat(),
+                "duration_min": int((range_end - cursor).total_seconds() / 60),
+            }
+        )
 
     return {
         "range": {"start": startDateTime, "end": endDateTime},
@@ -725,13 +751,13 @@ async def check_availability(
     name="create_meeting",
     label="Create Meeting",
     description=(
-        "Create a meeting in the user's Google Calendar. "
-        "Pass attendees as attendeeEmails. Auto-creates a Meet link by default. "
-        "Returns {success, meeting: {uuid, name, startDateTime, meetingLink, ...}}."
+        "Create a meeting in the user's connected calendar. Auto-detects the calendar provider. "
+        "Pass attendees as attendeeEmails. Auto-creates a video meeting link by default. "
+        "Returns {meeting: {uuid, name, startDateTime, meetingLink, ...}}."
     ),
     tags=["meetings", "calendar", "create", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def create_meeting(
@@ -749,7 +775,7 @@ async def create_meeting(
     createMeetLink: bool = True,
 ) -> dict[str, Any]:
     """
-    Create a meeting in Google Calendar.
+    Create a meeting in the user's connected calendar.
 
     Args:
         name: Meeting title.
@@ -758,51 +784,48 @@ async def create_meeting(
         timezone: IANA timezone (e.g. America/New_York).
         description: Meeting description/body.
         meetingGoal: Meeting goal text.
-        meetingLink: Explicit meeting URL. Overrides auto-created Meet link.
-        recurrence: Google-style recurrence payload.
+        meetingLink: Explicit meeting URL. Overrides auto-created meeting link.
+        recurrence: Recurrence payload (e.g. {"freq": "WEEKLY", "interval": 1}).
         purposeUuid: Purpose UUID. Get available values from the meeting_purposes tool.
         attendeeEmails: Attendee email addresses. These users will receive calendar invitations.
         sendUpdates: Who receives email notifications about this event.
-        createMeetLink: Auto-create a Google Meet link for the event.
+        createMeetLink: Auto-create a video meeting link for the event.
     """
-    meeting_payload: dict[str, Any] = {
+    input_payload: dict[str, Any] = {
         "name": name,
         "startDateTime": startDateTime,
         "endDateTime": endDateTime,
+        "createMeetLink": createMeetLink,
+        "source": "syncly",
+        "isRecurring": recurrence is not None,
     }
     if timezone is not None:
-        meeting_payload["timezone"] = timezone
+        input_payload["timezone"] = timezone
     if description is not None:
-        meeting_payload["description"] = description
+        input_payload["description"] = description
     if meetingGoal is not None:
-        meeting_payload["meetingGoal"] = meetingGoal
+        input_payload["meetingGoal"] = meetingGoal
     if meetingLink is not None:
-        meeting_payload["meetingLink"] = meetingLink
+        input_payload["meetingLink"] = meetingLink
     if recurrence is not None:
-        meeting_payload["recurrence"] = recurrence
+        input_payload["recurrence"] = recurrence
     if purposeUuid is not None:
-        meeting_payload["purposeUuid"] = purposeUuid
-
-    input_payload: dict[str, Any] = {
-        "createMeetLink": createMeetLink,
-        "overwriteExisting": False,
-        "meeting": meeting_payload,
-    }
+        input_payload["purposeUuid"] = purposeUuid
     if attendeeEmails is not None:
         input_payload["attendeeEmails"] = attendeeEmails
     if sendUpdates is not None:
         input_payload["sendUpdates"] = sendUpdates
 
     data = await execute_graphql(
-        "CreateMeetingInGoogleCalendar", CREATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
-        {"input": input_payload}, tool_name="create_meeting",
+        "NewMeeting",
+        CREATE_MEETING_MUTATION,
+        {"input": input_payload},
+        tool_name="create_meeting",
     )
-    result = data.get("createMeetingInGoogleCalendar", data)
+    result = data.get("newMeeting", data)
     meeting = result.get("meeting") if isinstance(result, dict) else None
     return {
-        "success": result.get("success", False),
         "meeting": _format_meeting(meeting) if meeting else None,
-        **({"errors": result["errors"]} if result.get("errors") else {}),
     }
 
 
@@ -814,11 +837,12 @@ async def create_meeting(
     description=(
         "Update an existing calendar meeting (title, time, description, attendees). "
         "For recurring events, set scope to INSTANCE or SERIES. "
+        "Use addAttendeeEmails/removeAttendeeEmails to modify attendees without replacing the full list. "
         "Returns {success, meeting: {uuid, name, ...}}."
     ),
     tags=["meetings", "calendar", "update", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def update_meeting(
@@ -831,6 +855,8 @@ async def update_meeting(
     startDateTime: str | None = None,
     endDateTime: str | None = None,
     attendeeEmails: list[str] | None = None,
+    addAttendeeEmails: list[str] | None = None,
+    removeAttendeeEmails: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Update a calendar meeting.
@@ -844,8 +870,29 @@ async def update_meeting(
         timezone: IANA timezone.
         startDateTime: New start in ISO 8601.
         endDateTime: New end in ISO 8601.
-        attendeeEmails: New attendee list. Replaces all existing attendees — include everyone who should remain.
+        attendeeEmails: Replace all attendees with this list. Prefer addAttendeeEmails/removeAttendeeEmails instead.
+        addAttendeeEmails: Email addresses to add to the existing attendee list.
+        removeAttendeeEmails: Email addresses to remove from the existing attendee list.
     """
+    # Resolve add/remove into a full attendee list by fetching current attendees.
+    resolved_attendees = attendeeEmails
+    if addAttendeeEmails or removeAttendeeEmails:
+        if attendeeEmails is not None:
+            raise ToolError(
+                "Cannot use attendeeEmails with addAttendeeEmails/removeAttendeeEmails. Use one or the other.",
+                tool_name="update_meeting",
+            )
+        meeting_detail = await _fetch_meeting_detail(meetingUuid)
+        if not meeting_detail:
+            raise ToolError(f"Meeting {meetingUuid} not found", tool_name="update_meeting")
+
+        current = {(a.get("email") or "").lower() for a in (meeting_detail.get("attendees") or []) if a.get("email")}
+        if addAttendeeEmails:
+            current |= {e.lower() for e in addAttendeeEmails}
+        if removeAttendeeEmails:
+            current -= {e.lower() for e in removeAttendeeEmails}
+        resolved_attendees = sorted(current)
+
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if scope is not None:
         input_payload["scope"] = scope
@@ -861,14 +908,16 @@ async def update_meeting(
         input_payload["startDateTime"] = startDateTime
     if endDateTime is not None:
         input_payload["endDateTime"] = endDateTime
-    if attendeeEmails is not None:
-        input_payload["attendeeEmails"] = attendeeEmails
+    if resolved_attendees is not None:
+        input_payload["attendeeEmails"] = resolved_attendees
 
     data = await execute_graphql(
-        "UpdateMeetingInGoogleCalendar", UPDATE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
-        {"input": input_payload}, tool_name="update_meeting",
+        "UpdateMeeting",
+        UPDATE_MEETING_MUTATION,
+        {"input": input_payload},
+        tool_name="update_meeting",
     )
-    result = data.get("updateMeetingInGoogleCalendar", data)
+    result = data.get("updateMeeting", data)
     meeting = result.get("meeting") if isinstance(result, dict) else None
     return {
         "success": result.get("success", False),
@@ -883,13 +932,11 @@ async def update_meeting(
     name="delete_meeting",
     label="Delete Meeting",
     description=(
-        "Delete (cancel) a calendar meeting. "
-        "For recurring events, set scope to INSTANCE or SERIES. "
-        "Returns {success}."
+        "Delete (cancel) a calendar meeting. For recurring events, set scope to INSTANCE or SERIES. Returns {success}."
     ),
     tags=["meetings", "calendar", "delete", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def delete_meeting(
@@ -912,10 +959,12 @@ async def delete_meeting(
         input_payload["sendUpdates"] = sendUpdates
 
     data = await execute_graphql(
-        "DeleteMeetingInGoogleCalendar", DELETE_MEETING_IN_GOOGLE_CALENDAR_MUTATION,
-        {"input": input_payload}, tool_name="delete_meeting",
+        "DeleteMeeting",
+        DELETE_MEETING_MUTATION,
+        {"input": input_payload},
+        tool_name="delete_meeting",
     )
-    result = data.get("deleteMeetingInGoogleCalendar", data)
+    result = data.get("deleteMeeting", data)
     return {
         "success": result.get("success", False),
         "deletedCount": result.get("deletedMeetingsCount", 0),
@@ -934,7 +983,7 @@ async def delete_meeting(
     ),
     tags=["meetings", "recall", "transcript", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def get_transcript(
@@ -952,14 +1001,18 @@ async def get_transcript(
     """
     if botId:
         return await execute_graphql(
-            "GetTranscriptWithText", GET_TRANSCRIPT_WITH_TEXT_QUERY,
-            {"input": {"botId": botId}}, tool_name="get_transcript",
+            "GetTranscriptWithText",
+            GET_TRANSCRIPT_WITH_TEXT_QUERY,
+            {"input": {"botId": botId}},
+            tool_name="get_transcript",
         )
 
     if meetingId:
         data = await execute_graphql(
-            "MeetingTranscript", GET_MEETING_TRANSCRIPT_QUERY,
-            {"uuid": meetingId}, tool_name="get_transcript",
+            "MeetingTranscript",
+            GET_MEETING_TRANSCRIPT_QUERY,
+            {"uuid": meetingId},
+            tool_name="get_transcript",
         )
         meeting = data.get("meeting") if isinstance(data, dict) else None
         if not meeting:
@@ -971,8 +1024,10 @@ async def get_transcript(
 
     if accountId:
         data = await execute_graphql(
-            "GetTranscripts", GET_TRANSCRIPTS_QUERY,
-            {"input": {"accountId": accountId}}, tool_name="get_transcript",
+            "GetTranscripts",
+            GET_TRANSCRIPTS_QUERY,
+            {"input": {"accountId": accountId}},
+            tool_name="get_transcript",
         )
         transcripts = (data.get("getTranscripts") or {}).get("transcripts", [])
         return {"transcripts": transcripts, "count": len(transcripts)}
@@ -996,7 +1051,7 @@ async def get_transcript(
     ),
     tags=["meetings", "recall", "bot", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def manage_recording_bot(
@@ -1014,12 +1069,14 @@ async def manage_recording_bot(
     """
     if action == "schedule":
         return await execute_graphql(
-            "ScheduleBotForMeeting", SCHEDULE_BOT_FOR_MEETING_MUTATION,
+            "ScheduleBotForMeeting",
+            SCHEDULE_BOT_FOR_MEETING_MUTATION,
             {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
             tool_name="manage_recording_bot",
         )
     return await execute_graphql(
-        "DeleteBotForMeeting", DELETE_BOT_FOR_MEETING_MUTATION,
+        "DeleteBotForMeeting",
+        DELETE_BOT_FOR_MEETING_MUTATION,
         {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
         tool_name="manage_recording_bot",
     )
@@ -1033,7 +1090,7 @@ async def manage_recording_bot(
     description="List all meeting purpose options from the meeting_purpose custom field. Returns {count, purposes: [{uuid, name, color}]}.",
     tags=["meetings", "purpose", "lookup", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def meeting_purposes() -> dict[str, Any]:
@@ -1056,13 +1113,10 @@ async def meeting_purposes() -> dict[str, Any]:
     agent="MeetingsAgent",
     name="edit_meeting_purpose",
     label="Edit Meeting Purpose",
-    description=(
-        "Change a meeting's purpose/category. Accepts purposeName (e.g. 'Demo') "
-        "or purposeUuid directly."
-    ),
+    description=("Change a meeting's purpose/category. Accepts purposeName (e.g. 'Demo') or purposeUuid directly."),
     tags=["meetings", "purpose", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def edit_meeting_purpose(
@@ -1154,12 +1208,11 @@ query GetMeetingNote($uuid: ID!) {
     name="get_meeting_note",
     label="Get Meeting Note",
     description=(
-        "Get the note for a meeting. Returns the note body and metadata, "
-        "or indicates no note exists for the meeting."
+        "Get the note for a meeting. Returns the note body and metadata, or indicates no note exists for the meeting."
     ),
     tags=["meetings", "notes", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
 )
 async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
@@ -1229,7 +1282,7 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     ),
     tags=["meetings", "transcript", "summary", "graphql"],
     group="Meetings",
-    icon="google_calendar",
+    icon="meetings",
     icon_type="custom",
     source_type="meetings",
 )
@@ -1265,3 +1318,65 @@ async def get_transcript_summary(meetingId: str) -> dict[str, Any]:
     return result
 
 
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="search_transcripts",
+    label="Search Transcripts",
+    description=(
+        "Search meeting transcripts by keyword. Returns matching snippets with meeting info. "
+        "Use this to find what was discussed in past meetings (e.g. 'what did they say about pricing')."
+    ),
+    tags=["meetings", "transcripts", "search", "graphql"],
+    group="Meetings",
+    icon="meetings",
+    icon_type="custom",
+    source_type="meetings",
+)
+async def search_transcripts(
+    query: str,
+    limit: int = 10,
+    days: int = 90,
+) -> dict[str, Any]:
+    """
+    Search meeting transcript text by keyword.
+
+    Args:
+        query: Keywords to search for in transcript text.
+        limit: Max results to return (default 10).
+        days: Only search transcripts from the last N days (default 90).
+    """
+    if not query or not query.strip():
+        raise ToolError("query is required", tool_name="search_transcripts")
+
+    variables = {
+        "input": {
+            "query": query.strip(),
+            "limit": min(limit, 50),
+            "days": days,
+        }
+    }
+
+    data = await execute_graphql(
+        "SearchTranscripts",
+        SEARCH_TRANSCRIPTS_QUERY,
+        variables,
+        tool_name="search_transcripts",
+    )
+    payload = data.get("searchTranscripts", {})
+    results = payload.get("results", [])
+
+    return {
+        "results": [
+            {
+                "meeting_id": r.get("meetingId"),
+                "meeting_name": r.get("meetingName"),
+                "timestamp": r.get("timestamp"),
+                "snippet": r.get("snippet"),
+                "participants": r.get("participantNames", []),
+            }
+            for r in results
+            if isinstance(r, dict)
+        ],
+        "total": payload.get("total", 0),
+    }
