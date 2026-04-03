@@ -4,6 +4,7 @@ import sqlalchemy as sa
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.shared import get_agent_registry
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -23,8 +24,6 @@ def _agents_using_kb(kb_name: str, loaded_agents: list) -> list[str]:
 async def _load_agents_for_kb_usage() -> list:
     """Load lightweight agent configs for KB-usage lookups."""
     try:
-        from app.endpoints.shared import get_agent_registry
-
         registry = get_agent_registry()
         return await registry.list_active_agents()
     except Exception as e:
