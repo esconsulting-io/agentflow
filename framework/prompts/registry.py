@@ -18,6 +18,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "role",
         "constitution",
         "communication",
+        "instructions",
         "tool_guidance",
         "available_skills",
         "cached_results",
@@ -32,6 +33,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "SalesforceAgent": [
         "role",
         "sub_agent_context",
+        "instructions",
         "tool_guidance",
         "crm_operations",
         "available_skills",
@@ -41,6 +43,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "MeetingsAgent": [
         "role",
         "sub_agent_context",
+        "instructions",
         "tool_guidance",
         "artifact_draft_meeting_invite",
         "available_skills",
@@ -50,6 +53,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "EmailsAgent": [
         "role",
         "sub_agent_context",
+        "instructions",
         "tool_guidance",
         "artifact_draft_email",
         "available_skills",
@@ -59,6 +63,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "RecordsAgent": [
         "role",
         "sub_agent_context",
+        "instructions",
         "tool_guidance",
         "available_skills",
         "cached_results",
@@ -67,6 +72,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "TasksAgent": [
         "role",
         "sub_agent_context",
+        "instructions",
         "tool_guidance",
         "available_skills",
         "artifact_draft_scheduled_task",
@@ -77,6 +83,7 @@ AGENT_BLOCKS: dict[str, list[str]] = {
     "ResearchAgent": [
         "role",
         "sub_agent_context",
+        "instructions",
         "tool_guidance",
         "available_skills",
         "cached_results",

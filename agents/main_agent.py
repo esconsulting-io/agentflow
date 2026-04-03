@@ -27,6 +27,7 @@ _build_main_available_skills_block = partial(build_available_skills_runtime_bloc
 - Task tracking and management
 - General knowledge and research tasks (via ResearchAgent)""",
     system_prompt=MAIN_AGENT_PROMPT,
+    enable_planning=True,
     icon="command-line",
     icon_type="heroicon",
     label="Success Agent",
