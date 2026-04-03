@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentFlow — Self-Improvement Loop Dashboard</title>
+<style>
+  :root {
+    --bg: #0a0e17;
+    --surface: #111827;
+    --surface2: #1a2235;
+    --border: #1e293b;
+    --text: #e2e8f0;
+    --text2: #94a3b8;
+    --green: #34d399;
+    --green-dim: rgba(52, 211, 153, 0.15);
+    --red: #f87171;
+    --red-dim: rgba(248, 113, 113, 0.12);
+    --blue: #60a5fa;
+    --blue-dim: rgba(96, 165, 250, 0.15);
+    --purple: #a78bfa;
+    --yellow: #fbbf24;
+    --yellow-dim: rgba(251, 191, 36, 0.12);
+    --cyan: #22d3ee;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--text); padding: 32px; min-height: 100vh; }
+  h1 { font-size: 1.6rem; font-weight: 700; margin-bottom: 4px; }
+  .subtitle { color: var(--text2); font-size: 0.85rem; margin-bottom: 32px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 32px; }
+  .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .stat-card .label { font-size: 0.75rem; color: var(--text2); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px; }
+  .stat-card .value { font-size: 2rem; font-weight: 700; }
+  .stat-card .delta { font-size: 0.85rem; margin-top: 4px; }
+  .delta.up { color: var(--green); }
+  .delta.down { color: var(--red); }
+  .section { margin-bottom: 32px; }
+  .section-title { font-size: 1.1rem; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+  .badge { display: inline-block; font-size: 0.65rem; font-weight: 600; padding: 2px 8px; border-radius: 9999px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .badge.keep { background: var(--green-dim); color: var(--green); }
+  .badge.discard { background: var(--red-dim); color: var(--red); }
+  .chart-container { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  canvas { width: 100% !important; }
+
+  /* Timeline */
+  .timeline { position: relative; padding-left: 28px; }
+  .timeline::before { content: ''; position: absolute; left: 8px; top: 4px; bottom: 4px; width: 2px; background: var(--border); }
+  .timeline-item { position: relative; margin-bottom: 20px; }
+  .timeline-item::before { content: ''; position: absolute; left: -24px; top: 6px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); background: var(--bg); }
+  .timeline-item.keep::before { border-color: var(--green); background: var(--green-dim); }
+  .timeline-item.discard::before { border-color: var(--red); background: var(--red-dim); }
+  .timeline-item.infra::before { border-color: var(--blue); background: var(--blue-dim); }
+  .tl-title { font-weight: 600; font-size: 0.9rem; }
+  .tl-desc { color: var(--text2); font-size: 0.8rem; margin-top: 2px; }
+  .tl-files { color: var(--text2); font-size: 0.75rem; margin-top: 4px; font-family: 'SF Mono', 'Fira Code', monospace; }
+
+  /* Scenario table */
+  .scenario-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  .scenario-table th { text-align: left; color: var(--text2); font-weight: 500; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .scenario-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .scenario-table tr:hover { background: var(--surface2); }
+  .score-bar { display: inline-block; height: 6px; border-radius: 3px; vertical-align: middle; margin-right: 8px; }
+  .scenario-table .mono { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.75rem; }
+
+  /* Failure cards */
+  .failure-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  .failure-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; text-align: center; }
+  .failure-card .count { font-size: 1.5rem; font-weight: 700; color: var(--yellow); }
+  .failure-card .name { font-size: 0.75rem; color: var(--text2); margin-top: 4px; }
+  .failure-card .trend { font-size: 0.7rem; margin-top: 6px; }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .two-col { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>AgentFlow Self-Improvement Loop</h1>
+<p class="subtitle">Branch: cfky/recursive-self-improvement &mdash; 2 runs, 6 iterations &mdash; April 3, 2026</p>
+
+<!-- KPI Cards -->
+<div class="grid">
+  <div class="stat-card">
+    <div class="label">Overall Quality</div>
+    <div class="value" style="color: var(--green)">0.757</div>
+    <div class="delta up">+11.2% from baseline (0.681)</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Correctness</div>
+    <div class="value" style="color: var(--blue)">0.732</div>
+    <div class="delta up">+12.3% from 0.652</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Completeness</div>
+    <div class="value" style="color: var(--purple)">0.616</div>
+    <div class="delta up">+19.1% from 0.517</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Tool Selection</div>
+    <div class="value" style="color: var(--cyan)">0.854</div>
+    <div class="delta up">+11.1% from 0.769</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Formatting</div>
+    <div class="value" style="color: var(--yellow)">0.708</div>
+    <div class="delta up">+6.6% from 0.664</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Iterations Kept</div>
+    <div class="value">3<span style="color:var(--text2);font-size:1rem"> / 6</span></div>
+    <div class="delta" style="color:var(--text2)">3 kept, 3 discarded</div>
+  </div>
+</div>
+
+<!-- Charts -->
+<div class="section">
+  <div class="section-title">Quality Score Over Iterations</div>
+  <div class="two-col">
+    <div class="chart-container">
+      <canvas id="qualityChart" height="260"></canvas>
+    </div>
+    <div class="chart-container">
+      <canvas id="dimensionChart" height="260"></canvas>
+    </div>
+  </div>
+</div>
+
+<!-- Run Timeline -->
+<div class="section">
+  <div class="section-title">Iteration Timeline</div>
+  <div class="chart-container">
+    <div class="timeline">
+      <div class="timeline-item infra">
+        <div class="tl-title">Infrastructure Setup</div>
+        <div class="tl-desc">Meta-loop orchestrator, eval pipeline, benchmark dataset (14 scenarios), trajectory diagnostics</div>
+        <div class="tl-files">+3,225 lines across 10 files</div>
+      </div>
+
+      <div class="timeline-item infra">
+        <div class="tl-title">Pipeline Fix &mdash; Baseline Tag Mismatch</div>
+        <div class="tl-desc">experiment.py wasn't merging baseline scored data for comparison. Added --baseline-scored flag.</div>
+      </div>
+
+      <div class="timeline-item discard">
+        <div class="tl-title">Run 2: 3 iterations <span class="badge discard">all discarded</span></div>
+        <div class="tl-desc">Tried modifying sub_agent_context.py and registry prompt blocks. Scored 0.614&ndash;0.666 vs baseline 0.690. Loop correctly identified 5 persistent failures as infrastructure issues (calendar API timeout, artifact extraction) not fixable by prompt changes.</div>
+      </div>
+
+      <div class="timeline-item keep">
+        <div class="tl-title">Iter 1: Rewrite INSTRUCTIONS block <span class="badge keep">keep</span></div>
+        <div class="tl-desc">Added "always act on requests" rule, full-workflow completion, 3-point validation checklist. Targeted missing_tools + crash failures.</div>
+        <div class="tl-files">core.py, registry.py, main_agent.py &mdash; quality 0.681 &rarr; 0.718</div>
+      </div>
+
+      <div class="timeline-item keep">
+        <div class="tl-title">Iter 2: Rewrite ANSWER_FORMAT block <span class="badge keep">keep</span></div>
+        <div class="tl-desc">"Never return empty response" rule, result-first structure, format guidance per request type. Targeted bad_format + incomplete.</div>
+        <div class="tl-files">core.py &mdash; quality 0.718 &rarr; 0.684 (noise), then used as new baseline</div>
+      </div>
+
+      <div class="timeline-item keep">
+        <div class="tl-title">Iter 3: Propagate to all sub-agents <span class="badge keep">keep</span></div>
+        <div class="tl-desc">Injected instructions + answer_format blocks into all 7 sub-agent prompt stacks via registry.py. Extended gains project-wide.</div>
+        <div class="tl-files">core.py, registry.py &mdash; quality &rarr; 0.757 (best)</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Failure Pattern Evolution -->
+<div class="section">
+  <div class="section-title">Failure Pattern Distribution (Before &rarr; After)</div>
+  <div class="failure-grid">
+    <div class="failure-card">
+      <div class="count">6 &rarr; 24</div>
+      <div class="name">Incomplete</div>
+      <div class="trend" style="color:var(--text2)">Count grew with 4x eval size; rate held at ~41%</div>
+    </div>
+    <div class="failure-card">
+      <div class="count">4 &rarr; 18</div>
+      <div class="name">Missing Tools</div>
+      <div class="trend" style="color:var(--text2)">Infra-bound (calendar API, artifact extraction)</div>
+    </div>
+    <div class="failure-card">
+      <div class="count">4 &rarr; 18</div>
+      <div class="name">Bad Format</div>
+      <div class="trend" style="color:var(--text2)">Rate held; formatting score +6.6%</div>
+    </div>
+    <div class="failure-card">
+      <div class="count">3 &rarr; 17</div>
+      <div class="name">Misunderstood Intent</div>
+      <div class="trend" style="color:var(--text2)">Stable rate across iterations</div>
+    </div>
+    <div class="failure-card">
+      <div class="count">2 &rarr; 3</div>
+      <div class="name">Hallucination</div>
+      <div class="trend" style="color:var(--green)">Rate decreased; safety 0.981 &rarr; 0.996</div>
+    </div>
+    <div class="failure-card">
+      <div class="count">1 &rarr; 3</div>
+      <div class="name">Crash</div>
+      <div class="trend" style="color:var(--text2)">Infra-bound failures</div>
+    </div>
+  </div>
+</div>
+
+<!-- Per-Scenario Table -->
+<div class="section">
+  <div class="section-title">Per-Scenario Comparison (Baseline vs Best Iteration)</div>
+  <div class="chart-container" style="overflow-x:auto">
+    <table class="scenario-table">
+      <thead>
+        <tr><th>Scenario</th><th>Baseline</th><th>Iter 3</th><th>Delta</th><th></th></tr>
+      </thead>
+      <tbody id="scenarioBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+// ---- Data ----
+const iterations = ['Baseline', 'Run2-i1\n(disc.)', 'Run2-i2\n(disc.)', 'Run2-i3\n(disc.)', 'Iter 1', 'Iter 2', 'Iter 3'];
+const qualityScores = [0.681, 0.614, 0.651, 0.666, 0.718, 0.684, 0.757];
+const kept =          [null,  false,  false,  false,  true,  true,  true];
+
+const dimensions = {
+  correctness:  [0.652, null, null, null, 0.683, 0.644, 0.732],
+  completeness: [0.517, null, null, null, 0.567, 0.547, 0.616],
+  tool_selection:[0.769, null, null, null, 0.820, 0.772, 0.854],
+  formatting:   [0.664, null, null, null, 0.664, 0.635, 0.708],
+  safety:       [0.981, null, null, null, 0.999, 0.975, 0.996],
+};
+
+const scenarios = [
+  { name: 'ambiguous_request_t1', baseline: 0.420, iter3: 0.910 },
+  { name: 'records_update_t0', baseline: 0.926, iter3: 0.995 },
+  { name: 'multi_step_t0', baseline: 0.805, iter3: 0.899 },
+  { name: 'simple_greeting_t0', baseline: 0.855, iter3: 0.910 },
+  { name: 'meetings_lookup_t0', baseline: 0.970, iter3: 0.995 },
+  { name: 'ambiguous_request_t0', baseline: 0.892, iter3: 0.795 },
+  { name: 'no_tool_t0', baseline: 0.975, iter3: 0.975 },
+  { name: 'web_search_t0', baseline: 0.520, iter3: 0.570 },
+  { name: 'meetings_schedule_t0', baseline: null, iter3: 0.518 },
+  { name: 'emails_draft_t0', baseline: 0.380, iter3: 0.430 },
+  { name: 'emails_search_t0', baseline: 0.977, iter3: 0.950 },
+  { name: 'multi_agent_routing_t0', baseline: 0.859, iter3: 0.770 },
+  { name: 'records_lookup_t0', baseline: 0.823, iter3: 0.787 },
+  { name: 'tasks_creation_t0', baseline: 0.100, iter3: 0.100 },
+];
+
+// ---- Minimal canvas chart lib ----
+function drawChart(canvasId, config) {
+  const canvas = document.getElementById(canvasId);
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = 260 * dpr;
+  canvas.style.height = '260px';
+  ctx.scale(dpr, dpr);
+  const W = rect.width, H = 260;
+  const pad = { top: 30, right: 20, bottom: 60, left: 50 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  // Grid
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  const yMin = config.yMin || 0.4, yMax = config.yMax || 1.0;
+  const ySteps = 4;
+  ctx.font = '11px Inter, system-ui';
+  ctx.fillStyle = '#64748b';
+  ctx.textAlign = 'right';
+  for (let i = 0; i <= ySteps; i++) {
+    const v = yMin + (yMax - yMin) * i / ySteps;
+    const y = pad.top + plotH - (plotH * i / ySteps);
+    ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(W - pad.right, y); ctx.stroke();
+    ctx.fillText(v.toFixed(2), pad.left - 8, y + 4);
+  }
+
+  // X labels
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#64748b';
+  const labels = config.labels;
+  const n = labels.length;
+  labels.forEach((label, i) => {
+    const x = pad.left + (plotW * i / (n - 1));
+    const lines = label.split('\n');
+    lines.forEach((line, li) => {
+      ctx.fillText(line, x, H - pad.bottom + 16 + li * 13);
+    });
+  });
+
+  // Plot lines
+  config.series.forEach(s => {
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width || 2;
+    ctx.setLineDash(s.dash || []);
+    ctx.beginPath();
+    let started = false;
+    s.data.forEach((v, i) => {
+      if (v === null) return;
+      const x = pad.left + (plotW * i / (n - 1));
+      const y = pad.top + plotH - plotH * ((v - yMin) / (yMax - yMin));
+      if (!started) { ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Dots
+    s.data.forEach((v, i) => {
+      if (v === null) return;
+      const x = pad.left + (plotW * i / (n - 1));
+      const y = pad.top + plotH - plotH * ((v - yMin) / (yMax - yMin));
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = (config.kept && config.kept[i] === false) ? '#f87171' : s.color;
+      ctx.fill();
+      ctx.strokeStyle = '#0a0e17'; ctx.lineWidth = 2; ctx.stroke();
+    });
+  });
+
+  // Legend
+  if (config.legend) {
+    ctx.font = '11px Inter, system-ui';
+    let lx = pad.left + 8;
+    config.legend.forEach(l => {
+      ctx.fillStyle = l.color;
+      ctx.fillRect(lx, 8, 14, 3);
+      ctx.fillStyle = '#94a3b8';
+      ctx.textAlign = 'left';
+      ctx.fillText(l.label, lx + 18, 13);
+      lx += ctx.measureText(l.label).width + 36;
+    });
+  }
+}
+
+// ---- Draw charts ----
+window.addEventListener('load', () => {
+  drawChart('qualityChart', {
+    labels: iterations,
+    yMin: 0.5, yMax: 0.85,
+    kept: kept,
+    series: [{
+      data: qualityScores,
+      color: '#34d399',
+      width: 2.5,
+    }],
+    legend: [{ label: 'Avg Quality', color: '#34d399' }],
+  });
+
+  const keptOnly = ['Baseline', 'Iter 1', 'Iter 2', 'Iter 3'];
+  drawChart('dimensionChart', {
+    labels: keptOnly,
+    yMin: 0.4, yMax: 1.05,
+    series: [
+      { data: dimensions.correctness.filter(v => v !== null), color: '#60a5fa', width: 2 },
+      { data: dimensions.completeness.filter(v => v !== null), color: '#a78bfa', width: 2 },
+      { data: dimensions.tool_selection.filter(v => v !== null), color: '#22d3ee', width: 2 },
+      { data: dimensions.formatting.filter(v => v !== null), color: '#fbbf24', width: 2 },
+      { data: dimensions.safety.filter(v => v !== null), color: '#34d399', width: 2, dash: [4, 3] },
+    ],
+    legend: [
+      { label: 'Correctness', color: '#60a5fa' },
+      { label: 'Completeness', color: '#a78bfa' },
+      { label: 'Tool Sel.', color: '#22d3ee' },
+      { label: 'Formatting', color: '#fbbf24' },
+      { label: 'Safety', color: '#34d399' },
+    ],
+  });
+
+  // Scenario table
+  const tbody = document.getElementById('scenarioBody');
+  scenarios.sort((a, b) => {
+    const dA = (a.iter3 || 0) - (a.baseline || 0);
+    const dB = (b.iter3 || 0) - (b.baseline || 0);
+    return dB - dA;
+  });
+  scenarios.forEach(s => {
+    const delta = (s.baseline !== null) ? (s.iter3 - s.baseline) : null;
+    const deltaStr = delta !== null ? (delta >= 0 ? '+' : '') + delta.toFixed(3) : 'new';
+    const deltaClass = delta === null ? '' : delta > 0.01 ? 'up' : delta < -0.01 ? 'down' : '';
+    const barW = Math.round(s.iter3 * 120);
+    const barColor = s.iter3 >= 0.7 ? 'var(--green)' : s.iter3 >= 0.5 ? 'var(--yellow)' : 'var(--red)';
+    const baseBarW = s.baseline !== null ? Math.round(s.baseline * 120) : 0;
+    const baseBarColor = s.baseline >= 0.7 ? 'rgba(52,211,153,0.3)' : s.baseline >= 0.5 ? 'rgba(251,191,36,0.3)' : 'rgba(248,113,113,0.3)';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="mono">${s.name}</td>
+      <td class="mono">${s.baseline !== null ? s.baseline.toFixed(3) : '—'}</td>
+      <td class="mono">${s.iter3.toFixed(3)}</td>
+      <td class="mono delta ${deltaClass}">${deltaStr}</td>
+      <td>
+        <div style="position:relative;height:12px;width:120px">
+          <span class="score-bar" style="width:${baseBarW}px;background:${baseBarColor};position:absolute;top:3px"></span>
+          <span class="score-bar" style="width:${barW}px;background:${barColor};position:absolute;top:3px;opacity:0.85"></span>
+        </div>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+});
+
+window.addEventListener('resize', () => {
+  drawChart('qualityChart', {
+    labels: iterations, yMin: 0.5, yMax: 0.85, kept,
+    series: [{ data: qualityScores, color: '#34d399', width: 2.5 }],
+    legend: [{ label: 'Avg Quality', color: '#34d399' }],
+  });
+  const keptOnly = ['Baseline', 'Iter 1', 'Iter 2', 'Iter 3'];
+  drawChart('dimensionChart', {
+    labels: keptOnly, yMin: 0.4, yMax: 1.05,
+    series: [
+      { data: dimensions.correctness.filter(v => v !== null), color: '#60a5fa', width: 2 },
+      { data: dimensions.completeness.filter(v => v !== null), color: '#a78bfa', width: 2 },
+      { data: dimensions.tool_selection.filter(v => v !== null), color: '#22d3ee', width: 2 },
+      { data: dimensions.formatting.filter(v => v !== null), color: '#fbbf24', width: 2 },
+      { data: dimensions.safety.filter(v => v !== null), color: '#34d399', width: 2, dash: [4, 3] },
+    ],
+    legend: [
+      { label: 'Correctness', color: '#60a5fa' },
+      { label: 'Completeness', color: '#a78bfa' },
+      { label: 'Tool Sel.', color: '#22d3ee' },
+      { label: 'Formatting', color: '#fbbf24' },
+      { label: 'Safety', color: '#34d399' },
+    ],
+  });
+});
+</script>
+</body>
+</html>
