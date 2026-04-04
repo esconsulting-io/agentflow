@@ -15,7 +15,7 @@ from framework.database.connection import get_database
 EXPECTED_DEFAULT_AGENTS = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
-    "RecordsAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
+    "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
     "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
 }
 

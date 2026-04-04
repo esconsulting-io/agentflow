@@ -229,12 +229,8 @@ class DatabaseBackedRegistry:
         """
         await self._ensure_tenant_initialized()
 
-        try:
-            db = await get_database()
-            all_agents = await db.list_agents(limit=None, active_only=True)
-        except Exception as e:
-            logger.error(f"Error listing active agents: {e}")
-            raise
+        db = await get_database()
+        all_agents = await db.list_agents(limit=None, active_only=True)
 
         if include_system_agents:
             if not any(getattr(agent, "name", None) == MAIN_AGENT_NAME for agent in all_agents):
