@@ -442,6 +442,38 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
+    async def get_conversation_parts_stats(
+        self, conversation_id: str
+    ) -> dict[str, Any]:
+        """Get aggregate stats for a conversation's parts in a single SQL query."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(
+                        ConversationPart.part_type,
+                        func.count().label("count"),
+                        func.max(ConversationPart.started_at).label("latest"),
+                    )
+                    .where(ConversationPart.conversation_id == conversation_id)
+                    .group_by(ConversationPart.part_type)
+                )
+                result = await session.execute(stmt)
+                rows = result.all()
+
+                type_counts: dict[str, int] = {}
+                total = 0
+                latest_time = None
+                for part_type, count, latest in rows:
+                    type_counts[part_type] = count
+                    total += count
+                    if latest and (latest_time is None or latest > latest_time):
+                        latest_time = latest
+
+                return {"type_counts": type_counts, "total": total, "latest_time": latest_time}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
+            raise
+
     async def get_parts_by_parent_call_id(
         self, parent_call_id: str, *, limit: int | None = None
     ) -> list[ConversationPartData]:

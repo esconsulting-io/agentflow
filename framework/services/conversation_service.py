@@ -308,22 +308,16 @@ class ConversationService:
         if not conversation:
             return {}
 
-        # Cap at 10k parts to avoid OOM on very large conversations
-        parts = await db.get_conversation_parts(conversation_id, limit=10_000)
-        type_counts: dict[str, int] = {}
-        latest_time = None
-        for p in parts:
-            type_counts[p.part_type] = type_counts.get(p.part_type, 0) + 1
-            if p.started_at and (latest_time is None or p.started_at > latest_time):
-                latest_time = p.started_at
+        parts_stats = await db.get_conversation_parts_stats(conversation_id)
+        latest_time = parts_stats["latest_time"]
 
         return {
             "conversation_id": conversation_id,
             "title": conversation.title,
             "created_at": conversation.created_at.isoformat(),
             "updated_at": conversation.updated_at.isoformat(),
-            "message_count": len(parts),
-            "role_counts": type_counts,
+            "message_count": parts_stats["total"],
+            "role_counts": parts_stats["type_counts"],
             "latest_message_time": latest_time.isoformat() if latest_time else None,
             "metrics": await db.get_metrics_summary(conversation_id),
             "is_active": conversation.is_active,
