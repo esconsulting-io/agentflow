@@ -915,13 +915,17 @@ async def run_tool_directly(
         # If tool not found on main agent and looking up by name, search sub-agents
         if not tool and not is_uuid:
             sub_agent_ids = agent.list_sub_agent_ids()
-            for sub_agent_id in sub_agent_ids:
-                sub_agent = await agent.get_sub_agent(sub_agent_id)
-                if sub_agent:
-                    tool = sub_agent.tool_manager.get_tool(tool_id)
-                    if tool:
-                        logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
-                        break
+            sub_agents = await asyncio.gather(
+                *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
+                return_exceptions=True,
+            )
+            for sub_agent in sub_agents:
+                if isinstance(sub_agent, BaseException) or not sub_agent:
+                    continue
+                tool = sub_agent.tool_manager.get_tool(tool_id)
+                if tool:
+                    logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
+                    break
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")

@@ -444,8 +444,9 @@ class Tool(Executable):
             base_schema["required"] = [r for r in required if r != "blocking"]
         return base_schema
 
-    def get_tool_definition(self) -> dict[str, Any]:
-        """Return the tool definition in OpenAI function calling format."""
+    @cached_property
+    def _tool_definition(self) -> dict[str, Any]:
+        """Cached OpenAI function calling format. Built once since name/description/schema are immutable."""
         return {
             "type": "function",
             "function": {
@@ -455,11 +456,14 @@ class Tool(Executable):
             },
         }
 
-    @property
+    def get_tool_definition(self) -> dict[str, Any]:
+        """Return the tool definition in OpenAI function calling format."""
+        return self._tool_definition
+
+    @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
-        """Get OpenAI schema for compatibility."""
-        tool_def = self.get_tool_definition()
-        return tool_def["function"]["parameters"]
+        """Get OpenAI parameters schema for compatibility."""
+        return self._openai_parameters_schema
 
     def register_with_agent(self, agent) -> None:
         """Register this tool with an agent."""
