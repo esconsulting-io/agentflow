@@ -14,7 +14,6 @@ from framework.context.engine import context_block
 @context_block(
     agent=[
         MASTER_AGENT_NAME,
-        "SalesforceAgent",
         "RecordsAgent",
         "ResearchAgent",
         "MeetingsAgent",

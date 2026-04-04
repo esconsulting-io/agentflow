@@ -191,7 +191,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     Delete an agent from the database.
 
     This will permanently remove the agent and invalidate any cached instances.
-    System agents (MainAgent, MeetingsAgent, SalesforceAgent, etc.) are protected
+    System agents (MainAgent, MeetingsAgent, etc.) are protected
     and cannot be deleted.
     """
     try:
@@ -199,7 +199,6 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
         SYSTEM_AGENT_IDS = [
             "314c9222-262c-4110-822f-f81e34b7859f",  # MainAgent
             "038f1be6-fe25-4fc2-af2b-6c9666705ec1",  # MeetingsAgent
-            "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",  # SalesforceAgent
             "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",  # EmailsAgent
             "d7908fea-8020-4832-be39-7e329947662e",  # WordOfTheDayAgent
         ]

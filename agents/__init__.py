@@ -11,7 +11,6 @@ from agents.main_agent import MainAgent
 from agents.meetings_agent import MeetingsAgent
 from agents.records_agent import RecordsAgent
 from agents.research_agent import ResearchAgent
-from agents.salesforce_agent import SalesforceAgent
 from agents.secret_agent import SecretAgent
 from agents.tasks_agent import TasksAgent
 from framework.agents.agent_factory import AgentFactory
@@ -19,7 +18,6 @@ from framework.agents.agent_factory import AgentFactory
 _AGENT_IMPLEMENTATIONS = (
     MainAgent,
     GeneralSubAgent,
-    SalesforceAgent,
     MeetingsAgent,
     EmailsAgent,
     RecordsAgent,
@@ -54,7 +52,6 @@ register_agent_implementations()
 __all__ = [
     "MainAgent",
     "GeneralSubAgent",
-    "SalesforceAgent",
     "MeetingsAgent",
     "EmailsAgent",
     "RecordsAgent",

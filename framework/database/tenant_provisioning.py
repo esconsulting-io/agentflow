@@ -160,7 +160,7 @@ class TenantProvisioner:
         Seed default data (system agents, tools, and relationships) into the tenant's database.
 
         This calls the seed scripts that:
-        1. Create system agents (MainAgent, SalesforceAgent, etc.)
+        1. Create system agents (MainAgent, RecordsAgent, etc.)
         2. Create agent_subagents relationships
         3. Create tools and agent_tools assignments
 

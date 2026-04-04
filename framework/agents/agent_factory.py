@@ -52,7 +52,7 @@ class AgentFactory:
         Register an agent implementation class.
 
         Args:
-            agent_name: The agent name (e.g., 'MainAgent', 'SalesforceAgent')
+            agent_name: The agent name (e.g., 'MainAgent', 'RecordsAgent')
             implementation_class: The Python class implementing this agent
 
         Raises:

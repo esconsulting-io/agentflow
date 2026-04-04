@@ -29,15 +29,6 @@ AGENT_BLOCKS: dict[str, list[str]] = {
         "artifact_slack_channel_history",
         "artifact_slack_thread_history",
     ],
-    "SalesforceAgent": [
-        "role",
-        "sub_agent_context",
-        "tool_guidance",
-        "crm_operations",
-        "available_skills",
-        "cached_results",
-        "error_handling",
-    ],
     "MeetingsAgent": [
         "role",
         "sub_agent_context",
