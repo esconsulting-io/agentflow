@@ -450,18 +450,18 @@ async def _ensure_conversation_exists(
     title: str = "New Conversation",
     agent_config: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
-) -> bool:
+) -> tuple[bool, Any]:
     """Ensure a conversation exists and is accessible.
 
     Returns:
-        True when this request created the conversation, False when it already existed.
+        (is_new, conversation) — conversation is the existing record (or None if new).
     """
     existing = await ConversationService.get_conversation(conversation_id)
     if existing:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
-        return False
+        return False, existing
 
-    _, was_created = await ConversationService.ensure_conversation(
+    conv, was_created = await ConversationService.ensure_conversation(
         user_id=current_user.auth0_user_id,
         conversation_id=conversation_id,
         title=title,
@@ -471,20 +471,22 @@ async def _ensure_conversation_exists(
     )
     if not was_created:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
-    return was_created
+    return was_created, conv
 
 
-async def _resolve_checkpoint_window(
+def _resolve_checkpoint_window(
     agent: Any,
-    conversation_id: str,
+    conversation: Any,
 ) -> tuple[int | None, str | None]:
     """Check if a compatible memory checkpoint can window the parts query.
 
-    Returns (min_seq, summary_text).  If no usable checkpoint exists, both
-    are None and the caller should do a full parts load.
+    Extracts the checkpoint from the conversation metadata directly
+    (no additional DB call). Returns (min_seq, summary_text). If no
+    usable checkpoint exists, both are None.
     """
     try:
-        raw = await ConversationService.get_memory_checkpoint(conversation_id)
+        conv_metadata = getattr(conversation, "metadata", None) or {}
+        raw = conv_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
         if not isinstance(raw, dict) or not raw.get("summary_text"):
             return None, None
 
@@ -501,8 +503,8 @@ async def _resolve_checkpoint_window(
             return None, None
 
         return covered_until_seq, raw["summary_text"]
-    except Exception as e:  # noqa: BLE001 — DB read + dict access; any failure returns (None, None)
-        logger.debug("Checkpoint window check failed for '%s': %s", conversation_id, e)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Checkpoint window check failed: %s", e)
         return None, None
 
 
@@ -655,7 +657,7 @@ async def chat_with_agent(
             if page_data.get("page_id"):
                 conv_metadata["page_id"] = page_data["page_id"]
 
-            is_new = await _ensure_conversation_exists(
+            is_new, conversation = await _ensure_conversation_exists(
                 conversation_id=conversation_id,
                 current_user=current_user,
                 agent_id=agent_id,
@@ -665,8 +667,8 @@ async def chat_with_agent(
             if not is_new:
                 from framework.agents.agent import Agent
 
-                checkpoint_min_seq, summary_text = await _resolve_checkpoint_window(
-                    agent, conversation_id,
+                checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
+                    agent, conversation,
                 )
 
                 try:

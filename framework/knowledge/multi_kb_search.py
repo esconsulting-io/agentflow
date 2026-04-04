@@ -54,10 +54,7 @@ async def search_knowledge_bases_by_ids(
     """
     from app.endpoints.knowledge_bases.helpers import list_kbs_from_database
 
-    all_kbs = await list_kbs_from_database(limit=100)
-
-    # Filter to requested KBs
-    knowledge_bases = [kb for kb in all_kbs if kb.id in kb_ids or kb.name in kb_ids]
+    knowledge_bases = await list_kbs_from_database(limit=100, kb_ids=kb_ids)
 
     if not knowledge_bases:
         return {

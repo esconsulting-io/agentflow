@@ -14,7 +14,7 @@ logger = get_logger()
 
 # In-memory TTL cache for user settings (per-process, reduces DB load on every chat request).
 _settings_cache: dict[str, tuple[dict[str, Any], float]] = {}
-_SETTINGS_CACHE_TTL_SEC = 60  # 60s TTL for settings
+_SETTINGS_CACHE_TTL_SEC = 300  # 5min TTL — settings rarely change mid-session
 _SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process
 
 
