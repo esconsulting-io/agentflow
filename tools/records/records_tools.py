@@ -1566,7 +1566,12 @@ def _build_view_list_records_input(
     agent=RECORDS_AGENT_NAME,
     name="search_records",
     label="Search Records",
-    description="Search warehouse-backed records by fuzzy name. You must specify which object types to search. Use objects=['accounts'] for account lookups, or objects=['accounts', 'contacts', 'opportunities'] when the type is truly unknown. Returns {results: [{id, name, type, fields...}], total: int} grouped by object type.",
+    description=(
+        "Search warehouse-backed records by fuzzy name. You must specify which object types to search. "
+        "Use objects=['accounts'] for account lookups, or objects=['accounts', 'contacts', 'opportunities'] "
+        "when the type is truly unknown. "
+        "Returns {records: [{id, name, object_type, ...}], count: int, counts_by_object: {type: count}}."
+    ),
     tags=["records", "search", "graphql"],
     group="Records",
     icon="table_cells",
