@@ -832,7 +832,8 @@ async def _send_slack_message_via_graphql(
     label="Send Slack Message",
     description=(
         "Send a Slack message, upload files, or add a reaction. "
-        "For messages: provide channel + text. Optionally attach files via file_ids. "
+        "For messages: provide channel + text. Optionally attach files via file_ids (from prior tool results; "
+        "requires Slack files:write scope). "
         "For reactions: provide channel + reaction_emoji + message_ts (text is ignored). "
         "For person-name requests, use find_slack_users first, then pass the resolved user id."
     ),
@@ -890,6 +891,13 @@ async def send_slack_message(
 
     if not has_text and not has_files:
         raise ToolError("text is required (or provide file_ids to upload files)", tool_name="send_slack_message")
+
+    if has_files and scheduled_at is not None and str(scheduled_at).strip():
+        raise ToolError(
+            "scheduled_at cannot be combined with file_ids: file uploads send immediately. "
+            "Omit scheduled_at for uploads, or schedule a text-only message without file_ids.",
+            tool_name="send_slack_message",
+        )
 
     # Upload files first if provided.
     file_results: list[dict[str, Any]] = []

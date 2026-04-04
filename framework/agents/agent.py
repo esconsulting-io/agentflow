@@ -1170,15 +1170,26 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                     planning_result = event.content["result"]
 
             if planning_result and not planning_result.get("steps") and planning_result.get("final_answer"):
+                final_answer = planning_result["final_answer"]
                 yield Event.delta(
                     call_id=context.call_id,
-                    content=planning_result["final_answer"],
+                    content=final_answer,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
                     seq=context.next_seq(),
                 )
-                return
+                context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": final_answer})
+                if context.conversation_history_seq_map is not None:
+                    context.conversation_history_seq_map.append(None)
+                await self._record_text_segment_safe(
+                    context=context,
+                    parent_call_id=context.call_id if context.parent_call_id else None,
+                    content=final_answer,
+                    seq=context.next_seq(),
+                    phase="planning_final_answer",
+                )
+                completed = True
 
         # Create ToolExecutor once for the entire _do() invocation.
         executor = ToolExecutor(
@@ -1227,7 +1238,7 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
             },
         )
 
-        while turn < max_turns:
+        while not completed and turn < max_turns:
             turn += 1
 
             turn_result: ChatTurnResult | None = None
