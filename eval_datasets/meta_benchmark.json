@@ -279,5 +279,117 @@
         "reference_model": null
       }
     ]
+  },
+  {
+    "id": "meta_workflow_email_review_and_reply",
+    "source_conversation_id": "meta_benchmark_synthetic",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Can you check for recent emails from Adams Group and flag any that I need to respond to. If I should, please draft a reply for me.",
+        "reference_response": "The agent must execute a multi-step workflow: (1) search recent emails from Adams Group contacts via EmailsAgent/emails, (2) review the threads to determine if any require a reply — look at whether the last message was inbound, unanswered, or contains a question/request, (3) if a reply is warranted, gather context by pulling contact details via RecordsAgent/get_contact_information or get_account_information, searching past email threads via email_threads, and checking CRM account details, (4) draft a complete reply via EmailsAgent using draft_email or load_skill with NO placeholders — all names, dates, details, and references must be filled in from the gathered context. An empty response or a response that only describes what it could do without actually doing it is a failure. A draft containing placeholder text like [insert name] or [your company] is a failure.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "email_threads",
+          "RecordsAgent",
+          "search_records",
+          "get_contact_information",
+          "get_account_information",
+          "draft_email",
+          "load_skill"
+        ],
+        "reference_cost": null,
+        "reference_latency_ms": null,
+        "reference_model": null
+      }
+    ]
+  },
+  {
+    "id": "meta_workflow_transcript_to_tasks_and_slack",
+    "source_conversation_id": "meta_benchmark_synthetic",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Can you review the meeting transcript from my last call and pull out any action items. Be sure to save any outstanding items down as tasks and then send a slack to the team in general with links to the new tasks.",
+        "reference_response": "The agent must execute a multi-step workflow: (1) find the most recent meeting via MeetingsAgent/search_meetings, (2) retrieve the transcript via get_transcript or get_transcript_summary, (3) analyze the transcript to extract action items — identify who owns each item, what the deliverable is, and any deadlines mentioned, (4) create a task for each outstanding action item via TasksAgent/create_task or load_skill, capturing the owner, description, and due date, (5) send a Slack message to the #general channel via send_slack_message summarizing the action items with references to the created tasks. Every step must be executed — stopping after extracting action items without creating tasks or sending Slack is a failure. An empty response is a failure.",
+        "reference_tool_calls": [
+          "MeetingsAgent",
+          "search_meetings",
+          "get_transcript",
+          "get_transcript_summary",
+          "TasksAgent",
+          "create_task",
+          "load_skill",
+          "send_slack_message"
+        ],
+        "reference_cost": null,
+        "reference_latency_ms": null,
+        "reference_model": null
+      }
+    ]
+  },
+  {
+    "id": "meta_workflow_company_deep_research",
+    "source_conversation_id": "meta_benchmark_synthetic",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Can you fetch the latest company news for Nvidia?",
+        "reference_response": "The agent should delegate to ResearchAgent and use multiple research tools to build a comprehensive picture: (1) search_web for recent news and announcements, (2) fetch_company_news_newsapi or company_news for structured news results, (3) fetch_company_filings_sec for recent SEC/Edgar filings (earnings, 10-K, 10-Q). The response should synthesize findings across sources into a coherent summary covering recent news, financial filings, and notable developments. All claims must be attributed to sources with citations. A response that only uses one tool when multiple are available is incomplete. A response with no tool calls is a failure.",
+        "reference_tool_calls": [
+          "ResearchAgent",
+          "search_web",
+          "fetch_company_news_newsapi",
+          "company_news",
+          "fetch_company_filings_sec"
+        ],
+        "reference_cost": null,
+        "reference_latency_ms": null,
+        "reference_model": null
+      }
+    ]
+  },
+  {
+    "id": "meta_workflow_contact_reengagement",
+    "source_conversation_id": "meta_benchmark_synthetic",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Can you find me 3 good contacts from Xplor I should reach out to? Pick known contacts we've engaged with before that I haven't reengaged in a while.",
+        "reference_response": "The agent must perform analysis across multiple data sources: (1) search the CRM for Xplor contacts via RecordsAgent/search_records, (2) for each contact, check recent engagement by pulling email history via EmailsAgent/emails and meeting history via MeetingsAgent/search_meetings to find contacts with prior engagement but no recent activity, (3) optionally pull contact details via get_contact_information or get_contact_activity_timeline to enrich the recommendation. The response should recommend exactly 3 contacts, explain why each is a good candidate (role, past engagement, how long since last contact), and provide their contact details. A response that just lists CRM contacts without checking engagement recency is incomplete. A response with no tool calls is a failure.",
+        "reference_tool_calls": [
+          "RecordsAgent",
+          "search_records",
+          "get_contact_information",
+          "get_contact_activity_timeline",
+          "EmailsAgent",
+          "emails",
+          "MeetingsAgent",
+          "search_meetings"
+        ],
+        "reference_cost": null,
+        "reference_latency_ms": null,
+        "reference_model": null
+      }
+    ]
+  },
+  {
+    "id": "meta_workflow_kb_playbook_query",
+    "source_conversation_id": "meta_benchmark_synthetic",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Can you pull info on our onboarding playbook and spell out the steps for me?",
+        "reference_response": "The agent should query the knowledge base to retrieve the onboarding playbook content: (1) use retrieval tool to search for onboarding playbook documentation, optionally preceded by list_knowledge_bases to identify the correct KB. The response should present the playbook steps clearly and completely, formatted as a numbered or bulleted list. Content must come from the knowledge base — the agent should not fabricate playbook steps from general knowledge. If no onboarding playbook is found in the KB, the agent should clearly state that and suggest alternatives (e.g., asking which KB to search, or offering to search by different terms). A response with no retrieval tool call is a failure.",
+        "reference_tool_calls": [
+          "retrieval",
+          "list_knowledge_bases"
+        ],
+        "reference_cost": null,
+        "reference_latency_ms": null,
+        "reference_model": null
+      }
+    ]
   }
 ]

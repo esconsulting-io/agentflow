@@ -1,7 +1,7 @@
 {
-  "current_iteration": 10,
+  "current_iteration": 9,
   "baseline_tag": "iter_8",
-  "baseline_scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_8_20260403_203253_merged.tsv",
+  "baseline_scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_8_20260403_210744_merged.tsv",
   "history": [
     {
       "iteration": 1,
@@ -39,49 +39,41 @@
       "iteration": 5,
       "experiment_tag": "iter_5",
       "verdict": "DISCARD",
-      "timestamp": "2026-04-03T20:08:46.968313+00:00",
-      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_5_20260403_161424_merged.tsv",
+      "timestamp": "2026-04-03T20:23:21.167310+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_5_20260403_201157_merged.tsv",
       "consecutive_discards": 1
     },
     {
       "iteration": 6,
       "experiment_tag": "iter_6",
       "verdict": "DISCARD",
-      "timestamp": "2026-04-03T20:18:15.374902+00:00",
-      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_6_20260403_201217_merged.tsv",
+      "timestamp": "2026-04-03T20:45:34.596422+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_6_20260403_202923_merged.tsv",
       "consecutive_discards": 2
     },
     {
       "iteration": 7,
       "experiment_tag": "iter_7",
-      "verdict": "DISCARD",
-      "timestamp": "2026-04-03T20:29:47.180687+00:00",
-      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_7_20260403_202314_merged.tsv",
+      "verdict": "KEEP",
+      "timestamp": "2026-04-03T21:03:34.110713+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_7_20260403_205214_merged.tsv",
       "consecutive_discards": 3
     },
     {
       "iteration": 8,
       "experiment_tag": "iter_8",
       "verdict": "KEEP",
-      "timestamp": "2026-04-03T20:43:44.231349+00:00",
-      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_8_20260403_203253_merged.tsv",
-      "consecutive_discards": 4
+      "timestamp": "2026-04-03T21:22:52.597575+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_8_20260403_210744_merged.tsv",
+      "consecutive_discards": 0
     },
     {
       "iteration": 9,
       "experiment_tag": "iter_9",
       "verdict": "DISCARD",
-      "timestamp": "2026-04-03T21:03:22.924303+00:00",
-      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_9_20260403_204644_merged.tsv",
+      "timestamp": "2026-04-03T23:10:36.435103+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_9_20260403_225430_merged.tsv",
       "consecutive_discards": 0
-    },
-    {
-      "iteration": 10,
-      "experiment_tag": "iter_10",
-      "verdict": "DISCARD",
-      "timestamp": "2026-04-03T21:21:33.400839+00:00",
-      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_10_20260403_210557_merged.tsv",
-      "consecutive_discards": 1
     }
   ]
 }

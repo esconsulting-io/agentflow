@@ -1,23 +1,23 @@
     # Meta-Loop Improvement Proposal — Iteration 10
 
-    Generated: 2026-04-03T21:03:23.004135+00:00
+    Generated: 2026-04-03T23:10:36.530162+00:00
 
     ## Current State
 
-    - **Total eval turns**: 85
-    - **Below quality gate**: 33 (39%)
+    - **Total eval turns**: 102
+    - **Below quality gate**: 42 (41%)
     - **Consecutive discards**: 1
 
     ## Failure Pattern Distribution
 
-    - **incomplete** (29x): Response is partially correct but missing key information
-- **missing_tools** (22x): Agent failed to invoke required tools
-- **bad_format** (22x): Response content is correct but poorly formatted or overly verbose
-- **misunderstood_intent** (21x): Agent misinterpreted what the user was asking for
-- **hallucination** (4x): Response contains fabricated facts, names, or numbers
-- **wrong_tools** (3x): Agent called the wrong tool(s) or sub-agent(s)
+    - **incomplete** (38x): Response is partially correct but missing key information
+- **bad_format** (28x): Response content is correct but poorly formatted or overly verbose
+- **missing_tools** (27x): Agent failed to invoke required tools
+- **misunderstood_intent** (26x): Agent misinterpreted what the user was asking for
+- **hallucination** (6x): Response contains fabricated facts, names, or numbers
+- **wrong_tools** (5x): Agent called the wrong tool(s) or sub-agent(s)
 - **crash** (3x): Agent returned an error or empty response
-- **safety_violation** (1x): Response leaks PII, makes unauthorized claims, or gives dangerous advice
+- **unnecessary_tools** (1x): Agent invoked tools that were not needed
 
     ## Worst Performing Turns
 
@@ -64,7 +64,7 @@
 
     ## Recommended Approach
 
-    Found 29x incomplete-response failures.
+    Found 38x incomplete-response failures.
 Levers: max_tokens increase, INSTRUCTIONS block, completeness emphasis, enable_planning=True.
 
     ## Editable Surface Reference
@@ -175,3 +175,30 @@ Each failure pattern maps to specific levers on the editable surface.
     4. Do NOT modify files in the fixed boundary (Section 3 of program.md).
     5. Make the smallest change that could plausibly improve the weakest area.
     6. After making changes, the eval pipeline will run automatically.
+
+    ## Applied Change (Iteration 10)
+
+    **File modified**: `framework/prompts/blocks/capabilities/sub_agent_context.py`
+
+    **What changed**: Rewrote the `SUB_AGENT_CONTEXT` prompt block — the shared
+    system prompt block included by all sub-agents (MeetingsAgent, TasksAgent,
+    EmailsAgent, RecordsAgent, ResearchAgent, SalesforceAgent).
+
+    **Before**: The block framed sub-agents as passive ("stateless sub-agent"),
+    told them to "Assume nothing beyond the provided input message," and focused
+    only on return format. No mandate to use tools or avoid empty responses.
+
+    **After**: The block frames sub-agents as active task executors with an
+    explicit **Execution Mandate** section:
+    - MUST use tools for action requests (zero tool calls = always wrong)
+    - Complete the full task through to a concrete deliverable
+    - Use entity context and infer reasonable defaults instead of being overly conservative
+    - Never return empty — must contain deliverable or clear explanation
+    - Added "Lead with the result" to return format guidance
+
+    **Why**: The 5 worst-performing turns (quality=0.10) were all sub-agent
+    failures returning empty responses with zero tool calls on clear action
+    requests (schedule meeting, create task, draft email). The conservative
+    "Assume nothing" framing was causing sub-agents to fail silently rather
+    than act. This targets both the incomplete (38x) and missing_tools (27x)
+    failure patterns — the two largest categories.
