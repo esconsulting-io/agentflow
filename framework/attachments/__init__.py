@@ -18,6 +18,7 @@ from framework.attachments.ingestion import (
     search_attachment_files,
 )
 from framework.attachments.parsers import PARSER_REGISTRY, FileParser
+from framework.attachments.resolve import resolve_file_attachments
 
 __all__ = [
     "PARSER_REGISTRY",
@@ -29,4 +30,5 @@ __all__ = [
     "search_attachment_files",
     "delete_attachment",
     "link_attachment_to_part",
+    "resolve_file_attachments",
 ]

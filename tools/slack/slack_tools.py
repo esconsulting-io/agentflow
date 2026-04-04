@@ -5,20 +5,14 @@ GraphQL-based tools for interacting with Slack via the Syncly API.
 These tools interact with the Slack endpoints defined in the API's GraphQL schema.
 """
 
-import asyncio
-import base64
 import logging
-import mimetypes
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachments import get_attachment_metadata
+from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
-from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.services.s3_service import get_s3_service
 from tools.internal.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
@@ -226,53 +220,6 @@ query SlackSearchMessages($query: String!, $count: Int, $cursor: String, $sort: 
 }
 """
 
-
-# ---------- Helpers ----------
-
-
-async def _resolve_slack_file_attachments(
-    file_ids: list[str],
-) -> list[dict[str, str]]:
-    """Resolve file IDs to uploadable attachment data (same pattern as email attachments)."""
-    tenant_id = get_tenant_id()
-    if not tenant_id:
-        raise ToolError("Tenant context is required to resolve file attachments", tool_name="send_slack_message")
-
-    valid_ids = [fid for raw in file_ids if (fid := str(raw or "").strip())]
-    if not valid_ids:
-        return []
-
-    s3_service = get_s3_service(tenant_id)
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
-    async def _resolve_one(file_id: str) -> dict[str, str]:
-        async with sem:
-            metadata = await get_attachment_metadata(file_id)
-            if not metadata:
-                raise ToolError(f"Attachment {file_id} not found", tool_name="send_slack_message")
-
-            s3_key = metadata.get("s3_key")
-            if not s3_key:
-                raise ToolError(f"Attachment {file_id} is missing storage key", tool_name="send_slack_message")
-
-            content_bytes = await s3_service.download_file(s3_key, return_content=True)
-            if not isinstance(content_bytes, (bytes, bytearray)):
-                raise ToolError(f"Attachment {file_id} content could not be loaded", tool_name="send_slack_message")
-
-            filename = str(metadata.get("original_name") or file_id)
-            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-            return {
-                "fileId": file_id,
-                "name": filename,
-                "contentType": content_type,
-                "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
-            }
-
-    results = await asyncio.gather(*(_resolve_one(fid) for fid in valid_ids), return_exceptions=True)
-    for result in results:
-        if isinstance(result, Exception):
-            raise result
-    return [r for r in results if not isinstance(r, BaseException)]
 
 
 # ---------- Tools ----------
@@ -988,7 +935,7 @@ async def _upload_slack_files(
     initial_comment: str | None,
 ) -> list[dict[str, Any]]:
     """Resolve file IDs and upload them to a Slack channel."""
-    attachments = await _resolve_slack_file_attachments(file_ids)
+    attachments = await resolve_file_attachments(file_ids, tool_name="send_slack_message")
     if not attachments:
         raise ToolError("No valid files to upload", tool_name="send_slack_message")
 
