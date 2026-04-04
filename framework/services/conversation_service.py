@@ -134,15 +134,7 @@ class ConversationService:
 
         # Merge metadata atomically (no pre-read required)
         if metadata is not None:
-            merge_fn = getattr(db, "merge_conversation_metadata", None)
-            if callable(merge_fn):
-                await merge_fn(conversation_id, metadata)
-            else:
-                # Fallback for non-PostgreSQL backends: read-merge-write
-                existing = await ConversationService.get_conversation(conversation_id)
-                merged = dict((existing.metadata or {}) if existing else {})
-                merged.update(metadata)
-                scalar_updates["metadata"] = merged
+            await db.merge_conversation_metadata(conversation_id, metadata)
 
         if scalar_updates:
             return await db.update_conversation(conversation_id, scalar_updates)
