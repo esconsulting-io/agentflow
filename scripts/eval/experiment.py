@@ -178,7 +178,27 @@ def main() -> int:
         return 2
 
     # -----------------------------------------------------------------------
-    # Step 2.5: Merge baseline scored data if provided
+    # Step 2.5a: Upload scored results to evals dashboard
+    # -----------------------------------------------------------------------
+    dataset_id = os.path.splitext(os.path.basename(args.dataset))[0]
+    upload_cmd = [
+        sys.executable,
+        "-m",
+        "scripts.eval.upload",
+        "--scored",
+        scored_tsv,
+        "--dataset-id",
+        dataset_id,
+        "--tag",
+        args.experiment_tag,
+        "--commit",
+        commit,
+    ]
+    _run_step("Upload to Dashboard", upload_cmd, project_root)
+    # Non-blocking: upload failure doesn't abort the experiment
+
+    # -----------------------------------------------------------------------
+    # Step 2.5b: Merge baseline scored data if provided
     # -----------------------------------------------------------------------
     merged_tsv = scored_tsv
     if args.baseline_scored and os.path.exists(args.baseline_scored):

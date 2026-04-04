@@ -211,6 +211,24 @@ from framework.agents.agent_factory import AgentFactory
 # Agents are registered in agents/__init__.py via AgentFactory.register_implementation()
 ```
 
+## Eval Dashboard (REQUIRED)
+
+All eval runs MUST be uploaded to the hosted evals dashboard at
+`https://agentflow-evals.syncly-prod.workers.dev/`. This happens
+automatically when using `scripts/eval/experiment.py` or `scripts/meta_loop.py`.
+
+If running eval components manually, upload after scoring:
+```bash
+python -m scripts.eval.upload \
+    --scored eval_datasets/scored_results.tsv \
+    --dataset-id meta_benchmark \
+    --tag my_experiment \
+    --commit $(git rev-parse --short HEAD)
+```
+
+Override the URL with `EVALS_DASHBOARD_URL` env var if needed.
+Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[]}`.
+
 ## Troubleshooting
 - **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
 - **Tool not found**: Check `@tool(agent=...)` param and factory registration in `agents/__init__.py`

@@ -33,6 +33,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
 - **@sub_agent**: Parameter is `master_agents=` (plural). Base class is `SubAgent`, not `Agent`.
+- **Eval Dashboard**: All eval runs MUST be uploaded to `https://agentflow-evals.syncly-prod.workers.dev/`. Use `python -m scripts.eval.experiment` (auto-uploads) or `python -m scripts.eval.upload` manually. Override URL with `EVALS_DASHBOARD_URL` env var.
 
 ## Common Commands
 ```bash
