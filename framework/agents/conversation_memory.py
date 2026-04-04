@@ -561,10 +561,10 @@ class ConversationMemoryManager:
 
     async def _compact_summary_text(self, summary_text: str) -> str:
         prompt = f"""Condense this running conversation summary while preserving key facts:
-- what was accomplished so far (decisions made, actions taken)
-- user goals and constraints
-- important tool outputs and outcomes
-- what needs to happen next or remains unresolved
+- The user's original request and any constraints they stated
+- Decisions made and why
+- Tool call outcomes and how they informed next steps
+- What was accomplished and what remains unresolved
 
 Keep it concise and faithful. Do not add new information.
 
