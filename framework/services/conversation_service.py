@@ -2,6 +2,7 @@
 Conversation service for managing conversations, messages, and chat history.
 """
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -308,7 +309,10 @@ class ConversationService:
         if not conversation:
             return {}
 
-        parts_stats = await db.get_conversation_parts_stats(conversation_id)
+        parts_stats, metrics = await asyncio.gather(
+            db.get_conversation_parts_stats(conversation_id),
+            db.get_metrics_summary(conversation_id),
+        )
         latest_time = parts_stats["latest_time"]
 
         return {
@@ -319,7 +323,7 @@ class ConversationService:
             "message_count": parts_stats["total"],
             "role_counts": parts_stats["type_counts"],
             "latest_message_time": latest_time.isoformat() if latest_time else None,
-            "metrics": await db.get_metrics_summary(conversation_id),
+            "metrics": metrics,
             "is_active": conversation.is_active,
         }
 

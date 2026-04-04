@@ -255,6 +255,11 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
+        """Get aggregate stats (type counts, total, latest timestamp) in a single query."""
+        pass
+
+    @abstractmethod
     async def get_parts_by_parent_call_id(
         self, parent_call_id: str, *, limit: int = 1000
     ) -> list[ConversationPartData]:
