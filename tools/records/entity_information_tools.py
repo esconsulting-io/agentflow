@@ -20,13 +20,10 @@ from tools.records.records_tools import (
     GET_ACCOUNT_QUERY,
     GET_CONTACT_QUERY,
     GET_OPPORTUNITY_QUERY,
-    RECORDS_AGENT_NAME,
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
     _require_non_empty_string,
 )
-
-ENTITY_INFO_AGENT_NAMES = [RECORDS_AGENT_NAME, "EmailsAgent", "MeetingsAgent"]
 
 ENGAGEMENT_EMAILS_QUERY = """\
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
@@ -168,7 +165,7 @@ async def _fetch_engagement(
 
 @depends_on_client("graphql")
 @tool(
-    agent=ENTITY_INFO_AGENT_NAMES,
+    agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_contact_information",
     label="Get Contact Information",
     description=(
@@ -229,7 +226,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent=ENTITY_INFO_AGENT_NAMES,
+    agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_account_information",
     label="Get Account Information",
     description=(
@@ -300,7 +297,7 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent=ENTITY_INFO_AGENT_NAMES,
+    agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_opportunity_information",
     label="Get Opportunity Information",
     description=(
