@@ -68,16 +68,11 @@ def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
     if agent is None:
         return None
     if isinstance(agent, str):
-        normalized = [agent.strip()] if agent.strip() else []
-    elif isinstance(agent, list):
-        normalized = [value.strip() for value in agent if isinstance(value, str) and value.strip()]
-    else:
-        raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
-
-    # Preserve first-seen order while removing duplicates.
-    if not normalized:
-        return None
-    return list(dict.fromkeys(normalized))
+        return [agent.strip()] if agent.strip() else None
+    if isinstance(agent, list):
+        result = [v.strip() for v in agent if isinstance(v, str) and v.strip()]
+        return result or None
+    raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
 
 
 def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:

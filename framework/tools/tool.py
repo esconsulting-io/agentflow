@@ -118,10 +118,10 @@ class Tool(Executable):
         secure_execution: bool = True,
         execution_timeout: float = 10.0,
         # Retry configuration
-        retry_strategy: RetryStrategy | None = None,
-        max_retries: int | None = None,
-        retry_delay: float | None = None,
-        backoff_factor: float | None = None,
+        retry_strategy: RetryStrategy = RetryStrategy.NONE,
+        max_retries: int = 3,
+        retry_delay: float = 0.5,
+        backoff_factor: float = 2.0,
         retry_on_exceptions: list[type[Exception]] | None = None,
         max_retry_time: float | None = None,
         # Approval configuration
@@ -197,10 +197,10 @@ class Tool(Executable):
         self._secure_executor = None
 
         # Retry configuration
-        self.retry_strategy = retry_strategy or RetryStrategy.NONE
-        self.max_retries = max_retries if max_retries is not None else 3
-        self.retry_delay = retry_delay if retry_delay is not None else 0.5
-        self.backoff_factor = backoff_factor if backoff_factor is not None else 2.0
+        self.retry_strategy = retry_strategy
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
+        self.backoff_factor = backoff_factor
         self.retry_on_exceptions = retry_on_exceptions
         self.max_retry_time = max_retry_time
 
