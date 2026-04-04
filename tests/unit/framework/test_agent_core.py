@@ -217,30 +217,6 @@ class TestAgentEventSystem:
         for event in events:
             assert hasattr(event, "type")
 
-    def test_agent_execution_events(self, full_test_environment):
-        """Test that agent execution produces events."""
-        agent = Agent(name="TestAgent")
-
-        # Test basic agent run functionality (which should emit events)
-        @pytest.mark.asyncio
-        async def test_execution():
-            events = []
-            try:
-                # Use agent.run to test event emission
-                async for event in agent.run(input="Hello, test agent", stream=True):
-                    events.append(event)
-                    # Stop after a few events to avoid long execution
-                    if len(events) >= 3:
-                        break
-            except Exception as e:
-                # If execution fails, that's also valid behavior
-                events.append(f"Execution result: {e}")
-            return events
-
-        events = asyncio.run(test_execution())
-        # Should have some form of response or events
-        assert len(events) >= 0
-
 
 class TestAgentCapabilities:
     """Test agent capability management."""
@@ -294,23 +270,6 @@ class TestAgentCapabilities:
 
 class TestAgentErrorHandling:
     """Test agent error handling and resilience."""
-
-    def test_llm_service_unavailable_handling(self, isolated_service_registry):
-        """Test agent behavior when LLM service is unavailable."""
-        # Don't register any LLM service
-
-        # Agent creation should work (LLM service is lazy-loaded)
-        agent = Agent(name="TestAgent")
-        assert agent.name == "TestAgent"
-
-        # LLM service access should fail when actually used
-        try:
-            # This should trigger auto-initialization or fail gracefully
-            pass
-            # If it works, that's fine (auto-initialization)
-        except Exception:
-            # If it fails, that's also expected behavior
-            pass
 
     def test_invalid_tool_registration(self, full_test_environment):
         """Test error handling for invalid tool registration."""

@@ -36,8 +36,8 @@ from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
     SELF_CLOSING_PATTERN,
-    TAG_OPEN_PATTERN,
     ArtifactMiddleware,
+    _get_tag_open_pattern,
 )
 from framework.streaming.artifact_parsers import (
     ALL_BUFFERED_TAGS,
@@ -138,7 +138,7 @@ class TestPatternMatching:
     """Test the regex patterns for tag detection."""
 
     def test_tag_open_pattern_matches_simple_tags(self):
-        """Test TAG_OPEN_PATTERN matches simple opening tags."""
+        """Test _get_tag_open_pattern() matches simple opening tags."""
         test_cases = [
             ("<timeline>", "timeline"),
             ("<draft_email>", "draft_email"),
@@ -146,26 +146,26 @@ class TestPatternMatching:
             ("<code>", "code"),
         ]
         for text, expected_tag in test_cases:
-            match = TAG_OPEN_PATTERN.search(text)
+            match = _get_tag_open_pattern().search(text)
             assert match is not None, f"Pattern should match: {text}"
             assert match.group(1) == expected_tag
 
     def test_tag_open_pattern_matches_tags_with_attributes(self):
-        """Test TAG_OPEN_PATTERN matches tags with attributes."""
+        """Test _get_tag_open_pattern() matches tags with attributes."""
         test_cases = [
             '<draft_email id="art_123">',
             '<code language="python">',
             "<timeline view='list'>",
         ]
         for text in test_cases:
-            match = TAG_OPEN_PATTERN.search(text)
+            match = _get_tag_open_pattern().search(text)
             assert match is not None, f"Pattern should match: {text}"
 
     def test_tag_open_pattern_excludes_unbuffered_tags(self):
         """Unbuffered tags should never enter buffered middleware flow."""
         for tag in UNBUFFERED_UI_COMPONENT_TAGS:
-            match = TAG_OPEN_PATTERN.search(f"<{tag}>")
-            assert match is None, f"Unbuffered tag should not match TAG_OPEN_PATTERN: {tag}"
+            match = _get_tag_open_pattern().search(f"<{tag}>")
+            assert match is None, f"Unbuffered tag should not match _get_tag_open_pattern(): {tag}"
 
     def test_self_closing_pattern(self):
         """Test SELF_CLOSING_PATTERN matches self-closing tags."""
