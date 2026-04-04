@@ -687,10 +687,10 @@ class ComprehensiveAPITests:
         if result.success and isinstance(result.response_data, list):
             print(f"      Found {len(result.response_data)} sub-agents")
 
-        # Test 7: Register existing sub-agent (SalesforceAgent)
+        # Test 7: Register existing sub-agent (RecordsAgent)
         print_test("Register sub-agent")
         sub_agent_data = {
-            "name": "SalesforceAgent",
+            "name": "RecordsAgent",
             "description": "Salesforce sub-agent for comprehensive API testing",
             "enable_retrieval": True,
         }
@@ -700,7 +700,7 @@ class ComprehensiveAPITests:
         self.record_result(result)
 
         if result.success:
-            self.test_sub_agent_name = "SalesforceAgent"
+            self.test_sub_agent_name = "RecordsAgent"
             print(f"      Registered sub-agent: {self.test_sub_agent_name}")
 
         # Test 8: Get sub-agent information

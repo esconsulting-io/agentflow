@@ -3,7 +3,7 @@ from typing import Any
 
 import httpx
 
-from config.settings import MASTER_AGENT_NAME, settings
+from config.settings import MAIN_AGENT_NAME, settings
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 
@@ -221,7 +221,7 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(
-    agent=MASTER_AGENT_NAME,
+    agent=MAIN_AGENT_NAME,
     name="make_call",
     label="Make Call",
     description=(

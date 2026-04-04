@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework.context.engine import context_block
 from tools.internal.graphql_helper import execute_graphql
 
@@ -34,7 +34,7 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
 
 
 @context_block(
-    agent=[MASTER_AGENT_NAME, "TasksAgent"],
+    agent=[MAIN_AGENT_NAME, "TasksAgent"],
     name="tasks_overview",
 )
 async def build_tasks_overview_block() -> str:

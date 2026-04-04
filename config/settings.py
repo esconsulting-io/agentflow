@@ -144,8 +144,8 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     "The index must be the zero-based index of the best candidate."
 )
 
-# ============ MASTER AGENT ============
-MASTER_AGENT_NAME = "MainAgent"
+# ============ MAIN AGENT ============
+MAIN_AGENT_NAME = "MainAgent"
 
 
 logger = get_logger()
@@ -203,7 +203,7 @@ class Settings(BaseSettings):
 
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
-    MASTER_AGENT_NAME: str = MASTER_AGENT_NAME
+    MAIN_AGENT_NAME: str = MAIN_AGENT_NAME
 
     @field_validator("AUTH0_ALGORITHMS", mode="before")
     @classmethod
@@ -328,7 +328,7 @@ __all__ = [
     "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Master agent and knowledge bases
-    "MASTER_AGENT_NAME",
+    "MAIN_AGENT_NAME",
     # Settings instance
     "settings",
 ]

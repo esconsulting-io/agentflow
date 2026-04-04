@@ -7,13 +7,13 @@ from the personalization contextvar set at request time.
 
 from __future__ import annotations
 
-from config.settings import MASTER_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework.context.engine import context_block
 
 
 @context_block(
     agent=[
-        MASTER_AGENT_NAME,
+        MAIN_AGENT_NAME,
         "RecordsAgent",
         "ResearchAgent",
         "MeetingsAgent",

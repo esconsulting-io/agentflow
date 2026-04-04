@@ -45,7 +45,7 @@ ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
 
 
 # @tool(
-#     agent=MASTER_AGENT_NAME,
+#     agent=MAIN_AGENT_NAME,
 #     name="python_analysis",
 #     label="Python Analysis",
 #     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
@@ -376,7 +376,7 @@ print(json.dumps(result, default=str))
 
 
 # @tool(
-#     agent=MASTER_AGENT_NAME,
+#     agent=MAIN_AGENT_NAME,
 #     name="python_stats",
 #     label="Python Statistics",
 #     description="Generate comprehensive statistical analysis of a dataset using Python.",

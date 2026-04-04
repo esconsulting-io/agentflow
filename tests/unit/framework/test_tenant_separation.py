@@ -309,11 +309,11 @@ class TestTenantToolState:
         code_tools = {"salesforce_query": tool_sf, "general_tool": tool_all}
 
         # No tenant DB assignments (empty _tool_target_agents)
-        # But decorator says salesforce_query is only for SalesforceAgent
-        global_targets = {"salesforce_query": {"SalesforceAgent"}}
+        # But decorator says salesforce_query is only for RecordsAgent
+        global_targets = {"salesforce_query": {"RecordsAgent"}}
 
-        # SalesforceAgent should get both tools
-        tools = tool_state.get_tools_for_agent("SalesforceAgent", code_tools, global_targets)
+        # RecordsAgent should get both tools
+        tools = tool_state.get_tools_for_agent("RecordsAgent", code_tools, global_targets)
         assert {t.name for t in tools} == {"salesforce_query", "general_tool"}
 
         # MainAgent should NOT get salesforce_query (decorator restricts it)
@@ -325,13 +325,13 @@ class TestTenantToolState:
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
 
-        # Decorator says SalesforceAgent only
-        global_targets = {"salesforce_query": {"SalesforceAgent"}}
+        # Decorator says RecordsAgent only
+        global_targets = {"salesforce_query": {"RecordsAgent"}}
         # DB adds MainAgent as well
         tool_state._tool_target_agents["salesforce_query"] = {"MainAgent"}
 
         # Both agents should get it (union of decorator + DB)
-        for agent_name in ("SalesforceAgent", "MainAgent"):
+        for agent_name in ("RecordsAgent", "MainAgent"):
             tools = tool_state.get_tools_for_agent(agent_name, code_tools, global_targets)
             assert any(t.name == "salesforce_query" for t in tools)
 

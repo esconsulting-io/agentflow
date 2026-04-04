@@ -39,10 +39,10 @@ def _build_test_skills() -> dict[str, Skill]:
         ),
         "salesforce-only-skill": Skill(
             name="salesforce-only-skill",
-            description="Only for SalesforceAgent",
+            description="Only for RecordsAgent",
             root=Path("/tmp/salesforce-only-skill"),
             body="Salesforce only skill body",
-            agents=["SalesforceAgent"],
+            agents=["RecordsAgent"],
         ),
         "meetings-only-skill": Skill(
             name="meetings-only-skill",
@@ -99,8 +99,8 @@ description: Targeted skill used for tests.
 agents:
   - MainAgent
   - " MainAgent "
-  - SalesforceAgent
-  - SalesforceAgent
+  - RecordsAgent
+  - RecordsAgent
 ---
 
 # Targeted Skill
@@ -115,7 +115,7 @@ Test body.
 
         skill = registry.get_skill("targeted-skill")
         assert skill is not None
-        assert skill.agents == ["MainAgent", "SalesforceAgent"]
+        assert skill.agents == ["MainAgent", "RecordsAgent"]
 
 
 class TestPromptSkillTargeting:
@@ -123,7 +123,7 @@ class TestPromptSkillTargeting:
         result = build_prompt(
             blocks=["available_skills"],
             agent_name="MainAgent",
-            context={"agent_name": "SalesforceAgent"},  # should be overridden
+            context={"agent_name": "RecordsAgent"},  # should be overridden
             include_datetime=False,
         )
 
@@ -137,7 +137,7 @@ class TestPromptSkillTargeting:
             builder.blocks[block_id].enabled = block_id == "available_skills"
 
         result = builder.build(
-            additional_context={"agent_name": "SalesforceAgent"}  # should be overridden
+            additional_context={"agent_name": "RecordsAgent"}  # should be overridden
         )
 
         assert "<name>general-skill</name>" in result.prompt

@@ -36,7 +36,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
-    MASTER_AGENT_NAME,
+    MAIN_AGENT_NAME,
 )
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -571,7 +571,7 @@ async def warm_context(
     if personalization_data is not None:
         set_personalization(personalization_data)
 
-    await global_context_registry.build_blocks(MASTER_AGENT_NAME)
+    await global_context_registry.build_blocks(MAIN_AGENT_NAME)
     return {"status": "ok"}
 
 

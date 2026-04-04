@@ -121,23 +121,23 @@ class TestSubAgentCapabilityParameters:
         assert matching_tools[0].approval_config.enabled is True
 
 
-class TestSalesforceAgentSignature:
-    """Test that SalesforceAgent has correct method signatures."""
+class TestRecordsAgentSignature:
+    """Test that RecordsAgent has correct method signatures."""
 
-    def test_salesforce_agent_can_import(self):
-        """Test that SalesforceAgent can be imported."""
-        from agents.salesforce_agent import SalesforceAgent
+    def test_records_agent_can_import(self):
+        """Test that RecordsAgent can be imported."""
+        from agents.records_agent import RecordsAgent
 
-        assert SalesforceAgent is not None
+        assert RecordsAgent is not None
 
-    def test_salesforce_agent_has_kwargs(self):
-        """Test that SalesforceAgent._do accepts **kwargs."""
-        from agents.salesforce_agent import SalesforceAgent
+    def test_records_agent_has_kwargs(self):
+        """Test that RecordsAgent._do accepts **kwargs."""
+        from agents.records_agent import RecordsAgent
 
-        agent = SalesforceAgent()
+        agent = RecordsAgent()
         sig = inspect.signature(agent._do)
         params = sig.parameters
 
         # Should have **kwargs
         has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        assert has_kwargs, "SalesforceAgent._do should accept **kwargs"
+        assert has_kwargs, "RecordsAgent._do should accept **kwargs"
