@@ -70,7 +70,7 @@ def _normalize_target_agents(agent: str | list[str] | None) -> list[str] | None:
     if isinstance(agent, str):
         return [agent.strip()] if agent.strip() else None
     if isinstance(agent, list):
-        result = [v.strip() for v in agent if isinstance(v, str) and v.strip()]
+        result = list(dict.fromkeys(v.strip() for v in agent if isinstance(v, str) and v.strip()))
         return result or None
     raise TypeError(f"agent must be str | list[str] | None, got {type(agent)}")
 
