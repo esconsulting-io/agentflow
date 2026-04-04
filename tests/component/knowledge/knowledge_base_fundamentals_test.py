@@ -127,7 +127,6 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
         assert kb_basic.name == "test_basic"
         assert kb_basic.description == "Basic test knowledge base"
         assert kb_basic.source_paths == sample_files[:1]
-        assert kb_basic.search_type == SearchType.SEMANTIC
         assert kb_basic.top_k == 5
         assert kb_basic.id is not None and len(kb_basic.id) > 0
 
@@ -148,7 +147,6 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
             source_type="file",
             chunk_size=300,
             chunk_overlap=25,
-            search_type="hybrid",
             top_k=10,
             similarity_threshold=0.8,
             vector_db_type="faiss",
@@ -163,7 +161,6 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
         assert kb_full.group == "Test Group"
         assert kb_full.chunk_size == 300
         assert kb_full.chunk_overlap == 25
-        assert kb_full.search_type == SearchType.HYBRID
         assert kb_full.top_k == 10
         assert kb_full.similarity_threshold == 0.8
         assert kb_full.enable_reranking
@@ -181,9 +178,7 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
                 name=f"test_search_{search_type}",
                 description=f"Test {search_type} search",
                 source_paths=sample_files[:1],
-                search_type=search_type,
             )
-            assert kb_search.search_type.value == search_type
 
         results.test_passed("Valid search type validation")
 
@@ -197,7 +192,6 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
                 name="test_invalid",
                 description="Invalid search type test",
                 source_paths=sample_files[:1],
-                search_type="invalid_type",
             )
             results.test_failed(
                 "Invalid search type handling",
@@ -311,7 +305,6 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
             name="test_search",
             description="Test search functionality",
             source_paths=sample_files,
-            search_type="semantic",
             top_k=3,
             similarity_threshold=0.3,
         )
@@ -357,7 +350,6 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
             try:
                 search_results = await kb_search.search(
                     query=query,
-                    params=SearchParams(search_type=search_type, limit=2),
                 )
 
                 assert isinstance(search_results, list)
@@ -414,7 +406,6 @@ async def test_stats_metadata(results: ResultsTracker, kb_search):
                 "tags",
                 "group",
                 "capabilities",
-                "search_type",
                 "top_k",
                 "similarity_threshold",
             ]
@@ -424,7 +415,6 @@ async def test_stats_metadata(results: ResultsTracker, kb_search):
             assert kb_dict["name"] == "test_search_final"
             assert kb_dict["description"] == "Test search functionality"
             assert isinstance(kb_dict["capabilities"], dict)
-            assert kb_dict["search_type"] == "semantic"
             assert kb_dict["top_k"] == 3
             assert kb_dict["similarity_threshold"] == 0.3
 
@@ -448,7 +438,6 @@ async def test_error_handling(results: ResultsTracker, sample_files: list[str]):
                 name="test_invalid_search",
                 description="Test invalid search type",
                 source_paths=sample_files[:1],
-                search_type="invalid_search_type",
             )
             results.test_failed("Invalid search type in constructor", "Expected ValueError not raised")
         except ValueError:
@@ -528,7 +517,6 @@ async def run_all_tests(logger: logging.Logger) -> bool:
                 name="test_search_final",
                 description="Test search functionality",
                 source_paths=sample_files,
-                search_type="semantic",
                 top_k=3,
                 similarity_threshold=0.3,
             )

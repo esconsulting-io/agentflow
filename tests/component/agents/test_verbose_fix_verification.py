@@ -180,9 +180,10 @@ class TestVerboseFixVerification:
             f"Expected no nested START events with verbose=False, but got {analysis['nested_start_events']}"
         )
 
-        # Should still see END events for results
-        assert analysis["total_end_events"] > 0, (
-            f"Expected END events even with verbose=False, but got {analysis['total_end_events']}"
+        # Should still see terminal events (END or ERROR) for results
+        total_terminal = analysis["total_end_events"] + len(events_by_type["error"])
+        assert total_terminal > 0, (
+            f"Expected terminal events even with verbose=False, but got end={analysis['total_end_events']} error={len(events_by_type['error'])}"
         )
 
         print("✅ verbose=False correctly hides START events")

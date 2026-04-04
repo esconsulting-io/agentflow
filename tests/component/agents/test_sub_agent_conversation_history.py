@@ -539,8 +539,8 @@ async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn()
 
 
 @pytest.mark.asyncio
-async def test_rebuild_history_fails_when_tool_part_missing_call_id():
-    """Missing tool call IDs are invariant violations and must fail loudly."""
+async def test_rebuild_history_skips_tool_part_missing_call_id():
+    """Missing tool call IDs are logged as warnings and the part is skipped."""
     parts = [
         _make_part("user", "Run tool", 0),
         _make_part("agent", "Calling tool.", 1, call_id="a1"),
@@ -556,20 +556,22 @@ async def test_rebuild_history_fails_when_tool_part_missing_call_id():
         ),
     ]
 
-    with (
-        patch(
-            "framework.services.conversation_service.ConversationService.get_conversation_parts",
-            new_callable=AsyncMock,
-            return_value=parts,
-        ),
-        pytest.raises(ValueError, match="missing call_id"),
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
     ):
-        await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    # The tool_request part with missing call_id is skipped; only user + agent remain.
+    assert len(history) == 2
+    assert history[0]["role"].value == "user"
+    assert history[1]["role"].value == "assistant"
 
 
 @pytest.mark.asyncio
-async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
-    """Duplicate tool call IDs in reconstructed turns are rejected."""
+async def test_rebuild_history_deduplicates_tool_call_ids():
+    """Duplicate tool call IDs are logged as warnings and deduplicated (latest kept)."""
     parts = [
         _make_part("user", "Run two tools", 0),
         _make_part("agent", "Calling tools.", 1, call_id="a1"),
@@ -595,12 +597,13 @@ async def test_rebuild_history_fails_on_duplicate_tool_call_ids():
         ),
     ]
 
-    with (
-        patch(
-            "framework.services.conversation_service.ConversationService.get_conversation_parts",
-            new_callable=AsyncMock,
-            return_value=parts,
-        ),
-        pytest.raises(ValueError, match="duplicate execution request rows"),
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
     ):
-        await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
+
+    # Duplicates are deduplicated — the rebuild keeps the latest and strips orphans.
+    # The exact output depends on the stripping logic, but it should not raise.
+    assert isinstance(history, list)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -78,6 +79,9 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
         ) as process_batch_mock,
     ):
         await worker._process_job(job)
+        # process_async_job is dispatched via asyncio.create_task (fire-and-forget),
+        # so we need to let the event loop run the task before asserting.
+        await asyncio.sleep(0)
 
     process_async_mock.assert_awaited_once_with(
         job_id="job_async_123",
