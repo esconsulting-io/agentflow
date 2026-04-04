@@ -216,6 +216,11 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def merge_conversation_metadata(self, conversation_id: str, metadata_delta: dict[str, Any]) -> None:
+        """Atomically merge metadata_delta into a conversation's metadata."""
+        pass
+
+    @abstractmethod
     async def delete_conversation(self, conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
         pass
