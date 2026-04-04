@@ -66,7 +66,7 @@ async def test_get_task_count_overdue_uses_before_operator(
         "query": {
             "completed": False,
             "offset": 0,
-            "dueAtLowerBound": "2026-03-31T22:29:50.000Z",
+            "dueAt": "2026-03-31T22:29:50.000Z",
             "dueAtOperator": "before",
         }
     }

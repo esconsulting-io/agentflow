@@ -24,7 +24,7 @@ query TasksQuery($query: QueryPayload) {
 async def _get_task_count(completed: bool, overdue: bool = False) -> int:
     variables: dict = {"query": {"completed": completed, "offset": 0}}
     if overdue:
-        variables["query"]["dueAtLowerBound"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        variables["query"]["dueAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         variables["query"]["dueAtOperator"] = "before"
 
     data = await execute_graphql(
