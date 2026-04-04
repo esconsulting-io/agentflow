@@ -503,32 +503,40 @@ class LiteLLMService:
         if response_format and response_format.get("type") == "json_object":
             working_messages.insert(0, {"role": "system", "content": "Return ONLY valid JSON."})
 
-        # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
-        normalized_messages: list[dict[str, Any]] = []
-        for i, msg in enumerate(working_messages):
-            if not isinstance(msg, dict):
-                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+        # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields).
+        # Fast-path: skip copying if all messages are already valid dicts with string roles.
+        needs_normalization = False
+        for msg in working_messages:
+            if not isinstance(msg, dict) or not msg.get("role"):
+                needs_normalization = True
+                break
+            role = msg["role"]
+            if hasattr(role, "value") or not isinstance(role, str):
+                needs_normalization = True
+                break
+            if role != "user" and "name" in msg:
+                needs_normalization = True
+                break
 
-            role = msg.get("role")
-            if not role:
-                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-
-            # Convert Enum roles to plain strings
-            if hasattr(role, "value"):
-                role = role.value  # type: ignore
-
-            if not isinstance(role, str):
-                raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
-
-            # Shallow copy & set normalized role
-            nm = dict(msg)
-            nm["role"] = role
-
-            # Universally avoid 'name' on non-user roles for provider compatibility
-            if role != "user" and "name" in nm:
-                nm.pop("name", None)
-
-            normalized_messages.append(nm)
+        if needs_normalization:
+            normalized_messages: list[dict[str, Any]] = []
+            for i, msg in enumerate(working_messages):
+                if not isinstance(msg, dict):
+                    raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+                role = msg.get("role")
+                if not role:
+                    raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+                if hasattr(role, "value"):
+                    role = role.value  # type: ignore
+                if not isinstance(role, str):
+                    raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
+                nm = dict(msg)
+                nm["role"] = role
+                if role != "user" and "name" in nm:
+                    nm.pop("name", None)
+                normalized_messages.append(nm)
+        else:
+            normalized_messages = working_messages
 
         # Convert to LiteLLM parameters
         litellm_params = {
