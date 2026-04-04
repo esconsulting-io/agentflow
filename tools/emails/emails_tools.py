@@ -650,46 +650,51 @@ async def manage_email(
     name="draft_email",
     label="Draft Email",
     description=(
-        "Create an email draft in your inbox. Works for both new emails and "
-        "replies — pass in_reply_to and thread_id to create a reply draft in an existing thread. "
+        "Create an email draft in your inbox. Works for new emails, "
+        "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
         "Returns {success, draft_id}."
     ),
-    tags=["emails", "draft", "compose", "reply", "graphql"],
+    tags=["emails", "draft", "compose", "reply", "forward", "graphql"],
     group="Emails",
     icon="emails",
     icon_type="custom",
 )
 async def draft_email(
     to: str,
-    subject: str,
-    body: str,
+    subject: str = "",
+    body: str = "",
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
     thread_id: str | None = None,
+    forwarded_message_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Create an email draft that appears in your connected email provider's drafts.
     For replies, pass in_reply_to and thread_id so the draft lands in the correct thread.
+    For forwards, pass forwarded_message_id — original body and attachments are included automatically.
 
     Args:
         to: Recipient email address.
-        subject: Email subject line.
-        body: Email body content. Supports HTML.
+        subject: Email subject line. For forwards, defaults to "Fwd: {original subject}" if empty.
+        body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
         in_reply_to: Message-ID of the email being replied to (from get_email messageId field). Creates a reply draft.
         references: Space-separated Message-IDs for threading (from the email headers).
         thread_id: Provider thread ID (from thread data). Ensures draft appears in the thread.
+        forwarded_message_id: Provider message ID of the email to forward. Original body and attachments are carried over.
     """
+    is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
+
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="draft_email")
-    if not subject or not subject.strip():
+    if not is_forward and (not subject or not subject.strip()):
         raise ToolError("Email subject is required", tool_name="draft_email")
-    if not body or not body.strip():
+    if not is_forward and (not body or not body.strip()):
         raise ToolError("Email body content is required", tool_name="draft_email")
 
     to = to.strip()
@@ -699,8 +704,8 @@ async def draft_email(
     variables: dict[str, Any] = {
         "input": {
             "to": to,
-            "subject": subject.strip(),
-            "body": body.strip(),
+            "subject": (subject or "").strip(),
+            "body": (body or "").strip(),
         }
     }
     if cc and cc.strip():
@@ -713,6 +718,8 @@ async def draft_email(
         variables["input"]["references"] = references.strip()
     if thread_id and thread_id.strip():
         variables["input"]["threadId"] = thread_id.strip()
+    if is_forward:
+        variables["input"]["forwardedMessageId"] = forwarded_message_id.strip()
     cleaned_attachments = await _resolve_tool_attachments(attachments)
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
@@ -740,46 +747,51 @@ async def draft_email(
     name="send_email",
     label="Send Email",
     description=(
-        "Send an email via your connected email provider. Works for both new emails "
-        "and replies — pass in_reply_to and thread_id to send a reply in an existing thread. "
+        "Send an email via your connected email provider. Works for new emails, "
+        "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
         "Returns {success, message_id}."
     ),
-    tags=["emails", "send", "reply", "graphql"],
+    tags=["emails", "send", "reply", "forward", "graphql"],
     group="Emails",
     icon="emails",
     icon_type="custom",
 )
 async def send_email(
     to: str,
-    subject: str,
-    body: str,
+    subject: str = "",
+    body: str = "",
     cc: str | None = None,
     bcc: str | None = None,
     attachments: list[str] | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
     thread_id: str | None = None,
+    forwarded_message_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Send an email using the connected email integration.
     For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
+    For forwards, pass forwarded_message_id — original body and attachments are included automatically.
 
     Args:
         to: Recipient email address.
-        subject: Email subject line.
-        body: Email body content. Supports HTML.
+        subject: Email subject line. For forwards, defaults to "Fwd: {original subject}" if empty.
+        body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: Attachment file IDs from prior email results.
         in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
         references: Space-separated Message-IDs for threading.
         thread_id: Provider thread ID. Ensures email appears in the thread.
+        forwarded_message_id: Provider message ID of the email to forward. Original body and attachments are carried over.
     """
+    is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
+
     if not to or not to.strip():
         raise ToolError("Recipient email address is required", tool_name="send_email")
-    if not subject or not subject.strip():
+    if not is_forward and (not subject or not subject.strip()):
         raise ToolError("Email subject is required", tool_name="send_email")
-    if not body or not body.strip():
+    if not is_forward and (not body or not body.strip()):
         raise ToolError("Email body content is required", tool_name="send_email")
 
     to = to.strip()
@@ -789,8 +801,8 @@ async def send_email(
     variables: dict[str, Any] = {
         "input": {
             "to": to,
-            "subject": subject.strip(),
-            "body": body.strip(),
+            "subject": (subject or "").strip(),
+            "body": (body or "").strip(),
         }
     }
     if cc and cc.strip():
@@ -803,6 +815,8 @@ async def send_email(
         variables["input"]["references"] = references.strip()
     if thread_id and thread_id.strip():
         variables["input"]["threadId"] = thread_id.strip()
+    if is_forward:
+        variables["input"]["forwardedMessageId"] = forwarded_message_id.strip()
     cleaned_attachments = await _resolve_tool_attachments(attachments)
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments

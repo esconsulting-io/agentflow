@@ -119,6 +119,7 @@ class CreateDraftRequest(BaseModel):
     inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
     references: str | None = Field(None, description="Space-separated Message-IDs for threading")
     threadId: str | None = Field(None, description="Provider thread ID for threading")
+    forwardedMessageId: str | None = Field(None, description="Provider message ID of the email to forward")
 
 
 class CreateDraftResponse(BaseModel):
@@ -145,6 +146,7 @@ class SendEmailRequest(BaseModel):
     inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
     references: str | None = Field(None, description="Space-separated Message-IDs for threading")
     threadId: str | None = Field(None, description="Provider thread ID for threading")
+    forwardedMessageId: str | None = Field(None, description="Provider message ID of the email to forward")
 
 
 class SendEmailResponse(BaseModel):
@@ -241,6 +243,8 @@ async def _build_email_mutation_variables(
         payload["references"] = request.references.strip()
     if request.threadId and request.threadId.strip():
         payload["threadId"] = request.threadId.strip()
+    if request.forwardedMessageId and request.forwardedMessageId.strip():
+        payload["forwardedMessageId"] = request.forwardedMessageId.strip()
     return {"input": payload}
 
 
