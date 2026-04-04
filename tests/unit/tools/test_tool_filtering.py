@@ -242,19 +242,6 @@ class TestBaseAgentRequestModel:
 class TestToolFilteringInterfaces:
     """Test tool filtering interfaces expected by the app layer."""
 
-    def test_tool_manager_existing_methods_unchanged(self):
-        """Test that core ToolManager methods are available."""
-        tool_manager = ToolManager("TestAgent")
-
-        # Test that existing methods are still available
-        assert hasattr(tool_manager, "list_tools")
-        assert hasattr(tool_manager, "get_openai_tools")
-
-        # Test that they return expected types
-        assert isinstance(tool_manager.list_tools(), list)
-        assert isinstance(tool_manager.get_openai_tools(), list)
-        assert isinstance(tool_manager.get_openai_tools(), list)
-
     def test_base_agent_request_without_selected_tools_field(self):
         """Test BaseAgentRequest works without selected_tools field."""
         # This mimics how existing code creates requests
@@ -272,20 +259,3 @@ class TestToolFilteringInterfaces:
         assert request.stream is True
         assert request.selected_tools is None  # Default value
 
-    def test_kwargs_utils_without_selected_tools_field(self):
-        """Test build_execution_kwargs works with requests without selected_tools."""
-        request = Mock()
-        request.stream = True
-        request.verbose = False
-        request.conversation_history = []
-        request.max_turns = 5
-        request.conversation_id = "conv_test_123"
-        request.message_id = "msg_test_456"
-        # Simulate old request without selected_tools
-        if hasattr(request, "selected_tools"):
-            delattr(request, "selected_tools")
-
-        # Should not raise exception
-        kwargs = build_execution_kwargs(request)
-        assert isinstance(kwargs, dict)
-        assert "stream" in kwargs

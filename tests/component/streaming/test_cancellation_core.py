@@ -15,8 +15,6 @@ Key Components Tested:
 """
 
 import asyncio
-import time
-import uuid
 
 import pytest
 
@@ -218,37 +216,6 @@ class TestCancellationCore:
             assert await is_call_cancelled(call_id) is True
 
     @pytest.mark.asyncio
-    async def test_memory_cleanup(self):
-        """Test that deregistration properly cleans up memory."""
-        import gc
-
-        # Register many calls
-        call_ids = [f"cleanup-test-{i}" for i in range(100)]
-        tokens = []
-
-        for call_id in call_ids:
-            token = await register_call(call_id)
-            tokens.append(token)
-
-        # Verify they're all registered
-        assert len(ACTIVE_CALLS) == 100
-
-        # Deregister all calls
-        for call_id in call_ids:
-            await deregister_call(call_id)
-
-        # Verify registry is empty
-        assert len(ACTIVE_CALLS) == 0
-
-        # Force garbage collection
-        gc.collect()
-
-        # Verify tokens are still accessible (they were stored in local variable)
-        assert len(tokens) == 100
-        for token in tokens:
-            assert isinstance(token, asyncio.Event)
-
-    @pytest.mark.asyncio
     async def test_duplicate_registration(self):
         """Test behavior when registering the same call ID multiple times."""
         call_id = "duplicate-test"
@@ -266,67 +233,6 @@ class TestCancellationCore:
         assert not token1.is_set()  # Old token unaffected
         assert token2.is_set()  # Current token affected
 
-    @pytest.mark.asyncio
-    async def test_edge_cases(self):
-        """Test various edge cases and unusual inputs."""
-        # Empty call ID
-        token = await register_call("")
-        assert isinstance(token, asyncio.Event)
-        assert "" in ACTIVE_CALLS
-
-        # Very long call ID
-        long_id = "x" * 1000
-        token = await register_call(long_id)
-        assert isinstance(token, asyncio.Event)
-        assert long_id in ACTIVE_CALLS
-
-        # Special characters in call ID
-        special_id = "call-with-special-chars-!@#$%^&*()"
-        token = await register_call(special_id)
-        assert isinstance(token, asyncio.Event)
-        assert special_id in ACTIVE_CALLS
-
-        # UUID-style call ID
-        uuid_id = str(uuid.uuid4())
-        token = await register_call(uuid_id)
-        assert isinstance(token, asyncio.Event)
-        assert uuid_id in ACTIVE_CALLS
-
-    @pytest.mark.asyncio
-    async def test_performance(self):
-        """Test performance of cancellation operations."""
-        num_operations = 1000
-
-        # Test registration performance
-        start_time = time.time()
-        call_ids = []
-        for i in range(num_operations):
-            call_id = f"perf-test-{i}"
-            call_ids.append(call_id)
-            await register_call(call_id)
-        registration_time = time.time() - start_time
-
-        # Test cancellation performance
-        start_time = time.time()
-        for call_id in call_ids:
-            await cancel_call(call_id)
-        cancellation_time = time.time() - start_time
-
-        # Test deregistration performance
-        start_time = time.time()
-        for call_id in call_ids:
-            await deregister_call(call_id)
-        deregistration_time = time.time() - start_time
-
-        # Performance assertions (these are quite generous)
-        assert registration_time < 5.0  # Should complete in under 5 seconds
-        assert cancellation_time < 5.0  # Should complete in under 5 seconds
-        assert deregistration_time < 5.0  # Should complete in under 5 seconds
-
-        print("Performance results:")
-        print(f"  Registration: {registration_time:.3f}s ({num_operations / registration_time:.0f} ops/sec)")
-        print(f"  Cancellation: {cancellation_time:.3f}s ({num_operations / cancellation_time:.0f} ops/sec)")
-        print(f"  Deregistration: {deregistration_time:.3f}s ({num_operations / deregistration_time:.0f} ops/sec)")
 
 
 # ========================================

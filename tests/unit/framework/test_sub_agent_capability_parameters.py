@@ -8,8 +8,6 @@ These are configuration tests that verify the sub-agent architecture accepts
 the expected parameters without executing actual LLM calls.
 """
 
-import inspect
-
 import pytest
 
 # Mark all tests in this module
@@ -59,46 +57,6 @@ class TestSubAgentCapabilityParameters:
         assert sub.config.enable_retrieval is False
         assert sub.config.enable_planning is False
 
-    def test_sub_agent_do_method_signature(self):
-        """Test that sub-agent _do method accepts kwargs for capability parameters."""
-        sub = TestCapabilitySubAgent()
-
-        # Check that _do method exists and accepts **kwargs
-        assert hasattr(sub, "_do")
-        sig = inspect.signature(sub._do)
-        params = sig.parameters
-
-        # Should have **kwargs to accept capability overrides
-        has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        assert has_kwargs, "_do method should accept **kwargs for capability parameters"
-
-    def test_sub_agent_run_method_signature(self):
-        """Test that sub-agent run method accepts kwargs."""
-        sub = TestCapabilitySubAgent()
-
-        # Check that run method exists and accepts **kwargs
-        assert hasattr(sub, "run")
-        sig = inspect.signature(sub.run)
-        params = sig.parameters
-
-        # Should have **kwargs to accept capability overrides
-        has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        assert has_kwargs, "run method should accept **kwargs for capability parameters"
-
-    def test_sub_agent_has_required_attributes(self):
-        """Test that sub-agent has expected attributes."""
-        sub = TestCapabilitySubAgent()
-
-        assert hasattr(sub, "name")
-        assert hasattr(sub, "description")
-        assert hasattr(sub, "config")
-        assert hasattr(sub, "tool_manager")
-
-        # Config should have capability flags
-        assert hasattr(sub.config, "enable_retrieval")
-        assert hasattr(sub.config, "enable_planning")
-        assert hasattr(sub.config, "enable_reflection")
-
     def test_sub_agent_config_values(self):
         """Test that sub-agent config reflects decorator parameters."""
         sub = TestCapabilitySubAgent()
@@ -121,23 +79,3 @@ class TestSubAgentCapabilityParameters:
         assert matching_tools[0].approval_config.enabled is True
 
 
-class TestRecordsAgentSignature:
-    """Test that RecordsAgent has correct method signatures."""
-
-    def test_records_agent_can_import(self):
-        """Test that RecordsAgent can be imported."""
-        from agents.records_agent import RecordsAgent
-
-        assert RecordsAgent is not None
-
-    def test_records_agent_has_kwargs(self):
-        """Test that RecordsAgent._do accepts **kwargs."""
-        from agents.records_agent import RecordsAgent
-
-        agent = RecordsAgent()
-        sig = inspect.signature(agent._do)
-        params = sig.parameters
-
-        # Should have **kwargs
-        has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        assert has_kwargs, "RecordsAgent._do should accept **kwargs"

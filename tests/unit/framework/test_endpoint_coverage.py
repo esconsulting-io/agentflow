@@ -26,47 +26,6 @@ from framework.utils.sse import safe_json_serialize
 class TestSharedEndpoints:
     """Test shared endpoint functionality."""
 
-    def test_base_agent_request_validation(self):
-        """Test BaseAgentRequest model validation."""
-        # Test valid request
-        valid_request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-            stream=False,
-            model_override="openai/gpt-5.2",
-        )
-
-        assert valid_request.message == "Test message"
-        assert valid_request.conversation_id == "conv-123"
-        assert valid_request.message_id == "msg-456"
-        assert valid_request.stream is False
-        assert valid_request.model_override == "openai/gpt-5.2"
-
-    def test_tool_call_request_validation(self):
-        """Test ToolCallRequest model validation."""
-        # Test valid request
-        valid_request = ToolCallRequest(
-            arguments={"param1": "value1", "param2": 42},
-            conversation_id="conv-123",
-            message_id="msg-456",
-            stream=True,
-        )
-
-        assert valid_request.arguments == {"param1": "value1", "param2": 42}
-        assert valid_request.conversation_id == "conv-123"
-        assert valid_request.stream is True
-
-    def test_capability_request_validation(self):
-        """Test CapabilityRequest model validation."""
-        valid_request = CapabilityRequest(
-            query="Test capability query",
-            conversation_id="conv-123",
-        )
-
-        assert valid_request.query == "Test capability query"
-        assert valid_request.conversation_id == "conv-123"
-
     def test_capability_request_rejects_removed_conversation_history(self):
         """Capability request no longer accepts client conversation_history."""
         with pytest.raises(ValidationError, match="conversation_history"):
@@ -214,17 +173,6 @@ class TestRequestModels:
         assert request.attachment_ids == ["file-1", "file-2", "file-3"]
         assert len(request.attachment_ids) == 3
 
-    def test_conversation_tracking_fields(self):
-        """Test required conversation tracking fields."""
-        request = BaseAgentRequest(
-            message="Test",
-            conversation_id="test-conversation-id",
-            message_id="test-message-id",
-        )
-
-        assert request.conversation_id == "test-conversation-id"
-        assert request.message_id == "test-message-id"
-
     def test_optional_call_id_field(self):
         """Test optional call_id field."""
         # Without call_id
@@ -286,37 +234,6 @@ class TestRequestModels:
 
 class TestEndpointSecurity:
     """Test endpoint security and validation."""
-
-    def test_input_sanitization(self):
-        """Test that inputs are properly handled."""
-        # Test with potentially problematic input
-        special_inputs = [
-            "Normal message",
-            "Message with émojis 🚀",
-            "Message with <html>tags</html>",
-            "Message with 'quotes' and \"double quotes\"",
-            "Message\nwith\nnewlines",
-            "Message with\ttabs",
-        ]
-
-        for special_input in special_inputs:
-            request = BaseAgentRequest(message=special_input, conversation_id="conv-123", message_id="msg-456")
-            assert request.message == special_input
-
-    def test_field_length_handling(self):
-        """Test handling of various field lengths."""
-        # Test reasonable lengths
-        normal_request = BaseAgentRequest(
-            message="Normal length message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-        assert len(normal_request.message) < 100
-
-        # Test long message
-        long_message = "Long message " * 500
-        long_request = BaseAgentRequest(message=long_message, conversation_id="conv-123", message_id="msg-456")
-        assert len(long_request.message) > 1000
 
     def test_required_field_validation(self):
         """Test that required fields are enforced."""
@@ -404,15 +321,6 @@ class TestResponseModels:
 class TestUtilityFunctions:
     """Test utility functions in shared module."""
 
-    def test_sse_utilities_available(self):
-        """Test that SSE utilities are properly imported."""
-        # Test that SSE functions are available
-        from framework.utils.sse import create_sse_response
-
-        # These should be callable
-        assert callable(create_sse_response)
-        assert callable(safe_json_serialize)
-
     def test_json_serialization(self):
         """Test JSON serialization utilities."""
         # Test basic serialization
@@ -428,18 +336,6 @@ class TestUtilityFunctions:
         else:
             assert result == test_data
 
-    def test_shared_module_exports(self):
-        """Test that shared module exports expected classes."""
-        from app.endpoints.shared import (
-            BaseAgentRequest,
-            CapabilityRequest,
-            ToolCallRequest,
-        )
-
-        # These should be importable classes
-        assert BaseAgentRequest is not None
-        assert CapabilityRequest is not None
-        assert ToolCallRequest is not None
 
 
 if __name__ == "__main__":

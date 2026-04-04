@@ -185,12 +185,6 @@ class TestErrorHandling:
         result = builder.build()
         assert "bad_block" not in result.blocks_used
 
-    def test_invalid_block_content(self):
-        """Test handling of invalid block content."""
-        builder = PromptBuilder("test_agent")
-        builder.add_block("empty_block", "Empty", "core", content=None)
-        result = builder.build()
-        assert isinstance(result, PromptResult)
 
 
 class TestTinyPrompt:

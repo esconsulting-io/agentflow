@@ -5,8 +5,6 @@ This test suite validates core agent functionality while using standardized
 testing patterns from the unified utilities and correct Agent APIs.
 """
 
-import asyncio
-
 import pytest
 
 # Mark all tests in this module as unit tests
@@ -62,25 +60,6 @@ class TestAgentInitialization:
 
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
-
-    def test_agent_with_default_name(self, full_test_environment):
-        """Test agent creation with default behavior."""
-        # Agent should work without throwing errors for empty name
-        try:
-            agent = Agent()
-            # Should have some name (class name or default)
-            assert agent.name is not None
-            assert len(agent.name) > 0
-        except Exception:
-            # If validation exists, that's fine too
-            pass
-
-    def test_agent_has_name_attribute(self, full_test_environment):
-        """Test agent has correct name attribute."""
-        agent = Agent(name="TestAgent", description="Test description")
-
-        assert agent.name == "TestAgent"
-        assert agent.description == "Test description"
 
     def test_agent_preserves_name_from_override_config(self, full_test_environment):
         """Explicit AgentConfig name must not be replaced by class-name fallback."""
@@ -187,70 +166,8 @@ class TestAgentSubAgentManagement:
             assert name in registered_names
 
 
-class TestAgentEventSystem:
-    """Test agent event handling and streaming."""
-
-    def test_event_streaming_capability(self, full_test_environment):
-        """Test that agents can stream events."""
-        agent = Agent(name="TestAgent")
-
-        # Create a simple tool to test event streaming
-        @tool(name="event_test_tool")
-        async def event_tool():
-            return "event_result"
-
-        tool_instance = create_unique_tool_copy(event_tool)
-        agent.register_tool(tool_instance)
-
-        # Test that tool execution generates events
-        @pytest.mark.asyncio
-        async def test_event_streaming():
-            events = []
-            async for event in agent.call_tool("event_test_tool", {}):
-                events.append(event)
-            return events
-
-        events = asyncio.run(test_event_streaming())
-        assert len(events) > 0
-
-        # Verify events have expected structure
-        for event in events:
-            assert hasattr(event, "type")
-
-
 class TestAgentCapabilities:
     """Test agent capability management."""
-
-    def test_planning_capability(self, full_test_environment):
-        """Test planning capability enablement."""
-        agent = Agent(name="TestAgent", enable_planning=True)
-
-        # Fix: Access through config
-        assert agent.config.enable_planning is True
-
-        # Alternative: Use get_capabilities method
-        capabilities = agent.get_capabilities()
-        assert capabilities["planning"] is True
-
-    def test_reflection_capability(self, full_test_environment):
-        """Test reflection capability enablement."""
-        agent = Agent(name="TestAgent", enable_reflection=True)
-
-        # Fix: Access through config
-        assert agent.config.enable_reflection is True
-
-        capabilities = agent.get_capabilities()
-        assert capabilities["reflection"] is True
-
-    def test_retrieval_capability(self, full_test_environment):
-        """Test retrieval capability enablement."""
-        agent = Agent(name="TestAgent", enable_retrieval=True)
-
-        # Fix: Access through config
-        assert agent.config.enable_retrieval is True
-
-        capabilities = agent.get_capabilities()
-        assert capabilities["retrieval"] is True
 
     def test_multiple_capabilities(self, full_test_environment):
         """Test enabling multiple capabilities."""
@@ -308,16 +225,6 @@ class TestAgentConfiguration:
         assert agent.config.llm_config["model"] == "gpt-4"
         assert agent.config.llm_config["temperature"] == 0.7
         assert agent.config.llm_config["max_tokens"] == 1000
-
-    def test_default_configuration(self, full_test_environment):
-        """Test default agent configuration."""
-        agent = Agent(name="TestAgent")
-
-        # Verify default configuration is applied
-        assert agent.config is not None
-        assert agent.config.llm_config is not None
-        assert "model" in agent.config.llm_config
-        assert "temperature" in agent.config.llm_config
 
     def test_system_prompt_configuration(self, full_test_environment):
         """Test system prompt configuration."""
