@@ -920,7 +920,10 @@ async def run_tool_directly(
                 return_exceptions=True,
             )
             for sub_agent in sub_agents:
-                if isinstance(sub_agent, BaseException) or not sub_agent:
+                if isinstance(sub_agent, BaseException):
+                    logger.debug("Sub-agent load failed during tool lookup: %s", sub_agent)
+                    continue
+                if not sub_agent:
                     continue
                 tool = sub_agent.tool_manager.get_tool(tool_id)
                 if tool:

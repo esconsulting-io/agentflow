@@ -8,7 +8,7 @@ from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from tools.internal.graphql_helper import execute_graphql
+from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
 
 GET_FIELD_MAPPINGS_QUERY = """
 query GetFieldMappings($targetTableName: String!) {
@@ -822,7 +822,7 @@ async def create_meeting(
         {"input": input_payload},
         tool_name="create_meeting",
     )
-    result = data.get("newMeeting", data)
+    result = extract_graphql_payload(data, "newMeeting", tool_name="create_meeting")
     meeting = result.get("meeting") if isinstance(result, dict) else None
     return {
         "meeting": _format_meeting(meeting) if meeting else None,
@@ -917,7 +917,7 @@ async def update_meeting(
         {"input": input_payload},
         tool_name="update_meeting",
     )
-    result = data.get("updateMeeting", data)
+    result = extract_graphql_payload(data, "updateMeeting", tool_name="update_meeting")
     meeting = result.get("meeting") if isinstance(result, dict) else None
     return {
         "success": result.get("success", False),
@@ -964,7 +964,7 @@ async def delete_meeting(
         {"input": input_payload},
         tool_name="delete_meeting",
     )
-    result = data.get("deleteMeeting", data)
+    result = extract_graphql_payload(data, "deleteMeeting", tool_name="delete_meeting")
     return {
         "success": result.get("success", False),
         "deletedCount": result.get("deletedMeetingsCount", 0),
@@ -1363,7 +1363,7 @@ async def search_transcripts(
         variables,
         tool_name="search_transcripts",
     )
-    payload = data.get("searchTranscripts", {})
+    payload = extract_graphql_payload(data, "searchTranscripts", tool_name="search_transcripts")
     results = payload.get("results", [])
 
     return {

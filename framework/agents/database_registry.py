@@ -239,7 +239,7 @@ class DatabaseBackedRegistry:
         if include_system_agents:
             if not any(getattr(agent, "name", None) == MAIN_AGENT_NAME for agent in all_agents):
                 raise RuntimeError(
-                    "Invariant violation: required system agent 'MainAgent' is missing or inactive for current tenant."
+                    f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive."
                 )
             return all_agents
 
