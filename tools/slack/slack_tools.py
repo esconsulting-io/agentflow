@@ -892,7 +892,7 @@ async def send_slack_message(
     if not has_text and not has_files:
         raise ToolError("text is required (or provide file_ids to upload files)", tool_name="send_slack_message")
 
-    if has_files and scheduled_at is not None and str(scheduled_at).strip():
+    if has_files and scheduled_at is not None and scheduled_at.strip():
         raise ToolError(
             "scheduled_at cannot be combined with file_ids: file uploads send immediately. "
             "Omit scheduled_at for uploads, or schedule a text-only message without file_ids.",
