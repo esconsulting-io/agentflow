@@ -187,54 +187,6 @@ class AgentFactory:
         return agent
 
     @classmethod
-    async def _load_agent_tools(cls, agent: Agent, agent_id: str) -> None:
-        """
-        Load and attach tools to agent from database.
-
-        Note: This requires the agent_tools table from migration 004.
-        If the table doesn't exist yet, this silently continues.
-
-        Args:
-            agent: Agent instance to attach tools to
-            agent_id: Database ID of the agent
-        """
-        try:
-            db = await get_database()
-            if not db:
-                return
-
-            # Fetch tool names first, then close session before registering tools
-            tool_names: list[str] = []
-
-            if hasattr(db, "async_session_factory"):
-                from sqlalchemy import text
-
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
-                        text("SELECT tool_name FROM agent_tools WHERE agent_id = :agent_id"),
-                        {"agent_id": agent_id},
-                    )
-                    tool_assignments = result.fetchall()
-                    tool_names = [row[0] for row in tool_assignments]
-
-            # Register tools outside the session context
-            # Look up tools from both global registry (code tools) and tenant state (user tools)
-            tenant_state = await global_tool_registry.get_tenant_state()
-            for tool_name in tool_names:
-                tool = global_tool_registry.get_tool(tool_name)
-                if not tool:
-                    tool = tenant_state.get_user_tool(tool_name)
-                if tool:
-                    agent.register_tool(tool)
-                    logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")
-                else:
-                    logger.warning(f"Tool '{tool_name}' not found in registry for agent '{agent.name}'")
-
-        except Exception as e:
-            # Table might not exist yet (before migration)
-            logger.debug(f"Could not load tools for agent {agent_id}: {e}")
-
-    @classmethod
     async def _load_agent_kbs(cls, agent: Agent, agent_id: str) -> None:
         """
         Load knowledge base associations from database and set them on the agent.
