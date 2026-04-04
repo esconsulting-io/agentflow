@@ -191,13 +191,9 @@ async def execute_journey_agentflow_chat(
         main_agent = await registry.get_agent_by_name("MainAgent")
         if not main_agent:
             return NodeExecutionResponse(success=False, error="MainAgent not found for tenant")
-        agent_id = (
-            getattr(main_agent, "_db_agent_id", None)
-            or getattr(main_agent.config, "agent_id", None)
-            or getattr(main_agent, "id", None)
-        )
+        agent_id = getattr(main_agent, "_db_agent_id", None)
         if not agent_id:
-            return NodeExecutionResponse(success=False, error="MainAgent is missing an id attribute")
+            return NodeExecutionResponse(success=False, error="MainAgent is missing _db_agent_id")
 
         runtime_call_id = _journey_chat_call_id(payload.correlationId)
         message_id = _journey_chat_part_id(payload.correlationId)

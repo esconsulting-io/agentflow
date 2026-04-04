@@ -205,13 +205,6 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
                 status_code=403, detail=f"Cannot delete system agent '{agent_id}'. System agents are protected."
             )
 
-        # Prevent deletion of MainAgent even if IDs drift across environments.
-        if getattr(agent, "name", None) == "MainAgent":
-            raise HTTPException(
-                status_code=403,
-                detail="Cannot delete required system agent 'MainAgent'.",
-            )
-
         # Delete from database
         success = await db.delete_agent(agent_id)
 
