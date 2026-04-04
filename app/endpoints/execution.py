@@ -129,10 +129,25 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
     }
 
 
+_user_profile_cache: dict[str, tuple[dict[str, Any], float]] = {}
+_USER_PROFILE_CACHE_TTL_SEC = 300  # 5 minutes — title/department rarely change
+
+
 async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch title, department, and manager status from core API."""
+    """Fetch title, department, and manager status from core API (cached 5min per user)."""
+    import time
+
+    from framework.context.tool_context import get_bearer_token, get_user_id
+
+    user_id = get_user_id()
+    if user_id:
+        cached = _user_profile_cache.get(user_id)
+        if cached is not None:
+            profile, cached_at = cached
+            if time.time() - cached_at < _USER_PROFILE_CACHE_TTL_SEC:
+                return dict(profile)
+
     try:
-        from framework.context.tool_context import get_bearer_token
         from tools.graphql.client_singleton import get_graphql_client
 
         client = await get_graphql_client()
@@ -154,6 +169,9 @@ async def _fetch_user_profile() -> dict[str, Any]:
         managed_reps = me.get("managedReps")
         if isinstance(managed_reps, list) and len(managed_reps) > 0:
             profile["is_manager"] = True
+
+        if user_id:
+            _user_profile_cache[user_id] = (profile, time.time())
         return profile
     except Exception:  # noqa: BLE001 — best-effort GraphQL fetch; any failure returns empty
         logger.debug("Failed to load user profile", exc_info=True)

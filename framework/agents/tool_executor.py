@@ -860,14 +860,18 @@ class ToolExecutor:
                             cached_meta = None
                             if cached_summary is not None:
                                 cached_meta = {"cached_tool_result": cached_summary}
-                            await ExecutionService.complete_execution_part(
-                                part_id=tool_call_id,
-                                output_data=output_data,
-                                error_info=exec_error,
-                                status=exec_status,
-                                seq=terminal_part_seq,
-                                extra_metadata=cached_meta,
+                            _complete_task = asyncio.create_task(
+                                ExecutionService.complete_execution_part(
+                                    part_id=tool_call_id,
+                                    output_data=output_data,
+                                    error_info=exec_error,
+                                    status=exec_status,
+                                    seq=terminal_part_seq,
+                                    extra_metadata=cached_meta,
+                                )
                             )
+                            _background_tasks.add(_complete_task)
+                            _complete_task.add_done_callback(_background_tasks.discard)
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
 
