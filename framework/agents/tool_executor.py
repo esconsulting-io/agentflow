@@ -871,7 +871,17 @@ class ToolExecutor:
                                 )
                             )
                             _background_tasks.add(_complete_task)
-                            _complete_task.add_done_callback(_background_tasks.discard)
+
+                            def _on_complete_done(t: asyncio.Task) -> None:
+                                _background_tasks.discard(t)
+                                with contextlib.suppress(Exception):
+                                    if not t.cancelled() and t.exception():
+                                        _record_context_error(
+                                            "ExecutionService.complete_execution_part (background)",
+                                            t.exception(),
+                                        )
+
+                            _complete_task.add_done_callback(_on_complete_done)
                     except Exception as e:
                         _record_context_error("ExecutionService.complete_execution_part", e)
 

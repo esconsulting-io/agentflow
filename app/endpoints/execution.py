@@ -130,22 +130,27 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
 
 
 _user_profile_cache: dict[str, tuple[dict[str, Any], float]] = {}
-_USER_PROFILE_CACHE_TTL_SEC = 300  # 5 minutes — title/department rarely change
+_USER_PROFILE_CACHE_TTL_SEC = 300
+_USER_PROFILE_CACHE_MAX_ENTRIES = 500
 
 
 async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch title, department, and manager status from core API (cached 5min per user)."""
+    """Fetch title, department, and manager status from core API (cached 5min per tenant+user)."""
     import time
 
-    from framework.context.tool_context import get_bearer_token, get_user_id
+    from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
 
     user_id = get_user_id()
-    if user_id:
-        cached = _user_profile_cache.get(user_id)
+    tenant_id = get_tenant_id()
+    cache_key = f"{tenant_id}:{user_id}" if tenant_id and user_id else user_id
+
+    if cache_key:
+        cached = _user_profile_cache.get(cache_key)
         if cached is not None:
             profile, cached_at = cached
             if time.time() - cached_at < _USER_PROFILE_CACHE_TTL_SEC:
                 return dict(profile)
+            del _user_profile_cache[cache_key]
 
     try:
         from tools.graphql.client_singleton import get_graphql_client
@@ -170,8 +175,10 @@ async def _fetch_user_profile() -> dict[str, Any]:
         if isinstance(managed_reps, list) and len(managed_reps) > 0:
             profile["is_manager"] = True
 
-        if user_id:
-            _user_profile_cache[user_id] = (profile, time.time())
+        if cache_key:
+            if len(_user_profile_cache) >= _USER_PROFILE_CACHE_MAX_ENTRIES:
+                _user_profile_cache.clear()
+            _user_profile_cache[cache_key] = (profile, time.time())
         return profile
     except Exception:  # noqa: BLE001 — best-effort GraphQL fetch; any failure returns empty
         logger.debug("Failed to load user profile", exc_info=True)
