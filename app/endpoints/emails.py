@@ -215,10 +215,16 @@ async def _resolve_attachments_for_graphql(
 def _validate_email_request(request: CreateDraftRequest | SendEmailRequest) -> None:
     if not request.to or not request.to.strip():
         raise HTTPException(status_code=400, detail="Recipient email is required")
-    if not request.subject or not request.subject.strip():
-        raise HTTPException(status_code=400, detail="Email subject is required")
-    if not request.body or not request.body.strip():
-        raise HTTPException(status_code=400, detail="Email body is required")
+    is_forward = bool(
+        hasattr(request, "forwardedMessageId")
+        and request.forwardedMessageId
+        and request.forwardedMessageId.strip()
+    )
+    if not is_forward:
+        if not request.subject or not request.subject.strip():
+            raise HTTPException(status_code=400, detail="Email subject is required")
+        if not request.body or not request.body.strip():
+            raise HTTPException(status_code=400, detail="Email body is required")
 
 
 async def _build_email_mutation_variables(
@@ -227,8 +233,8 @@ async def _build_email_mutation_variables(
 ) -> dict[str, dict[str, Any]]:
     payload: dict[str, Any] = {
         "to": request.to.strip(),
-        "subject": request.subject.strip(),
-        "body": request.body.strip(),
+        "subject": request.subject.strip() if request.subject else "",
+        "body": request.body.strip() if request.body else "",
     }
     if request.cc and request.cc.strip():
         payload["cc"] = request.cc.strip()

@@ -68,7 +68,6 @@ class S3Service:
         try:
             self.s3_client.head_bucket(Bucket=self.bucket_name)
             self._bucket_exists = True
-            self._bucket_validated = True
             logger.debug(f"S3 bucket '{self.bucket_name}' validated")
         except ClientError as e:
             error_code = e.response["Error"]["Code"]
@@ -86,6 +85,8 @@ class S3Service:
         except NoCredentialsError:
             logger.warning("AWS credentials not configured. S3 operations will fail.")
             self._bucket_exists = False
+        finally:
+            self._bucket_validated = True
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""
