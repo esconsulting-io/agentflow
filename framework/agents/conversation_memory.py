@@ -647,10 +647,7 @@ Summary:"""
 
             if role in (MessageRole.TOOL, "tool"):
                 if content_text:
-                    if len(content_text) > 500:
-                        formatted.append(f"Tool result: {content_text[:500]}...")
-                    else:
-                        formatted.append(f"Tool result: {content_text}")
+                    formatted.append(f"Tool result: {content_text}")
                 continue
 
             if content_text:
