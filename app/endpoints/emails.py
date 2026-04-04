@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
 from framework.attachments import get_attachment_metadata
 from framework.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.prompts import build_prompt
@@ -1153,7 +1153,7 @@ async def _run_draft_agent(
     from framework.models.executable import EventType
 
     registry = get_agent_registry()
-    agent = await registry.get_agent_by_name("MainAgent")
+    agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
     if not agent:
         raise HTTPException(status_code=503, detail="MainAgent not available")
 

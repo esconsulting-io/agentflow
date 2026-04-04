@@ -90,7 +90,7 @@ __version__ = "0.1.0"
 
 
 # Default agent name for quick access
-_DEFAULT_AGENT = "MainAgent"
+_DEFAULT_AGENT = "MainAgent"  # Matches MAIN_AGENT_NAME in config/settings.py
 
 
 async def chat(

@@ -12,6 +12,7 @@ import logging
 import time
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_current_tenant, get_database
@@ -236,7 +237,7 @@ class DatabaseBackedRegistry:
             raise
 
         if include_system_agents:
-            if not any(getattr(agent, "name", None) == "MainAgent" for agent in all_agents):
+            if not any(getattr(agent, "name", None) == MAIN_AGENT_NAME for agent in all_agents):
                 raise RuntimeError(
                     "Invariant violation: required system agent 'MainAgent' is missing or inactive for current tenant."
                 )

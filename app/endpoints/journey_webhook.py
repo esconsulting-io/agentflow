@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
@@ -188,7 +189,7 @@ async def execute_journey_agentflow_chat(
         )
 
         registry = get_agent_registry()
-        main_agent = await registry.get_agent_by_name("MainAgent")
+        main_agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
         if not main_agent:
             return NodeExecutionResponse(success=False, error="MainAgent not found for tenant")
         agent_id = getattr(main_agent, "_db_agent_id", None)
