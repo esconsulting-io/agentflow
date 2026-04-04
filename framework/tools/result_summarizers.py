@@ -53,10 +53,6 @@ def _summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def _summarize_soql(result: dict, _tool_name: str) -> dict:
-    return _summarize_record_list(result, "records")
-
-
 def _summarize_records(result: dict, _tool_name: str) -> dict:
     summary = _summarize_record_list(result, "records")
     if "counts_by_object" in result:

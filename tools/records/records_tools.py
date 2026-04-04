@@ -845,9 +845,13 @@ def _compact_search_record(
         if src_key is None:
             out[out_key] = _format_contact_display_name(record)
         else:
-            out[out_key] = record.get(src_key)
+            val = record.get(src_key)
+            if val is not None:
+                out[out_key] = val
     for out_key, src_key in _COMMON_TAIL:
-        out[out_key] = record.get(src_key)
+        val = record.get(src_key)
+        if val is not None:
+            out[out_key] = val
     return out
 
 
@@ -1175,9 +1179,13 @@ def _compact_detail_record(
 ) -> dict[str, Any]:
     out: dict[str, Any] = {"object_type": object_type}
     for out_key, src_key in _DETAIL_FIELDS[object_type]:
-        out[out_key] = detail.get(src_key)
+        val = detail.get(src_key)
+        if val is not None:
+            out[out_key] = val
     for out_key, src_key in _COMMON_DETAIL_TAIL:
-        out[out_key] = detail.get(src_key)
+        val = detail.get(src_key)
+        if val is not None:
+            out[out_key] = val
     return out
 
 
