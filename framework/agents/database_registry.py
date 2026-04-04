@@ -237,13 +237,9 @@ class DatabaseBackedRegistry:
 
         if include_system_agents:
             if not any(getattr(agent, "name", None) == "MainAgent" for agent in all_agents):
-                main_agent = await db.get_agent_by_name("MainAgent")
-                if main_agent:
-                    all_agents.append(main_agent)
-                else:
-                    raise RuntimeError(
-                        "Invariant violation: required system agent 'MainAgent' is missing or inactive for current tenant."
-                    )
+                raise RuntimeError(
+                    "Invariant violation: required system agent 'MainAgent' is missing or inactive for current tenant."
+                )
             return all_agents
 
         return [agent for agent in all_agents if getattr(agent, "implementation_type", "system") != "system"]
