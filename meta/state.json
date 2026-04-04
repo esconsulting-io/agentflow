@@ -1,7 +1,7 @@
 {
-  "current_iteration": 9,
-  "baseline_tag": "iter_8",
-  "baseline_scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_8_20260403_210744_merged.tsv",
+  "current_iteration": 10,
+  "baseline_tag": "iter_10",
+  "baseline_scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_10_20260403_234413_merged.tsv",
   "history": [
     {
       "iteration": 1,
@@ -74,6 +74,14 @@
       "timestamp": "2026-04-03T23:10:36.435103+00:00",
       "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_9_20260403_225430_merged.tsv",
       "consecutive_discards": 0
+    },
+    {
+      "iteration": 10,
+      "experiment_tag": "iter_10",
+      "verdict": "KEEP",
+      "timestamp": "2026-04-04T00:24:58.914072+00:00",
+      "scored_tsv": "/Users/chafreaky/Documents/syncly/agentflow/eval_datasets/scored_iter_10_20260403_234413_merged.tsv",
+      "consecutive_discards": 1
     }
   ]
 }
