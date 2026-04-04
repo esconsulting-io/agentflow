@@ -53,3 +53,24 @@ async def execute_graphql(
         profile=profile or DEFAULT_GRAPHQL_PROFILE,
         bearer_token_override=bearer_token,
     )
+
+
+def extract_graphql_payload(
+    response: dict[str, Any],
+    key: str,
+    *,
+    tool_name: str,
+) -> Any:
+    """Extract a required key from a GraphQL response, checking both top-level and nested data.
+
+    Raises ToolError if the key is not found.
+    """
+    if key in response:
+        return response[key]
+    data = response.get("data")
+    if isinstance(data, dict) and key in data:
+        return data[key]
+    raise ToolError(
+        f"Missing required GraphQL key `{key}` in {tool_name} response",
+        tool_name=tool_name,
+    )

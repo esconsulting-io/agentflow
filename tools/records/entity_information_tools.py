@@ -15,7 +15,7 @@ from typing import Any
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql
+from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
 from tools.records.records_tools import (
     GET_ACCOUNT_QUERY,
     GET_CONTACT_QUERY,
@@ -23,7 +23,6 @@ from tools.records.records_tools import (
     RECORDS_AGENT_NAME,
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
-    _extract_required_payload,
     _require_non_empty_string,
 )
 
@@ -198,7 +197,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
         {"contactId": normalized},
         tool_name=tool_name,
     )
-    contact = _extract_required_payload(contact_resp, "synclyContact", tool_name=tool_name)
+    contact = extract_graphql_payload(contact_resp, "synclyContact", tool_name=tool_name)
     if contact is None:
         raise ToolError(f"No contact found for contact_id `{normalized}`", tool_name=tool_name)
 
@@ -284,7 +283,7 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
         _fetch_engagement(account_id=normalized, contact_email=None, tool_name=tool_name),
     )
 
-    account = _extract_required_payload(account_resp, "synclyAccount", tool_name=tool_name)
+    account = extract_graphql_payload(account_resp, "synclyAccount", tool_name=tool_name)
     if account is None:
         raise ToolError(f"No account found for account_id `{normalized}`", tool_name=tool_name)
 
@@ -330,7 +329,7 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
         {"opportunityId": normalized},
         tool_name=tool_name,
     )
-    opp = _extract_required_payload(opp_resp, "synclyOpportunity", tool_name=tool_name)
+    opp = extract_graphql_payload(opp_resp, "synclyOpportunity", tool_name=tool_name)
     if opp is None:
         raise ToolError(f"No opportunity found for opportunity_id `{normalized}`", tool_name=tool_name)
 

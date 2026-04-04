@@ -19,7 +19,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.services.s3_service import get_s3_service
-from tools.internal.graphql_helper import execute_graphql
+from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
 
 EMAILS_AGENT_NAME = "EmailsAgent"
 
@@ -174,20 +174,7 @@ mutation RestoreEmail($input: RestoreEmailInput!) {
 # ---------------------------------------------------------------------------
 
 
-def _extract_required_payload(
-    response: dict[str, Any],
-    key: str,
-    *,
-    tool_name: str,
-) -> Any:
-    if key in response:
-        return response[key]
-    if isinstance(response.get("data"), dict) and key in response["data"]:
-        return response["data"][key]
-    raise ToolError(
-        f"Missing required GraphQL key `{key}` in {tool_name} response",
-        tool_name=tool_name,
-    )
+
 
 
 def _recipient_emails(value: Any) -> list[str]:
@@ -460,7 +447,7 @@ async def emails(
         {"input": input_payload},
         tool_name="emails",
     )
-    result = _extract_required_payload(response, "searchSynclyEmails", tool_name="emails")
+    result = extract_graphql_payload(response, "searchSynclyEmails", tool_name="emails")
     raw_emails = result.get("data") if isinstance(result, dict) else result
     if not isinstance(raw_emails, list):
         raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="emails")
@@ -518,7 +505,7 @@ async def email_threads(
         {"input": query_input},
         tool_name="email_threads",
     )
-    search_result = _extract_required_payload(response, "searchSynclyEmails", tool_name="email_threads")
+    search_result = extract_graphql_payload(response, "searchSynclyEmails", tool_name="email_threads")
     raw_emails = search_result.get("data") if isinstance(search_result, dict) else search_result
     if not isinstance(raw_emails, list):
         raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="email_threads")
@@ -632,7 +619,7 @@ async def manage_email(
         {"input": input_payload},
         tool_name="manage_email",
     )
-    result = _extract_required_payload(response, payload_key, tool_name="manage_email")
+    result = extract_graphql_payload(response, payload_key, tool_name="manage_email")
     if not isinstance(result, dict) or not result.get("success"):
         error_msg = result.get("message", "Unknown error") if isinstance(result, dict) else "No response"
         raise ToolError(f"Failed to {action}: {error_msg}", tool_name="manage_email")
@@ -730,7 +717,7 @@ async def draft_email(
         variables,
         tool_name="draft_email",
     )
-    draft_result = _extract_required_payload(response, "createEmailDraft", tool_name="draft_email")
+    draft_result = extract_graphql_payload(response, "createEmailDraft", tool_name="draft_email")
     if not isinstance(draft_result, dict) or not draft_result.get("success"):
         error_msg = draft_result.get("message", "Unknown error") if isinstance(draft_result, dict) else "No response"
         raise ToolError(f"Failed to create draft: {error_msg}", tool_name="draft_email")
@@ -827,7 +814,7 @@ async def send_email(
         variables,
         tool_name="send_email",
     )
-    send_result = _extract_required_payload(response, "sendEmail", tool_name="send_email")
+    send_result = extract_graphql_payload(response, "sendEmail", tool_name="send_email")
     if not isinstance(send_result, dict) or not send_result.get("success"):
         error_msg = send_result.get("message", "Unknown error") if isinstance(send_result, dict) else "No response"
         raise ToolError(f"Failed to send email: {error_msg}", tool_name="send_email")

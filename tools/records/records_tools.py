@@ -14,7 +14,7 @@ from framework.base_client import depends_on_client
 from framework.context.tool_context import ensure_request_cache
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from tools.internal.graphql_helper import execute_graphql
+from tools.internal.graphql_helper import execute_graphql, extract_graphql_payload
 
 RECORDS_AGENT_NAME = "RecordsAgent"
 
@@ -402,21 +402,7 @@ DETAIL_ID_VARIABLE_BY_OBJECT = {
 }
 
 
-def _extract_required_payload(
-    response: dict[str, Any],
-    key: str,
-    *,
-    tool_name: str,
-) -> Any:
-    if key in response:
-        return response[key]
-    data = response.get("data")
-    if isinstance(data, dict) and key in data:
-        return data[key]
-    raise ToolError(
-        f"Missing required GraphQL key `{key}` in {tool_name} response",
-        tool_name=tool_name,
-    )
+
 
 
 def _require_non_empty_string(value: Any, *, field_name: str, tool_name: str) -> str:
@@ -896,7 +882,7 @@ async def _search_object(
         {"input": search_input},
         tool_name=tool_name,
     )
-    payload = _extract_required_payload(
+    payload = extract_graphql_payload(
         response,
         SEARCH_PAYLOAD_KEY_BY_OBJECT[object_type],
         tool_name=tool_name,
@@ -945,12 +931,12 @@ async def _load_record_metadata(
         {"targetTableName": object_type, "objectType": object_type},
         tool_name=tool_name,
     )
-    field_mappings = _extract_required_payload(
+    field_mappings = extract_graphql_payload(
         response,
         "getFieldMappings",
         tool_name=tool_name,
     )
-    object_definition = _extract_required_payload(
+    object_definition = extract_graphql_payload(
         response,
         "getSynclyObjectDefinition",
         tool_name=tool_name,
@@ -1209,7 +1195,7 @@ async def _get_record_detail(
         {variable_name: normalized_id},
         tool_name=tool_name,
     )
-    detail = _extract_required_payload(
+    detail = extract_graphql_payload(
         response,
         DETAIL_PAYLOAD_KEY_BY_OBJECT[object_type],
         tool_name=tool_name,
@@ -1769,7 +1755,7 @@ async def list_views(
         {},
         tool_name="list_views",
     )
-    payload = _extract_required_payload(response, "views", tool_name="list_views")
+    payload = extract_graphql_payload(response, "views", tool_name="list_views")
     if not isinstance(payload, list):
         raise ToolError("Expected views to return a list", tool_name="list_views")
 
@@ -1821,7 +1807,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
         {"uuid": normalized_view_uuid},
         tool_name="get_view",
     )
-    payload = _extract_required_payload(response, "view", tool_name="get_view")
+    payload = extract_graphql_payload(response, "view", tool_name="get_view")
     if payload is None:
         raise ToolError(
             f"No view found for view_uuid `{normalized_view_uuid}`",
@@ -1953,7 +1939,7 @@ async def record_metric_drilldown(
         {"input": drilldown_input},
         tool_name="record_metric_drilldown",
     )
-    payload = _extract_required_payload(
+    payload = extract_graphql_payload(
         response,
         "metricDrilldown",
         tool_name="record_metric_drilldown",
@@ -2041,7 +2027,7 @@ async def update_record_field(
         },
         tool_name="update_record_field",
     )
-    payload = _extract_required_payload(
+    payload = extract_graphql_payload(
         response,
         "upsertFieldObjectValue",
         tool_name="update_record_field",
@@ -2102,7 +2088,7 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
         },
         tool_name="update_account_owner",
     )
-    payload = _extract_required_payload(
+    payload = extract_graphql_payload(
         response,
         "updateAccountOwner",
         tool_name="update_account_owner",
@@ -2159,7 +2145,7 @@ async def update_contact_account(
         },
         tool_name="update_contact_account",
     )
-    payload = _extract_required_payload(
+    payload = extract_graphql_payload(
         response,
         "updateContactAccount",
         tool_name="update_contact_account",
@@ -2218,7 +2204,7 @@ async def create_contact(
         {"input": input_payload},
         tool_name="create_contact",
     )
-    payload = _extract_required_payload(
+    payload = extract_graphql_payload(
         response,
         "newContact",
         tool_name="create_contact",
@@ -2285,7 +2271,7 @@ async def describe_picklist(
         {"name": normalized_field_name, "objectType": normalized_object_type},
         tool_name="describe_picklist",
     )
-    field = _extract_required_payload(response, "fieldByName", tool_name="describe_picklist")
+    field = extract_graphql_payload(response, "fieldByName", tool_name="describe_picklist")
     if field is None:
         raise ToolError(
             f"Field '{normalized_field_name}' not found on {normalized_object_type}",
@@ -2374,7 +2360,7 @@ async def search_custom_objects(
         {"input": variables},
         tool_name="search_custom_objects",
     )
-    payload = _extract_required_payload(response, "entityUploads", tool_name="search_custom_objects")
+    payload = extract_graphql_payload(response, "entityUploads", tool_name="search_custom_objects")
     if not isinstance(payload, dict):
         raise ToolError("Expected entityUploads to return an object", tool_name="search_custom_objects")
 
