@@ -52,6 +52,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             parent_call_id: str | None = "__unset__",
             limit: int | None = None,
             offset: int = 0,
+            min_seq: int | None = None,
         ):
             captured["conversation_id"] = conversation_id
             captured["parent_call_id"] = parent_call_id
