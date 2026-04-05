@@ -22,7 +22,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 | `02-agents-and-tools` | Agent roster, factory registration, @tool/@sub_agent decorators, LLM, skills, SDK |
 | `03-api-and-streaming` | Endpoint files, URL patterns, SSE, cancellation, auth |
 | `04-knowledge-bases` | RAG pipeline, PGVector, document sources, search, KB endpoints |
-| `05-testing-and-ops` | Test runner, quality standards, Makefile, migrations, Docker, debugging |
+| `05-testing-and-ops` | Test runner, quality standards, eval pipeline, meta-loop, evals dashboard, Makefile, migrations, Docker |
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
@@ -33,6 +33,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
 - **@sub_agent**: Parameter is `master_agents=` (plural). Base class is `SubAgent`, not `Agent`.
+- **Eval Dashboard**: All eval runs MUST be uploaded to `https://agentflow-evals.syncly-prod.workers.dev/`. Use `python -m scripts.eval.experiment` (auto-uploads) or `python -m scripts.eval.upload` manually. Override URL with `EVALS_DASHBOARD_URL` env var.
 
 ## Common Commands
 ```bash
@@ -54,6 +55,14 @@ make dev          # Development
 make start        # Production
 make test         # Run tests in container
 make db-shell     # psql shell
+
+# Eval & Meta-Loop
+python -m scripts.eval.run --dataset eval_datasets/meta_benchmark.json --tag baseline
+python -m scripts.eval.judge --dataset eval_datasets/meta_benchmark.json --results results.tsv --output scored.tsv
+python -m scripts.eval.experiment --dataset eval_datasets/meta_benchmark.json --baseline-tag baseline --experiment-tag v2
+python -m scripts.eval.upload --scored scored.tsv --dataset-id meta_benchmark --tag v2
+python -m scripts.meta_loop --dataset eval_datasets/meta_benchmark.json --autonomous --max-iterations 10
+python -m scripts.eval.tool_map                    # Dump tool-agent mapping
 ```
 
 ## Key Files
@@ -61,8 +70,8 @@ make db-shell     # psql shell
 |------|---------|
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
-| `agents/__init__.py` | Agent factory registration (8 agents) |
-| `framework/agents/agent.py` | Base Agent class (~1493 lines) |
+| `agents/__init__.py` | Agent factory registration (10 agents) |
+| `framework/agents/agent.py` | Base Agent class (~1537 lines) |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
@@ -75,6 +84,9 @@ make db-shell     # psql shell
 | `pyproject.toml` | Ruff + pytest configuration |
 | `.pre-commit-config.yaml` | Pre-commit hooks (ruff, bandit, detect-private-key) |
 | `docker-compose.yml` | Services: API, Redis, PostgreSQL, Nginx, DataDog |
+| `framework/observability/trajectory.py` | ATIF v1.6 trajectory serializer |
+| `meta/program.md` | Meta-agent directive for recursive self-improvement |
+| `scripts/meta_loop.py` | Autonomous improvement loop orchestrator |
 
 ## Large Files (Consider Refactoring)
 | File | Lines |

@@ -33,6 +33,7 @@ MEETINGS_PROMPT = _prompt_result.prompt
     master_agents=["MainAgent"],
     description="Handles meeting search, scheduling, transcripts, and calendar operations.",
     system_prompt=MEETINGS_PROMPT,
+    enable_reflection=True,
     icon="google_calendar",
     icon_type="custom",
     label="Calendar and Meetings",

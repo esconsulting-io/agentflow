@@ -1,6 +1,10 @@
 # Claude Code
 .claude/worktrees/
 
+# Meta-loop runtime artifacts
+meta/state.json
+meta/proposals/
+
 # Python
 *__pycache__/
 *.py[cod]

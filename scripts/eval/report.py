@@ -14,10 +14,24 @@ import os
 import sys
 from dataclasses import dataclass, field
 
+from scripts.eval.utils import parse_scored_tsv
+
 DEFAULT_QUALITY_GATE = 0.6
 
-_last_verdict: dict[str, bool | str] = {"keep": False, "verdict_text": ""}
-_last_experiment_stats: dict[str, float] = {}
+
+@dataclass
+class ReportResult:
+    keep: bool = False
+    verdict_text: str = ""
+    quality: float = 0.0
+    correctness: float = 0.0
+    completeness: float = 0.0
+    tool_selection: float = 0.0
+    formatting: float = 0.0
+    safety: float = 0.0
+    tool_f1: float = 0.0
+    latency_ms: float = 0.0
+    cost_usd: float = 0.0
 
 
 @dataclass
@@ -83,16 +97,6 @@ class RunStats:
         return sum(1 for q in self.quality_scores if q >= gate) / len(self.quality_scores)
 
 
-def _parse_scored_tsv(path: str) -> list[dict]:
-    rows = []
-    with open(path) as f:
-        header = f.readline().strip().split("\t")
-        for line in f:
-            parts = line.strip().split("\t")
-            if len(parts) >= len(header):
-                rows.append(dict(zip(header, parts, strict=False)))
-    return rows
-
 
 def _group_by_status(rows: list[dict]) -> dict[str, RunStats]:
     groups: dict[str, RunStats] = {}
@@ -122,7 +126,7 @@ def _pct(old: float, new: float) -> str:
     return f"{sign}{pct:.1f}%"
 
 
-def _print_single(stats: RunStats, gate: float) -> None:
+def _print_single(stats: RunStats, gate: float) -> ReportResult:
     pr = stats.pass_rate(gate)
     print(f"\n## {stats.tag}  ({stats.count} turns, quality gate >= {gate})\n")
     print("| Metric          | Value      |")
@@ -138,22 +142,20 @@ def _print_single(stats: RunStats, gate: float) -> None:
     print(f"| Latency         | {stats.avg_latency:.0f}ms    |")
     print(f"| Cost            | ${stats.avg_cost:.4f}  |")
 
-    _last_experiment_stats.update(
-        {
-            "quality": stats.avg_quality,
-            "correctness": stats.avg_correctness,
-            "completeness": stats.avg_completeness,
-            "tool_selection": stats.avg_tool_selection,
-            "formatting": stats.avg_formatting,
-            "safety": stats.avg_safety,
-            "tool_f1": stats.avg_tool_f1,
-            "latency_ms": stats.avg_latency,
-            "cost_usd": stats.avg_cost,
-        }
+    return ReportResult(
+        quality=stats.avg_quality,
+        correctness=stats.avg_correctness,
+        completeness=stats.avg_completeness,
+        tool_selection=stats.avg_tool_selection,
+        formatting=stats.avg_formatting,
+        safety=stats.avg_safety,
+        tool_f1=stats.avg_tool_f1,
+        latency_ms=stats.avg_latency,
+        cost_usd=stats.avg_cost,
     )
 
 
-def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> None:
+def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float, simpler: bool = False) -> ReportResult:
     b, e = baseline, experiment
     b_pr, e_pr = b.pass_rate(gate), e.pass_rate(gate)
 
@@ -194,29 +196,33 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> 
     elif not tool_f1_held:
         keep = False
         verdict = "DISCARD — tool accuracy regression"
+    elif e.avg_quality > b.avg_quality + 0.02:
+        keep = True
+        verdict = "KEEP — quality improved"
     elif latency_improved:
         keep = True
         verdict = "KEEP — faster without quality loss"
+    elif simpler:
+        keep = True
+        verdict = "KEEP — same quality, simpler"
     else:
         keep = False
-        verdict = "DISCARD — not faster"
+        verdict = "DISCARD — no improvement"
 
     print(f"\n**Verdict:** {verdict}")
-    _last_verdict["keep"] = keep
-    _last_verdict["verdict_text"] = "keep" if keep else "discard"
 
-    _last_experiment_stats.update(
-        {
-            "quality": e.avg_quality,
-            "correctness": e.avg_correctness,
-            "completeness": e.avg_completeness,
-            "tool_selection": e.avg_tool_selection,
-            "formatting": e.avg_formatting,
-            "safety": e.avg_safety,
-            "tool_f1": e.avg_tool_f1,
-            "latency_ms": e.avg_latency,
-            "cost_usd": e.avg_cost,
-        }
+    result = ReportResult(
+        keep=keep,
+        verdict_text="keep" if keep else "discard",
+        quality=e.avg_quality,
+        correctness=e.avg_correctness,
+        completeness=e.avg_completeness,
+        tool_selection=e.avg_tool_selection,
+        formatting=e.avg_formatting,
+        safety=e.avg_safety,
+        tool_f1=e.avg_tool_f1,
+        latency_ms=e.avg_latency,
+        cost_usd=e.avg_cost,
     )
 
     # Show per-turn regressions
@@ -232,17 +238,19 @@ def _print_comparison(baseline: RunStats, experiment: RunStats, gate: float) -> 
             for eid, bq, eq in failures:
                 print(f"| {eid} | {bq:.3f} | {eq:.3f} |")
 
+    return result
 
-def _append_history(history_path: str, commit: str, tag: str, description: str) -> None:
+
+def _append_history(history_path: str, commit: str, tag: str, description: str, result: ReportResult) -> None:
     """Append a summary row to the persistent experiment history TSV."""
-    quality = _last_experiment_stats.get("quality", 0.0)
-    tool_f1 = _last_experiment_stats.get("tool_f1", 0.0)
-    latency = _last_experiment_stats.get("latency_ms", 0.0)
-    cost = _last_experiment_stats.get("cost_usd", 0.0)
-    verdict = _last_verdict.get("verdict_text", "unknown")
+    quality = result.quality
+    tool_f1 = result.tool_f1
+    latency = result.latency_ms
+    cost = result.cost_usd
+    verdict = result.verdict_text or "unknown"
 
     write_header = not os.path.exists(history_path) or os.path.getsize(history_path) == 0
-    with open(history_path, "a") as f:
+    with open(history_path, "a", encoding="utf-8") as f:
         if write_header:
             f.write("commit\ttag\tquality\ttool_f1\tlatency_ms\tcost_usd\tverdict\tdescription\n")
         desc_clean = description.replace("\t", " ").replace("\n", " ")
@@ -263,9 +271,14 @@ def main():
     parser.add_argument("--history", default=None, help="Path to history.tsv to append experiment summary")
     parser.add_argument("--commit", default="unknown", help="Git commit hash for history logging")
     parser.add_argument("--description", default="", help="Experiment description for history logging")
+    parser.add_argument(
+        "--simpler",
+        action="store_true",
+        help="Indicate the experiment reduces complexity (favors KEEP at same quality)",
+    )
     args = parser.parse_args()
 
-    rows = _parse_scored_tsv(args.results)
+    rows = parse_scored_tsv(args.results)
     if not rows:
         print("No results found", file=sys.stderr)
         sys.exit(1)
@@ -274,6 +287,7 @@ def main():
     gate = args.quality_gate
 
     active_tag = ""
+    result = ReportResult()
 
     if args.compare:
         b_tag, e_tag = args.compare
@@ -283,7 +297,7 @@ def main():
         if e_tag not in groups:
             print(f"Experiment tag '{e_tag}' not found. Available: {list(groups.keys())}", file=sys.stderr)
             sys.exit(1)
-        _print_comparison(groups[b_tag], groups[e_tag], gate)
+        result = _print_comparison(groups[b_tag], groups[e_tag], gate, simpler=args.simpler)
         active_tag = e_tag
 
     elif args.baseline:
@@ -293,15 +307,15 @@ def main():
         baseline_stats = groups[args.baseline]
         for tag, stats in groups.items():
             if tag == args.baseline:
-                _print_single(stats, gate)
+                result = _print_single(stats, gate)
                 active_tag = tag
             else:
-                _print_comparison(baseline_stats, stats, gate)
+                result = _print_comparison(baseline_stats, stats, gate, simpler=args.simpler)
                 active_tag = tag
 
     else:
         for stats in groups.values():
-            _print_single(stats, gate)
+            result = _print_single(stats, gate)
             active_tag = stats.tag
 
     print()
@@ -312,9 +326,10 @@ def main():
             commit=args.commit,
             tag=active_tag,
             description=args.description or active_tag,
+            result=result,
         )
 
-    sys.exit(0 if _last_verdict["keep"] else 1)
+    sys.exit(0 if result.keep else 1)
 
 
 if __name__ == "__main__":

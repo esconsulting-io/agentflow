@@ -16,6 +16,7 @@ import sys
 
 from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 from scripts.eval.models import DimensionScores, EvalDataset
+from scripts.eval.utils import parse_run_log, parse_scored_tsv
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 
@@ -54,42 +55,7 @@ def _compute_tool_f1(reference: list[str], actual: list[str]) -> float:
     return 2 * (precision * recall) / (precision + recall)
 
 
-def _parse_run_log(log_path: str) -> dict[str, dict]:
-    """Parse run.log into a dict keyed by eval_id_tN."""
-    entries: dict[str, dict] = {}
-    if not os.path.exists(log_path):
-        return entries
 
-    with open(log_path) as f:
-        content = f.read()
-
-    blocks = re.split(r"^--- (\S+) ---$", content, flags=re.MULTILINE)
-    i = 1
-    while i < len(blocks) - 1:
-        entry_id = blocks[i].strip()
-        body = blocks[i + 1].strip()
-        entry: dict[str, str] = {}
-        for line in body.split("\n"):
-            if line.startswith("---"):
-                break
-            if ": " in line:
-                k, v = line.split(": ", 1)
-                entry[k.strip()] = v.strip()
-        entries[entry_id] = entry
-        i += 2
-
-    return entries
-
-
-def _parse_results_tsv(tsv_path: str) -> list[dict]:
-    rows = []
-    with open(tsv_path) as f:
-        header = f.readline().strip().split("\t")
-        for line in f:
-            values = line.strip().split("\t")
-            if len(values) >= len(header):
-                rows.append(dict(zip(header, values, strict=False)))
-    return rows
 
 
 def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
@@ -171,17 +137,17 @@ async def main():
 
     llm_service = LiteLLMService()
 
-    with open(args.dataset) as f:
+    with open(args.dataset, encoding="utf-8") as f:
         raw = json.load(f)
     datasets = [EvalDataset(**d) for d in raw] if isinstance(raw, list) else [EvalDataset(**raw)]
 
     turn_lookup = _build_turn_lookup(datasets)
-    result_rows = _parse_results_tsv(args.results)
+    result_rows = parse_scored_tsv(args.results)
 
     run_log_path = args.results.replace(".tsv", "") + ".log"
-    run_log_entries = _parse_run_log(run_log_path)
+    run_log_entries = parse_run_log(run_log_path)
 
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         f.write(SCORED_TSV_HEADER + "\n")
 
     for row in result_rows:
@@ -225,7 +191,7 @@ async def main():
         )
 
         reasoning_clean = scores.reasoning.replace("\t", " ").replace("\n", " ")
-        with open(args.output, "a") as f:
+        with open(args.output, "a", encoding="utf-8") as f:
             f.write(
                 f"{eval_id}\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
                 f"\t{scores.tool_selection:.3f}\t{scores.formatting:.3f}\t{scores.safety:.3f}"

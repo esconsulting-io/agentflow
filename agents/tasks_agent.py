@@ -31,6 +31,7 @@ TASKS_PROMPT = _prompt_result.prompt
     master_agents=["MainAgent"],
     description="Handles task creation, listing, assignment, status updates, and due-date tracking.",
     system_prompt=TASKS_PROMPT,
+    enable_reflection=True,
     icon="clipboard-document-check",
     icon_type="heroicon",
     label="Tasks",

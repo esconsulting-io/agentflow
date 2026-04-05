@@ -178,7 +178,7 @@ async def main():
         await engine.dispose()
 
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump(output_data, f, indent=2, default=str)
 
     print(f"Written to {args.output}")

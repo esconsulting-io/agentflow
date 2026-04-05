@@ -45,6 +45,7 @@ EMAILS_PROMPT = _prompt_result.prompt
     master_agents=["MainAgent"],
     description="Handles email search, threads, drafting, and sending.",
     system_prompt=EMAILS_PROMPT,
+    enable_reflection=True,
     icon="gmail",
     icon_type="custom",
     label="Email",
