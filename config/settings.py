@@ -104,6 +104,13 @@ DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
+# ============ LITELLM BUDGET PROTECTION ============
+# Process-level safety net — caps total LLM spend across all tenants in this
+# process. Per-tenant budget enforcement should be layered on top via the
+# database (not yet implemented).
+LITELLM_MAX_BUDGET = float(os.getenv("LITELLM_MAX_BUDGET", "100.0"))
+LITELLM_BUDGET_DURATION = os.getenv("LITELLM_BUDGET_DURATION", "30d")
+
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_RERANKER_MODEL = None

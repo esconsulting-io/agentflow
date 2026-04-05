@@ -21,6 +21,8 @@ import litellm
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
+    LITELLM_BUDGET_DURATION,
+    LITELLM_MAX_BUDGET,
     REDIS_URL,
 )
 from framework.cancellation import OperationCancelled
@@ -194,9 +196,14 @@ class LiteLLMService:
         _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
 
+        # Process-level budget safety net — prevents runaway spend across all
+        # tenants in this process. Per-tenant budgets should be enforced in the
+        # database layer on top of this.
+        _litellm_any.max_budget = LITELLM_MAX_BUDGET
+        _litellm_any.budget_duration = LITELLM_BUDGET_DURATION
+        logger.info("LLM budget: $%s per %s (process-level safety net)", LITELLM_MAX_BUDGET, LITELLM_BUDGET_DURATION)
+
         # Cap concurrent outbound LLM calls to avoid flooding provider rate limits.
-        # Wraps the litellm.acompletion / aresponses calls — not the full method,
-        # so streaming responses are not held under the semaphore after setup.
         _llm_concurrency = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
         self._llm_semaphore = asyncio.Semaphore(_llm_concurrency)
 

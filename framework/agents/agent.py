@@ -1191,52 +1191,55 @@ class Agent(PromptMixin, CapabilityMixin, PersistenceMixin, Executable):
                 )
                 completed = True
 
-        # Create ToolExecutor once for the entire _do() invocation.
-        executor = ToolExecutor(
-            tool_manager=self.tool_manager,
-            sub_agents=self._sub_agents,
-            memory_manager=self.memory_manager,
-            agent_name=self.name,
-            agent_id=self._db_agent_id,
-        )
+        _do_llmobs_handle = None
 
-        # Pre-compute stable values once — they don't change across turns
-        # within the same _do() invocation.
-        cached_system_messages = self._build_system_messages(request_context=request_context)
-        cached_tools = self._resolve_selected_tool_definitions(selected_tools)
+        if not completed:
+            # Create ToolExecutor once for the entire _do() invocation.
+            executor = ToolExecutor(
+                tool_manager=self.tool_manager,
+                sub_agents=self._sub_agents,
+                memory_manager=self.memory_manager,
+                agent_name=self.name,
+                agent_id=self._db_agent_id,
+            )
 
-        # Shared kwargs for _process_chat_turn across turns.
-        chat_kwargs: dict[str, Any] = {
-            "model_override": model_override,
-            "temperature_override": temperature_override,
-            "max_tokens_override": max_tokens_override,
-            "top_p_override": top_p_override,
-            "frequency_penalty_override": frequency_penalty_override,
-            "presence_penalty_override": presence_penalty_override,
-            "reasoning_effort": reasoning_effort,
-            "reasoning_summary": reasoning_summary,
-            "request_context": request_context,
-            "response_chain": response_chain,
-            "system_messages": cached_system_messages,
-            "tools": cached_tools,
-        }
+            # Pre-compute stable values once — they don't change across turns
+            # within the same _do() invocation.
+            cached_system_messages = self._build_system_messages(request_context=request_context)
+            cached_tools = self._resolve_selected_tool_definitions(selected_tools)
 
-        from framework.models.executable import annotate_llmobs_span as _do_annotate_llmobs
-        from framework.models.executable import start_llmobs_span as _do_start_llmobs
-        from framework.observability.tracing import start_span as _agent_start_span
+            # Shared kwargs for _process_chat_turn across turns.
+            chat_kwargs: dict[str, Any] = {
+                "model_override": model_override,
+                "temperature_override": temperature_override,
+                "max_tokens_override": max_tokens_override,
+                "top_p_override": top_p_override,
+                "frequency_penalty_override": frequency_penalty_override,
+                "presence_penalty_override": presence_penalty_override,
+                "reasoning_effort": reasoning_effort,
+                "reasoning_summary": reasoning_summary,
+                "request_context": request_context,
+                "response_chain": response_chain,
+                "system_messages": cached_system_messages,
+                "tools": cached_tools,
+            }
 
-        _do_llmobs_handle = _do_start_llmobs(
-            "agent",
-            name=f"agent.conversation:{self.name}",
-            ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
-            session_id=context.conversation_id or context.root_call_id or context.call_id,
-            input_data=input,
-            tags={
-                "agent.name": self.name,
-                "agent.max_turns": str(max_turns),
-                "conversation_id": context.conversation_id or "",
-            },
-        )
+            from framework.models.executable import annotate_llmobs_span as _do_annotate_llmobs
+            from framework.models.executable import start_llmobs_span as _do_start_llmobs
+            from framework.observability.tracing import start_span as _agent_start_span
+
+            _do_llmobs_handle = _do_start_llmobs(
+                "agent",
+                name=f"agent.conversation:{self.name}",
+                ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
+                session_id=context.conversation_id or context.root_call_id or context.call_id,
+                input_data=input,
+                tags={
+                    "agent.name": self.name,
+                    "agent.max_turns": str(max_turns),
+                    "conversation_id": context.conversation_id or "",
+                },
+            )
 
         while not completed and turn < max_turns:
             turn += 1
