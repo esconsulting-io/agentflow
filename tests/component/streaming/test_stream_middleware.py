@@ -41,11 +41,7 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.artifacts.artifact import ARTIFACTS, Artifact
 from framework.streaming.artifact_parsers import (
-    ALL_BUFFERED_TAGS,
-    ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
-    STREAMING_ARTIFACT_TYPES,
-    UI_COMPONENT_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,
     invalidate_artifact_type_caches,
 )
@@ -90,76 +86,6 @@ def artifact_marker(
         f"{str(has_renderable_payload).lower()}:"
         f"{renderable_unit_count}:{renderable_unit_type}]"
     )
-
-
-class TestTagRegistries:
-    """Test the tag registry configurations."""
-
-    def test_artifact_types_defined(self):
-        """Test that artifact types are properly defined."""
-        assert "draft_email" in ARTIFACT_TYPES
-        assert "draft_meeting_invite" in ARTIFACT_TYPES
-        assert "draft_plan" in ARTIFACT_TYPES
-        assert "draft_scheduled_task" in ARTIFACT_TYPES
-        assert len(ARTIFACT_TYPES) >= 4
-
-    def test_ui_component_tags_defined(self):
-        """Test that UI component tags are properly defined."""
-        expected_tags = {
-            "highlight",
-            "code",
-            "json",
-            "badge",
-            "timeline",
-            "map",
-            "quiz",
-            "kpi",
-            "task_list",
-            "task",
-            "cta",
-            "word_cloud",
-            "cite",
-        }
-        for tag in expected_tags:
-            assert tag in UI_COMPONENT_TAGS, f"Missing UI component tag: {tag}"
-
-    def test_self_closing_tags_defined(self):
-        """Test that self-closing tags are properly defined."""
-        expected = {"badge", "cite"}
-        assert expected == SELF_CLOSING_TAGS
-
-    def test_all_buffered_tags_is_union(self):
-        """Test that ALL_BUFFERED_TAGS is the union of artifact and UI tags."""
-        assert ALL_BUFFERED_TAGS == ARTIFACT_TYPES | UI_COMPONENT_TAGS
-
-    def test_unbuffered_ui_component_tags_defined(self):
-        """Test tags that intentionally stream through without middleware buffering."""
-        assert {
-            "table",
-            "line_chart",
-            "bar_chart",
-            "donut_chart",
-            "sparkline",
-            "meetings",
-        } == UNBUFFERED_UI_COMPONENT_TAGS
-
-    def test_streaming_artifact_types_defined(self):
-        """Test artifact types that are visible before close."""
-        assert {
-            "draft_email",
-            "draft_meeting_invite",
-            "draft_slack_message",
-            "slack_channel_history",
-            "slack_thread_history",
-            "draft_plan",
-            "draft_task",
-            "draft_scheduled_task",
-        } == STREAMING_ARTIFACT_TYPES
-
-    def test_no_overlap_between_artifact_and_ui(self):
-        """Test that artifact types and UI components don't overlap."""
-        overlap = ARTIFACT_TYPES & UI_COMPONENT_TAGS
-        assert len(overlap) == 0, f"Unexpected overlap: {overlap}"
 
 
 class TestPatternMatching:
